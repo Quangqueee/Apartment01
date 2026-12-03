@@ -12,8 +12,16 @@ beforeEach(() => {
 const snap = path => ({ exists: rows.has(path), data: () => rows.get(path) });
 const db = {
   doc: path => ({ path, get: async () => snap(path) }),
+  collection: name => ({
+    path: name,
+    get: async () => ({
+      docs: [...rows.entries()]
+        .filter(([p]) => p.startsWith(`${name}/`) && !p.slice(name.length + 1).includes('/'))
+        .map(([p, d]) => ({ id: p.slice(name.length + 1), data: () => d })),
+    }),
+  }),
   runTransaction: async callback => callback({
-    get: async ref => snap(ref.path),
+    get: async ref => ref.get ? ref.get() : snap(ref.path),
     update: (ref, patch) => rows.set(ref.path, { ...rows.get(ref.path), ...patch }),
     create: (ref, data) => { if (rows.has(ref.path)) throw new Error('duplicate'); rows.set(ref.path, data); },
   }),
@@ -39,7 +47,7 @@ test('assigned owner confirms once with durable notification', async () => {
   assert.equal([...rows.keys()].filter(key => key.startsWith('notifications/')).length, 1);
 });
 
-test('any internal admin can confirm viewing bookings; non-staff is denied', async () => {
+test('any internal admin can confirm viewing bookings; non-staff denied', async () => {
   const response = await call('admin_b');
   assert.equal(response.status, 200);
   assert.equal(rows.get('ctv_bookings/booking').status, 'confirmed');
@@ -49,4 +57,15 @@ test('any internal admin can confirm viewing bookings; non-staff is denied', asy
   const denied = await call('ctv_user');
   assert.equal(denied.status, 403);
   assert.equal(rows.get('ctv_bookings/booking').status, 'pending');
+});
+
+test('assigned agent confirms own viewing booking and is denied on unassigned bookings', async () => {
+  rows.set('users/agent_1', { role: 'agent', displayName: 'NV Dan Khach' });
+  assert.equal((await call('agent_1')).status, 403);
+  rows.set('ctv_bookings/booking', { ownerAdminId: 'admin_a', assignedAdminId: 'agent_1', ctvId: 'ctv', apartmentCode: 'HR-apt', status: 'pending' });
+  assert.equal((await call('agent_1')).status, 200);
+  assert.equal(rows.get('ctv_bookings/booking').status, 'confirmed');
+  const notifs = [...rows.entries()].filter(([k]) => k.startsWith('notifications/')).map(([, v]) => v);
+  assert.ok(notifs.some(n => n.recipientId === 'ctv' && n.type === 'status_update'));
+  assert.ok(notifs.some(n => n.recipientId === 'admin_a' && n.type === 'work_update'));
 });

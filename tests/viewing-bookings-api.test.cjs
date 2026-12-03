@@ -67,3 +67,19 @@ test('admin can assign any valid collaborator and rejects non-collaborator accou
   const invalid = await call({ ...input, requestId: '904a969a-bd89-45c5-af15-6e7c601e650f', adminBookingType: 'ctv', ctvId: 'normal_user', ctvName: 'Not CTV' }, 'admin');
   assert.equal(invalid.status, 403);
 });
+
+test('agent (CTV dan khach) retains full CTV viewing-booking capabilities', async () => {
+  records.set('users/agent_ctv', { role: 'agent', displayName: 'CTV Dan Khach', phoneNumber: '0911223344' });
+  const withoutConsent = await call(input, 'agent_ctv');
+  assert.equal(withoutConsent.status, 400);
+  const withConsent = await call({ ...input, clientConsent: true }, 'agent_ctv');
+  assert.equal(withConsent.status, 200);
+  const created = records.get(`ctv_bookings/${requestId}`);
+  assert.equal(created.ctvId, 'agent_ctv');
+  assert.equal(created.apartmentCode, 'INTERNAL-1');
+  assert.equal(created.status, 'pending');
+
+  const adminAttributed = await call({ ...input, requestId: 'a04a969a-bd89-45c5-af15-6e7c601e650e', adminBookingType: 'ctv', ctvId: 'agent_ctv', ctvName: 'CTV Dan Khach' }, 'admin');
+  assert.equal(adminAttributed.status, 200);
+  assert.equal(records.get('ctv_bookings/a04a969a-bd89-45c5-af15-6e7c601e650e').ctvId, 'agent_ctv');
+});

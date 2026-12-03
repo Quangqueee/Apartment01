@@ -58,7 +58,7 @@ export async function POST(request: NextRequest) {
     if (uid && !actor) throw new BookingError(403, "Tài khoản chưa có hồ sơ.");
     const role = actor?.role || "guest";
     const isAdmin = role === "admin" || role === "director";
-    const isCtv = role === "collaborator" || (isAdmin && input.adminBookingType === "ctv");
+    const isCtv = role === "collaborator" || role === "agent" || (isAdmin && input.adminBookingType === "ctv");
     if (isCtv && !input.clientConsent && !isAdmin) throw new BookingError(400, "Vui lòng xác nhận khách đã đồng ý chia sẻ số liên hệ.");
 
     const collectionName = isCtv ? "ctv_bookings" : role === "user" || isAdmin ? "user_bookings" : "guest_consultations";
@@ -77,7 +77,7 @@ export async function POST(request: NextRequest) {
 
     if (isAdmin && isCtv && input.ctvId && input.ctvId !== "manual_entry") {
       const ctv = (await adminDb.doc(`users/${input.ctvId}`).get()).data();
-      if (ctv?.role !== "collaborator") {
+      if (ctv?.role !== "collaborator" && ctv?.role !== "agent") {
         throw new BookingError(403, "Tài khoản được chọn không phải là CTV.");
       }
     }

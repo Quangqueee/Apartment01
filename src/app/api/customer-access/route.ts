@@ -7,6 +7,8 @@ import { grantId } from '@/lib/sharing-policy';
 import type { UserRole } from '@/lib/rbac';
 import { directoryText, mergeAccountDirectory } from '@/lib/director-account-directory';
 import { assignmentVersion } from '@/lib/booking-workflow';
+import { ADMIN_PATH } from '@/lib/constants';
+import { getPublicListingCode } from '@/lib/source-code';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -20,7 +22,13 @@ const schema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('partners'), id: uid.optional() }).strict(),
   z.object({ action: z.literal('bookings') }).strict(),
   z.object({ action: z.literal('assign-bookings'), bookings: z.array(z.object({ collection: bookingCollection, id: uid,
-    expectedAdminUid: uid.nullable(), expectedVersion: z.string().min(1).max(300).optional() }).strict()).min(1).max(100), adminUid: uid.nullable() }).strict(),
+    expectedAdminUid: uid.nullable(), expectedVersion: z.string().min(1).max(300).optional() }).strict()).min(1).max(100),
+    adminUid: uid.nullable(), alsoAssignCustomer: z.boolean().optional() }).strict(),
+  z.object({ action: z.literal('remind-booking'), collection: bookingCollection, id: uid,
+    message: z.string().trim().max(500).optional(), urgent: z.boolean().optional() }).strict(),
+  z.object({ action: z.literal('update-booking'), collection: bookingCollection, id: uid,
+    status: z.enum(['pending', 'approved', 'contacted', 'failed']).optional(),
+    adminNotes: z.string().max(4000).optional() }).strict(),
   z.object({ action: z.literal('register') }).strict(),
   z.object({ action: z.literal('grant'), customerIds: z.array(uid).min(1).max(100),
     adminIds: z.array(uid).min(1).max(50), operation: z.enum(['add', 'remove']) }).strict(),
@@ -63,9 +71,11 @@ export async function POST(request: NextRequest) {
       });
       return reply({ success: true });
     }
-    if (!['admin', 'director'].includes(role)) deny();
+    if (!['admin', 'director', 'agent'].includes(role)) deny();
     const director = role === 'director';
-    const staff = true;
+    const isAgent = role === 'agent';
+    const staff = role === 'admin' || role === 'director';
+    if (isAgent && input.action !== 'bookings' && input.action !== 'update-booking') deny();
     if (input.action === 'export') {
       return reply(await adminDb.runTransaction(async tx => {
         const [actor, profiles] = await Promise.all([tx.get(actorRef), Promise.all([...new Set(input.ids)].map(id => tx.get(adminDb.doc(`users/${id}`))))]);
@@ -86,15 +96,85 @@ export async function POST(request: NextRequest) {
           Promise.all(input.bookings.map(b => tx.get(adminDb.doc(`${b.collection}/${b.id}`)))),
         ]);
         if (!['admin', 'director'].includes(actor.data()?.role)) deny();
-        if (input.adminUid && !['admin', 'director'].includes(admin?.data()?.role)) throw new AccessError(400, 'Chỉ phân công lịch dẫn khách cho Admin nội bộ.');
+        if (input.adminUid && !['admin', 'director', 'agent'].includes(admin?.data()?.role)) throw new AccessError(400, 'Chỉ phân công lịch dẫn khách cho Admin hoặc Nhân viên dẫn khách.');
         if (bookings.some(b => !b.exists)) throw new AccessError(404, 'Có lịch không còn tồn tại.');
         if (bookings.some((b, i) => (b.data()?.assignedAdminId || null) !== input.bookings[i].expectedAdminUid)) throw new AccessError(409, 'Phân công đã thay đổi. Tải lại lịch trước khi giao việc.');
         if (bookings.some((b, i) => input.bookings[i].expectedVersion && assignmentVersion(b.data()!) !== input.bookings[i].expectedVersion)) throw new AccessError(409, 'Phân công đã thay đổi. Tải lại lịch trước khi giao việc.');
-        const changes = bookings.map((b, i) => ({ path: `${input.bookings[i].collection}/${b.id}`, before: b.data()?.assignedAdminId || null, after: input.adminUid })).filter(c => c.before !== c.after);
+        const changes = bookings.map((b, i) => ({
+          collection: input.bookings[i].collection,
+          id: b.id,
+          data: b.data()!,
+          path: `${input.bookings[i].collection}/${b.id}`,
+          before: b.data()?.assignedAdminId || null,
+          after: input.adminUid,
+        })).filter(c => c.before !== c.after);
         if (!changes.length) return 0;
+        // If requested, also resolve and read customerWork docs BEFORE writes.
+        const customerSyncTargets: { key: string; workSnap: FirebaseFirestore.DocumentSnapshot }[] = [];
+        if (input.alsoAssignCustomer === true && input.adminUid) {
+          const customerKeys = new Set<string>();
+          for (const c of changes) {
+            if (c.collection === 'user_bookings' && c.data.isExternal !== true && typeof c.data.userId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(c.data.userId)) {
+              customerKeys.add(`users~${c.data.userId}`);
+            } else {
+              customerKeys.add(`${c.collection}~${c.id}`);
+            }
+          }
+          const keyList = [...customerKeys];
+          const workSnaps = await Promise.all(keyList.map(k => tx.get(adminDb.doc(`customerWork/${k}`))));
+          for (let i = 0; i < keyList.length; i++) customerSyncTargets.push({ key: keyList[i], workSnap: workSnaps[i] });
+        }
+        const actorName = directoryText(actor.data()?.displayName) || directoryText(actor.data()?.email) || 'Quản lý';
         for (const c of changes) tx.update(adminDb.doc(c.path), { assignedAdminId: input.adminUid,
-          assignedAdminName: input.adminUid ? directoryText(admin?.data()?.displayName) || directoryText(admin?.data()?.email) || 'Admin' : '',
+          assignedAdminName: input.adminUid ? directoryText(admin?.data()?.displayName) || directoryText(admin?.data()?.email) || 'Nhân viên' : '',
           assignedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+        for (const target of customerSyncTargets) {
+          const prev = target.workSnap.data() || {};
+          const prevRev = Number.isSafeInteger(prev.revision) && prev.revision >= 0 ? prev.revision : 0;
+          if (prev.assignedAdminId === input.adminUid) continue;
+          tx.set(adminDb.doc(`customerWork/${target.key}`), {
+            ...prev,
+            assignedAdminId: input.adminUid,
+            assignedAt: FieldValue.serverTimestamp(),
+            status: ['new', 'in_progress', 'contacted', 'completed', 'cancelled'].includes(prev.status) ? prev.status : 'new',
+            revision: prevRev + 1,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
+        if (input.adminUid && input.adminUid !== actorUid) {
+          const single = changes.length === 1 ? changes[0] : null;
+          const clientLabel = single ? directoryText(single.data.clientName || single.data.name) || 'khách hàng' : '';
+          const aptLabel = single ? directoryText(single.data.apartmentCode || single.data.apartmentId) || '' : '';
+          const whenLabel = single ? directoryText(single.data.confirmedDateTime || single.data.dateTime) : '';
+          tx.set(adminDb.collection('notifications').doc(), {
+            recipientId: input.adminUid,
+            title: single ? 'Bạn được phân công lịch dẫn khách mới' : `Bạn được phân công ${changes.length} lịch dẫn khách mới`,
+            message: single
+              ? `${actorName} vừa giao bạn dẫn khách ${clientLabel}${aptLabel ? ` xem căn ${aptLabel}` : ''}${whenLabel ? ` (${whenLabel.replace('T', ' · ')})` : ''}.${input.alsoAssignCustomer ? ' Hồ sơ khách hàng đã được đồng bộ.' : ''}`
+              : `${actorName} vừa phân công bạn phụ trách ${changes.length} lịch xem nhà. Vui lòng kiểm tra và xác nhận lịch sớm.`,
+            type: 'work_assigned',
+            link: `/${ADMIN_PATH}/bookings`,
+            isRead: false,
+            createdAt: FieldValue.serverTimestamp(),
+          });
+        }
+        const removedByPrev = new Map<string, number>();
+        for (const c of changes) {
+          if (c.before && c.before !== input.adminUid && c.before !== actorUid) {
+            removedByPrev.set(c.before, (removedByPrev.get(c.before) || 0) + 1);
+          }
+        }
+        for (const [prevUid, removedCount] of removedByPrev.entries()) {
+          tx.set(adminDb.collection('notifications').doc(), {
+            recipientId: prevUid,
+            title: 'Thay đổi phân công lịch dẫn khách',
+            message: `${actorName} đã ${input.adminUid ? 'chuyển' : 'gỡ'} ${removedCount} lịch hẹn khỏi danh sách phụ trách của bạn.`,
+            type: 'work_assigned',
+            link: `/${ADMIN_PATH}/bookings`,
+            isRead: false,
+            createdAt: FieldValue.serverTimestamp(),
+          });
+        }
         tx.set(adminDb.collection('accessAudit').doc(), { actorUid, action: input.adminUid ? 'booking-work-assign' : 'booking-work-unassign',
           target: changes.map(c => c.path), before: changes.map(c => ({ path: c.path, assignedAdminId: c.before })),
           after: changes.map(c => ({ path: c.path, assignedAdminId: c.after })), createdAt: FieldValue.serverTimestamp() });
@@ -102,6 +182,139 @@ export async function POST(request: NextRequest) {
         return changes.length;
       });
       return reply({ success: true, updatedCount: changedCount, unchangedCount: input.bookings.length - changedCount });
+    }
+    if (input.action === 'remind-booking') {
+      const statusLabels: Record<string, string> = {
+        pending: 'Chờ xác nhận', approved: 'Đã tiếp nhận', confirmed: 'Đã xác nhận',
+        contacted: 'Đã dẫn khách', failed: 'Hủy / Từ chối',
+      };
+      const result = await adminDb.runTransaction(async tx => {
+        const ref = adminDb.doc(`${input.collection}/${input.id}`);
+        const [actor, snap] = await Promise.all([tx.get(actorRef), tx.get(ref)]);
+        if (!['admin', 'director'].includes(actor.data()?.role)) deny();
+        if (!snap.exists) throw new AccessError(404, 'Không tìm thấy lịch hẹn.');
+        const data = snap.data()!;
+        if (['contacted', 'failed'].includes(data.status)) throw new AccessError(409, 'Lịch hẹn đã hoàn tất hoặc đã hủy, không cần nhắc nhở.');
+        const recipientId = typeof data.assignedAdminId === 'string' ? data.assignedAdminId.trim() : '';
+        if (!recipientId) throw new AccessError(400, 'Lịch chưa được phân công cho ai để nhắc nhở.');
+        const actorName = directoryText(actor.data()?.displayName) || directoryText(actor.data()?.email) || 'Quản lý';
+        const prevCount = typeof data.reminderCount === 'number' && Number.isFinite(data.reminderCount) ? data.reminderCount : 0;
+        const nextCount = prevCount + 1;
+        const note = input.message || '';
+        const clientLabel = directoryText(data.clientName || data.name) || 'khách hàng';
+        const aptLabel = directoryText(data.apartmentCode || data.apartmentId) || '';
+        const whenLabel = directoryText(data.confirmedDateTime || data.dateTime).replace('T', ' · ');
+        const statusText = statusLabels[data.status] || data.status || 'Chưa hoàn tất';
+        tx.update(ref, {
+          reminderCount: nextCount,
+          lastRemindedAt: FieldValue.serverTimestamp(),
+          lastRemindedBy: actorUid,
+          lastRemindedByName: actorName,
+          lastReminderNote: note,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(adminDb.collection('notifications').doc(), {
+          recipientId,
+          title: input.urgent ? 'THÚC GIỤC KHẨN: Lịch hẹn cần xử lý ngay' : 'Nhắc nhở xử lý lịch hẹn',
+          message: `${actorName} nhắc nhở lịch dẫn khách ${clientLabel}${aptLabel ? ` · căn ${aptLabel}` : ''}${whenLabel ? ` (${whenLabel})` : ''} hiện ở trạng thái "${statusText}".${note ? ` Lời nhắn: "${note}"` : ' Vui lòng xác nhận hoặc cập nhật tiến độ sớm.'}`,
+          type: 'booking_reminder',
+          link: `/${ADMIN_PATH}/bookings`,
+          isRead: false,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(adminDb.collection('accessAudit').doc(), {
+          actorUid, action: 'booking-reminder', target: [`${input.collection}/${input.id}`],
+          after: { recipientId, reminderCount: nextCount, urgent: input.urgent === true },
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(adminDb.doc('customerAccessState/records'), { updatedAt: FieldValue.serverTimestamp() });
+        return { success: true, reminderCount: nextCount, recipientId };
+      });
+      return reply(result);
+    }
+    if (input.action === 'update-booking') {
+      if (input.status === undefined && input.adminNotes === undefined) {
+        throw new AccessError(400, 'Cần cung cấp trạng thái hoặc ghi chú cập nhật.');
+      }
+      const statusLabels: Record<string, string> = {
+        pending: 'Chờ xác nhận', approved: 'Đã tiếp nhận', confirmed: 'Đã xác nhận',
+        contacted: 'Đã dẫn khách', failed: 'Hủy / Từ chối',
+      };
+      const result = await adminDb.runTransaction(async tx => {
+        const ref = adminDb.doc(`${input.collection}/${input.id}`);
+        const [actor, snap, allUsers] = await Promise.all([
+          tx.get(actorRef),
+          tx.get(ref),
+          isAgent ? tx.get(adminDb.collection('users')) : Promise.resolve(null),
+        ]);
+        if (actor.data()?.role !== role) deny();
+        if (!snap.exists) throw new AccessError(404, 'Không tìm thấy lịch hẹn.');
+        const data = snap.data()!;
+        if (isAgent && data.assignedAdminId !== actorUid) deny();
+        if (input.status !== undefined) {
+          if ((data.status === 'confirmed' && ['pending', 'approved'].includes(input.status))
+            || (['contacted', 'failed'].includes(data.status) && ['pending', 'approved'].includes(input.status))) {
+            throw new AccessError(409, 'Lịch đã chốt hoặc đã đóng, không thể quay lại trạng thái trước.');
+          }
+        }
+        const patch: Record<string, unknown> = { updatedAt: FieldValue.serverTimestamp() };
+        const statusChanged = input.status !== undefined && input.status !== data.status;
+        const notesChanged = input.adminNotes !== undefined && input.adminNotes !== (data.adminNotes || '');
+        if (!statusChanged && !notesChanged) return { success: true, changed: false };
+        if (statusChanged) patch.status = input.status;
+        if (notesChanged) patch.adminNotes = input.adminNotes;
+        tx.update(ref, patch);
+
+        const actorName = directoryText(actor.data()?.displayName) || directoryText(actor.data()?.email) || 'Nhân viên';
+        const aptCode = input.collection === 'ctv_bookings'
+          ? directoryText(data.apartmentCode || data.apartmentId) || 'N/A'
+          : getPublicListingCode(directoryText(data.apartmentId), typeof data.apartmentPublicNumber === 'number' ? data.apartmentPublicNumber : undefined);
+        const recipientId = input.collection === 'ctv_bookings' ? directoryText(data.ctvId) : directoryText(data.userId);
+        if (recipientId && recipientId !== 'manual_entry' && recipientId !== actorUid) {
+          if (statusChanged) {
+            tx.set(adminDb.collection('notifications').doc(), {
+              recipientId,
+              title: 'Cập nhật trạng thái lịch hẹn',
+              message: `Yêu cầu xem căn ${aptCode} đã chuyển sang: ${statusLabels[input.status!] || input.status}.`,
+              type: 'status_update',
+              link: '/profile/bookings',
+              isRead: false,
+              createdAt: FieldValue.serverTimestamp(),
+            });
+          } else if (notesChanged && input.adminNotes!.trim()) {
+            tx.set(adminDb.collection('notifications').doc(), {
+              recipientId,
+              title: 'Ghi chú lịch hẹn được cập nhật',
+              message: `${actorName} đã cập nhật ghi chú cho lịch hẹn căn ${aptCode}: ${input.adminNotes!.trim().slice(0, 200)}`,
+              type: 'status_update',
+              link: '/profile/bookings',
+              isRead: false,
+              createdAt: FieldValue.serverTimestamp(),
+            });
+          }
+        }
+        if (isAgent && allUsers) {
+          const clientLabel = directoryText(data.clientName || data.name) || 'khách hàng';
+          const managers = allUsers.docs.filter(u => ['admin', 'director'].includes(u.data().role) && u.id !== actorUid);
+          const summary = statusChanged
+            ? `${actorName} (CTV dẫn khách) vừa chuyển lịch khách ${clientLabel} · căn ${directoryText(data.apartmentCode || data.apartmentId)} sang "${statusLabels[input.status!] || input.status}".`
+            : `${actorName} (CTV dẫn khách) vừa cập nhật ghi chú buổi dẫn cho khách ${clientLabel} · căn ${directoryText(data.apartmentCode || data.apartmentId)}.`;
+          for (const mgr of managers) {
+            tx.set(adminDb.collection('notifications').doc(), {
+              recipientId: mgr.id,
+              title: statusChanged ? 'CTV dẫn khách cập nhật lịch hẹn' : 'Ghi chú mới từ CTV dẫn khách',
+              message: summary,
+              type: 'work_update',
+              link: `/${ADMIN_PATH}/bookings`,
+              isRead: false,
+              createdAt: FieldValue.serverTimestamp(),
+            });
+          }
+        }
+        tx.set(adminDb.doc('customerAccessState/records'), { updatedAt: FieldValue.serverTimestamp() });
+        return { success: true, changed: true };
+      });
+      return reply(result);
     }
     if (input.action === 'accounts') {
       const profiles = await adminDb.collection('users').get();
@@ -155,24 +368,26 @@ export async function POST(request: NextRequest) {
         Promise.all(['user_bookings', 'ctv_bookings', 'guest_consultations'].map(name => tx.get(adminDb.collection(name)))),
       ]);
       if (fresh.data()?.role !== role) deny();
-      const staffDocs = allUsers.docs.filter(s => ['admin', 'director'].includes(s.data().role));
-      const adminNames = new Map(staffDocs.map(s => [s.id, directoryText(s.data().displayName) || directoryText(s.data().email) || 'Admin']));
+      const assigneeDocs = allUsers.docs.filter(s => ['admin', 'director', 'agent'].includes(s.data().role));
+      const adminNames = new Map(assigneeDocs.map(s => [s.id, directoryText(s.data().displayName) || directoryText(s.data().email) || 'Nhân viên']));
       const allowedKeys = ['apartmentId', 'apartmentCode', 'apartmentPublicNumber', 'apartmentLink', 'clientName', 'clientPhone', 'ctvName', 'ctvPhone',
-        'name', 'phone', 'dateTime', 'budget', 'consultationPrice', 'commissionSnapshot', 'status', 'isExternal', 'confirmedDateTime', 'confirmedMode', 'confirmedByName', 'viewingPreferences', 'createdAt', 'updatedAt'];
-      const rows = bookings.flatMap((snapshot, index) => snapshot.docs.map(s => {
+        'name', 'phone', 'dateTime', 'budget', 'consultationPrice', 'commissionSnapshot', 'status', 'isExternal', 'confirmedDateTime', 'confirmedMode', 'confirmedByName', 'viewingPreferences', 'reminderCount', 'lastRemindedAt', 'lastRemindedByName', 'lastReminderNote', 'createdAt', 'updatedAt'];
+      const rows = bookings.flatMap((snapshot, index) => snapshot.docs.flatMap(s => {
         const data = s.data(), assigned = data.assignedAdminId === actorUid;
+        if (isAgent && !assigned) return [];
         const row: Record<string, unknown> = { id: s.id, collection: ['user_bookings', 'ctv_bookings', 'guest_consultations'][index], type: index === 0 ? data.isExternal === true ? 'external' : 'user' : index === 1 ? 'ctv' : 'guest',
-          canManage: true, canDelete: true, isAssignedToMe: assigned,
-          assignedAdminId: data.assignedAdminId || null, assignedAdminName: data.assignedAdminId ? adminNames.get(data.assignedAdminId) || 'Admin không còn hoạt động' : '' };
-        for (const key of [...allowedKeys, 'notes', 'adminNotes', 'userId', 'ctvId', 'ownerAdminId', 'createdByAdminId', 'assignedAt']) {
-          if (data[key] !== undefined) row[key] = ['createdAt', 'updatedAt', 'assignedAt'].includes(key)
+          canManage: true, canDelete: staff, isAssignedToMe: assigned,
+          assignedAdminId: data.assignedAdminId || null, assignedAdminName: data.assignedAdminId ? adminNames.get(data.assignedAdminId) || 'Nhân viên không còn hoạt động' : '' };
+        const extraKeys = staff ? ['notes', 'adminNotes', 'userId', 'ctvId', 'ownerAdminId', 'createdByAdminId', 'assignedAt'] : ['notes', 'adminNotes'];
+        for (const key of [...allowedKeys, ...extraKeys]) {
+          if (data[key] !== undefined) row[key] = ['createdAt', 'updatedAt', 'assignedAt', 'lastRemindedAt'].includes(key)
             ? typeof data[key]?.toMillis === 'function' ? { seconds: data[key].seconds, nanoseconds: data[key].nanoseconds } : data[key]
-            : key === 'isExternal' ? data[key] === true : ['viewingPreferences', 'apartmentPublicNumber'].includes(key) ? data[key] : directoryText(data[key]);
+            : key === 'isExternal' ? data[key] === true : ['viewingPreferences', 'apartmentPublicNumber', 'reminderCount'].includes(key) ? data[key] : directoryText(data[key]);
         }
-        row.assignmentVersion = assignmentVersion(data);
-        return row;
+        if (staff) row.assignmentVersion = assignmentVersion(data);
+        return [row];
       }));
-      return { rows, admins: staffDocs.map(s => ({ uid: s.id, displayName: directoryText(s.data().displayName) || directoryText(s.data().email) || 'Admin', email: directoryText(s.data().email) })) };
+      return { rows, ...(staff ? { admins: assigneeDocs.map(s => ({ uid: s.id, displayName: directoryText(s.data().displayName) || directoryText(s.data().email) || 'Nhân viên', email: directoryText(s.data().email), role: directoryText(s.data().role) })) } : {}) };
       });
       const apartmentIds = [...new Set(result.rows
         .filter(row => !row.apartmentCode || String(row.apartmentCode).startsWith('HR-'))

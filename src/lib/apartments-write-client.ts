@@ -40,6 +40,7 @@ export type AdminApartmentWriteInput = {
   deposit?: string;
   minimumLease?: string;
   availabilityCheckedAt?: string;
+  actualLandlordPhone?: string;
 };
 
 export type LandlordApartmentWriteInput = {
@@ -132,7 +133,13 @@ export async function saveAdminApartmentClient(
       return { id: apartmentId };
     }
 
-    return createApartmentWithNumber("admin", input, requestId);
+    const createData: AdminApartmentWriteInput = { ...input };
+    if (!createData.actualLandlordPhone?.trim()) {
+      delete createData.actualLandlordPhone;
+    } else {
+      createData.actualLandlordPhone = createData.actualLandlordPhone.trim();
+    }
+    return createApartmentWithNumber("admin", createData, requestId);
   } catch (error) {
     console.error("saveAdminApartmentClient:", error);
     throw error;
@@ -206,11 +213,41 @@ async function commitChunkedUpdates(
   }
 }
 
-/** Admin đẩy tin lên đầu: ghi createdAt + updatedAt = now (đúng sort trang chủ). */
+function todayVietnamIso() {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Bangkok",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
+/** Admin cập nhật nhanh trạng thái còn trống / tạm hết ngay trên danh sách căn hộ. */
+export async function updateAdminApartmentStatusClient(
+  apartmentId: string,
+  newStatus: "available" | "rented",
+) {
+  try {
+    const now = Timestamp.now();
+    await updateDoc(doc(db, "apartments", apartmentId), {
+      status: newStatus,
+      ...(newStatus === "available" ? { availabilityCheckedAt: todayVietnamIso() } : {}),
+      updatedAt: now,
+    });
+    return { success: true as const };
+  } catch (error) {
+    console.error("updateAdminApartmentStatusClient:", error);
+    return { error: "Không thể cập nhật trạng thái căn hộ." };
+  }
+}
+
+/** Admin đẩy tin lên đầu: tự động chuyển sang Còn trống (available), cập nhật ngày xác minh + createdAt/updatedAt = now. */
 export async function pushApartmentClient(apartmentId: string) {
   try {
     const now = Timestamp.now();
     await updateDoc(doc(db, "apartments", apartmentId), {
+      status: "available",
+      availabilityCheckedAt: todayVietnamIso(),
       updatedAt: now,
       createdAt: now,
     });
@@ -226,9 +263,15 @@ export async function pushApartmentsBatchClient(apartmentIds: string[]) {
     const uniqueIds = Array.from(new Set(apartmentIds.filter(Boolean)));
     if (uniqueIds.length === 0) return { error: "Chưa chọn căn hộ nào." };
     const now = Date.now();
+    const today = todayVietnamIso();
     await commitChunkedUpdates(uniqueIds, (_id, index) => {
       const ts = Timestamp.fromMillis(now + (uniqueIds.length - index));
-      return { updatedAt: ts, createdAt: ts };
+      return {
+        status: "available",
+        availabilityCheckedAt: today,
+        updatedAt: ts,
+        createdAt: ts,
+      };
     });
     return { success: true as const, pushedCount: uniqueIds.length };
   } catch (error) {
@@ -265,6 +308,8 @@ export async function approveAndResolvePushClient(apartmentId: string) {
   try {
     const now = Timestamp.now();
     await updateDoc(doc(db, "apartments", apartmentId), {
+      status: "available",
+      availabilityCheckedAt: todayVietnamIso(),
       isPushRequested: false,
       pushRequestedAt: deleteField(),
       updatedAt: now,
@@ -282,9 +327,12 @@ export async function approveAndResolvePushBatchClient(apartmentIds: string[]) {
     const uniqueIds = Array.from(new Set(apartmentIds.filter(Boolean)));
     if (uniqueIds.length === 0) return { error: "Chưa chọn căn hộ nào." };
     const now = Date.now();
+    const today = todayVietnamIso();
     await commitChunkedUpdates(uniqueIds, (_id, index) => {
       const ts = Timestamp.fromMillis(now + (uniqueIds.length - index));
       return {
+        status: "available",
+        availabilityCheckedAt: today,
         isPushRequested: false,
         pushRequestedAt: deleteField(),
         updatedAt: ts,

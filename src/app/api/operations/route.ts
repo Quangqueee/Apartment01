@@ -2,9 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { FieldValue } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { adminAuth, adminDb } from '@/firebase/admin-init';
-import { customerCanRead, customerCanProcess, customerMatches, parseCustomerKey, safeText, stringIds, CUSTOMER_STATUSES, type OperationCustomer } from '@/lib/customer-operations';
+import { customerCanRead, customerCanProcess, customerMatches, parseCustomerKey, safeText, stringIds, CUSTOMER_STATUSES, CUSTOMER_STATUS_LABELS, type OperationCustomer } from '@/lib/customer-operations';
 import { loadOperationCustomers, readOperationCustomer, visibleCustomer, visibilityPath, customerSearchVersion } from '@/lib/customer-operations-server';
 import { bookingSlot, closedBooking, workDate, workLoad } from '@/lib/booking-workflow';
+import { ADMIN_PATH } from '@/lib/constants';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -22,7 +23,7 @@ const bodySchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('dashboard') }).strict(),
   z.object({ action: z.literal('preview'), selection, operation: z.enum(['assign', 'grant', 'revoke']), adminIds: z.array(uid).max(50) }).strict(),
   z.object({ action: z.literal('apply'), jobId: uid, offset: z.number().int().min(0).max(10000) }).strict(),
-  z.object({ action: z.literal('work-update'), key, revision: z.number().int().min(0), status: z.enum(CUSTOMER_STATUSES).refine(s => s !== 'untracked') }).strict(),
+  z.object({ action: z.literal('work-update'), key, revision: z.number().int().min(0), status: z.enum(CUSTOMER_STATUSES).refine(s => s !== 'untracked'), careNotes: z.string().trim().max(2000).optional() }).strict(),
   z.object({ action: z.literal('create-customer'), displayName: z.string().trim().min(2).max(100), phoneNumber: z.string().trim().regex(/^[0-9+() \-]{8,20}$/),
     interests: z.string().trim().max(2000).default(''), referralCtvId: uid.optional() }).strict(),
 ]);
@@ -46,15 +47,17 @@ export async function POST(request: NextRequest) {
     catch { throw new AccessError(401, 'Phiên đăng nhập không hợp lệ.'); }
     const input = bodySchema.parse(await request.json()), actorRef = adminDb.doc(`users/${actorUid}`);
     const role = (await actorRef.get()).data()?.role;
-    if (!['admin', 'director'].includes(role)) deny();
-    const staff = true;
+    if (!['admin', 'director', 'agent'].includes(role)) deny();
+    const isAgent = role === 'agent';
+    const staff = role === 'admin' || role === 'director';
+    if (isAgent && ['preview', 'apply', 'create-customer'].includes(input.action)) deny();
 
     if (input.action === 'create-customer') {
       const ref = adminDb.collection('customerLeads').doc();
       await adminDb.runTransaction(async tx => {
         const [actor, ctv] = await Promise.all([tx.get(actorRef), input.referralCtvId ? tx.get(adminDb.doc(`users/${input.referralCtvId}`)) : Promise.resolve(null)]);
         if (actor.data()?.role !== role) deny();
-        if (input.referralCtvId && ctv?.data()?.role !== 'collaborator') deny();
+        if (input.referralCtvId && !['collaborator', 'agent'].includes(ctv?.data()?.role)) deny();
         tx.set(ref, { displayName: input.displayName, phoneNumber: input.phoneNumber, interests: input.interests,
           ...(input.referralCtvId ? { referralCtvId: input.referralCtvId } : {}), ownerAdminId: actorUid, createdByAdminId: actorUid,
           createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
@@ -64,11 +67,41 @@ export async function POST(request: NextRequest) {
     }
     if (input.action === 'work-update') {
       await adminDb.runTransaction(async tx => {
-        const [actor, customer] = await Promise.all([tx.get(actorRef), readOperationCustomer(tx, input.key)]);
+        const [actor, customer, allUsers] = await Promise.all([
+          tx.get(actorRef),
+          readOperationCustomer(tx, input.key),
+          isAgent ? tx.get(adminDb.collection('users')) : Promise.resolve(null),
+        ]);
         if (actor.data()?.role !== role || !customer || !customerCanProcess(customer.row, role, actorUid)) deny();
         if (customer.row.revision !== input.revision) throw new AccessError(409, 'Tiến độ hoặc phân công đã đổi. Tải lại khách hàng.');
-        if (customer.row.status === input.status) return;
-        tx.set(adminDb.doc(`customerWork/${input.key}`), { ...customer.work, status: input.status, revision: input.revision + 1, updatedAt: FieldValue.serverTimestamp() });
+        const nextNotes = input.careNotes !== undefined ? input.careNotes : (customer.row.careNotes || '');
+        if (customer.row.status === input.status && (customer.row.careNotes || '') === nextNotes) return;
+        tx.set(adminDb.doc(`customerWork/${input.key}`), {
+          ...customer.work,
+          status: input.status,
+          careNotes: nextNotes,
+          revision: input.revision + 1,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        if (isAgent && allUsers) {
+          const actorName = safeText(actor.data()?.displayName) || safeText(actor.data()?.email) || 'CTV dẫn khách';
+          const statusLabel = CUSTOMER_STATUS_LABELS[input.status] || input.status;
+          const statusChanged = customer.row.status !== input.status;
+          const managers = allUsers.docs.filter(u => ['admin', 'director'].includes(u.data().role) && u.id !== actorUid);
+          for (const mgr of managers) {
+            tx.set(adminDb.collection('notifications').doc(), {
+              recipientId: mgr.id,
+              title: statusChanged ? 'CTV dẫn khách cập nhật tiến độ khách' : 'Ghi chú chăm sóc khách hàng mới',
+              message: statusChanged
+                ? `${actorName} vừa chuyển khách ${customer.row.displayName || customer.row.phoneNumber || input.key} sang "${statusLabel}".`
+                : `${actorName} vừa cập nhật ghi chú chăm sóc khách ${customer.row.displayName || customer.row.phoneNumber || input.key}.`,
+              type: 'work_update',
+              link: `/${ADMIN_PATH}/users`,
+              isRead: false,
+              createdAt: FieldValue.serverTimestamp(),
+            });
+          }
+        }
         audit(tx, actorUid, 'customer-progress', { before: customer.row.status, after: input.status }, [input.key]); signal(tx);
       });
       return reply({ success: true });
@@ -106,7 +139,8 @@ export async function POST(request: NextRequest) {
           Promise.all(job!.adminIds.map((id: string) => tx.get(adminDb.doc(`users/${id}`)))),
           Promise.all(entries.map(e => readOperationCustomer(tx, e.key))),
         ]);
-        if (job!.operation !== 'revoke' && admins.some(s => !['admin', 'director'].includes(s.data()?.role))) throw new AccessError(400, 'Chỉ chọn Admin nội bộ đang hoạt động.');
+        const validTargetRoles = job!.operation === 'assign' ? ['admin', 'director', 'agent'] : ['admin', 'director'];
+        if (job!.operation !== 'revoke' && admins.some(s => !validTargetRoles.includes(s.data()?.role))) throw new AccessError(400, job!.operation === 'assign' ? 'Chỉ giao việc cho Admin hoặc Nhân viên dẫn khách đang hoạt động.' : 'Chỉ chọn Admin nội bộ đang hoạt động.');
         const changes: { key: string; before: unknown; after: unknown }[] = [];
         const writes: { path: string; data: Record<string, any> }[] = [];
         for (let i = 0; i < customers.length; i++) {
@@ -132,39 +166,117 @@ export async function POST(request: NextRequest) {
           }
         }
         for (const w of writes) tx.set(adminDb.doc(w.path), w.data);
-        tx.update(jobRef, { processed: job!.processed + entries.length, changed: job!.changed + changes.length, updatedAt: FieldValue.serverTimestamp() });
+        const nextProcessed = job!.processed + entries.length;
+        const nextChanged = job!.changed + changes.length;
+        const finished = nextProcessed === job!.total;
+        tx.update(jobRef, { processed: nextProcessed, changed: nextChanged, updatedAt: FieldValue.serverTimestamp() });
+        if (job!.operation === 'assign' && finished && nextChanged > 0) {
+          const actorName = safeText(actor.data()?.displayName) || safeText(actor.data()?.email) || 'Quản lý';
+          const targetUid = job!.adminIds[0] || null;
+          if (targetUid && targetUid !== actorUid) {
+            tx.set(adminDb.collection('notifications').doc(), {
+              recipientId: targetUid,
+              title: nextChanged === 1 ? 'Bạn được giao chăm sóc khách hàng mới' : `Bạn được giao chăm sóc ${nextChanged} khách hàng mới`,
+              message: `${actorName} vừa phân công ${nextChanged} hồ sơ khách hàng cho bạn chăm sóc. Vui lòng kiểm tra trong mục Khách được giao.`,
+              type: 'work_assigned',
+              link: `/${ADMIN_PATH}/users`,
+              isRead: false,
+              createdAt: FieldValue.serverTimestamp(),
+            });
+          }
+          if (job!.total <= 50) {
+            const removedMap = new Map<string, number>();
+            for (const c of changes) {
+              const prevUid = typeof c.before === 'string' ? c.before : '';
+              if (prevUid && prevUid !== targetUid && prevUid !== actorUid) {
+                removedMap.set(prevUid, (removedMap.get(prevUid) || 0) + 1);
+              }
+            }
+            for (const [prevUid, removedCount] of removedMap.entries()) {
+              tx.set(adminDb.collection('notifications').doc(), {
+                recipientId: prevUid,
+                title: 'Thay đổi phân công khách hàng',
+                message: `${actorName} đã ${targetUid ? 'chuyển' : 'gỡ'} ${removedCount} khách hàng khỏi danh sách chăm sóc của bạn.`,
+                type: 'work_assigned',
+                link: `/${ADMIN_PATH}/users`,
+                isRead: false,
+                createdAt: FieldValue.serverTimestamp(),
+              });
+            }
+          }
+        }
         if (changes.length) { audit(tx, actorUid, job!.operation === 'assign' ? 'customer-work-assign' : `customer-view-${job!.operation}`, changes, changes.map(c => c.key)); signal(tx); }
-        return { ...progress(), processed: job!.processed + entries.length, changed: job!.changed + changes.length, done: job!.processed + entries.length === job!.total };
+        return { ...progress(), processed: nextProcessed, changed: nextChanged, done: finished };
       }));
     }
     if (input.action === 'preview' && input.operation !== 'revoke') await activeAdmins([...new Set(input.adminIds)]);
     const result = await adminDb.runTransaction(async tx => {
       const [actor, state] = await Promise.all([tx.get(actorRef), loadOperationCustomers(tx)]);
       if (actor.data()?.role !== role) deny();
-      const admins = state.profiles.filter(s => ['admin', 'director'].includes(s.data().role)).map(s => ({ uid: s.id, displayName: safeText(s.data().displayName) || safeText(s.data().email) || s.id, email: safeText(s.data().email) }));
-      const ctvNames = new Map(state.profiles.filter(s => s.data().role === 'collaborator').map(s => [s.id, safeText(s.data().displayName) || s.id]));
+      const assignees = state.profiles.filter(s => ['admin', 'director', 'agent'].includes(s.data().role)).map(s => ({ uid: s.id, displayName: safeText(s.data().displayName) || safeText(s.data().email) || s.id, email: safeText(s.data().email), role: safeText(s.data().role) }));
+      const admins = assignees.filter(a => ['admin', 'director'].includes(a.role));
+      const ctvNames = new Map(state.profiles.filter(s => ['collaborator', 'agent'].includes(s.data().role)).map(s => [s.id, safeText(s.data().displayName) || s.id]));
       for (const c of state.rows) if (c.referralCtvId) c.referralName = ctvNames.get(c.referralCtvId) || c.referralName;
       if (input.action === 'dashboard') {
         const bookings = state.bookings as any[], today = workDate();
+        if (isAgent) {
+          const myCustomers = state.rows.filter(c => c.assignedAdminId === actorUid);
+          const myBookings = bookings.filter(b => b.assignedAdminId === actorUid);
+          const load = workLoad(myBookings, actorUid);
+          return {
+            scoped: true,
+            total: myCustomers.length,
+            accounts: myCustomers.filter(c => c.source === 'account').length,
+            leads: myCustomers.filter(c => c.source !== 'account').length,
+            ctvCustomers: myCustomers.filter(c => c.source === 'ctv').length,
+            newCustomers: myCustomers.filter(c => c.status === 'new' || c.status === 'untracked').length,
+            unknownAge: 0,
+            unassigned: 0,
+            processing: myCustomers.filter(c => ['new', 'in_progress', 'contacted'].includes(c.status)).length,
+            completedCustomers: myCustomers.filter(c => c.status === 'completed').length,
+            totalBookings: myBookings.length,
+            openBookings: load.active,
+            todayBookings: load.today,
+            overdueBookings: load.overdue,
+            completedBookings: myBookings.filter(b => b.status === 'contacted').length,
+            unassignedBookings: 0,
+            baselineReady: true,
+            admins: [],
+          };
+        }
         return { total: state.rows.length, accounts: state.rows.filter(c => c.source === 'account').length, leads: state.rows.filter(c => c.source !== 'account').length,
           newCustomers: state.rows.filter(c => c.age === 'new').length, unknownAge: state.rows.filter(c => c.age === 'unknown').length,
           unassigned: state.rows.filter(c => !c.assignedAdminId).length, processing: state.rows.filter(c => !!c.assignedAdminId && ['new', 'in_progress', 'contacted'].includes(c.status)).length,
           todayBookings: bookings.filter(b => bookingSlot(b).day === today && b.status !== 'failed').length,
-          unassignedBookings: bookings.filter(b => !b.assignedAdminId && !closedBooking(b)).length, baselineReady: state.baselineReady,
-          admins: admins.map(a => ({ ...a, customers: state.rows.filter(c => c.assignedAdminId === a.uid).length,
-            processing: state.rows.filter(c => c.assignedAdminId === a.uid && ['new', 'in_progress', 'contacted'].includes(c.status)).length, ...workLoad(bookings, a.uid) })) };
+          unassignedBookings: bookings.filter(b => !b.assignedAdminId && !closedBooking(b)).length,
+          unconfirmedBookings: bookings.filter(b => !!b.assignedAdminId && ['pending', 'approved'].includes(b.status)).length,
+          overdueBookings: bookings.filter(b => !!b.assignedAdminId && !closedBooking(b) && bookingSlot(b).day && bookingSlot(b).day < today).length,
+          baselineReady: state.baselineReady,
+          admins: assignees.map(a => {
+            const theirBookings = bookings.filter(b => b.assignedAdminId === a.uid && !closedBooking(b));
+            return {
+              ...a,
+              customers: state.rows.filter(c => c.assignedAdminId === a.uid).length,
+              processing: state.rows.filter(c => c.assignedAdminId === a.uid && ['new', 'in_progress', 'contacted'].includes(c.status)).length,
+              unconfirmed: theirBookings.filter(b => ['pending', 'approved'].includes(b.status)).length,
+              reminded: theirBookings.filter(b => typeof b.reminderCount === 'number' && b.reminderCount > 0).length,
+              ...workLoad(bookings, a.uid),
+            };
+          }) };
       }
       if (input.action === 'customers') {
         const matched = state.rows.filter(c => customerCanRead(c, role, actorUid) && (!input.workOnly || customerCanProcess(c, role, actorUid)) && customerMatches(c, input.filters))
           .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '') || a.key.localeCompare(b.key));
         const page = Math.min(input.page, Math.max(1, Math.ceil(matched.length / input.pageSize)));
         return { rows: matched.slice((page - 1) * input.pageSize, page * input.pageSize).map(c => visibleCustomer(c, staff, actorUid)),
-          total: matched.length, page, pageSize: input.pageSize, admins, collaborators: [...ctvNames].map(([uid, displayName]) => ({ uid, displayName })), baselineReady: state.baselineReady };
+          total: matched.length, page, pageSize: input.pageSize,
+          ...(staff ? { admins: assignees, collaborators: [...ctvNames].map(([uid, displayName]) => ({ uid, displayName })), baselineReady: state.baselineReady } : {}) };
       }
       if (input.action === 'preview') {
         const ids = [...new Set(input.adminIds)];
-        if (input.operation === 'assign' ? ids.length > 1 : !ids.length) throw new AccessError(400, 'Chọn đúng Admin nhận thao tác.');
-        if (input.operation !== 'revoke' && ids.some(id => !admins.some(a => a.uid === id))) throw new AccessError(400, 'Chỉ chọn Admin nội bộ.');
+        if (input.operation === 'assign' ? ids.length > 1 : !ids.length) throw new AccessError(400, 'Chọn đúng người nhận thao tác.');
+        const allowedPool = input.operation === 'assign' ? assignees : admins;
+        if (input.operation !== 'revoke' && ids.some(id => !allowedPool.some(a => a.uid === id))) throw new AccessError(400, input.operation === 'assign' ? 'Chỉ giao việc cho Admin hoặc Nhân viên dẫn khách.' : 'Chỉ chọn Admin nội bộ.');
         const requested = input.selection.mode === 'ids' ? new Set(input.selection.keys) : null;
         const excluded = new Set(input.selection.mode === 'filter' ? input.selection.excludeKeys : []);
         const matched = state.rows.filter(c => requested ? requested.has(c.key) : !excluded.has(c.key) && customerMatches(c, input.selection.mode === 'filter' ? input.selection.filters : {}));

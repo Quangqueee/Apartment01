@@ -12,7 +12,7 @@ import {
 import { auth, db } from "@/firebase/app";
 import { mergeFavoriteIds } from "@/lib/favorites";
 
-export type UserRole = "user" | "collaborator" | "admin" | "landlord" | "director";
+export type UserRole = "user" | "collaborator" | "admin" | "landlord" | "director" | "agent";
 
 export type UserData = {
   uid?: string;

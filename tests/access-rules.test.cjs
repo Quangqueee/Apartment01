@@ -316,7 +316,7 @@ test('operations API uses real Firestore transactions for multi-page snapshots, 
     assert.equal((await admin.collection('customerWork').get()).size, 61);
     assert.equal((await admin.doc('customerWork/users~after_preview').get()).exists, false);
     assert.equal((await admin.collection('accessAudit').get()).size, 2);
-    assert.equal((await admin.collection('notifications').get()).size, 1); // Original business notification only.
+    assert.equal((await admin.collection('notifications').get()).size, 2); // Original business notification + 1 summary work_assigned notification for admin_b.
     await assertSucceeds(getDoc(path('admin_b', 'users/bulk_0')));
     const work = await call('admin_b', { action: 'work-update', key: 'users~bulk_0', revision: 1, status: 'in_progress' }); assert.equal(work.status, 200, JSON.stringify(work.data));
     const adminPreview = await call('admin_b', { action: 'preview', operation: 'grant', adminIds: ['admin_a'], selection: { mode: 'ids', keys: ['users~bulk_0'] } }); assert.equal(adminPreview.status, 200);
@@ -358,4 +358,39 @@ test('existing personal/landlord/public permissions and new viewing/counter prot
   await assertFails(setDoc(path('viewer', 'user_bookings/forged'), { userId: 'viewer', apartmentId: 'apt', status: 'pending', ownerAdminId: 'admin_b' }));
   await assertSucceeds(setDoc(path('admin_a', 'user_bookings/manual'), { ownerAdminId: 'admin_a', createdByAdminId: 'admin_a', status: 'approved' }));
   await assertFails(setDoc(path('admin_a', 'user_bookings/forged'), { ownerAdminId: 'admin_b', createdByAdminId: 'admin_a' }));
+});
+
+test('agent role only reads/updates assigned bookings and assigned customers in Firestore rules', async () => {
+  await env.withSecurityRulesDisabled(async context => {
+    const fsDb = context.firestore();
+    await setDoc(doc(fsDb, 'users/agent_1'), { role: 'agent' });
+    await setDoc(doc(fsDb, 'customerAccessState/records'), { updatedAt: { seconds: 1 } });
+    await updateDoc(doc(fsDb, 'ctv_bookings/a'), { assignedAdminId: 'agent_1' });
+    await setDoc(doc(fsDb, 'customerWork/users~customer_a'), { assignedAdminId: 'agent_1', status: 'new', revision: 1 });
+    await setDoc(doc(fsDb, 'apartments/apt/private/staff'), { commission: '50%' });
+    await setDoc(doc(fsDb, 'short_term_apartments/st_pub'), { submissionStatus: 'published', title: 'Short Term' });
+    await setDoc(doc(fsDb, 'short_term_commissions/st_pub'), { commission: '15%' });
+  });
+  // Allowed for agent_1 (assigned work + normal CTV features):
+  await assertSucceeds(getDoc(path('agent_1', 'ctv_bookings/a')));
+  await assertSucceeds(updateDoc(path('agent_1', 'ctv_bookings/a'), { status: 'contacted', adminNotes: 'Đã dẫn xem', updatedAt: serverTimestamp() }));
+  await assertSucceeds(getDoc(path('agent_1', 'users/customer_a')));
+  await assertSucceeds(getDoc(path('agent_1', 'customerWork/users~customer_a')));
+  await assertSucceeds(getDoc(path('agent_1', 'customerAccessState/records')));
+  await assertSucceeds(getDoc(path('agent_1', 'apartments/apt/private/staff')));
+  await assertSucceeds(getDoc(path('agent_1', 'short_term_commissions/st_pub')));
+  await assertSucceeds(setDoc(path('agent_1', 'ctv_bookings/agent_own_booking'), { ctvId: 'agent_1', apartmentId: 'apt', ownerAdminId: 'admin_a', status: 'pending', clientName: 'Own Client' }));
+  await assertSucceeds(getDoc(path('agent_1', 'ctv_bookings/agent_own_booking')));
+  await assertSucceeds(updateDoc(path('agent_1', 'ctv_bookings/agent_own_booking'), { clientName: 'Own Client Edited' }));
+  // Strictly denied for agent_1:
+  await assertFails(deleteDoc(path('agent_1', 'ctv_bookings/a')));
+  await assertFails(deleteDoc(path('agent_1', 'ctv_bookings/agent_own_booking')));
+  await assertFails(updateDoc(path('agent_1', 'ctv_bookings/a'), { clientPhone: '0999999999', updatedAt: serverTimestamp() }));
+  await assertFails(getDoc(path('agent_1', 'user_bookings/b')));
+  await assertFails(getDoc(path('agent_1', 'users/unowned')));
+  await assertFails(getDocs(collection(db('agent_1'), 'users')));
+  await assertFails(updateDoc(path('agent_1', 'users/customer_a'), { interests: 'Cannot mutate profile' }));
+  await assertFails(getDoc(path('agent_1', 'landlordContacts/apartments~apt')));
+  await assertFails(getDocs(collection(db('agent_1'), 'accessAudit')));
+  await assertFails(setDoc(path('agent_1', 'customerWork/users~customer_a'), { assignedAdminId: 'agent_1', status: 'completed', revision: 2 }));
 });

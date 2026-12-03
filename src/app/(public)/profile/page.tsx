@@ -15,10 +15,12 @@ import {
   BadgeCheck,
   User as UserIcon,
   CalendarDays, // Import CalendarDays icon
+  LayoutGrid,
 } from "lucide-react";
 import Header from "@/components/header";
 import Footer from "@/components/footer";
 import Link from "next/link";
+import { ADMIN_PATH } from "@/lib/constants";
 
 export default function ProfilePage() {
   const { user, userData, loading: isUserLoading } = useAppAuth();
@@ -26,7 +28,9 @@ export default function ProfilePage() {
 
   const currentRole = userData?.role;
   const isPrivilegedUser =
-    currentRole === "collaborator" || (currentRole === "admin" || currentRole === "director");
+    currentRole === "collaborator" || currentRole === "agent" || (currentRole === "admin" || currentRole === "director");
+  const canAccessAdminPanel =
+    currentRole === "admin" || currentRole === "director" || currentRole === "agent";
 
   if (isUserLoading || !user)
     return (
@@ -127,6 +131,22 @@ export default function ProfilePage() {
 
             <div className="space-y-4 lg:grid lg:grid-cols-2 lg:gap-6 lg:space-y-0">
               {[
+                ...(canAccessAdminPanel
+                  ? [
+                      {
+                        icon: LayoutGrid,
+                        label:
+                          currentRole === "agent"
+                            ? "Khu vực dẫn khách"
+                            : "Trang quản trị",
+                        sub:
+                          currentRole === "agent"
+                            ? "Khách được giao & lịch hẹn dẫn khách"
+                            : "Quản lý hệ thống & điều hành",
+                        href: `/${ADMIN_PATH}`,
+                      },
+                    ]
+                  : []),
                 {
                   icon: CalendarDays,
                   label: isPrivilegedUser

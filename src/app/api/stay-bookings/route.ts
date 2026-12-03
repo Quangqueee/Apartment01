@@ -68,7 +68,8 @@ export async function POST(request: NextRequest) {
       if (proposed.checkInAt <= localNow) throw new StayError(400, "Giờ nhận phòng đã qua.");
       const active = await adminDb.collection("stay_bookings").where("apartmentId", "==", input.apartmentId).where("status", "in", ["confirmed", "awaiting_payment"]).get();
       checkConflicts(active.docs.map(d => ({ id: d.id, data: d.data() })), apartment, proposed);
-      const commissionSnap = actor.role === "collaborator"
+      const isCtvActor = actor.role === "collaborator" || actor.role === "agent";
+      const commissionSnap = isCtvActor
         ? await adminDb.doc(`short_term_commissions/${input.apartmentId}`).get() : null;
       const booking = await adminDb.collection("stay_bookings").add({
         apartmentId: input.apartmentId, apartmentTitle: apartment.title, apartmentCode: apartment.sourceCode || "",
@@ -77,8 +78,8 @@ export async function POST(request: NextRequest) {
         stayType: input.selection.stayType, nights: quote.nights, hours: quote.hours, rateLabel: quote.rateLabel,
         bookingSchemaVersion: 2,
         nightlyPrice: apartment.nightlyPrice, totalAmount: quote.totalAmount,
-        ctvId: actor.role === "collaborator" ? uid : "", ctvName: actor.role === "collaborator" ? actor.displayName || "CTV" : "",
-        ...(actor.role === "collaborator" && { commissionSnapshot: commissionSnap?.data()?.commission || "" }),
+        ctvId: isCtvActor ? uid : "", ctvName: isCtvActor ? actor.displayName || "CTV" : "",
+        ...(isCtvActor && { commissionSnapshot: commissionSnap?.data()?.commission || "" }),
         notes: input.notes, status: "pending", createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
       });
       return NextResponse.json({ id: booking.id, totalAmount: quote.totalAmount });

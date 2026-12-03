@@ -264,6 +264,7 @@ const generateSummarySchema = z.object({
   price: z.number(),
   area: z.number().optional(),
   detailedInformation: z.string().optional(),
+  customPrompt: z.string().max(1000).optional(),
 });
 
 export async function generateSummaryAction(
@@ -281,6 +282,7 @@ export async function generateSummaryAction(
       price: validatedInput.data.price,
       area: validatedInput.data.area || 0,        
       detailedInformation: validatedInput.data.detailedInformation || "",
+      customPrompt: validatedInput.data.customPrompt || "",
     });
     
     return {

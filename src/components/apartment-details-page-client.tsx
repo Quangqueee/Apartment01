@@ -463,7 +463,7 @@ export default function ApartmentDetailsPageClient({
   };
 
   const isAdmin = (userData?.role === "admin" || userData?.role === "director");
-  const isCollaborator = userData?.role === "collaborator" || isAdmin;
+  const isCollaborator = userData?.role === "collaborator" || userData?.role === "agent" || isAdmin;
   const displaySourceCode = getDisplaySourceCode(
     apartment.sourceCode,
     userData?.role,

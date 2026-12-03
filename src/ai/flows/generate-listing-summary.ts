@@ -177,6 +177,7 @@ export async function generateListingSummary(input: {
   price: number;
   area: number;
   detailedInformation: string;
+  customPrompt?: string;
 }): Promise<AiSummaryResponse> {
 
   const formattedPrice = input.price > 0 ? `${(input.price * 1000000).toLocaleString('de-DE')} VNĐ/tháng` : "Thỏa thuận";
@@ -194,6 +195,7 @@ CẤU TRÚC JSON PHẢI TRẢ VỀ:
 }
 CHỈ được trả đúng 4 key trên. Trường "description" là MỘT chuỗi JSON duy nhất chứa toàn bộ 4 mục Markdown — không tách heading thành key JSON khác.`;
 
+  const customNote = (input.customPrompt || "").trim();
   const userPrompt = `Hãy xử lý thông tin sau thành bài viết chuẩn JSON:
 - Tiêu đề gốc: ${input.title}
 - Loại phòng: ${input.roomType}
@@ -204,7 +206,7 @@ CHỈ được trả đúng 4 key trên. Trường "description" là MỘT chu�
 - Thông tin thô/Chi phí:
 """
 ${input.detailedInformation}
-"""`;
+"""${customNote ? `\n- Yêu cầu / định hướng thêm từ quản trị viên (KHÔNG bịa thông tin ngoài dữ liệu trên):\n"""\n${customNote}\n"""` : ""}`;
 
   const estimatedTokens = Math.ceil((systemPrompt.length + userPrompt.length) / 2.5) + 1000;
   const MAX_RETRIES = 5;

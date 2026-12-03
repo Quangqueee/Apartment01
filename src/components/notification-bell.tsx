@@ -4,7 +4,10 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Bell,
+  BellRing,
+  Briefcase,
   CalendarDays,
+  ClipboardCheck,
   RefreshCw,
   Info,
   CheckCheck,
@@ -29,6 +32,9 @@ import { cn } from "@/lib/utils";
 const NOTIFICATION_ICONS: Record<AppNotification["type"], LucideIcon> = {
   new_booking: CalendarDays,
   status_update: RefreshCw,
+  work_assigned: Briefcase,
+  booking_reminder: BellRing,
+  work_update: ClipboardCheck,
   system: Info,
   landlord_request: UserCheck,
   landlord_approved: UserCheck,
@@ -115,7 +121,7 @@ export default function NotificationBell({
       */}
       <PopoverContent
         align="end"
-        className="z-[100] w-[340px] p-0 flex flex-col rounded-2xl overflow-hidden border border-gray-200 bg-white shadow-lg dark:bg-zinc-900 dark:border-zinc-800"
+        className="z-[100] w-[370px] max-w-[calc(100vw-1rem)] p-0 flex flex-col rounded-2xl overflow-hidden border border-gray-200 bg-white shadow-lg dark:bg-zinc-900 dark:border-zinc-800"
       >
         <div className="flex items-center justify-between px-4 py-3 border-b border-gray-100 dark:border-zinc-800 gap-2 shrink-0">
           <h3 className="font-bold text-sm text-gray-900 dark:text-white">
@@ -146,6 +152,9 @@ export default function NotificationBell({
             <div className="divide-y divide-gray-50 dark:divide-zinc-800">
               {notifications.map((notification) => {
                 const Icon = NOTIFICATION_ICONS[notification.type] || Info;
+                const isReminder = notification.type === "booking_reminder";
+                const isAssigned = notification.type === "work_assigned";
+                const isWorkUpdate = notification.type === "work_update";
                 return (
                   <button
                     key={notification.id}
@@ -153,22 +162,44 @@ export default function NotificationBell({
                     className={cn(
                       "w-full flex items-start gap-3 px-4 py-3 text-left hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors",
                       !notification.isRead &&
-                        "bg-[#cda533]/5 dark:bg-[#cda533]/10",
+                        (isReminder
+                          ? "bg-red-50/70 dark:bg-red-950/20"
+                          : isAssigned
+                            ? "bg-teal-50/60 dark:bg-teal-950/20"
+                            : "bg-[#cda533]/5 dark:bg-[#cda533]/10"),
                     )}
                   >
-                    <div className="h-9 w-9 shrink-0 rounded-full bg-[#cda533]/10 flex items-center justify-center text-[#cda533]">
+                    <div
+                      className={cn(
+                        "h-9 w-9 shrink-0 rounded-full flex items-center justify-center",
+                        isReminder
+                          ? "bg-red-100 text-red-600"
+                          : isAssigned
+                            ? "bg-teal-100 text-teal-700"
+                            : isWorkUpdate
+                              ? "bg-blue-100 text-blue-700"
+                              : "bg-[#cda533]/10 text-[#cda533]",
+                      )}
+                    >
                       <Icon className="h-4 w-4" />
                     </div>
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-1.5">
-                        <p className="font-bold text-xs text-gray-900 dark:text-gray-100 truncate">
+                        <p
+                          className={cn(
+                            "font-bold text-xs truncate",
+                            isReminder
+                              ? "text-red-700 dark:text-red-400"
+                              : "text-gray-900 dark:text-gray-100",
+                          )}
+                        >
                           {notification.title}
                         </p>
                         {!notification.isRead && (
                           <span className="h-1.5 w-1.5 rounded-full bg-red-500 shrink-0" />
                         )}
                       </div>
-                      <p className="text-xs text-gray-600 dark:text-gray-400 mt-0.5 line-clamp-2">
+                      <p className="text-xs text-gray-600 dark:text-gray-400 mt-0.5 line-clamp-3 leading-relaxed">
                         {notification.message}
                       </p>
                       <p className="text-[10px] text-gray-400 mt-1 font-medium">

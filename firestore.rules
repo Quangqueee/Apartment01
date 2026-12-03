@@ -61,6 +61,10 @@ service cloud.firestore {
     }
 
 
+    function isAgent() {
+      return signedIn() && userRole() == 'agent';
+    }
+
     function isDirector() { return signedIn() && userRole() == 'director'; }
     function isLegacyAdmin() {
       return signedIn() && userRole() == 'admin'
@@ -92,7 +96,7 @@ service cloud.firestore {
         && !exists(/databases/$(database)/documents/customerLeadVisibility/$(key))
         && !exists(/databases/$(database)/documents/legacyBookingAccess/$(key));
     }
-    function assignedBooking(data) { return signedIn() && userRole() == 'admin' && data.get('assignedAdminId', '') == request.auth.uid; }
+    function assignedBooking(data) { return signedIn() && userRole() in ['admin', 'agent'] && data.get('assignedAdminId', '') == request.auth.uid; }
     function assignedBookingUpdate() {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
       return assignedBooking(resource.data) && changed.hasOnly(['status', 'adminNotes', 'updatedAt'])
@@ -121,7 +125,7 @@ service cloud.firestore {
         && request.auth.uid in get(/databases/$(database)/documents/customerVisibility/$(userId)).data.get('adminReaders', []);
     }
     function customerAssigned(key) {
-      return signedIn() && userRole() == 'admin'
+      return signedIn() && userRole() in ['admin', 'agent']
         && exists(/databases/$(database)/documents/customerWork/$(key))
         && get(/databases/$(database)/documents/customerWork/$(key)).data.get('assignedAdminId', '') == request.auth.uid;
     }
@@ -133,6 +137,7 @@ service cloud.firestore {
     }
     function userReadOk(userId, data) {
       return isAdmin()
+        || (isAgent() && data.role == 'user' && customerAssigned('users~' + userId))
         || (data.role == 'user' && customerLegacy(userId) && shared(data, 'customers'))
         || (data.role == 'collaborator' && shared(data, 'collaborators'));
     }
@@ -147,6 +152,10 @@ service cloud.firestore {
 
     function isCollaborator() {
       return signedIn() && userRole() == 'collaborator';
+    }
+
+    function isCtvOrAgent() {
+      return isCollaborator() || isAgent();
     }
 
     function isPublished() {
@@ -313,7 +322,7 @@ service cloud.firestore {
             && get(/databases/$(database)/documents/apartments/$(apartmentId)).data.landlordId
               == request.auth.uid
           )
-          || (docId == 'staff' && isCollaborator());
+          || (docId == 'staff' && isCtvOrAgent());
 
         allow create, update: if noPrivatePhone(request.resource.data) && (isAdmin()
           || (
@@ -370,11 +379,12 @@ service cloud.firestore {
       allow write: if false;
     }
     match /customerWork/{customerKey} {
-      allow read: if isAdmin();
+      allow get: if isAdmin() || (isAgent() && resource.data.get('assignedAdminId', '') == request.auth.uid);
+      allow list: if isAdmin();
       allow write: if false;
     }
     match /customerLeads/{customerId} {
-      allow read: if isAdmin();
+      allow read: if isAdmin() || (isAgent() && customerAssigned('customerLeads~' + customerId));
       allow write: if false;
     }
     match /operationsBulk/{jobId} {
@@ -386,7 +396,7 @@ service cloud.firestore {
       allow write: if false;
     }
     match /customerAccessState/{stateId} {
-      allow read: if isAdmin() && stateId == 'records';
+      allow read: if (isAdmin() || isAgent()) && stateId == 'records';
       allow write: if false;
     }
     match /customerRegistrations/{userId} {
@@ -437,12 +447,12 @@ service cloud.firestore {
 
     // ——— ctv_bookings ———
     match /ctv_bookings/{bookingId} {
-      allow read: if legacyBooking('ctv_bookings~' + bookingId) || leadReadable('ctv_bookings~' + bookingId) || assignedBooking(resource.data) || manages(resource.data) || shared(resource.data, 'bookings') || (isCollaborator() && resource.data.ctvId == request.auth.uid);
+      allow read: if legacyBooking('ctv_bookings~' + bookingId) || leadReadable('ctv_bookings~' + bookingId) || assignedBooking(resource.data) || manages(resource.data) || shared(resource.data, 'bookings') || (isCtvOrAgent() && resource.data.ctvId == request.auth.uid);
       allow create: if freshBookingKey('ctv_bookings~' + bookingId) && (adminBookingCreate(request.resource.data)
-        || ((isCollaborator() && ctvBookingCreateOk(request.resource.data)) && bookingOwnerFromApartment(request.resource.data)));
+        || ((isCtvOrAgent() && ctvBookingCreateOk(request.resource.data)) && bookingOwnerFromApartment(request.resource.data)));
       allow update: if ownershipUnchanged() && (manages(resource.data)
         || assignedBookingUpdate()
-         || ((isCollaborator() && resource.data.ctvId == request.auth.uid) && resource.data.status in ['pending', 'approved'] && ctvBookingMutableKeysOnly()));
+         || ((isCtvOrAgent() && resource.data.ctvId == request.auth.uid) && resource.data.status in ['pending', 'approved'] && ctvBookingMutableKeysOnly()));
       allow delete: if manages(resource.data);
     }
 
@@ -501,7 +511,7 @@ service cloud.firestore {
 
     // Hoa hồng tách khỏi document public vì Firestore không che từng field.
     match /short_term_commissions/{apartmentId} {
-      allow get: if isAdmin() || (isCollaborator()
+      allow get: if isAdmin() || (isCtvOrAgent()
         && get(/databases/$(database)/documents/short_term_apartments/$(apartmentId)).data.submissionStatus == 'published');
       allow list: if isAdmin();
       allow create, update, delete: if isAdmin();

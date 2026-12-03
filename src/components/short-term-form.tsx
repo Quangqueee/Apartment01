@@ -1,5 +1,6 @@
 "use client";
 import { LandlordContact } from "@/components/landlord-contact";
+import { accessApi } from "@/lib/access-client";
 
 import React, { useRef, useState, DragEvent } from "react";
 import { useRouter } from "next/navigation";
@@ -260,10 +261,12 @@ export default function ShortTermForm({
 }: ShortTermFormProps) {
   const { toast } = useToast();
   const router = useRouter();
-  const { user } = useAppAuth();
+  const { user, userData } = useAppAuth();
+  const isDirector = userData?.role === "director";
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isProcessingImages, setIsProcessingImages] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [actualLandlordPhone, setActualLandlordPhone] = useState("");
   const [blockedDates, setBlockedDates] = useState<Date[]>(
     (apartment?.blockedDates || []).map((d) => parseISO(d)),
   );
@@ -397,7 +400,11 @@ export default function ShortTermForm({
       const blocked = blockedDates.map((d) => format(d, "yyyy-MM-dd")).sort();
 
       if (mode === "admin") {
-        await saveAdminShortTermClient(
+        const trimmedActualPhone = actualLandlordPhone.trim();
+        if (!apartment?.id && isDirector && trimmedActualPhone && !/^[0-9+() \-]{8,20}$/.test(trimmedActualPhone)) {
+          throw new Error("Số chủ nhà thật không hợp lệ (8-20 ký tự số).");
+        }
+        const saved = await saveAdminShortTermClient(
           {
             title: values.title,
             sourceCode: values.sourceCode || "",
@@ -427,6 +434,13 @@ export default function ShortTermForm({
           },
           apartment?.id,
         );
+        if (!apartment?.id && isDirector && trimmedActualPhone && saved?.id) {
+          await accessApi("phone-write", {
+            id: saved.id,
+            collection: "short_term_apartments",
+            phone: trimmedActualPhone,
+          });
+        }
         toast({
           title: apartment?.id
             ? "Đã cập nhật căn ngắn hạn!"
@@ -902,6 +916,13 @@ export default function ShortTermForm({
                     </FormItem>
                   )}
                 />
+                <LandlordContact
+                  id={apartment?.id}
+                  collection="short_term_apartments"
+                  editable
+                  draftValue={actualLandlordPhone}
+                  onDraftChange={setActualLandlordPhone}
+                />
               </>
             ) : (
               <FormField
@@ -957,7 +978,6 @@ export default function ShortTermForm({
             "Gửi tin chờ duyệt"
           )}
         </Button>
-        <LandlordContact id={apartment?.id} collection="short_term_apartments" editable />
       </form>
     </Form>
   );

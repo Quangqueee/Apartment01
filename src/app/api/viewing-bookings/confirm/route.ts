@@ -4,6 +4,7 @@ import { z } from "zod";
 import { adminAuth, adminDb } from "@/firebase/admin-init";
 import { validateViewingSlots } from "@/lib/viewing-booking";
 import { getReadableListingCode } from "@/lib/source-code";
+import { ADMIN_PATH } from "@/lib/constants";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -31,14 +32,22 @@ export async function POST(request: NextRequest) {
     const slotError = validateViewingSlots([{ date: input.date, time: input.time }]);
     if (!input.time || slotError) throw new ConfirmError(400, slotError || "Cần chọn giờ xem cụ thể.");
     const actor = (await adminDb.doc(`users/${uid}`).get()).data();
-    if (!actor || !["admin", "director"].includes(actor.role)) throw new ConfirmError(403, "Chỉ Admin hoặc Giám đốc được xác nhận lịch.");
+    if (!actor || !["admin", "director", "agent"].includes(actor.role)) throw new ConfirmError(403, "Chỉ Admin, Giám đốc hoặc Nhân viên dẫn khách được xác nhận lịch.");
 
     const ref = adminDb.doc(`${input.collection}/${input.bookingId}`);
     const dateTime = `${input.date}T${input.time}`;
     const result = await adminDb.runTransaction(async tx => {
-      const snapshot = await tx.get(ref);
+      const [snapshot, allUsers] = await Promise.all([
+        tx.get(ref),
+        actor.role === "agent" && typeof adminDb.collection === "function"
+          ? tx.get(adminDb.collection("users"))
+          : Promise.resolve(null),
+      ]);
       if (!snapshot.exists) throw new ConfirmError(404, "Không tìm thấy yêu cầu xem nhà.");
       const booking = snapshot.data()!;
+      if (actor.role === "agent" && booking.assignedAdminId !== uid) {
+        throw new ConfirmError(403, "Bạn chỉ có thể xác nhận lịch hẹn được phân công cho mình.");
+      }
       if (["contacted", "failed"].includes(booking.status)) throw new ConfirmError(409, "Lịch đã đóng, không thể xác nhận lại.");
       if (booking.status === "confirmed" && booking.confirmedDateTime === dateTime && booking.confirmedMode === input.mode) {
         return { changed: false, responsibleName: booking.assignedAdminName || booking.confirmedByName || "Hanoi Residences" };
@@ -50,13 +59,29 @@ export async function POST(request: NextRequest) {
         confirmedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
       });
       const recipientId = input.collection === "ctv_bookings" ? booking.ctvId : booking.userId;
+      const nowMs = Date.now();
       if (recipientId && recipientId !== "manual_entry") {
-        const notificationId = `viewing_confirmed_${input.collection}_${input.bookingId}_${Date.now()}`;
+        const notificationId = `viewing_confirmed_${input.collection}_${input.bookingId}_${nowMs}`;
         tx.create(adminDb.doc(`notifications/${notificationId}`), {
           recipientId, title: "Lịch xem nhà đã được xác nhận",
           message: `Lịch xem căn ${input.collection === "ctv_bookings" ? booking.apartmentCode || "" : getReadableListingCode(booking.apartmentCode) || ""}: ${input.date.split("-").reverse().join("/")} · ${input.time} (${input.mode === "video" ? "qua video" : "trực tiếp"}). Người phụ trách: ${responsibleName}.`,
           type: "status_update", link: "/profile/bookings", isRead: false, createdAt: FieldValue.serverTimestamp(),
         });
+      }
+      if (actor.role === "agent" && allUsers && Array.isArray(allUsers.docs)) {
+        const clientLabel = booking.clientName || booking.name || "khách hàng";
+        const managers = allUsers.docs.filter((u: any) => ["admin", "director"].includes(u.data()?.role) && u.id !== uid);
+        for (const mgr of managers) {
+          tx.create(adminDb.doc(`notifications/viewing_agent_confirmed_${input.collection}_${input.bookingId}_${mgr.id}_${nowMs}`), {
+            recipientId: mgr.id,
+            title: "CTV dẫn khách đã xác nhận lịch xem nhà",
+            message: `${actor.displayName || "CTV dẫn khách"} đã chốt lịch dẫn khách ${clientLabel} xem căn ${booking.apartmentCode || input.bookingId}: ${input.date.split("-").reverse().join("/")} · ${input.time}.`,
+            type: "work_update",
+            link: `/${ADMIN_PATH}/bookings`,
+            isRead: false,
+            createdAt: FieldValue.serverTimestamp(),
+          });
+        }
       }
       return { changed: true, responsibleName };
     });

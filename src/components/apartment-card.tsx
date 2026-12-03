@@ -126,7 +126,7 @@ export default memo(function ApartmentCard({
   };
 
   const isCollaborator =
-    userData?.role === "collaborator" || (userData?.role === "admin" || userData?.role === "director");
+    userData?.role === "collaborator" || userData?.role === "agent" || (userData?.role === "admin" || userData?.role === "director");
   const canViewCommission = isCollaborator;
 
   const initialFavoriteState =

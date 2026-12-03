@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { User, LogOut } from "lucide-react";
+import { User, LogOut, LayoutGrid } from "lucide-react";
+import { ADMIN_PATH } from "@/lib/constants";
 import { useAuth, useUser } from "@/firebase/provider";
 import { signOut } from "firebase/auth";
 import {
@@ -64,7 +65,7 @@ export default function UserNav() {
         <DropdownMenuLabel className="font-normal p-4">
           <div className="flex flex-col space-y-2">
             <p className="text-sm font-black uppercase tracking-tight text-gray-900">
-              Khách hàng
+              {userData?.displayName || "Tài khoản"}
             </p>
             <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest italic leading-none">
               {user.email}
@@ -72,6 +73,19 @@ export default function UserNav() {
           </div>
         </DropdownMenuLabel>
         <DropdownMenuSeparator className="bg-gray-50" />
+        {(userData?.role === "admin" || userData?.role === "director" || userData?.role === "agent") && (
+          <DropdownMenuItem
+            asChild
+            className="rounded-2xl py-4 cursor-pointer focus:bg-gray-50 font-body"
+          >
+            <Link href={`/${ADMIN_PATH}`} className="flex items-center">
+              <LayoutGrid className="mr-3 h-4 w-4 text-primary" />
+              <span className="text-[11px] font-black uppercase tracking-widest">
+                {userData.role === "agent" ? "Khu vực dẫn khách" : "Trang quản trị"}
+              </span>
+            </Link>
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem
           asChild
           className="rounded-2xl py-4 cursor-pointer focus:bg-gray-50 font-body"

@@ -71,13 +71,13 @@ export default function BookingsManagementPage() {
   const { toast } = useToast();
 
   const role = userData?.role;
-  const bookingFullCode = (booking: Booking) => role === "collaborator" || role === "admin" || role === "director"
+  const bookingFullCode = (booking: Booking) => role === "collaborator" || role === "agent" || role === "admin" || role === "director"
     ? booking.apartmentInternalCode || booking.apartmentCode || booking.apartmentId || "N/A"
     : booking.apartmentPublicNumber ? getPublicListingCode(booking.apartmentId || "", booking.apartmentPublicNumber)
       : /^HR-\d{6,}$/.test(booking.apartmentCode || "") ? booking.apartmentCode!
       : "Chưa cấp mã";
   const bookingDisplayCode = (booking: Booking) => isCollaborator ? bookingFullCode(booking) : getReadableListingCode(bookingFullCode(booking));
-  const isCollaborator = role === "collaborator" || (role === "admin" || role === "director");
+  const isCollaborator = role === "collaborator" || role === "agent" || (role === "admin" || role === "director");
 
   const [searchTerm, setSearchTerm] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
@@ -140,7 +140,7 @@ export default function BookingsManagementPage() {
               ...doc.data(),
             } as Booking),
           );
-        } else if (role === "collaborator") {
+        } else if (role === "collaborator" || role === "agent") {
           const q = query(
             collection(db, "ctv_bookings"),
             where("ctvId", "==", user.uid),

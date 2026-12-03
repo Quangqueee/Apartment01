@@ -13,9 +13,11 @@ beforeEach(() => {
 const snapshot = path => ({ id: path.split('/').at(-1), exists: records.has(path), data: () => records.get(path) });
 const db = {
   doc: path => ({ path, id: path.split('/').at(-1), get: async () => snapshot(path) }),
+  collection: name => ({ doc: () => ({ path: `${name}/audit_${records.size + 1}` }) }),
   runTransaction: async callback => callback({
     get: async ref => snapshot(ref.path),
     create: (ref, data) => { if (records.has(ref.path)) throw new Error('duplicate'); records.set(ref.path, data); },
+    set: (ref, data) => records.set(ref.path, data),
     update: (ref, data) => records.set(ref.path, { ...records.get(ref.path), ...data }),
   }),
 };
@@ -58,4 +60,23 @@ test('unauthorized creation and missing counter cannot assign a number', async (
   records.delete('listingCounters/apartments');
   assert.equal((await call(adminInput)).status, 503);
   assert.equal(records.has(`apartments/${id}`), false);
+});
+
+test('director can save actualLandlordPhone atomically in landlordContacts on creation without leaking it to apartments; admin denied', async () => {
+  records.set('users/director', { role: 'director' });
+  const withPhone = { ...adminInput, data: { ...adminInput.data, actualLandlordPhone: '0988111222' } };
+  // Admin cannot set actualLandlordPhone
+  assert.equal((await call(withPhone, 'admin')).status, 403);
+  assert.equal(records.has(`apartments/${id}`), false);
+  // Director succeeds: saves in landlordContacts & accessAudit, never leaks into apartments doc
+  const res = await call(withPhone, 'director');
+  assert.equal(res.status, 200);
+  const aptDoc = records.get(`apartments/${id}`);
+  assert.equal(aptDoc.publicNumber, 1304);
+  assert.equal('actualLandlordPhone' in aptDoc, false);
+  assert.equal(records.get(`landlordContacts/apartments~${id}`).phone, '0988111222');
+  const auditEntries = [...records.entries()].filter(([k]) => k.startsWith('accessAudit/')).map(([, v]) => v);
+  assert.equal(auditEntries.length, 1);
+  assert.equal(auditEntries[0].action, 'phone-update');
+  assert.ok(!JSON.stringify(auditEntries[0]).includes('0988111222'));
 });

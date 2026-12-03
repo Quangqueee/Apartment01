@@ -75,8 +75,7 @@ export function AddBookingModal({
       try {
       const q = query(
         collection(db, "users"),
-        where("role", "==", "collaborator"),
-          ...(userData?.role === "director" ? [] : [where("ownerAdminId", "==", user?.uid || "")]),
+        where("role", "in", ["collaborator", "agent"]),
       );
       const snap = await getDocs(q);
       if (!cancelled) setCtvList(snap.docs.map((doc) => ({ uid: doc.id, ...doc.data() })));

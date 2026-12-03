@@ -12,6 +12,7 @@ export function useUserRole(): {
   role: UserRole | null;
   isLoading: boolean;
   isAdmin: boolean;
+  isAgent: boolean;
   isCollaborator: boolean;
   isRegularUser: boolean;
 } {
@@ -21,6 +22,7 @@ export function useUserRole(): {
     role,
     isLoading,
     isAdmin: (role === "admin" || role === "director"),
+    isAgent: role === "agent",
     isCollaborator: role === "collaborator",
     isRegularUser: role === "user",
   };
@@ -30,8 +32,8 @@ export function useUserRole(): {
  * Format address - ẩn địa chỉ chính xác nếu là user thường
  */
 export function formatAddressForDisplay(address: string, role: UserRole | null): string {
-  // Admin, collaborator có thể xem full address
-  if ((role === "admin" || role === "director") || role === "collaborator") {
+  // Admin, director, agent, collaborator có thể xem full address
+  if ((role === "admin" || role === "director") || role === "collaborator" || role === "agent") {
     return address;
   }
 
@@ -51,12 +53,12 @@ export function formatAddressForDisplay(address: string, role: UserRole | null):
  * Check xem có phải show commission không
  */
 export function shouldShowCommission(role: UserRole | null): boolean {
-  return role === "collaborator" || (role === "admin" || role === "director");
+  return role === "collaborator" || role === "agent" || (role === "admin" || role === "director");
 }
 
 /**
  * Check xem có phải show full address không
  */
 export function shouldShowFullAddress(role: UserRole | null): boolean {
-  return (role === "admin" || role === "director") || role === "collaborator";
+  return (role === "admin" || role === "director") || role === "collaborator" || role === "agent";
 }

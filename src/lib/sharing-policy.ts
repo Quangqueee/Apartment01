@@ -15,9 +15,10 @@ export function canManageOwned(role: UserRole, _uid: string, _owner?: string) {
 export function canChangeRole(actorRole: UserRole, actorUid: string, targetUid: string,
   targetRole: string, nextRole: string, _owner?: string, _landlordRequest = false) {
   if (actorUid === targetUid) return false;
-  if (actorRole === 'director') return ['user', 'collaborator', 'landlord', 'admin', 'director'].includes(nextRole);
+  if (nextRole === 'director' || targetRole === 'director') return false;
+  if (actorRole === 'director') return ['user', 'collaborator', 'landlord', 'agent', 'admin'].includes(nextRole);
   return actorRole === 'admin' && !['admin', 'director'].includes(targetRole)
-    && ['user', 'collaborator', 'landlord'].includes(nextRole);
+    && ['user', 'collaborator', 'landlord', 'agent'].includes(nextRole);
 }
 
 /** Shared views intentionally omit internal notes and arbitrary profile fields. */

@@ -25,11 +25,12 @@ import {
   MoonStar,
   Clock,
   Phone,
+  LayoutGrid,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
 import { SITE, SITE_PATHS } from "@/lib/site";
-import { SHORT_TERM_PUBLIC_ACCESS } from "@/lib/constants";
+import { ADMIN_PATH, SHORT_TERM_PUBLIC_ACCESS } from "@/lib/constants";
 
 const COLLABORATOR_GUIDE_URL = "/huong-dan-cong-viec";
 
@@ -46,10 +47,12 @@ export default function Header() {
   const userRole = (userData?.role || "user").toLowerCase();
 
   const canSeeCollaboratorGuide =
-    userRole === "collaborator" || (userRole === "admin" || userRole === "director");
+    userRole === "collaborator" || userRole === "agent" || (userRole === "admin" || userRole === "director");
   const isLandlord = userRole === "landlord";
+  const canAccessAdminPanel =
+    userRole === "admin" || userRole === "director" || userRole === "agent";
   const canRegisterAsPartner =
-    !isLandlord && (userRole !== "admin" && userRole !== "director") && userRole !== "collaborator";
+    !isLandlord && (userRole !== "admin" && userRole !== "director") && userRole !== "collaborator" && userRole !== "agent";
 
   const overlay =
     isHeroOverlayPath(pathname) && !scrolled && !isMobileMenuOpen;
@@ -374,6 +377,15 @@ export default function Header() {
                       ? "Quản lý lịch dẫn khách"
                       : "Quản lý lịch hẹn"
                   }
+                  onClick={() => setIsMobileMenuOpen(false)}
+                />
+              )}
+
+              {user && canAccessAdminPanel && (
+                <MobileNavLink
+                  href={`/${ADMIN_PATH}`}
+                  icon={LayoutGrid}
+                  label={userRole === "agent" ? "Khu vực dẫn khách" : "Trang quản trị"}
                   onClick={() => setIsMobileMenuOpen(false)}
                 />
               )}

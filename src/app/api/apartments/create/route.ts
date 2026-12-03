@@ -34,6 +34,7 @@ const schema = z.discriminatedUnion("kind", [
     deposit: z.string().max(200).optional(),
     minimumLease: z.string().max(200).optional(),
     availabilityCheckedAt: z.string().max(20).optional(),
+    actualLandlordPhone: z.string().trim().max(20).optional(),
   }).strict() }).strict(),
   z.object({ kind: z.literal("landlord"), requestId: z.string().uuid(), data: z.object({
     ...common,
@@ -61,8 +62,16 @@ export async function POST(request: NextRequest) {
     const apartmentRef = adminDb.doc(`apartments/${input.requestId}`);
     const counterRef = adminDb.doc("listingCounters/apartments");
     let payload: Record<string, unknown>;
+    let actualLandlordPhone = "";
     if (input.kind === "admin") {
-      const data = input.data;
+      const { actualLandlordPhone: rawActualPhone, ...data } = input.data;
+      actualLandlordPhone = (rawActualPhone || "").trim();
+      if (actualLandlordPhone && actor.role !== "director") {
+        throw new CreateError(403, "Chỉ Giám đốc mới được lưu số chủ nhà thật.");
+      }
+      if (actualLandlordPhone && !/^[0-9+() \-]{8,20}$/.test(actualLandlordPhone)) {
+        throw new CreateError(400, "Số chủ nhà thật không hợp lệ (8-20 ký tự số).");
+      }
       payload = {
         ...data,
         commission: data.commission ?? "",
@@ -110,6 +119,24 @@ export async function POST(request: NextRequest) {
       tx.create(apartmentRef, { ...payload, publicNumber, creationFingerprint: fingerprint,
         createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
       tx.update(counterRef, { last: publicNumber, updatedAt: FieldValue.serverTimestamp() });
+      if (actualLandlordPhone && actor.role === "director") {
+        const contactRef = adminDb.doc(`landlordContacts/apartments~${apartmentRef.id}`);
+        tx.set(contactRef, {
+          phone: actualLandlordPhone,
+          updatedBy: uid,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        if (typeof adminDb.collection === "function") {
+          tx.set(adminDb.collection("accessAudit").doc(), {
+            actorUid: uid,
+            action: "phone-update",
+            target: [contactRef.path],
+            before: null,
+            after: { updated: true },
+            createdAt: FieldValue.serverTimestamp(),
+          });
+        }
+      }
       return { id: apartmentRef.id, publicNumber, created: true };
     });
     return NextResponse.json(result);

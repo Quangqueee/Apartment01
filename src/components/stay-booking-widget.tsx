@@ -53,8 +53,9 @@ export default function StayBookingWidget({
   const [hours, setHours] = useState(apartment.minHours || 2);
   const [commission, setCommission] = useState<string | null>(null);
   const [guests, setGuests] = useState(1);
-  const [guestName, setGuestName] = useState(userData?.role === "collaborator" ? "" : userData?.displayName || "");
-  const [guestPhone, setGuestPhone] = useState(userData?.role === "collaborator" ? "" : userData?.phoneNumber || "");
+  const isCtvRole = userData?.role === "collaborator" || userData?.role === "agent";
+  const [guestName, setGuestName] = useState(isCtvRole ? "" : userData?.displayName || "");
+  const [guestPhone, setGuestPhone] = useState(isCtvRole ? "" : userData?.phoneNumber || "");
   const [notes, setNotes] = useState("");
 
   const isPaused = apartment.status === "rented";
@@ -76,7 +77,7 @@ export default function StayBookingWidget({
       selectedInterval && bookedIntervals.some(other => stayIntervalsOverlap(selectedInterval, other)));
 
   useEffect(() => {
-    if (userData?.role !== "collaborator" && userData?.role !== "admin" && userData?.role !== "director") return;
+    if (!isCtvRole && userData?.role !== "admin" && userData?.role !== "director") return;
     getDoc(doc(db, "short_term_commissions", apartment.id)).then(snap => setCommission(snap.data()?.commission || null)).catch(() => setCommission(null));
   }, [apartment.id, userData?.role]);
 
@@ -221,7 +222,7 @@ export default function StayBookingWidget({
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div className="flex flex-col gap-1.5">
           <label className={labelClass}>
-            {userData?.role === "collaborator" ? "Tên khách của CTV" : "Họ và tên"} <span className="text-red-500">*</span>
+            {isCtvRole ? "Tên khách của CTV" : "Họ và tên"} <span className="text-red-500">*</span>
           </label>
           <input
             required

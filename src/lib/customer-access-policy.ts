@@ -6,7 +6,7 @@ export function customerReadable(role: UserRole, _uid: string, profile: { role?:
   return false;
 }
 export function showAccessManagement(role?: string) { return role === 'director' || role === 'admin'; }
-export function showSharedMenu(role?: string) { return !!role && role !== 'admin' && role !== 'director'; }
+export function showSharedMenu(role?: string) { return !!role && role !== 'admin' && role !== 'director' && role !== 'agent'; }
 export function freezeLegacyCustomerIds(profiles: { id: string; role?: string }[]) {
   return profiles.filter(p => p.role === 'user').map(p => p.id).sort();
 }

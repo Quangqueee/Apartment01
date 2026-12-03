@@ -93,7 +93,8 @@ export default function BookingWidget({
   });
 
   const role = userData?.role;
-  const isCollaborator = role === "collaborator" || (role === "admin" || role === "director");
+  const isCtvRole = role === "collaborator" || role === "agent";
+  const isCollaborator = isCtvRole || (role === "admin" || role === "director");
 
   const isCtvSelectedFromList = !!(
     formData.ctvId && formData.ctvId !== "manual_entry"
@@ -107,8 +108,7 @@ export default function BookingWidget({
         try {
         const q = query(
           collection(db, "users"),
-          where("role", "==", "collaborator"),
-          ...(userData?.role === "director" ? [] : [where("ownerAdminId", "==", user?.uid || "")]),
+          where("role", "in", ["collaborator", "agent"]),
         );
         const snap = await getDocs(q);
         const ctvs = snap.docs.map((doc) => ({ uid: doc.id, ...doc.data() }));
@@ -169,7 +169,7 @@ export default function BookingWidget({
     const slotError = validateViewingSlots(slots);
     const phone = useCtvFields ? formData.clientPhone : formData.phone;
     if (slotError || !validViewingPhone(phone) || (formData.contactChannel === "email" && !formData.contactEmail) ||
-      (role === "collaborator" && !formData.clientConsent)) {
+      (isCtvRole && !formData.clientConsent)) {
       toast({ variant: "destructive", title: slotError || "Kiểm tra lại thông tin liên hệ và xác nhận của khách." });
       return;
     }
@@ -252,8 +252,8 @@ export default function BookingWidget({
       : formatPrice(apartment.price);
 
   const isAdminRole = (role === "admin" || role === "director");
-  const useCtvFields = role === "collaborator" || isAdminRole;
-  const showCommission = role === "collaborator" || (isAdminRole && formData.adminBookingType === "ctv");
+  const useCtvFields = isCtvRole || isAdminRole;
+  const showCommission = isCtvRole || (isAdminRole && formData.adminBookingType === "ctv");
 
   const inputClass =
     "w-full border border-[#e2e2e2] rounded-lg px-3 py-2.5 text-base outline-none focus:border-[#cda533] focus:ring-1 focus:ring-[#cda533]";
@@ -335,7 +335,7 @@ export default function BookingWidget({
               className={inputClass}
             />
           </div>
-          {role === "collaborator" && <label className="flex items-start gap-2 text-sm text-gray-700"><input type="checkbox" checked={formData.clientConsent} onChange={e => setFormData(prev => ({ ...prev, clientConsent: e.target.checked }))} required />Khách đã đồng ý để tôi gửi thông tin liên hệ cho Hanoi Residences.</label>}
+          {isCtvRole && <label className="flex items-start gap-2 text-sm text-gray-700"><input type="checkbox" checked={formData.clientConsent} onChange={e => setFormData(prev => ({ ...prev, clientConsent: e.target.checked }))} required />Khách đã đồng ý để tôi gửi thông tin liên hệ cho Hanoi Residences.</label>}
         </>
       ) : (
         <>

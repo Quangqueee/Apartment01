@@ -5,6 +5,7 @@ import { adminAuth, adminDb } from '@/firebase/admin-init';
 import { canChangeRole, grantId, SHARE_KINDS, sharedView } from '@/lib/sharing-policy';
 import type { UserRole } from '@/lib/rbac';
 import { directoryText } from '@/lib/director-account-directory';
+import { ADMIN_PATH } from '@/lib/constants';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -29,7 +30,7 @@ const bodySchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('phone-write'), collection: z.enum(['apartments', 'short_term_apartments']), id: idSchema,
     phone: z.string().trim().max(20).refine(v => v === '' || /^[0-9+() \-]{8,20}$/.test(v)) }).strict(),
   z.object({ action: z.literal('role'), uid: uidSchema,
-    role: z.enum(['user', 'collaborator', 'landlord', 'admin', 'director']),
+    role: z.enum(['user', 'collaborator', 'landlord', 'agent', 'admin', 'director']),
     approveLandlord: z.boolean().optional() }).strict(),
   z.object({ action: z.literal('revoke-admin'), uid: uidSchema,
     disableAuth: z.boolean().optional() }).strict(),
@@ -221,6 +222,7 @@ export async function POST(request: NextRequest) {
         return;
       }
       if (input.action === 'role') {
+        if (input.role === 'director') throw new AccessError(403, 'Không thể cấp vai trò Giám đốc từ trang quản lý.');
         const targetRef = adminDb.doc(`users/${input.uid}`);
         const targetSnap = await tx.get(targetRef);
         const target = targetSnap.data();
@@ -266,6 +268,30 @@ export async function POST(request: NextRequest) {
               });
             }
           }
+        }
+        if (!demotingStaff && input.role !== target.role && ['collaborator', 'agent', 'landlord', 'admin'].includes(input.role)) {
+          const roleNames: Record<string, string> = {
+            collaborator: 'Cộng tác viên (CTV)',
+            agent: 'CTV dẫn khách',
+            landlord: 'Chủ nhà / Đối tác',
+            admin: 'Quản trị viên (Admin)',
+          };
+          const destLink = input.role === 'agent' || input.role === 'admin'
+            ? `/${ADMIN_PATH}`
+            : input.role === 'landlord'
+              ? '/profile/apartments'
+              : '/profile/bookings';
+          tx.set(adminDb.collection('notifications').doc(), {
+            recipientId: input.uid,
+            title: `Cập nhật vai trò: ${roleNames[input.role] || input.role}`,
+            message: input.role === 'agent'
+              ? 'Tài khoản của bạn đã được cấp quyền CTV dẫn khách. Bạn có thể xem đầy đủ tính năng CTV và vào Khu vực dẫn khách để quản lý lịch được phân công.'
+              : `Tài khoản của bạn đã được cấp vai trò ${roleNames[input.role] || input.role} trên Hanoi Residences.`,
+            type: 'system',
+            link: destLink,
+            isRead: false,
+            createdAt: FieldValue.serverTimestamp(),
+          });
         }
         tx.set(adminDb.doc('customerAccessState/records'), { updatedAt: FieldValue.serverTimestamp() });
         tx.set(auditRef, audit(actorUid, 'role-change', targetRef.path, { role: target.role }, { role: input.role }));

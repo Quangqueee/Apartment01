@@ -26,7 +26,7 @@ export function hasHyphenSourceCode(code: string | null | undefined): boolean {
 export function canViewInternalSourceCode(
   role: UserRole | string | null | undefined,
 ): boolean {
-  return (role === "admin" || role === "director") || role === "collaborator";
+  return role === "admin" || role === "director" || role === "collaborator" || role === "agent";
 }
 
 export function getDisplaySourceCode(

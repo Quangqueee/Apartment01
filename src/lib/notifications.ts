@@ -6,6 +6,9 @@ import { functions } from "@/firebase";
 export type NotificationType =
   | "new_booking"
   | "status_update"
+  | "work_assigned"
+  | "booking_reminder"
+  | "work_update"
   | "system"
   | "landlord_request"
   | "landlord_approved"

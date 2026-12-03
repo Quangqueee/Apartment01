@@ -170,7 +170,10 @@ test('assigning customers preserves source records and works for both admin and 
   assert.equal((await operationsCall('admin_b', { action: 'work-update', key: 'users~customer_a', revision: 1, status: 'in_progress' })).status, 200);
   assert.deepEqual(records.get('users/customer_a'), source);
   assert.ok([...records.keys()].some(p => p.startsWith('accessAudit/')));
-  assert.ok(![...records.keys()].some(p => p.startsWith('notifications/')));
+  const assignNotifs = [...records.entries()].filter(([p]) => p.startsWith('notifications/')).map(([, v]) => v);
+  assert.equal(assignNotifs.length, 1);
+  assert.equal(assignNotifs[0].recipientId, 'admin_b');
+  assert.equal(assignNotifs[0].type, 'work_assigned');
 });
 test('grants and revocation update visibility metadata without sending notifications', async () => {
   records.set('customerVisibility/customer_a', { legacy: true, baselineId: 'frozen', adminReaders: [] });
@@ -181,6 +184,7 @@ test('grants and revocation update visibility metadata without sending notificat
   assert.deepEqual(records.get('customerVisibility/customer_a').adminReaders, ['admin_b']);
   await applyPrepared(await prepared('revoke', ['users~customer_a']));
   assert.deepEqual(records.get('customerVisibility/customer_a').adminReaders, []);
+  assert.equal([...records.keys()].filter(p => p.startsWith('notifications/')).length, 0);
 });
 test('bulk across pages freezes verified matches, leaves later customers untouched and is idempotent by offset', async () => {
   for (let i = 0; i < 113; i++) records.set(`users/bulk_${i}`, { role: 'user', displayName: `Batch ${i}`, ownerAdminId: 'admin_a' });
@@ -407,9 +411,14 @@ test('staff assign individual schedules to internal admins without changing owne
   const rows = (await customerCall('admin_b', { action: 'bookings' })).body.rows;
   const assigned = rows.find(r => r.id === 'a'); assert.equal(assigned.canManage, true); assert.equal(assigned.canDelete, true);
   assert.equal(assigned.adminNotes, 'INTERNAL'); assert.equal(assigned.isAssignedToMe, true);
-  assert.equal([...records.keys()].filter(p => p.startsWith('notifications/')).length, 0);
+  const bookingNotifs = [...records.entries()].filter(([p]) => p.startsWith('notifications/')).map(([, v]) => v);
+  assert.equal(bookingNotifs.length, 1);
+  assert.equal(bookingNotifs[0].recipientId, 'admin_b');
+  assert.equal(bookingNotifs[0].type, 'work_assigned');
   assert.equal((await customerCall('director', { ...action, adminUid: null })).status, 409);
   assert.equal((await customerCall('director', { ...action, adminUid: null, bookings: [{ ...action.bookings[0], expectedAdminUid: 'admin_b' }] })).status, 200);
+  const afterUnassignNotifs = [...records.entries()].filter(([p]) => p.startsWith('notifications/')).map(([, v]) => v);
+  assert.equal(afterUnassignNotifs.length, 2);
   assert.equal([...records.keys()].filter(p => p.startsWith('accessAudit/')).length, 2);
 });
 test('director can revoke admin immediately (cleaning auxiliary rights & tokens) and disable auth; admin cannot touch staff roles or auth', async () => {
@@ -441,17 +450,23 @@ test('director can revoke admin immediately (cleaning auxiliary rights & tokens)
   assert.equal(records.get('users/admin_b').disabled, false);
   assert.equal(records.get('users/admin_b').role, 'user');
 });
-test('no self elevation, no admin changing admin/director, audited legitimate role changes', async () => {
+test('no self elevation, no promoting to director from management API, audited legitimate role changes', async () => {
   assert.equal((await call('admin_a', { action: 'role', uid: 'admin_a', role: 'director' })).status, 403);
   assert.equal((await call('admin_a', { action: 'role', uid: 'director', role: 'user' })).status, 403);
   assert.equal((await call('admin_a', { action: 'role', uid: 'admin_b', role: 'user' })).status, 403);
   assert.equal((await call('admin_a', { action: 'role', uid: 'customer_a', role: 'director' })).status, 403);
   assert.equal((await call('admin_a', { action: 'role', uid: 'customer_a', role: 'admin' })).status, 403);
+  // Even director cannot promote an account to director via web management API.
+  assert.equal((await call('director', { action: 'role', uid: 'admin_b', role: 'director' })).status, 403);
+  assert.equal((await call('director', { action: 'role', uid: 'viewer', role: 'director' })).status, 403);
   assert.equal((await call('admin_a', { action: 'role', uid: 'viewer', role: 'collaborator' })).status, 200);
   assert.equal((await call('admin_a', { action: 'role', uid: 'customer_a', role: 'collaborator' })).status, 200);
-  assert.equal((await call('director', { action: 'role', uid: 'admin_b', role: 'director' })).status, 200);
-  assert.equal(records.get('users/admin_b').role, 'director');
-  assert.equal([...records.keys()].filter(p => p.startsWith('accessAudit/')).length, 3);
+  assert.equal((await call('director', { action: 'role', uid: 'viewer', role: 'admin' })).status, 200);
+  assert.equal(records.get('users/viewer').role, 'admin');
+  assert.equal((await call('director', { action: 'role', uid: 'admin_b', role: 'user' })).status, 200);
+  assert.equal(records.get('users/admin_b').role, 'user');
+  assert.deepEqual(revokedTokensFor, ['admin_b']);
+  assert.equal([...records.keys()].filter(p => p.startsWith('accessAudit/')).length, 4);
 });
 test('staff can assign unowned non-staff records; new owner must be internal staff', async () => {
   records.set('users/unowned', { role: 'user' });
@@ -521,4 +536,101 @@ test('grants preserve frozen baseline identity and registrations never announce 
   assert.equal((await customerCall('viewer', { action: 'register' })).status, 200);
   assert.equal((await customerCall('viewer', { action: 'register', uid: 'other' })).status, 400);
   assert.equal([...records.keys()].filter(p => p.startsWith('notifications/')).length, 0);
+});
+
+test('agent role can be assigned CTV bookings & customers by admin, sees only assigned items and updates careNotes', async () => {
+  records.set('users/agent_1', { role: 'user', displayName: 'NV Dan Khach 1' });
+  records.set('ctv_bookings/ctv_lead', { ownerAdminId: 'admin_a', ctvId: 'ctv_a', ctvName: 'CTV A', clientName: 'Khach CTV', clientPhone: '0988777666', status: 'pending', dateTime: '2026-12-03T15:00' });
+  // Admin promotes user to agent
+  assert.equal((await call('admin_a', { action: 'role', uid: 'agent_1', role: 'agent' })).status, 200);
+  assert.equal(records.get('users/agent_1').role, 'agent');
+  // Before assignment, agent sees 0 bookings and 0 customers, and is denied admin-only APIs
+  assert.equal((await customerCall('agent_1', { action: 'bookings' })).body.rows.length, 0);
+  assert.equal((await operationsCall('agent_1', { action: 'customers' })).body.rows.length, 0);
+  assert.equal((await customerCall('agent_1', { action: 'list' })).status, 403);
+  assert.equal((await customerCall('agent_1', { action: 'accounts' })).status, 403);
+  assert.equal((await call('agent_1', { action: 'overview' })).status, 403);
+  assert.equal((await call('agent_1', { action: 'phone-read', collection: 'apartments', id: 'apt' })).status, 403);
+  assert.equal((await operationsCall('agent_1', { action: 'preview', operation: 'assign', adminIds: ['agent_1'], selection: { mode: 'ids', keys: ['ctv_bookings~ctv_lead'] } })).status, 403);
+  // Admin assigns CTV booking to agent_1 WITH alsoAssignCustomer: true
+  const assigned = await customerCall('admin_a', {
+    action: 'assign-bookings',
+    adminUid: 'agent_1',
+    alsoAssignCustomer: true,
+    bookings: [{ collection: 'ctv_bookings', id: 'ctv_lead', expectedAdminUid: null }],
+  });
+  assert.equal(assigned.status, 200);
+  assert.equal(records.get('ctv_bookings/ctv_lead').assignedAdminId, 'agent_1');
+  assert.equal(records.get('customerWork/ctv_bookings~ctv_lead').assignedAdminId, 'agent_1');
+  // Agent now sees ONLY that assigned booking and that assigned customer, plus scoped dashboard
+  const agentBookings = await customerCall('agent_1', { action: 'bookings' });
+  assert.equal(agentBookings.status, 200);
+  assert.equal(agentBookings.body.rows.length, 1);
+  assert.equal(agentBookings.body.rows[0].id, 'ctv_lead');
+  assert.equal(agentBookings.body.rows[0].canManage, true);
+  assert.equal(agentBookings.body.rows[0].canDelete, false);
+  const agentCustomers = await operationsCall('agent_1', { action: 'customers' });
+  assert.equal(agentCustomers.status, 200);
+  assert.equal(agentCustomers.body.rows.length, 1);
+  assert.equal(agentCustomers.body.rows[0].key, 'ctv_bookings~ctv_lead');
+  assert.equal((await operationsCall('agent_1', { action: 'detail', key: 'users~customer_a' })).status, 403);
+  const agentDash = await operationsCall('agent_1', { action: 'dashboard' });
+  assert.equal(agentDash.status, 200);
+  assert.equal(agentDash.body.scoped, true);
+  assert.equal(agentDash.body.total, 1);
+  assert.equal(agentDash.body.ctvCustomers, 1);
+  assert.equal(agentDash.body.openBookings, 1);
+  // Agent updates care progress & careNotes
+  const updated = await operationsCall('agent_1', {
+    action: 'work-update',
+    key: 'ctv_bookings~ctv_lead',
+    revision: 1,
+    status: 'contacted',
+    careNotes: 'Khách hẹn xem lại chiều mai',
+  });
+  assert.equal(updated.status, 200);
+  assert.equal(records.get('customerWork/ctv_bookings~ctv_lead').careNotes, 'Khách hẹn xem lại chiều mai');
+  assert.equal(records.get('customerWork/ctv_bookings~ctv_lead').status, 'contacted');
+});
+
+test('staff can remind/nudge open assigned bookings, and agent progress updates notify managers and CTVs', async () => {
+  records.set('users/agent_1', { role: 'agent', displayName: 'CTV Dan Khach 1' });
+  records.set('ctv_bookings/ctv_lead', {
+    ownerAdminId: 'admin_a', ctvId: 'ctv_a', ctvName: 'CTV A',
+    clientName: 'Khach CTV', clientPhone: '0988777666', apartmentCode: 'TX0182',
+    status: 'pending', dateTime: '2026-12-01T15:00',
+  });
+  // Unassigned booking cannot be reminded
+  assert.equal((await customerCall('admin_a', { action: 'remind-booking', collection: 'ctv_bookings', id: 'ctv_lead' })).status, 400);
+  // Assign to agent_1 -> sends work_assigned notification
+  assert.equal((await customerCall('admin_a', {
+    action: 'assign-bookings', adminUid: 'agent_1', alsoAssignCustomer: true,
+    bookings: [{ collection: 'ctv_bookings', id: 'ctv_lead', expectedAdminUid: null }],
+  })).status, 200);
+  // Agent cannot call remind-booking
+  assert.equal((await customerCall('agent_1', { action: 'remind-booking', collection: 'ctv_bookings', id: 'ctv_lead' })).status, 403);
+  // Director sends urgent reminder -> increments reminderCount & writes booking_reminder notification + audit
+  const remindRes = await customerCall('director', {
+    action: 'remind-booking', collection: 'ctv_bookings', id: 'ctv_lead',
+    message: 'Gọi khách chốt giờ ngay trong sáng nay', urgent: true,
+  });
+  assert.equal(remindRes.status, 200);
+  assert.equal(remindRes.body.reminderCount, 1);
+  assert.equal(records.get('ctv_bookings/ctv_lead').reminderCount, 1);
+  assert.equal(records.get('ctv_bookings/ctv_lead').lastReminderNote, 'Gọi khách chốt giờ ngay trong sáng nay');
+  const reminderNotif = [...records.entries()].filter(([p]) => p.startsWith('notifications/')).map(([, v]) => v).find(n => n.type === 'booking_reminder');
+  assert.ok(reminderNotif);
+  assert.equal(reminderNotif.recipientId, 'agent_1');
+  assert.match(reminderNotif.title, /THÚC GIỤC KHẨN/);
+  // Agent updates booking status via update-booking -> notifies ctv_a + admin_a + director
+  assert.equal((await customerCall('agent_1', { action: 'update-booking', collection: 'user_bookings', id: 'a', status: 'contacted' })).status, 403);
+  const doneRes = await customerCall('agent_1', { action: 'update-booking', collection: 'ctv_bookings', id: 'ctv_lead', status: 'contacted' });
+  assert.equal(doneRes.status, 200);
+  assert.equal(records.get('ctv_bookings/ctv_lead').status, 'contacted');
+  const allNotifs = [...records.entries()].filter(([p]) => p.startsWith('notifications/')).map(([, v]) => v);
+  assert.ok(allNotifs.some(n => n.recipientId === 'ctv_a' && n.type === 'status_update'));
+  assert.ok(allNotifs.some(n => n.recipientId === 'director' && n.type === 'work_update'));
+  assert.ok(allNotifs.some(n => n.recipientId === 'admin_a' && n.type === 'work_update'));
+  // Closed booking cannot be reminded anymore
+  assert.equal((await customerCall('director', { action: 'remind-booking', collection: 'ctv_bookings', id: 'ctv_lead' })).status, 409);
 });

@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/context/auth-context";
 import { ADMIN_PATH } from "@/lib/constants";
-import { isAdmin, isCollaborator } from "@/lib/rbac";
+import { isAdmin, isAgent, isCollaborator } from "@/lib/rbac";
 
 /* SVG FACEBOOK */
 const FacebookSvgIcon = () => (
@@ -64,7 +64,7 @@ export default function MultiContact() {
   const { user, userData, loading } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
   const isStaffUi =
-    isAdmin(userData?.role) || isCollaborator(userData?.role);
+    isAdmin(userData?.role) || isCollaborator(userData?.role) || isAgent(userData?.role);
 
   if (pathname.startsWith(`/${ADMIN_PATH}`)) return null;
   if (pathname.startsWith("/huong-dan-cong-viec")) return null;

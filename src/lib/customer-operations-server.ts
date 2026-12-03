@@ -19,6 +19,7 @@ export function operationCustomer(source: Source, work: Record<string, any> = {}
     referralCtvId: source.collection === 'ctv_bookings' && d.ctvId !== 'manual_entry' ? safeText(d.ctvId) : safeText(d.referralCtvId),
     referralName: safeText(d.ctvName), source: profile ? 'account' : source.collection === 'ctv_bookings' ? 'ctv' : source.collection === 'guest_consultations' ? 'guest' : 'manual',
     assignedAdminId: safeText(work.assignedAdminId) || null, status: ['new', 'in_progress', 'contacted', 'completed', 'cancelled'].includes(work.status) ? work.status : 'untracked',
+    careNotes: safeText(work.careNotes),
     revision: Number.isSafeInteger(work.revision) && work.revision >= 0 ? work.revision : 0,
     age: legacy ? 'legacy' : cutoff && createdAt && createdAt > cutoff ? 'new' : 'unknown',
     legacy, adminReaders: stringIds(permission.adminReaders), createdAt, updatedAt: isoTime(work.updatedAt || d.updatedAt), bookingKeys: [], needs: safeText(profile ? d.interests : source.collection === 'customerLeads' ? d.interests : d.budget),
@@ -40,7 +41,7 @@ export async function readOperationCustomer(tx: Transaction, key: string) {
     baseline.data()?.status === 'complete' ? baseline.data()?.capturedAt || null : null);
   if (/^[A-Za-z0-9_-]{1,128}$/.test(row.referralCtvId)) {
     const ctv = await tx.get(adminDb.doc(`users/${row.referralCtvId}`));
-    if (ctv.data()?.role === 'collaborator') row.referralName = safeText(ctv.data()?.displayName) || row.referralCtvId;
+    if (['collaborator', 'agent'].includes(ctv.data()?.role)) row.referralName = safeText(ctv.data()?.displayName) || row.referralCtvId;
   }
   return { row, work: work.data() || {}, permission: permission.data() || {} };
 }
@@ -71,6 +72,6 @@ export async function loadOperationCustomers(tx: Transaction) {
 export function visibleCustomer(row: OperationCustomer, staff: boolean, uid: string) {
   const own = row.ownerAdminId === uid, assigned = row.assignedAdminId === uid;
   const { adminReaders, ...publicRow } = row;
-  return { ...publicRow, canProcess: staff || own || assigned, canManage: staff || own,
-    canExport: staff || own, ...(staff ? { adminReaders } : {}) };
+  return { ...publicRow, canProcess: staff || own || assigned, canManage: staff,
+    canExport: staff, ...(staff ? { adminReaders } : {}) };
 }

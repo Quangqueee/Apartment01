@@ -41,6 +41,8 @@ import {
   Loader2,
   X,
   RefreshCcw,
+  Sparkles,
+  Wrench,
 } from "lucide-react";
 import Link from "next/link";
 import {
@@ -56,6 +58,7 @@ import {
   backfillSubmissionStatusClient,
   listUnmigratedAiApartmentsClient,
   applyAiMigrationClient,
+  updateAdminApartmentStatusClient,
 } from "@/lib/apartments-write-client";
 import {
   ADMIN_APARTMENTS_PAGE_SIZE,
@@ -348,7 +351,7 @@ export default function ApartmentsPage() {
     toast({ title: "Đã sao chép!", description: "Đã lưu vào bộ nhớ tạm." });
   };
 
-  // Nút Push thủ công chuẩn của Admin
+  // Nút Push thủ công chuẩn của Admin (đẩy top + tự động chuyển trạng thái Còn trống)
   const handlePushClick = async (id: string) => {
     startTransition(async () => {
       const result = await pushApartmentClient(id);
@@ -364,8 +367,31 @@ export default function ApartmentsPage() {
         });
       } else {
         toast({
-          title: "Thành công!",
-          description: "Căn hộ đã được đẩy lên đầu trang.",
+          title: "Đã đẩy top & cập nhật Còn trống!",
+          description: "Căn hộ đã lên đầu danh sách với trạng thái Còn trống.",
+        });
+      }
+    });
+  };
+
+  const handleToggleStatus = async (apt: { id: string; status?: string }) => {
+    const nextStatus = apt.status === "rented" ? "available" : "rented";
+    startTransition(async () => {
+      const result = await updateAdminApartmentStatusClient(apt.id, nextStatus);
+      if (!result.error) {
+        await revalidateApartmentCacheAction(apt.id);
+        await refetchCurrent();
+      }
+      if (result?.error) {
+        toast({
+          variant: "destructive",
+          title: "Lỗi!",
+          description: result.error,
+        });
+      } else {
+        toast({
+          title: nextStatus === "available" ? "Đã chuyển sang Còn trống" : "Đã chuyển sang Tạm hết",
+          description: "Trạng thái hiển thị trên website đã được cập nhật.",
         });
       }
     });
@@ -388,8 +414,8 @@ export default function ApartmentsPage() {
         });
       } else {
         toast({
-          title: "Đã duyệt và đẩy top! 🚀",
-          description: "Căn hộ đã được chấp nhận đẩy lên đầu.",
+          title: "Đã duyệt, đẩy top & đánh dấu Còn trống! 🚀",
+          description: "Căn hộ đã lên đầu với trạng thái Còn trống.",
         });
       }
     });
@@ -415,8 +441,8 @@ export default function ApartmentsPage() {
           });
         } else {
           toast({
-            title: "Đã duyệt và đẩy top! 🚀",
-            description: `Đã chấp nhận đẩy ${result.pushedCount || ids.length} căn hộ lên đầu.`,
+            title: "Đã duyệt, đẩy top & đánh dấu Còn trống! 🚀",
+            description: `Đã chấp nhận đẩy ${result.pushedCount || ids.length} căn hộ lên đầu (trạng thái Còn trống).`,
           });
           clearSelection();
         }
@@ -435,7 +461,7 @@ export default function ApartmentsPage() {
         } else {
           toast({
             title: "Đẩy nhanh thành công!",
-            description: `Đã đẩy ${result.pushedCount || ids.length} căn hộ lên đầu trang.`,
+            description: `Đã đẩy ${result.pushedCount || ids.length} căn hộ lên đầu và chuyển sang Còn trống.`,
           });
           clearSelection();
         }
@@ -683,35 +709,39 @@ export default function ApartmentsPage() {
             onClick={handleRefreshPublicCache}
             variant="outline"
             disabled={isPending}
-            className="text-emerald-700 border-emerald-600 hover:bg-emerald-50"
+            className="text-emerald-700 border-emerald-200 bg-emerald-50/40 hover:bg-emerald-50"
           >
             {isPending ? (
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
             ) : (
               <RefreshCcw className="mr-2 h-4 w-4" />
             )}
-            Làm mới cache website
+            Làm mới cache
           </Button>
-          <Button
-            onClick={handleMigrate}
-            variant="outline"
-            className="text-blue-600 border-blue-600 hover:bg-blue-50"
-          >
-            Đồng bộ Trạng thái Published
-          </Button>
-          <Button
-            onClick={handleAiMigrate}
-            variant="outline"
-            className="text-purple-600 border-purple-600 hover:bg-purple-50"
-          >
-            ✨ Tối ưu SEO AI hàng loạt
-          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="outline" className="text-gray-700 border-gray-200">
+                <Wrench className="mr-2 h-4 w-4 text-gray-500" />
+                Tiện ích nâng cao
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="bg-white z-[100] shadow-lg border-gray-200 w-60">
+              <DropdownMenuItem onClick={handleAiMigrate} className="cursor-pointer text-purple-700 font-medium">
+                <Sparkles className="mr-2 h-4 w-4" />
+                Tối ưu SEO AI hàng loạt
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={handleMigrate} className="cursor-pointer text-blue-700 font-medium">
+                <CheckCircle className="mr-2 h-4 w-4" />
+                Đồng bộ Trạng thái Published
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
           <Button
             asChild
-            className="bg-[#1a1a1a] text-white hover:bg-[#cda533]"
+            className="bg-[#cda533] text-white hover:bg-[#b88e22] font-semibold shadow-sm"
           >
             <Link href={`/${ADMIN_PATH}/apartments/new`}>
-              <PlusCircle className="mr-2 h-4 w-4" /> Thêm mới
+              <PlusCircle className="mr-2 h-4 w-4" /> Thêm căn hộ mới
             </Link>
           </Button>
         </div>
@@ -854,7 +884,8 @@ export default function ApartmentsPage() {
                   <TableHead className="w-12 text-center px-2">TT</TableHead>
                   <TableHead>Địa chỉ</TableHead>
                   <TableHead>Mã ID</TableHead>
-                  <TableHead>SĐT Chủ nhà</TableHead>
+                  <TableHead>Trạng thái</TableHead>
+                  <TableHead>SĐT hiển thị</TableHead>
                   <TableHead>Giá</TableHead>
                   <TableHead>Cập nhật</TableHead>
                   <TableHead className="text-center">Hành động</TableHead>
@@ -864,7 +895,7 @@ export default function ApartmentsPage() {
                 {currentApartments.length === 0 ? (
                   <TableRow>
                     <TableCell
-                      colSpan={8}
+                      colSpan={9}
                       className="text-center py-8 text-gray-500"
                     >
                       {activeTab === "push_requests"
@@ -910,6 +941,34 @@ export default function ApartmentsPage() {
                             </span>
                           )}
                         </div>
+                      </TableCell>
+                      <TableCell>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <button
+                              type="button"
+                              disabled={isPending}
+                              onClick={() => void handleToggleStatus(apt)}
+                              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
+                                apt.status === "rented"
+                                  ? "border-gray-200 bg-gray-100 text-gray-600 hover:bg-gray-200"
+                                  : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                              }`}
+                            >
+                              <span
+                                className={`h-1.5 w-1.5 rounded-full ${
+                                  apt.status === "rented" ? "bg-gray-400" : "bg-emerald-500"
+                                }`}
+                              />
+                              {apt.status === "rented" ? "Tạm hết" : "Còn trống"}
+                            </button>
+                          </TooltipTrigger>
+                          <TooltipContent className="bg-white z-[100] border shadow-md">
+                            <p>
+                              Bấm để đổi sang {apt.status === "rented" ? "Còn trống" : "Tạm hết"}
+                            </p>
+                          </TooltipContent>
+                        </Tooltip>
                       </TableCell>
                       <TableCell>
                         <div className="flex items-center gap-2">
@@ -968,7 +1027,7 @@ export default function ApartmentsPage() {
                                   </Button>
                                 </TooltipTrigger>
                                 <TooltipContent className="bg-white z-[100] border shadow-md">
-                                  <p>Đẩy lên đầu (Push thủ công)</p>
+                                  <p>Đẩy lên đầu &amp; đặt Còn trống</p>
                                 </TooltipContent>
                               </Tooltip>
                               <Tooltip>
@@ -1038,6 +1097,23 @@ export default function ApartmentsPage() {
                     <span className="text-xs font-bold text-gray-400 tabular-nums">
                       TT {startIndex + index + 1}
                     </span>
+                    <button
+                      type="button"
+                      disabled={isPending}
+                      onClick={() => void handleToggleStatus(apt)}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                        apt.status === "rented"
+                          ? "border-gray-200 bg-gray-100 text-gray-600"
+                          : "border-emerald-200 bg-emerald-50 text-emerald-700"
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          apt.status === "rented" ? "bg-gray-400" : "bg-emerald-500"
+                        }`}
+                      />
+                      {apt.status === "rented" ? "Tạm hết" : "Còn trống"}
+                    </button>
                   </div>
                   {apt.isPushRequested && (
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-extrabold bg-amber-100 text-amber-800 animate-pulse border border-amber-300 mb-1">
@@ -1196,8 +1272,8 @@ export default function ApartmentsPage() {
             </AlertDialogTitle>
             <AlertDialogDescription>
               {activeTab === "push_requests"
-                ? "Các căn đã chọn sẽ được chấp nhận và đẩy lên đầu trang chủ theo thứ tự hiện tại."
-                : "Các căn đã chọn sẽ được đẩy lên đầu trang chủ theo thứ tự hiện tại trên bảng."}
+                ? "Các căn đã chọn sẽ được chấp nhận, đẩy lên đầu trang chủ và chuyển sang trạng thái Còn trống."
+                : "Các căn đã chọn sẽ được đẩy lên đầu trang chủ và tự động cập nhật sang trạng thái Còn trống."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

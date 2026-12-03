@@ -8,7 +8,7 @@ export function mergeAccountDirectory(profiles: Profile[], authAccounts: AuthAcc
   const authById = new Map(authAccounts.map(a => [a.uid, a]));
   const accounts = [...allIds].map(uid => {
     const profile = byId.get(uid), account = authById.get(uid);
-    const role = ['user', 'collaborator', 'admin', 'director', 'landlord'].includes(profile?.role) ? profile!.role : 'unclassified';
+    const role = ['user', 'collaborator', 'admin', 'director', 'landlord', 'agent'].includes(profile?.role) ? profile!.role : 'unclassified';
     return { uid, displayName: directoryText(profile?.displayName) || directoryText(account?.displayName) || 'Chưa đặt tên',
       ownerAdminId: directoryText(profile?.ownerAdminId),
       email: directoryText(profile?.email) || directoryText(account?.email), role,
@@ -18,5 +18,6 @@ export function mergeAccountDirectory(profiles: Profile[], authAccounts: AuthAcc
   return { accounts, counts: { total: accounts.length, authentication: authAccounts.length, profiles: profiles.length,
     withoutProfile: accounts.filter(a => !a.hasProfile).length, withoutAuth: accounts.filter(a => !a.hasAuth).length,
     customers: accounts.filter(a => a.role === 'user').length, collaborators: accounts.filter(a => a.role === 'collaborator').length,
+    agents: accounts.filter(a => a.role === 'agent').length,
     admins: accounts.filter(a => a.role === 'admin').length, unclassified: accounts.filter(a => a.role === 'unclassified').length } };
 }

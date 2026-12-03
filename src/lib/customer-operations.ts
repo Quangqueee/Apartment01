@@ -8,7 +8,7 @@ export type CustomerFilters = { search?: string; ownerAdminId?: string; assigned
   source?: string; createdFrom?: string; createdTo?: string };
 export type OperationCustomer = { key: string; collection: string; id: string; displayName: string; phoneNumber: string; email: string;
   ownerAdminId: string; createdByAdminId: string; referralCtvId: string; referralName: string; source: string;
-  assignedAdminId: string | null; status: string; revision: number; age: 'legacy' | 'new' | 'unknown';
+  assignedAdminId: string | null; status: string; careNotes?: string; revision: number; age: 'legacy' | 'new' | 'unknown';
   createdAt: string | null; updatedAt: string | null; legacy: boolean; adminReaders: string[]; bookingKeys: string[]; needs: string;
   canProcess: boolean; canManage: boolean; canExport: boolean };
 export function customerKey(collection: string, id: string) { return `${collection}~${id}`; }
@@ -35,9 +35,9 @@ export function customerMatches(c: OperationCustomer, f: CustomerFilters) {
     && (!f.source || f.source === 'all' || c.source === f.source)
     && (!f.createdFrom || !!day && day >= f.createdFrom) && (!f.createdTo || !!day && day <= f.createdTo);
 }
-export function customerCanRead(_c: OperationCustomer, role: string, _uid: string) {
-  return role === 'director' || role === 'admin';
+export function customerCanRead(c: OperationCustomer, role: string, uid: string) {
+  return role === 'director' || role === 'admin' || (role === 'agent' && c.assignedAdminId === uid);
 }
-export function customerCanProcess(_c: OperationCustomer, role: string, _uid: string) {
-  return role === 'director' || role === 'admin';
+export function customerCanProcess(c: OperationCustomer, role: string, uid: string) {
+  return role === 'director' || role === 'admin' || (role === 'agent' && c.assignedAdminId === uid);
 }

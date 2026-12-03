@@ -11,8 +11,8 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 
 type Account = { uid: string; displayName: string; email: string; role: string; ownerAdminId?: string; hasProfile: boolean; hasAuth: boolean; disabled: boolean };
-type Directory = { accounts: Account[]; counts: { total: number; authentication: number; profiles: number; withoutProfile: number; withoutAuth: number; customers: number; collaborators: number; admins: number; unclassified: number } };
-const roles: Record<string, string> = { user: 'Khách hàng', collaborator: 'CTV', admin: 'Admin', director: 'Giám đốc', landlord: 'Chủ nhà', unclassified: 'Chưa xác định vai trò' };
+type Directory = { accounts: Account[]; counts: { total: number; authentication: number; profiles: number; withoutProfile: number; withoutAuth: number; customers: number; collaborators: number; agents?: number; admins: number; unclassified: number } };
+const roles: Record<string, string> = { user: 'Khách hàng', collaborator: 'CTV', agent: 'CTV dẫn khách', admin: 'Admin', director: 'Giám đốc', landlord: 'Chủ nhà', unclassified: 'Chưa xác định vai trò' };
 export default function DirectorAccountDirectory() {
   const { user, userData } = useAuth();
   const { toast } = useToast();
@@ -20,7 +20,6 @@ export default function DirectorAccountDirectory() {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all');
   const [page, setPage] = useState(1);
-  const [ownerFilter, setOwnerFilter] = useState('');
   const [busyUid, setBusyUid] = useState<string | null>(null);
   const director = userData?.role === 'director';
   const staff = director || userData?.role === 'admin';
@@ -43,6 +42,24 @@ export default function DirectorAccountDirectory() {
       await load();
     } catch (e) {
       toast({ variant: 'destructive', title: e instanceof Error ? e.message : 'Không thể truất quyền' });
+    } finally {
+      setBusyUid(null);
+    }
+  };
+
+  const changeRole = async (account: Account, nextRole: string) => {
+    if (!staff || account.uid === user?.uid || account.role === 'director' || nextRole === 'director') return;
+    if (!director && (account.role === 'admin' || nextRole === 'admin')) return;
+    if (nextRole === account.role) return;
+    const label = account.displayName || account.email || account.uid;
+    if (!window.confirm(`Đổi vai trò ${label} thành ${roles[nextRole] || nextRole}?`)) return;
+    setBusyUid(account.uid);
+    try {
+      await accessApi('role', { uid: account.uid, role: nextRole });
+      toast({ title: 'Đã cập nhật vai trò', description: `${label} → ${roles[nextRole] || nextRole}` });
+      await load();
+    } catch (e) {
+      toast({ variant: 'destructive', title: e instanceof Error ? e.message : 'Không thể đổi vai trò' });
     } finally {
       setBusyUid(null);
     }
@@ -71,22 +88,20 @@ export default function DirectorAccountDirectory() {
 
   const needle = searchText(search);
   const visible = directory.accounts.filter(a => (!needle || searchText(`${a.displayName} ${a.email} ${a.uid}`).includes(needle))
-    && (filter === 'all' || filter === 'missing' ? filter !== 'missing' || !a.hasProfile || !a.hasAuth || a.role === 'unclassified' : a.role === filter)
-    && (!ownerFilter || (ownerFilter === 'unowned' ? !a.ownerAdminId : a.ownerAdminId === ownerFilter)))
+    && (filter === 'all' || filter === 'missing' ? filter !== 'missing' || !a.hasProfile || !a.hasAuth || a.role === 'unclassified' : a.role === filter))
     .sort((a, b) => a.displayName.localeCompare(b.displayName, 'vi'));
   const pages = Math.max(1, Math.ceil(visible.length / 25)), currentPage = Math.min(page, pages);
   const current = visible.slice((currentPage - 1) * 25, currentPage * 25);
   const { counts } = directory;
   return <div className="space-y-5 overflow-x-hidden">
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-      {[['Danh bạ đã đối chiếu', counts.total], ['Khách hàng', counts.customers], ['CTV', counts.collaborators], ['Admin', counts.admins]].map(([label, count]) =>
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+      {[['Danh bạ đối chiếu', counts.total], ['Khách hàng', counts.customers], ['CTV', counts.collaborators], ['CTV dẫn khách', counts.agents ?? directory.accounts.filter(a => a.role === 'agent').length], ['Admin', counts.admins]].map(([label, count]) =>
         <Card key={label}><CardContent className="p-4"><p className="text-sm text-muted-foreground">{label}</p><p className="mt-1 text-2xl font-bold">{count}</p></CardContent></Card>)}
     </div>
     <p className="text-sm text-muted-foreground">Đã đối chiếu {counts.authentication} tài khoản đăng nhập và {counts.profiles} hồ sơ dữ liệu. {counts.withoutProfile} tài khoản chưa có hồ sơ; {counts.withoutAuth} hồ sơ chưa có tài khoản đăng nhập tương ứng.</p>
     <Card><CardContent className="p-4 space-y-4">
-      <div className="flex gap-2"><Input className="text-base min-w-0" aria-label="Tìm trong tất cả tài khoản" placeholder="Tìm tên, email hoặc mã tài khoản" value={search} onChange={e => { setSearch(e.target.value); setPage(1); }} /><Button variant="outline" disabled={refreshing} onClick={load}>{refreshing ? 'Đang tải…' : 'Tải lại'}</Button></div>
-      <select aria-label="Lọc CTV hoặc hồ sơ theo Admin quản lý" className="w-full rounded-md border p-2 text-base bg-background" value={ownerFilter} onChange={e => { setOwnerFilter(e.target.value); setPage(1); }}><option value="">Mọi Admin quản lý hồ sơ</option><option value="unowned">Chưa xác định Admin quản lý</option>{directory.accounts.filter(a => ['admin', 'director'].includes(a.role)).map(a => <option key={a.uid} value={a.uid}>{a.displayName}</option>)}</select>
-      <div className="flex flex-wrap gap-2">{[['all', 'Tất cả'], ['user', 'Khách hàng'], ['collaborator', 'CTV'], ['admin', 'Admin'], ['director', 'Giám đốc'], ['landlord', 'Chủ nhà'], ['missing', 'Cần kiểm tra hồ sơ']].map(([value, label]) =>
+      <div className="flex gap-2"><Input className="text-sm min-w-0" aria-label="Tìm trong tất cả tài khoản" placeholder="Tìm tên, email hoặc mã tài khoản..." value={search} onChange={e => { setSearch(e.target.value); setPage(1); }} /><Button size="sm" variant="outline" disabled={refreshing} onClick={load}>{refreshing ? 'Đang tải…' : 'Làm mới'}</Button></div>
+      <div className="flex flex-wrap gap-1.5">{[['all', 'Tất cả'], ['agent', 'CTV dẫn khách'], ['collaborator', 'CTV'], ['admin', 'Admin'], ['director', 'Giám đốc'], ['landlord', 'Chủ nhà'], ['user', 'Khách hàng'], ['missing', 'Cần kiểm tra hồ sơ']].map(([value, label]) =>
         <Button key={value} size="sm" variant={filter === value ? 'default' : 'outline'} onClick={() => { setFilter(value); setPage(1); }}>{label}</Button>)}</div>
       <p className="text-sm">Hiển thị {current.length ? (currentPage - 1) * 25 + 1 : 0}–{Math.min(currentPage * 25, visible.length)} / {visible.length} kết quả · tổng {counts.total} tài khoản.</p>
       {!current.length && <p className="py-8 text-center text-muted-foreground">Không có tài khoản phù hợp.</p>}
@@ -94,13 +109,29 @@ export default function DirectorAccountDirectory() {
         <div className="min-w-0"><p className="font-medium break-words">{a.displayName}</p><p className="text-sm text-muted-foreground break-all">{a.email || 'Chưa có email'}</p>
           <details className="text-xs text-muted-foreground mt-1"><summary className="cursor-pointer">Mã tài khoản</summary><p className="break-all">{a.uid}</p></details></div>
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="secondary">{roles[a.role] || a.role}</Badge>
+          {staff && a.uid !== user?.uid && a.hasProfile && a.role !== 'director' && (director || a.role !== 'admin') ? (
+            <select
+              aria-label={`Đổi vai trò ${a.displayName}`}
+              className="h-8 rounded-md border bg-background px-2 text-xs"
+              value={['user', 'collaborator', 'landlord', 'agent', 'admin'].includes(a.role) ? a.role : 'user'}
+              disabled={busyUid === a.uid}
+              onChange={e => void changeRole(a, e.target.value)}
+            >
+              <option value="user">Khách hàng</option>
+              <option value="collaborator">CTV</option>
+              <option value="landlord">Chủ nhà</option>
+              <option value="agent">CTV dẫn khách</option>
+              {director && <option value="admin">Admin</option>}
+            </select>
+          ) : (
+            <Badge variant="secondary">{roles[a.role] || a.role}</Badge>
+          )}
           {!a.hasProfile && <Badge variant="outline">Chưa có hồ sơ</Badge>}
           {!a.hasAuth && <Badge variant="outline">Chỉ có hồ sơ</Badge>}
           {a.disabled && <Badge variant="destructive">Đã khóa đăng nhập</Badge>}
           {director && a.uid !== user?.uid && a.role === 'admin' && (
             <Button size="sm" variant="destructive" disabled={busyUid === a.uid} onClick={() => void revokeAdmin(a, false)}>
-              {busyUid === a.uid ? 'Đang xử lý…' : 'Truất quyền Admin'}
+              {busyUid === a.uid ? 'Đang xử lý…' : 'Ngắt Admin'}
             </Button>
           )}
           {director && a.uid !== user?.uid && a.hasAuth && a.role !== 'director' && (
