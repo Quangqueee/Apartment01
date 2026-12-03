@@ -52,6 +52,6 @@ export const FAQ_ITEMS: FaqItem[] = [
   {
     question: "Tôi là chủ nhà, làm sao để đăng căn hộ hoặc hợp tác quản lý?",
     answer:
-      "Chủ nhà và nhà đầu tư có thể đăng ký hợp tác tại trang Đăng ký đối tác. Hanoi Residences hỗ trợ môi giới lấp phòng hoặc quản lý vận hành trọn gói (tìm khách, bảo trì, thu tiền). Văn phòng: 173B Trường Chinh, Đống Đa, Hà Nội.",
+      "Chủ nhà và nhà đầu tư có thể đăng ký hợp tác tại trang Đăng ký đối tác. Hanoi Residences hỗ trợ môi giới lấp phòng hoặc quản lý vận hành trọn gói (tìm khách, bảo trì, thu tiền). Văn phòng: 21X Văn Chương, Đống Đa, Hà Nội.",
   },
 ];

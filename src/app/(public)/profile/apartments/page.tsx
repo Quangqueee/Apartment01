@@ -69,6 +69,7 @@ import Footer from "@/components/footer";
 import LandlordShortTermList from "@/components/landlord-short-term-list";
 import { cn } from "@/lib/utils";
 import { SHORT_TERM_PUBLIC_ACCESS } from "@/lib/constants";
+import { getDisplaySourceCode } from "@/lib/source-code";
 import {
   requestPushApartmentClient,
   updateLandlordApartmentStatusClient,
@@ -108,7 +109,7 @@ function LandlordApartmentsContent() {
   const router = useRouter();
   const pathname = usePathname();
   const { toast } = useToast();
-  const { user, loading } = useAuth();
+  const { user, userData, loading } = useAuth();
 
   const [apartments, setApartments] = useState<Apartment[]>([]);
   const [totalApartments, setTotalApartments] = useState(0);
@@ -399,7 +400,7 @@ function LandlordApartmentsContent() {
                             </span>
                           </TableCell>
                           <TableCell className="font-mono text-xs">
-                            {apt.sourceCode || "N/A"}
+                            {getDisplaySourceCode(apt.sourceCode, userData?.role, apt.id, apt.publicNumber) || "N/A"}
                           </TableCell>
 
                           <TableCell>
@@ -569,7 +570,7 @@ function LandlordApartmentsContent() {
                       </div>
 
                       <div className="flex items-center justify-between text-xs text-gray-500">
-                        <span>Mã: {apt.sourceCode || "N/A"}</span>
+                        <span>Mã: {getDisplaySourceCode(apt.sourceCode, userData?.role, apt.id, apt.publicNumber) || "N/A"}</span>
                         <span>
                           {apt.submissionStatus === "published"
                             ? "Đã xuất bản"

@@ -12,7 +12,8 @@ export function useDirectorResource<T>(action: Action, values: Record<string, un
   const { user, userData, loading: authLoading } = useAuth();
   const parameters = JSON.stringify(values);
   const identity = `${user?.uid || ''}:${userData?.role || ''}:${action}:${parameters}`;
-  const enabled = !authLoading && !!user && (userData?.role === 'director' || allowStaff && action === 'customers' && userData?.role === 'admin');
+  const role = userData?.role;
+  const enabled = !authLoading && !!user && (role === 'director' || (role === 'admin' && (action !== 'history' || allowStaff)));
   const [state, setState] = useState({ identity: '', data: null as T | null, loading: true, refreshing: false, error: '', updatedAt: 0 });
   const active = useRef<{ identity: string; queue: ReturnType<typeof createRefreshQueue<T>> } | null>(null);
   const reload = useCallback(() => active.current?.identity === identity ? active.current.queue.request() : Promise.resolve(), [identity]);

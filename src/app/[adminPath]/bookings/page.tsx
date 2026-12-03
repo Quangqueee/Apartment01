@@ -13,6 +13,10 @@ import {
 } from "firebase/firestore";
 import { useToast } from "@/hooks/use-toast";
 import { createNotification } from "@/lib/notifications";
+import { formatViewingPhone, localViewingNow, validateViewingSlots, viewingPreferencesLabel, type ViewingPreferences } from "@/lib/viewing-booking";
+import { ListingReference } from "@/components/listing-reference";
+import { getPublicListingCode } from "@/lib/source-code";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   Loader2,
   ExternalLink,
@@ -55,7 +59,9 @@ const removeVietnameseTones = (str?: string) => {
 interface AdminBooking {
   id: string;
   type: "ctv" | "user" | "external" | "guest";
+  apartmentId?: string;
   apartmentCode?: string;
+  apartmentPublicNumber?: number;
   apartmentLink?: string;
   clientName?: string;
   clientPhone?: string;
@@ -68,6 +74,10 @@ interface AdminBooking {
   userId?: string;
   budget?: string;
   dateTime?: string;
+  confirmedDateTime?: string;
+  confirmedMode?: "in_person" | "video";
+  viewingPreferences?: ViewingPreferences;
+  commissionSnapshot?: string;
   notes?: string;
   adminNotes?: string;
   status: string;
@@ -78,6 +88,7 @@ interface AdminBooking {
   canDelete?: boolean;
   assignedAdminId?: string | null;
   assignedAdminName?: string;
+  confirmedByName?: string;
   isAssignedToMe?: boolean;
   createdAt?: any;
   updatedAt?: any;
@@ -103,7 +114,7 @@ export default function AdminBookingsPage() {
     "all" | "today" | "week" | "month" | "custom"
   >("all");
   const [statusFilter, setStatusFilter] = useState<
-    "all" | "pending" | "approved" | "contacted" | "failed"
+    "all" | "pending" | "approved" | "confirmed" | "contacted" | "failed"
   >("all");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
@@ -118,6 +129,14 @@ export default function AdminBookingsPage() {
   const [isNoteModalOpen, setIsNoteModalOpen] = useState(false);
   const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false);
   const [isSavingNote, setIsSavingNote] = useState(false);
+  const [confirmBooking, setConfirmBooking] = useState<AdminBooking | null>(null);
+  const [confirmDate, setConfirmDate] = useState("");
+  const [confirmTime, setConfirmTime] = useState("");
+  const [confirmMode, setConfirmMode] = useState<"in_person" | "video">("in_person");
+  const [isConfirming, setIsConfirming] = useState(false);
+  const recipientCode = (booking: AdminBooking) => booking.type === "ctv"
+    ? booking.apartmentCode || "N/A"
+    : getPublicListingCode(booking.apartmentId || "", booking.apartmentPublicNumber);
   const [cancelConfirm, setCancelConfirm] = useState<{
     isOpen: boolean;
     booking: AdminBooking | null;
@@ -266,9 +285,11 @@ export default function AdminBookingsPage() {
   const getStatusLabel = (status: string) => {
     switch (status) {
       case "pending":
-        return "Chờ duyệt";
+        return "Chờ xác nhận";
       case "approved":
-        return "Đã duyệt";
+        return "Đã tiếp nhận";
+      case "confirmed":
+        return "Đã xác nhận";
       case "contacted":
         return "Đã dẫn khách";
       case "failed":
@@ -287,7 +308,7 @@ export default function AdminBookingsPage() {
     await createNotification({
       recipientId,
       title: "Cập nhật trạng thái lịch hẹn",
-      message: `Lịch hẹn của bạn cho căn ${booking.apartmentCode || "N/A"} đã được chuyển sang trạng thái ${getStatusLabel(newStatus)}.`,
+      message: newStatus === "confirmed" ? `Lịch xem căn ${recipientCode(booking)} đã được xác nhận: ${formatBookingTime(booking.confirmedDateTime)} (${booking.confirmedMode === "video" ? "video" : "trực tiếp"}). Người phụ trách: ${booking.assignedAdminName || booking.confirmedByName || "Hanoi Residences"}.` : `Yêu cầu xem căn ${recipientCode(booking)} đã chuyển sang: ${getStatusLabel(newStatus)}.`,
       type: "status_update",
       link: "/profile/bookings",
     });
@@ -298,8 +319,21 @@ export default function AdminBookingsPage() {
     newStatus: string,
   ) => {
     if (!booking.canManage) return;
+    if ((booking.status === "confirmed" && ["pending", "approved"].includes(newStatus)) ||
+      (["contacted", "failed"].includes(booking.status) && ["pending", "approved", "confirmed"].includes(newStatus))) {
+      toast({ variant: "destructive", title: "Lịch đã chốt hoặc đã đóng. Vui lòng xử lý qua quy trình điều chỉnh riêng." });
+      return;
+    }
     if (newStatus === "failed") {
       setCancelConfirm({ isOpen: true, booking });
+      return;
+    }
+    if (newStatus === "confirmed") {
+      const [date, time] = (booking.confirmedDateTime || booking.dateTime || "").split("T");
+      setConfirmDate(date || "");
+      setConfirmTime(time || "");
+      setConfirmMode(booking.confirmedMode || booking.viewingPreferences?.mode || "in_person");
+      setConfirmBooking(booking);
       return;
     }
     try {
@@ -316,6 +350,33 @@ export default function AdminBookingsPage() {
     } catch (error) {
       toast({ variant: "destructive", title: "Lỗi cập nhật trạng thái" });
     }
+  };
+
+  const submitConfirmation = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!confirmBooking?.canManage || isConfirming) return;
+    const problem = validateViewingSlots([{ date: confirmDate, time: confirmTime }]);
+    if (!confirmTime || problem) {
+      toast({ variant: "destructive", title: problem || "Cần chọn giờ cụ thể để xác nhận." });
+      return;
+    }
+    setIsConfirming(true);
+    try {
+      const confirmedDateTime = `${confirmDate}T${confirmTime}`;
+      const response = await fetch("/api/viewing-bookings/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${await user!.getIdToken()}` },
+        body: JSON.stringify({ collection: getCollectionNameByType(confirmBooking.type), bookingId: confirmBooking.id, date: confirmDate, time: confirmTime, mode: confirmMode }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Không thể xác nhận lịch.");
+      const updated = { ...confirmBooking, status: "confirmed", dateTime: confirmedDateTime, confirmedDateTime, confirmedMode: confirmMode, confirmedByName: userData?.displayName || user?.displayName || "Hanoi Residences" };
+      patchBooking(confirmBooking, updated);
+      toast({ title: "Đã xác nhận lịch xem nhà" });
+      setConfirmBooking(null);
+    } catch (error) {
+      toast({ variant: "destructive", title: error instanceof Error ? error.message : "Không thể xác nhận lịch" });
+    } finally { setIsConfirming(false); }
   };
 
   const executeCancelBooking = async () => {
@@ -383,7 +444,7 @@ export default function AdminBookingsPage() {
         await createNotification({
           recipientId,
           title: "Ghi chú lịch hẹn được cập nhật",
-          message: `Admin đã cập nhật ghi chú cho lịch hẹn căn ${selectedBooking.apartmentCode || "N/A"}: ${newNoteContent}`,
+          message: `Admin đã cập nhật ghi chú cho lịch hẹn căn ${recipientCode(selectedBooking)}: ${newNoteContent}`,
           type: "status_update",
           link: "/profile/bookings",
         });
@@ -407,6 +468,8 @@ export default function AdminBookingsPage() {
         return "bg-amber-100 text-amber-800 focus:ring-amber-200 hover:bg-amber-200/80";
       case "approved":
         return "bg-blue-100 text-blue-800 focus:ring-blue-200 hover:bg-blue-200/80";
+      case "confirmed":
+        return "bg-indigo-100 text-indigo-800 focus:ring-indigo-200 hover:bg-indigo-200/80";
       case "contacted":
         return "bg-green-100 text-green-800 focus:ring-green-200 hover:bg-green-200/80";
       case "failed":
@@ -419,13 +482,7 @@ export default function AdminBookingsPage() {
   const formatCreationDate = (timestamp: any) => {
     if (!timestamp) return "N/A";
     const date = timestamp.toDate ? timestamp.toDate() : new Date(typeof timestamp.seconds === 'number' ? timestamp.seconds * 1000 : timestamp);
-    return date.toLocaleString("vi-VN", {
-      day: "2-digit",
-      month: "2-digit",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
+    return `${date.toLocaleDateString("vi-VN", { timeZone: "Asia/Bangkok", day: "2-digit", month: "2-digit", year: "numeric" })} · ${date.toLocaleTimeString("vi-VN", { timeZone: "Asia/Bangkok", hour: "2-digit", minute: "2-digit", hour12: false })}`;
   };
 
   const formatBookingTime = (dtStr?: string) => {
@@ -434,7 +491,7 @@ export default function AdminBookingsPage() {
       if (dtStr.includes("T")) {
         const [datePart, timePart] = dtStr.split("T");
         const [y, m, d] = datePart.split("-");
-        return `${timePart} ${d}/${m}/${y}`;
+        return `${d}/${m}/${y} · ${timePart}`;
       } else {
         const [y, m, d] = dtStr.split("-");
         return `${d}/${m}/${y}`;
@@ -557,8 +614,9 @@ export default function AdminBookingsPage() {
               className="w-full md:w-auto h-[38px] pl-4 pr-9 rounded-xl text-xs font-bold border border-gray-200 bg-white text-gray-600 shadow-sm outline-none cursor-pointer appearance-none hover:bg-gray-50 focus:border-[#cda533] focus:ring-1 focus:ring-[#cda533] transition-all"
             >
               <option value="all">Tất cả trạng thái</option>
-              <option value="pending">Chờ duyệt</option>
-              <option value="approved">Đã duyệt</option>
+              <option value="pending">Chờ xác nhận</option>
+              <option value="approved">Đã tiếp nhận</option>
+              <option value="confirmed">Đã xác nhận</option>
               <option value="contacted">Đã liên hệ/dẫn</option>
               <option value="failed">Đã hủy/thất bại</option>
             </select>
@@ -661,8 +719,8 @@ export default function AdminBookingsPage() {
                       {renderSourceBadge(booking.type)}
                     </td>
                     <td className="px-5 py-4 align-middle">
-                      <div className="font-bold text-gray-900 text-base">
-                        {booking.apartmentCode || "N/A"}
+                      <div className="font-bold text-gray-900 text-sm">
+                        <ListingReference code={booking.apartmentCode} compactLegacy={false} />
                       </div>
                       {booking.apartmentLink && (
                         <a
@@ -683,9 +741,7 @@ export default function AdminBookingsPage() {
                             : booking.name || "Khách"}
                         </div>
                         <div className="text-gray-500 text-xs font-semibold tracking-wide">
-                          {booking.type === "ctv"
-                            ? booking.clientPhone
-                            : booking.phone}
+                          {formatViewingPhone(booking.type === "ctv" ? booking.clientPhone : booking.phone)}
                         </div>
                         <p className="mt-1 text-xs text-gray-600 break-words">Admin dẫn khách: {booking.assignedAdminName || 'Chưa phân công'}</p>
                         {userData?.role === "director" && <p className="text-xs text-gray-500 break-all">Admin quản lý dữ liệu: {booking.ownerAdminId || "Chưa xác định"}</p>}
@@ -708,7 +764,8 @@ export default function AdminBookingsPage() {
                     </td>
                     <td className="px-5 py-4 align-middle">
                       <div className="font-bold text-gray-900 mb-1.5 whitespace-nowrap text-sm">
-                        {formatBookingTime(booking.dateTime)}
+                        {formatBookingTime(booking.confirmedDateTime || booking.dateTime)}
+                        {booking.viewingPreferences && <p className="mt-1 text-xs font-normal text-gray-600">Đề xuất: {viewingPreferencesLabel(booking.viewingPreferences)}</p>}
                       </div>
                       <div
                         className="text-xs text-gray-600 leading-relaxed line-clamp-2"
@@ -734,14 +791,15 @@ export default function AdminBookingsPage() {
                             value="pending"
                             className="bg-white text-gray-900 font-semibold"
                           >
-                            Chờ duyệt
+                             Chờ xác nhận
                           </option>
                           <option
                             value="approved"
                             className="bg-white text-gray-900 font-semibold"
                           >
-                            Đã duyệt
+                             Đã tiếp nhận
                           </option>
+                          <option value="confirmed" className="bg-white text-gray-900 font-semibold">Xác nhận lịch…</option>
                           <option
                             value="contacted"
                             className="bg-white text-gray-900 font-semibold"
@@ -867,9 +925,7 @@ export default function AdminBookingsPage() {
                         : booking.name}
                     </div>
                     <div className="font-medium text-gray-500 text-sm">
-                      {booking.type === "ctv"
-                        ? booking.clientPhone
-                        : booking.phone}
+                      {formatViewingPhone(booking.type === "ctv" ? booking.clientPhone : booking.phone)}
                     </div>
                     <p className="mt-1 text-xs text-gray-600 break-words">Admin dẫn khách: {booking.assignedAdminName || 'Chưa phân công'}</p>
                     {userData?.role === "director" && <p className="text-xs text-gray-500 break-all">Admin quản lý dữ liệu: {booking.ownerAdminId || "Chưa xác định"}</p>}
@@ -883,8 +939,8 @@ export default function AdminBookingsPage() {
                     <span className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-0.5">
                       Mã Căn
                     </span>
-                    <div className="font-black text-[#cda533] text-lg leading-none">
-                      {booking.apartmentCode || "N/A"}
+                    <div className="font-black text-[#cda533] text-base leading-none">
+                      <ListingReference code={booking.apartmentCode} compactLegacy={false} />
                     </div>
                     {booking.apartmentLink && (
                       <a
@@ -903,7 +959,7 @@ export default function AdminBookingsPage() {
                   <div className="flex justify-between items-center">
                     <div className="text-sm font-bold text-gray-900 flex items-center gap-1.5">
                       <CalendarDays className="h-4 w-4 text-gray-400" />
-                      {formatBookingTime(booking.dateTime)}
+                      {formatBookingTime(booking.confirmedDateTime || booking.dateTime)}
                     </div>
                     <button
                       onClick={() => {
@@ -916,6 +972,7 @@ export default function AdminBookingsPage() {
                       Form
                     </button>
                   </div>
+                  {booking.viewingPreferences && <p className="text-xs text-gray-600">Đề xuất: {viewingPreferencesLabel(booking.viewingPreferences)}</p>}
                 </div>
 
                 <div className="grid grid-cols-2 gap-2 pt-1 border-t border-gray-50">
@@ -931,14 +988,15 @@ export default function AdminBookingsPage() {
                         value="pending"
                         className="bg-white text-gray-900 font-semibold"
                       >
-                        Chờ duyệt
+                        Chờ xác nhận
                       </option>
                       <option
                         value="approved"
                         className="bg-white text-gray-900 font-semibold"
                       >
-                        Đã duyệt
+                        Đã tiếp nhận
                       </option>
+                      <option value="confirmed" className="bg-white text-gray-900 font-semibold">Xác nhận lịch…</option>
                       <option
                         value="contacted"
                         className="bg-white text-gray-900 font-semibold"
@@ -1025,6 +1083,19 @@ export default function AdminBookingsPage() {
         isOpen={isAddModalOpen}
         onClose={() => { setIsAddModalOpen(false); setRefreshTick(previous => previous + 1); }}
       />
+
+      <Dialog open={!!confirmBooking} onOpenChange={open => !open && setConfirmBooking(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader><DialogTitle>Xác nhận lịch xem nhà</DialogTitle><DialogDescription>Chọn một ngày giờ cụ thể đã thống nhất với khách hoặc CTV. Thông báo sẽ được gửi sau khi lưu.</DialogDescription></DialogHeader>
+          {confirmBooking && <form onSubmit={submitConfirmation} className="space-y-4">
+            {confirmBooking.viewingPreferences && <p className="text-sm text-gray-600">Khách đề xuất: {viewingPreferencesLabel(confirmBooking.viewingPreferences)}</p>}
+            <label className="block text-sm font-medium">Ngày xem<input required type="date" min={localViewingNow().slice(0, 10)} value={confirmDate} onChange={e => setConfirmDate(e.target.value)} className="mt-1 w-full rounded-md border p-2" /></label>
+            <label className="block text-sm font-medium">Giờ xem (08:00–22:00)<input required type="time" min="08:00" max="22:00" value={confirmTime} onChange={e => setConfirmTime(e.target.value)} className="mt-1 w-full rounded-md border p-2" /></label>
+            <label className="block text-sm font-medium">Hình thức<select value={confirmMode} onChange={e => setConfirmMode(e.target.value as "in_person" | "video")} className="mt-1 w-full rounded-md border p-2"><option value="in_person">Trực tiếp</option><option value="video">Qua video</option></select></label>
+            <button type="submit" disabled={isConfirming} className="w-full rounded-md bg-[#cda533] p-3 font-semibold text-white disabled:opacity-50">{isConfirming ? "Đang lưu…" : "Xác nhận và thông báo"}</button>
+          </form>}
+        </DialogContent>
+      </Dialog>
 
       <CancelConfirmModal
         isOpen={cancelConfirm.isOpen}

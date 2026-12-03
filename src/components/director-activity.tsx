@@ -1,5 +1,6 @@
 'use client';
 import { useState } from 'react';
+import { useAuth } from '@/context/auth-context';
 import { useDirectorResource } from '@/hooks/use-director-resource';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -12,10 +13,13 @@ const labels: Record<string, string> = { 'booking-work-assign': 'Giao / đổi A
   'customer-view-add': 'Cấp quyền xem khách hàng', 'customer-view-remove': 'Thu hồi quyền xem riêng', 'role-change': 'Đổi vai trò tài khoản',
   'operator-role-change': 'Operator đổi vai trò', 'owner-assign': 'Phân công chủ quản lý', 'share-approved': 'Duyệt chia sẻ', 'share-rejected': 'Từ chối chia sẻ',
   'share-replaced': 'Cập nhật quyền xem danh sách', 'share-request': 'Tạo đề nghị', 'phone-update': 'Cập nhật liên hệ riêng tư',
-  'customer-legacy-baseline': 'Chốt khách hàng cũ', 'legacy-admin-read-restore': 'Khôi phục quyền Admin cũ' };
+  'customer-legacy-baseline': 'Chốt khách hàng cũ', 'legacy-admin-read-restore': 'Khôi phục quyền Admin cũ',
+  'admin-revoked': 'Truất quyền Admin', 'account-disabled': 'Khóa đăng nhập tài khoản', 'account-enabled': 'Mở khóa đăng nhập tài khoản' };
 export default function DirectorActivity({ accounts }: { accounts: { uid: string; label: string }[] }) {
+  const { userData } = useAuth();
   const { data, loading, refreshing, error, reload } = useDirectorResource<{ events: Event[] }>('history');
   const [search, setSearch] = useState('');
+  if (userData?.role !== 'director') return <p role="alert">Chỉ Giám đốc mới xem được lịch sử thao tác.</p>;
   const name = (uid: string) => accounts.find(a => a.uid === uid)?.label || uid || 'Chưa xác định';
   const visible = (data?.events || []).filter(e => searchText(`${labels[e.action] || e.action} ${name(e.actorUid)} ${e.target.join(' ')}`).includes(searchText(search)));
   if (loading) return <p role="status">Đang tải lịch sử…</p>;

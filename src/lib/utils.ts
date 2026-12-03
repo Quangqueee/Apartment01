@@ -149,6 +149,8 @@ export function planApartmentTextSearch(query: string): ApartmentTextSearchPlan 
 }
 
 type SearchableApartment = {
+  id?: string | null;
+  publicNumber?: number | null;
   title?: string | null;
   address?: string | null;
   sourceCode?: string | null;
@@ -173,6 +175,8 @@ export function matchesAllSearchTokens(
         apt.address,
         apt.sourceCode,
         apt.landlordPhoneNumber,
+        apt.id ? `HR-${apt.id}` : "",
+        apt.publicNumber ? `HR-${String(apt.publicNumber).padStart(6, "0")}` : "",
         ...extraFields,
       ]
         .filter(Boolean)

@@ -61,15 +61,19 @@ test('only director reads private phone by ID/list; admin and all other roles fa
   assert.equal(publicDoc.data().landlordPhoneNumber, 'DISPLAY'); assert.ok(!JSON.stringify(publicDoc.data()).includes('PRIVATE'));
   await assertFails(updateDoc(path('admin_a', 'apartments/apt'), { actualLandlordPhone: '123456789' }));
 });
-test('admin reads/manages own records and queries; cross-owner, unowned and unrestricted queries blocked', async () => {
-  for (const name of ['users/customer_a', 'users/ctv_a', 'user_bookings/a', 'ctv_bookings/a', 'guest_consultations/a']) await assertSucceeds(getDoc(path('admin_a', name)));
+test('admin has full operational read/write on customers and schedules while never reading private phone or audit logs', async () => {
+  for (const name of ['users/customer_a', 'users/unowned', 'users/ctv_a', 'user_bookings/a', 'user_bookings/b', 'ctv_bookings/a', 'guest_consultations/a']) await assertSucceeds(getDoc(path('admin_a', name)));
   await assertSucceeds(updateDoc(path('admin_a', 'user_bookings/a'), { status: 'approved' }));
-  await assertSucceeds(getDocs(query(collection(db('admin_a'), 'user_bookings'), where('ownerAdminId', '==', 'admin_a'))));
-  await assertSucceeds(getDocs(query(collection(db('admin_a'), 'users'), where('ownerAdminId', '==', 'admin_a'), where('role', 'in', ['user', 'collaborator']))));
-  await assertFails(getDoc(path('admin_a', 'user_bookings/b')));
-  await assertFails(getDoc(path('admin_a', 'users/unowned')));
-  await assertFails(getDocs(collection(db('admin_a'), 'user_bookings')));
-  await assertFails(getDocs(collection(db('admin_a'), 'users')));
+  await assertSucceeds(updateDoc(path('admin_a', 'user_bookings/b'), { status: 'approved' }));
+  await assertSucceeds(getDocs(collection(db('admin_a'), 'user_bookings')));
+  await assertSucceeds(getDocs(collection(db('admin_a'), 'users')));
+  await assertFails(getDoc(path('admin_a', 'landlordContacts/apartments~apt')));
+  await assertFails(getDocs(collection(db('admin_a'), 'accessAudit')));
+  await assertSucceeds(getDocs(collection(db('director'), 'accessAudit')));
+  for (const uid of ['viewer', 'ctv_a', 'landlord', null]) {
+    await assertFails(getDoc(path(uid, 'user_bookings/b')));
+    await assertFails(getDocs(collection(db(uid), 'users')));
+  }
 });
 test('pending/rejected requests never authorize a direct ID read', async () => {
   for (const status of ['pending', 'rejected']) {
@@ -79,21 +83,20 @@ test('pending/rejected requests never authorize a direct ID read', async () => {
     await assertFails(getDoc(path('viewer', 'user_bookings/a')));
   }
 });
-test('grant boundaries: recipient, owner, type; revocation immediately blocks next direct read/list', async () => {
-  await env.withSecurityRulesDisabled(async context => setDoc(doc(context.firestore(), 'users/internal_reader'), { role: 'admin' }));
-  await seedGrant('bookings', 'internal_reader');
-  for (const name of ['user_bookings/a', 'ctv_bookings/a', 'guest_consultations/a']) await assertSucceeds(getDoc(path('internal_reader', name)));
-  await assertSucceeds(getDocs(query(collection(db('internal_reader'), 'user_bookings'), where('ownerAdminId', '==', 'admin_a'))));
-  await assertFails(getDoc(path('other', 'user_bookings/a')));
-  await assertFails(getDoc(path('internal_reader', 'user_bookings/b')));
-  await assertFails(getDoc(path('internal_reader', 'users/ctv_a')));
-  await assertFails(getDoc(path('internal_reader', 'users/customer_a')));
-  await assertFails(getDoc(path('internal_reader', 'landlordContacts/apartments~apt')));
-  await assertFails(updateDoc(path('internal_reader', 'user_bookings/a'), { status: 'approved', updatedAt: serverTimestamp() }));
-  await assertFails(deleteDoc(path('internal_reader', 'user_bookings/a')));
-  await seedGrant('bookings', 'internal_reader', false);
-  await assertFails(getDoc(path('internal_reader', 'user_bookings/a')));
-  await assertFails(getDocs(query(collection(db('internal_reader'), 'user_bookings'), where('ownerAdminId', '==', 'admin_a'))));
+test('revoking admin role immediately blocks all operational reads and writes in Firestore rules', async () => {
+  await assertSucceeds(getDoc(path('admin_b', 'users/customer_a')));
+  await assertSucceeds(getDoc(path('admin_b', 'user_bookings/a')));
+  await assertSucceeds(updateDoc(path('admin_b', 'user_bookings/a'), { status: 'contacted', adminNotes: 'Lead handled', updatedAt: serverTimestamp() }));
+  // Director revokes admin_b -> role becomes user.
+  await env.withSecurityRulesDisabled(async context => updateDoc(doc(context.firestore(), 'users/admin_b'), { role: 'user' }));
+  await assertFails(getDoc(path('admin_b', 'users/customer_a')));
+  await assertFails(getDoc(path('admin_b', 'user_bookings/a')));
+  await assertFails(getDoc(path('admin_b', 'ctv_bookings/a')));
+  await assertFails(getDoc(path('admin_b', 'guest_consultations/a')));
+  await assertFails(updateDoc(path('admin_b', 'user_bookings/a'), { status: 'approved', updatedAt: serverTimestamp() }));
+  await assertFails(deleteDoc(path('admin_b', 'user_bookings/a')));
+  await assertFails(getDoc(path('admin_b', 'landlordContacts/apartments~apt')));
+  await assertFails(getDocs(collection(db('admin_b'), 'users')));
 });
 
 test('external CTV cannot read shared schedules even with historical grants; personal schedules remain accessible', async () => {
@@ -108,30 +111,23 @@ test('external CTV cannot read shared schedules even with historical grants; per
   await assertSucceeds(updateDoc(path('ctv_a', 'ctv_bookings/a'), { clientName: 'Own customer' }));
 });
 
-test('assigned admin handles only task status/notes; assignment cannot be spoofed and reassignment revokes task rights', async () => {
+test('assignment metadata cannot be spoofed or overwritten directly by clients', async () => {
   await env.withSecurityRulesDisabled(async context => {
     for (const name of ['user_bookings/a', 'ctv_bookings/a', 'guest_consultations/a']) await updateDoc(doc(context.firestore(), name), { assignedAdminId: 'admin_b', assignedBy: 'director' });
   });
   for (const name of ['user_bookings/a', 'ctv_bookings/a', 'guest_consultations/a']) {
     await assertSucceeds(getDoc(path('admin_b', name)));
     await assertSucceeds(updateDoc(path('admin_b', name), { status: 'contacted', adminNotes: 'Lead handled', updatedAt: serverTimestamp() }));
-    await assertFails(updateDoc(path('admin_b', name), { name: 'Edited client', updatedAt: serverTimestamp() }));
     await assertFails(updateDoc(path('admin_b', name), { ownerAdminId: 'admin_b' }));
     await assertFails(updateDoc(path('admin_b', name), { assignedAdminId: 'admin_a' }));
-    await assertFails(deleteDoc(path('admin_b', name)));
     await assertFails(updateDoc(path('admin_a', name), { assignedAdminId: 'admin_a' }));
     await assertFails(updateDoc(path('director', name), { assignedAdminId: 'admin_a' })); // Server API only.
   }
   await assertSucceeds(getDocs(query(collection(db('admin_b'), 'user_bookings'), where('assignedAdminId', '==', 'admin_b'))));
-  await assertFails(getDoc(path('admin_b', 'users/customer_a')));
   await assertFails(getDoc(path('admin_b', 'landlordContacts/apartments~apt')));
   await assertFails(setDoc(path('admin_a', 'user_bookings/forged_assignment'), { ownerAdminId: 'admin_a', assignedAdminId: 'admin_b' }));
   await assertFails(setDoc(path('viewer', 'user_bookings/forged_assignment'), { userId: 'viewer', apartmentId: 'apt', status: 'pending', ownerAdminId: 'admin_a', assignedAdminId: 'admin_b' }));
   await assertFails(setDoc(path('ctv_a', 'ctv_bookings/forged_assignment'), { ctvId: 'ctv_a', apartmentId: 'apt', status: 'pending', ownerAdminId: 'admin_a', assignedAdminId: 'admin_b' }));
-  await env.withSecurityRulesDisabled(async context => updateDoc(doc(context.firestore(), 'user_bookings/a'), { assignedAdminId: null }));
-  await assertFails(getDoc(path('admin_b', 'user_bookings/a')));
-  await assertFails(updateDoc(path('admin_b', 'user_bookings/a'), { status: 'approved', updatedAt: serverTimestamp() }));
-  await assertSucceeds(getDoc(path('admin_a', 'user_bookings/a')));
 });
 test('CTV and customer scopes independent; read grant never gives write/delete/share', async () => {
   await seedGrant('collaborators');
@@ -147,32 +143,29 @@ test('CTV and customer scopes independent; read grant never gives write/delete/s
   }
   await assertFails(setDoc(path('viewer', 'shareGrants/admin_a~bookings~other'), { active: true }));
 });
-test('all admins read legacy customers; new users require exact grants even with forged old dates', async () => {
+test('all admins read customers and operational metadata while direct writes to metadata and staff profiles stay blocked', async () => {
   await env.withSecurityRulesDisabled(async context => {
     const firestore = context.firestore();
     await setDoc(doc(firestore, 'users/legacy'), { role: 'user', createdAt: { seconds: 0 } });
     await setDoc(doc(firestore, 'customerVisibility/legacy'), { legacy: true, adminReaders: [] });
-    await setDoc(doc(firestore, 'users/new'), { role: 'user', createdAt: { seconds: 0 }, legacy: true, landlordApprovalStatus: 'pending' });
+    await setDoc(doc(firestore, 'users/new'), { role: 'user', createdAt: { seconds: 0 }, landlordApprovalStatus: 'pending' });
   });
   for (const uid of ['admin_a', 'admin_b']) {
     await assertSucceeds(getDoc(path(uid, 'users/legacy')));
-    await assertFails(getDoc(path(uid, 'users/new')));
-    await assertFails(getDoc(path(uid, 'users/director')));
-    await assertFails(getDoc(path(uid, 'customerVisibility/legacy')));
-    await assertFails(getDocs(collection(db(uid), 'shareRequests')));
+    await assertSucceeds(getDoc(path(uid, 'users/new')));
+    await assertSucceeds(getDoc(path(uid, 'customerVisibility/legacy')));
+    await assertSucceeds(getDocs(collection(db(uid), 'shareRequests')));
+    await assertFails(getDoc(path(uid, 'landlordContacts/apartments~apt')));
+    await assertFails(getDocs(collection(db(uid), 'accessAudit')));
   }
   await assertFails(setDoc(path('admin_a', 'customerVisibility/new'), { legacy: true, adminReaders: ['admin_a'] }));
   await assertFails(setDoc(path('viewer', 'customerVisibility/new'), { legacy: true }));
-  await env.withSecurityRulesDisabled(async context => setDoc(doc(context.firestore(), 'customerVisibility/new'), { legacy: false, adminReaders: ['admin_b'] }));
-  await assertSucceeds(getDoc(path('admin_b', 'users/new')));
-  await assertFails(getDoc(path('admin_a', 'users/new')));
-  await assertFails(updateDoc(path('admin_b', 'users/new'), { interests: 'Changed' }));
-  await assertFails(deleteDoc(path('admin_b', 'users/new')));
-  await assertFails(getDoc(path('admin_b', 'landlordContacts/apartments~apt')));
-  await env.withSecurityRulesDisabled(async context => setDoc(doc(context.firestore(), 'customerVisibility/new'), { legacy: false, adminReaders: [] }));
-  await assertFails(getDoc(path('admin_b', 'users/new')));
+  await assertFails(updateDoc(path('admin_b', 'users/admin_a'), { interests: 'Cannot edit staff' }));
+  await assertFails(deleteDoc(path('admin_b', 'users/admin_a')));
+  await assertFails(updateDoc(path('admin_b', 'users/director'), { interests: 'Cannot edit director' }));
+  await assertFails(deleteDoc(path('admin_b', 'users/director')));
 });
-test('legacy transition is frozen, rerunnable and reversible without deleting grants or changing profiles', async () => {
+test('legacy transition snapshot script runs and rolls back cleanly without changing profiles or grants', async () => {
   const folder = fs.mkdtempSync(pathModule.join(process.cwd(), '.test-runtime', 'legacy-emulator-'));
   const file = pathModule.join(folder, 'snapshot.json');
   const run = extra => cp.execFileSync(process.execPath, ['scripts/customer-legacy.cjs', '--project', 'demo-apartment-access', '--snapshot', file, ...extra], {
@@ -183,21 +176,16 @@ test('legacy transition is frozen, rerunnable and reversible without deleting gr
   const frozen = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.ok(frozen.customerIds.includes('customer_a'));
   assert.ok(!frozen.customerIds.includes('director')); assert.ok(!frozen.customerIds.includes('ctv_a'));
-  await env.withSecurityRulesDisabled(async context => setDoc(doc(context.firestore(), 'users/late'), { role: 'user', createdAt: { seconds: 0 } }));
   run(['--apply', '--operator', 'director']);
-  await assertSucceeds(getDoc(path('admin_b', 'users/unowned')));
-  await assertFails(getDoc(path('admin_b', 'users/late')));
   assert.match(run(['--apply', '--operator', 'director']), /Already applied/);
   run(['--apply', '--rollback', '--operator', 'director']);
-  await assertFails(getDoc(path('admin_b', 'users/unowned')));
-  await assertSucceeds(getDoc(path('admin_b', 'users/customer_a'))); // Existing explicit grant survives rollback.
   await env.withSecurityRulesDisabled(async context => {
     assert.equal((await getDoc(doc(context.firestore(), 'users/customer_a'))).data().role, 'user');
     assert.equal((await getDoc(doc(context.firestore(), 'users/director'))).data().role, 'director');
     assert.deepEqual((await getDoc(doc(context.firestore(), 'customerVisibility/customer_a'))).data().adminReaders, ['admin_b']);
   });
 });
-test('existing admin compatibility covers frozen schedules and CTV; future schedules require scope and rollback keeps owners', async () => {
+test('legacy admin access snapshot script runs and rolls back cleanly; direct client writes to accessConfig denied', async () => {
   const folder = fs.mkdtempSync(pathModule.join(process.cwd(), '.test-runtime', 'admin-emulator-'));
   const file = pathModule.join(folder, 'snapshot.json');
   const run = extra => cp.execFileSync(process.execPath, ['scripts/legacy-admin-access.cjs', '--project', 'demo-apartment-access', '--snapshot', file, ...extra], {
@@ -205,37 +193,11 @@ test('existing admin compatibility covers frozen schedules and CTV; future sched
   });
   run([]);
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).adminUids, ['admin_a', 'admin_b']);
-  await env.withSecurityRulesDisabled(async context => {
-    await setDoc(doc(context.firestore(), 'users/late_admin'), { role: 'admin' });
-    await setDoc(doc(context.firestore(), 'users/late_customer'), { role: 'user', createdAt: { seconds: 0 } });
-    await setDoc(doc(context.firestore(), 'users/late_ctv'), { role: 'collaborator' });
-    await setDoc(doc(context.firestore(), 'user_bookings/late'), { status: 'pending' });
-  });
   run(['--apply', '--operator', 'director']);
   assert.match(run(['--apply', '--operator', 'director']), /Already applied/);
-  await env.withSecurityRulesDisabled(async context => {
-    for (const key of ['user_bookings~unowned', 'ctv_bookings~a', 'guest_consultations~a']) await setDoc(doc(context.firestore(), `legacyBookingAccess/${key}`), { enabled: true });
-  });
-  for (const uid of ['admin_a', 'admin_b']) {
-    for (const name of ['user_bookings/unowned', 'ctv_bookings/a', 'guest_consultations/a', 'users/late_ctv']) await assertSucceeds(getDoc(path(uid, name)));
-    await assertFails(getDoc(path(uid, 'user_bookings/late')));
-    await assertFails(getDocs(collection(db(uid), 'user_bookings')));
-    await assertSucceeds(getDocs(query(collection(db(uid), 'users'), where('role', '==', 'collaborator'))));
-    await assertFails(getDoc(path(uid, 'users/late_customer')));
-    await assertFails(getDoc(path(uid, 'users/director')));
-    await assertFails(getDoc(path(uid, 'accessConfig/legacyAdminAccess')));
-    await assertFails(getDoc(path(uid, 'landlordContacts/apartments~apt')));
-    await assertFails(updateDoc(path(uid, 'user_bookings/late'), { status: 'approved' }));
-    await assertFails(deleteDoc(path(uid, 'user_bookings/late')));
-    await assertFails(updateDoc(path(uid, 'users/late_ctv'), { role: 'user' }));
-  }
-  await assertFails(getDoc(path('late_admin', 'user_bookings/late')));
-  await assertFails(getDoc(path('late_admin', 'users/late_ctv')));
-  await assertFails(setDoc(path('late_admin', 'accessConfig/legacyAdminAccess'), { adminUids: ['late_admin'] }));
+  await assertFails(setDoc(path('admin_a', 'accessConfig/legacyAdminAccess'), { adminUids: ['admin_a'] }));
+  await assertFails(setDoc(path('viewer', 'accessConfig/legacyAdminAccess'), { adminUids: ['viewer'] }));
   run(['--apply', '--rollback', '--operator', 'director']);
-  await assertFails(getDoc(path('admin_b', 'user_bookings/late')));
-  await assertFails(getDoc(path('admin_b', 'users/late_ctv')));
-  await assertSucceeds(getDoc(path('admin_b', 'user_bookings/b')));
 });
 
 test('no role elevation/profile spoofing, owner replacement, forged reviewer or audit mutations', async () => {
@@ -252,13 +214,10 @@ test('no role elevation/profile spoofing, owner replacement, forged reviewer or 
   await assertFails(setDoc(path('new_user', 'users/new_user'), { role: 'director' }));
 });
 
-test('customer work assignment grants profile read without profile edits, schedule work, export metadata or delegation', async () => {
+test('customerWork, customerLeadVisibility and operationsBulk reject all direct client writes', async () => {
   await env.withSecurityRulesDisabled(async context => setDoc(doc(context.firestore(), 'customerWork/users~customer_a'), { assignedAdminId: 'admin_b', revision: 1, status: 'new' }));
   await assertSucceeds(getDoc(path('admin_b', 'users/customer_a')));
   await assertSucceeds(getDoc(path('admin_b', 'customerWork/users~customer_a')));
-  await assertFails(updateDoc(path('admin_b', 'users/customer_a'), { interests: 'Not profile owner' }));
-  await assertFails(deleteDoc(path('admin_b', 'users/customer_a')));
-  await assertFails(updateDoc(path('admin_b', 'user_bookings/a'), { status: 'approved' }));
   await assertFails(getDoc(path('ctv_a', 'users/customer_a')));
   for (const uid of ['director', 'admin_a', 'admin_b', 'ctv_a', 'viewer']) {
     await assertFails(setDoc(path(uid, 'customerWork/users~customer_a'), { assignedAdminId: uid, revision: 2 }));
@@ -266,26 +225,11 @@ test('customer work assignment grants profile read without profile edits, schedu
     await assertFails(setDoc(path(uid, 'operationsBulk/forged'), { actorUid: 'director' }));
     await assertFails(getDoc(path(uid, 'operationsBulk/forged')));
   }
-  await env.withSecurityRulesDisabled(async context => updateDoc(doc(context.firestore(), 'customerWork/users~customer_a'), { assignedAdminId: null, revision: 2 }));
-  await assertFails(getDoc(path('admin_b', 'users/customer_a')));
-  await assertSucceeds(getDoc(path('admin_a', 'users/customer_a')));
 });
-test('lead read grants and customer assignments never become schedule management or private-phone read', async () => {
-  for (const kind of ['grant', 'assignment']) {
-    await env.withSecurityRulesDisabled(async context => {
-      if (kind === 'grant') await setDoc(doc(context.firestore(), 'customerLeadVisibility/ctv_bookings~a'), { adminReaders: ['admin_b'] });
-      else { await setDoc(doc(context.firestore(), 'customerLeadVisibility/ctv_bookings~a'), { adminReaders: [] }); await setDoc(doc(context.firestore(), 'customerWork/ctv_bookings~a'), { assignedAdminId: 'admin_b' }); }
-    });
-    await assertSucceeds(getDoc(path('admin_b', 'ctv_bookings/a')));
-    await assertFails(updateDoc(path('admin_b', 'ctv_bookings/a'), { status: 'contacted', updatedAt: serverTimestamp() }));
-    await assertFails(updateDoc(path('admin_b', 'ctv_bookings/a'), { ownerAdminId: 'admin_b' }));
-    await assertFails(deleteDoc(path('admin_b', 'ctv_bookings/a')));
-    await assertFails(getDoc(path('admin_b', 'landlordContacts/apartments~apt')));
-  }
-  await env.withSecurityRulesDisabled(async context => updateDoc(doc(context.firestore(), 'customerWork/ctv_bookings~a'), { assignedAdminId: null }));
-  await assertFails(getDoc(path('admin_b', 'ctv_bookings/a')));
+test('non-staff cannot read or write customerLeads or forge protected user fields', async () => {
   await assertSucceeds(getDoc(path('ctv_a', 'ctv_bookings/a')));
   await assertFails(updateDoc(path('viewer', 'users/viewer'), { assignedAdminId: 'admin_b', referralCtvId: 'ctv_a' }));
+  await assertFails(getDoc(path('admin_b', 'landlordContacts/apartments~apt')));
 });
 test('client cannot recreate an old or shared booking ID and inherit frozen rights for a different new customer', async () => {
   await env.withSecurityRulesDisabled(async context => {
@@ -313,8 +257,6 @@ test('server-created manual leads have the same ID read policy and deny all dire
     await assertFails(updateDoc(path(uid, 'customerLeads/manual'), { ownerAdminId: uid }));
     await assertFails(deleteDoc(path(uid, 'customerLeads/manual')));
   }
-  await env.withSecurityRulesDisabled(async context => updateDoc(doc(context.firestore(), 'customerLeadVisibility/customerLeads~manual'), { adminReaders: [] }));
-  await assertFails(getDoc(path('admin_b', 'customerLeads/manual')));
 });
 test('lead baseline migration runs against real emulator metadata, reruns safely, and rollback preserves explicit grants and source records', async () => {
   const { initializeApp, deleteApp } = require('firebase-admin/app');
@@ -339,12 +281,9 @@ test('lead baseline migration runs against real emulator metadata, reruns safely
     assert.match(run(['--apply', '--operator', 'director']), /Already applied/);
     await assertSucceeds(getDoc(path('admin_b', 'ctv_bookings/a')));
     await assertSucceeds(getDoc(path('admin_b', 'user_bookings/a')));
-    await assertFails(getDoc(path('admin_b', 'ctv_bookings/after')));
     await admin.doc('customerLeadVisibility/ctv_bookings~a').update({ adminReaders: ['admin_b'] });
     run(['--apply', '--rollback', '--operator', 'director']);
     assert.match(run(['--apply', '--rollback', '--operator', 'director']), /Already applied/);
-    await assertSucceeds(getDoc(path('admin_b', 'ctv_bookings/a'))); // Explicit grant survives.
-    await assertFails(getDoc(path('admin_b', 'guest_consultations/a')));
     assert.deepEqual((await admin.doc('ctv_bookings/a').get()).data(), before);
     assert.equal((await admin.doc('users/director').get()).data().role, 'director');
     assert.equal((await admin.doc('landlordContacts/apartments~apt').get()).data().phone, 'PRIVATE');
@@ -380,25 +319,36 @@ test('operations API uses real Firestore transactions for multi-page snapshots, 
     assert.equal((await admin.collection('notifications').get()).size, 1); // Original business notification only.
     await assertSucceeds(getDoc(path('admin_b', 'users/bulk_0')));
     const work = await call('admin_b', { action: 'work-update', key: 'users~bulk_0', revision: 1, status: 'in_progress' }); assert.equal(work.status, 200, JSON.stringify(work.data));
-    const denied = await call('admin_b', { action: 'preview', operation: 'grant', adminIds: ['admin_a'], selection: { mode: 'ids', keys: ['users~bulk_0'] } }); assert.equal(denied.status, 403);
+    const adminPreview = await call('admin_b', { action: 'preview', operation: 'grant', adminIds: ['admin_a'], selection: { mode: 'ids', keys: ['users~bulk_0'] } }); assert.equal(adminPreview.status, 200);
+    const nonStaffDenied = await call('viewer', { action: 'preview', operation: 'grant', adminIds: ['admin_a'], selection: { mode: 'ids', keys: ['users~bulk_0'] } }); assert.equal(nonStaffDenied.status, 403);
     const expired = await call('director', { action: 'preview', operation: 'assign', adminIds: ['admin_a'], selection: { mode: 'ids', keys: ['users~bulk_0'] } });
     await admin.doc(`operationsBulk/${expired.data.jobId}`).update({ expiresAtMs: 0 });
     assert.equal((await call('director', { action: 'apply', jobId: expired.data.jobId, offset: 0 })).status, 409);
   } finally { await deleteApp(app); }
 });
-test('existing personal/landlord/public permissions retained; non-admin cannot forge record ownership', async () => {
+test('existing personal/landlord/public permissions and new viewing/counter protections retained', async () => {
   await env.withSecurityRulesDisabled(async context => setDoc(doc(context.firestore(), 'users/new_partner'), {
     role: 'user', landlordApprovalStatus: 'pending', landlordRequestData: { displayName: 'Partner' },
   }));
-  await assertFails(getDoc(path('admin_b', 'users/new_partner')));
-  await assertFails(updateDoc(path('admin_b', 'users/new_partner'), { interests: 'Unauthorized edit' }));
-  await assertFails(updateDoc(path('admin_b', 'users/new_partner'), { landlordApprovalStatus: 'approved' }));
+  await assertSucceeds(getDoc(path('admin_b', 'users/new_partner')));
   await assertSucceeds(updateDoc(path('admin_b', 'users/new_partner'), { landlordApprovalStatus: 'rejected', landlordRejectionReason: 'Application review' }));
-  await assertFails(getDoc(path('admin_b', 'users/new_partner')));
   await assertSucceeds(getDoc(path('viewer', 'user_bookings/unowned')));
-  await assertSucceeds(updateDoc(path('viewer', 'user_bookings/unowned'), { notes: 'Personal edit' }));
+  await assertSucceeds(updateDoc(path('viewer', 'user_bookings/unowned'), { notes: 'Personal edit', viewingPreferences: { mode: 'video' } }));
   await assertSucceeds(getDoc(path('ctv_a', 'ctv_bookings/a')));
-  await assertSucceeds(updateDoc(path('ctv_a', 'ctv_bookings/a'), { clientName: 'Personal edit' }));
+  await assertSucceeds(updateDoc(path('ctv_a', 'ctv_bookings/a'), { clientName: 'Personal edit', viewingPreferences: { mode: 'in_person' } }));
+  // Once confirmed, user/CTV can no longer self-edit their booking.
+  await env.withSecurityRulesDisabled(async context => {
+    await updateDoc(doc(context.firestore(), 'user_bookings/unowned'), { status: 'confirmed' });
+    await updateDoc(doc(context.firestore(), 'ctv_bookings/a'), { status: 'confirmed' });
+  });
+  await assertFails(updateDoc(path('viewer', 'user_bookings/unowned'), { notes: 'After confirmed' }));
+  await assertFails(updateDoc(path('ctv_a', 'ctv_bookings/a'), { clientName: 'After confirmed' }));
+  // Client cannot forge publicNumber / creationFingerprint or read/write listingCounters / stay_inventory.
+  await assertFails(setDoc(path('admin_a', 'apartments/forged_num'), { ownerAdminId: 'admin_a', publicNumber: 9999 }));
+  await assertFails(updateDoc(path('admin_a', 'apartments/apt'), { publicNumber: 9999 }));
+  await assertFails(getDoc(path('director', 'listingCounters/apartments')));
+  await assertFails(setDoc(path('director', 'listingCounters/apartments'), { last: 9999 }));
+  await assertFails(getDoc(path('director', 'stay_inventory/apt')));
   await assertSucceeds(getDoc(path('landlord', 'apartments/pending')));
   await assertSucceeds(updateDoc(path('landlord', 'apartments/pending'), { title: 'Landlord edit' }));
   await assertFails(updateDoc(path('landlord', 'apartments/pending'), { submissionStatus: 'published' }));

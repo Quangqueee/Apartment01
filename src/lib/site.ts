@@ -11,7 +11,7 @@ export const SITE = {
   email: "quangluxury6886@gmail.com",
   founderName: "Nguyễn Đức Quang",
   founderJobTitle: "Chuyên viên tư vấn",
-  streetAddress: "173B Trường Chinh",
+  streetAddress: "21X Văn Chương",
   addressLocality: "Đống Đa",
   addressRegion: "Hà Nội",
   addressCountry: "VN",

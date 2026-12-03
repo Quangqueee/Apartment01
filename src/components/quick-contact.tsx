@@ -41,7 +41,7 @@ export default function QuickContact() {
               </div>
               <div>
                 <span className="block text-[10px] font-black uppercase text-gray-400 tracking-widest mb-1">Trụ sở chính</span>
-                <p className="text-lg font-black text-gray-900 leading-tight italic">173B Truong Chinh, Dong Da, Hanoi</p>
+                <p className="text-lg font-black text-gray-900 leading-tight italic">21X Van Chuong, Dong Da, Hanoi</p>
               </div>
             </div>
           </div>

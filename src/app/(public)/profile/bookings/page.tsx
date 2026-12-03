@@ -8,6 +8,7 @@ import {
   query,
   where,
   getDocs,
+  getDoc,
   doc,
   updateDoc,
   Timestamp,
@@ -39,6 +40,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import { formatViewingPhone, validateViewingSlots, viewingPreferencesLabel } from "@/lib/viewing-booking";
+import { getPublicListingCode, getReadableListingCode } from "@/lib/source-code";
+import { ListingReference } from "@/components/listing-reference";
 
 interface Booking {
   id: string;
@@ -67,6 +71,12 @@ export default function BookingsManagementPage() {
   const { toast } = useToast();
 
   const role = userData?.role;
+  const bookingFullCode = (booking: Booking) => role === "collaborator" || role === "admin" || role === "director"
+    ? booking.apartmentInternalCode || booking.apartmentCode || booking.apartmentId || "N/A"
+    : booking.apartmentPublicNumber ? getPublicListingCode(booking.apartmentId || "", booking.apartmentPublicNumber)
+      : /^HR-\d{6,}$/.test(booking.apartmentCode || "") ? booking.apartmentCode!
+      : "Chưa cấp mã";
+  const bookingDisplayCode = (booking: Booking) => isCollaborator ? bookingFullCode(booking) : getReadableListingCode(bookingFullCode(booking));
   const isCollaborator = role === "collaborator" || (role === "admin" || role === "director");
 
   const [searchTerm, setSearchTerm] = useState("");
@@ -158,6 +168,19 @@ export default function BookingsManagementPage() {
           );
         }
 
+        const apartmentIds = [...new Set(fetchedData.map(booking => booking.apartmentId).filter(Boolean))] as string[];
+        const apartmentSnapshots = await Promise.all(apartmentIds.map(async id => {
+          try { return await getDoc(doc(db, "apartments", id)); }
+          catch { return null; }
+        }));
+        const apartmentById = new Map(apartmentIds.map((id, index) => [id, apartmentSnapshots[index]?.data()]));
+        fetchedData = fetchedData.map(booking => {
+          const apartment = apartmentById.get(booking.apartmentId);
+          return { ...booking,
+            apartmentPublicNumber: apartment?.publicNumber || booking.apartmentPublicNumber,
+            apartmentInternalCode: apartment?.sourceCode || booking.apartmentInternalCode };
+        });
+
         fetchedData.sort((a, b) => {
           const timeA =
             a.updatedAt?.toMillis?.() || a.createdAt?.toMillis?.() || 0;
@@ -213,6 +236,10 @@ export default function BookingsManagementPage() {
   const handleSaveChanges = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedBooking || !selectedBooking._collection) return;
+    if (["confirmed", "contacted", "failed"].includes(selectedBooking.status)) return;
+    const slots = [{ date: editForm.bookingDate, time: editForm.bookingTime }, ...(selectedBooking.viewingPreferences?.slots?.slice(1) || [])];
+    const slotError = validateViewingSlots(slots);
+    if (slotError) { toast({ variant: "destructive", title: slotError }); return; }
     setIsSaving(true);
 
     try {
@@ -226,6 +253,7 @@ export default function BookingsManagementPage() {
         notes: editForm.notes,
         budget: editForm.budget,
         updatedAt: Timestamp.now(),
+        ...(selectedBooking.viewingPreferences ? { viewingPreferences: { ...selectedBooking.viewingPreferences, slots } } : {}),
       };
 
       if (selectedBooking._collection === "ctv_bookings") {
@@ -276,15 +304,17 @@ export default function BookingsManagementPage() {
       case "pending":
         return (
           <span className="px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider rounded-md bg-amber-100 text-amber-800 border border-amber-200 whitespace-nowrap">
-            Chờ duyệt
+            Chờ xác nhận
           </span>
         );
       case "approved":
         return (
           <span className="px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider rounded-md bg-blue-100 text-blue-800 border border-blue-200 whitespace-nowrap">
-            Đã duyệt
+            Đã tiếp nhận
           </span>
         );
+      case "confirmed":
+        return <span className="px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider rounded-md bg-indigo-100 text-indigo-800 border border-indigo-200 whitespace-nowrap">Đã xác nhận</span>;
       case "contacted":
         return (
           <span className="px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider rounded-md bg-green-100 text-green-800 border border-green-200 whitespace-nowrap">
@@ -331,7 +361,8 @@ export default function BookingsManagementPage() {
         b.clientName?.toLowerCase().includes(term);
       const matchPhone =
         b.phone?.includes(term) || b.clientPhone?.includes(term);
-      const matchCode = b.apartmentCode?.toLowerCase().includes(term);
+      const matchCode = b.apartmentCode?.toLowerCase().includes(term) ||
+        bookingDisplayCode(b).toLowerCase().includes(term);
       return matchName || matchPhone || matchCode;
     });
   }, [bookings, searchTerm, isCollaborator]);
@@ -469,7 +500,7 @@ export default function BookingsManagementPage() {
                     >
                       <td className="px-6 py-5 align-middle">
                         <div className="font-black text-gray-900 text-base">
-                          {booking.apartmentCode || "N/A"}
+                           <ListingReference code={bookingFullCode(booking)} compactLegacy={!isCollaborator} />
                         </div>
                         {booking.apartmentLink && (
                           <a
@@ -489,9 +520,7 @@ export default function BookingsManagementPage() {
                             : booking.name || "Khách"}
                         </div>
                         <div className="font-medium text-gray-600 text-xs mt-0.5">
-                          {booking._collection === "ctv_bookings"
-                            ? booking.clientPhone
-                            : booking.phone}
+                          {formatViewingPhone(booking._collection === "ctv_bookings" ? booking.clientPhone : booking.phone)}
                         </div>
                         <div className="flex flex-wrap gap-1 mt-2">
                           {booking.budget && (
@@ -507,7 +536,9 @@ export default function BookingsManagementPage() {
                         </div>
                       </td>
                       <td className="px-6 py-5 align-middle font-bold text-gray-900">
-                        {formatBookingTime(booking.dateTime)}
+                        {formatBookingTime(booking.confirmedDateTime || booking.dateTime)}
+                        {booking.viewingPreferences && <p className="mt-1 text-xs font-normal text-gray-600">Đề xuất: {viewingPreferencesLabel(booking.viewingPreferences)}</p>}
+                        {booking.status === "confirmed" && <p className="mt-1 text-xs font-normal text-indigo-700">{booking.confirmedMode === "video" ? "Xem qua video" : "Xem trực tiếp"} · {booking.assignedAdminName || booking.confirmedByName || "Hanoi Residences"}</p>}
                       </td>
                       <td className="px-6 py-5 align-middle">
                         <div
@@ -625,7 +656,7 @@ export default function BookingsManagementPage() {
                       Mã căn
                     </span>
                     <span className="font-black text-[#cda533] text-base">
-                      {booking.apartmentCode || "N/A"}
+                       <ListingReference code={bookingFullCode(booking)} compactLegacy={!isCollaborator} />
                     </span>
                   </div>
                   {renderStatus(booking.status)}
@@ -642,9 +673,7 @@ export default function BookingsManagementPage() {
                         : booking.name}
                     </div>
                     <div className="font-medium text-gray-500 text-[12px] truncate mt-0.5">
-                      {booking._collection === "ctv_bookings"
-                        ? booking.clientPhone
-                        : booking.phone}
+                      {formatViewingPhone(booking._collection === "ctv_bookings" ? booking.clientPhone : booking.phone)}
                     </div>
                   </div>
                   <div className="text-right min-w-0">
@@ -653,10 +682,12 @@ export default function BookingsManagementPage() {
                     </span>
                     <div className="font-bold text-gray-900 text-[13px] truncate flex items-center justify-end gap-1.5 mt-0.5">
                       <CalendarDays className="h-3.5 w-3.5 text-gray-400" />
-                      {formatBookingTime(booking.dateTime)}
+                      {formatBookingTime(booking.confirmedDateTime || booking.dateTime)}
                     </div>
                   </div>
                 </div>
+                {booking.viewingPreferences && <p className="text-xs text-gray-600">Đề xuất: {viewingPreferencesLabel(booking.viewingPreferences)}</p>}
+                {booking._collection === "ctv_bookings" && <p className="text-xs text-gray-600">Admin dẫn khách: {booking.assignedAdminName || booking.confirmedByName || (booking.assignedAdminId ? "Đã phân công" : "Chưa phân công")} · Hoa hồng dự kiến: {booking.commissionSnapshot || "Liên hệ Admin"} (chờ đối soát)</p>}
 
                 {booking.adminNotes && (
                   <div className="bg-blue-50/50 p-2.5 rounded-lg border border-blue-100/50 flex items-start gap-2">
@@ -771,7 +802,7 @@ export default function BookingsManagementPage() {
               className="flex flex-col flex-1 h-full overflow-hidden w-full"
             >
               {/* BODY SCROLLABLE: Tách Card rõ ràng */}
-              <div className="px-4 py-5 sm:px-6 sm:py-6 overflow-y-auto flex-1 space-y-4 no-scrollbar w-full">
+              <fieldset disabled={["confirmed", "contacted", "failed"].includes(selectedBooking.status)} className="px-4 py-5 sm:px-6 sm:py-6 overflow-y-auto flex-1 space-y-4 no-scrollbar w-full disabled:opacity-70">
                 {/* THẺ 1: Status & Admin Note (Chỉ xem) */}
                 <div className="bg-white rounded-2xl p-4 border border-gray-200 shadow-sm w-full">
                   <div className="flex justify-between items-center mb-3">
@@ -780,13 +811,15 @@ export default function BookingsManagementPage() {
                         Mã căn
                       </span>
                       <div className="font-black text-gray-900 text-xl truncate mt-0.5">
-                        {selectedBooking.apartmentCode || "N/A"}
+                         <ListingReference code={bookingFullCode(selectedBooking)} compactLegacy={!isCollaborator} />
                       </div>
                     </div>
                     <div className="shrink-0">
                       {renderStatus(selectedBooking.status)}
                     </div>
                   </div>
+                  {selectedBooking.status === "confirmed" && <p className="text-sm text-indigo-700">Đã chốt: {formatBookingTime(selectedBooking.confirmedDateTime || selectedBooking.dateTime)} · {selectedBooking.confirmedMode === "video" ? "Qua video" : "Trực tiếp"} · {selectedBooking.assignedAdminName || selectedBooking.confirmedByName || "Hanoi Residences"}</p>}
+                  {selectedBooking._collection === "ctv_bookings" && <p className="text-sm text-gray-600">Hoa hồng dự kiến: {selectedBooking.commissionSnapshot || "Liên hệ Admin"} · Chờ đối soát sau giao dịch.</p>}
                   {selectedBooking.adminNotes && (
                     <div className="mt-3 pt-3 border-t border-gray-100">
                       <span className="text-[10px] font-bold text-blue-500 uppercase tracking-widest flex items-center gap-1.5 mb-1.5">
@@ -950,7 +983,7 @@ export default function BookingsManagementPage() {
                     />
                   </div>
                 </div>
-              </div>
+              </fieldset>
 
               {/* FOOTER CỐ ĐỊNH, NHỎ GỌN */}
               <div className="shrink-0 p-3 sm:px-6 sm:py-4 border-t border-gray-200 bg-white sticky bottom-0 z-20 flex gap-3 pwa-safe-footer w-full">
@@ -963,14 +996,14 @@ export default function BookingsManagementPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={isSaving}
+                  disabled={isSaving || ["confirmed", "contacted", "failed"].includes(selectedBooking.status)}
                   className="w-full sm:flex-1 h-12 sm:h-auto rounded-xl sm:rounded-xl bg-gray-900 hover:bg-[#cda533] text-white font-bold text-[16px] flex items-center justify-center gap-2 transition-colors shadow-sm"
                 >
                   {isSaving ? (
                     <Loader2 className="animate-spin h-5 w-5" />
                   ) : (
                     <>
-                      <Save className="h-5 w-5" /> Cập nhật Lịch Hẹn
+                       <Save className="h-5 w-5" /> {["confirmed", "contacted", "failed"].includes(selectedBooking.status) ? "Lịch đã khóa chỉnh sửa" : "Cập nhật yêu cầu"}
                     </>
                   )}
                 </button>

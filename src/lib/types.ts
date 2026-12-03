@@ -32,6 +32,7 @@ export interface Apartment {
   id: string;
   title: string;
   sourceCode: string; // For admin use
+  publicNumber?: number; // Stable public listing sequence, assigned by server
   roomType: RoomType;
   area: number; // in m²
   district: string;
@@ -56,6 +57,11 @@ export interface Apartment {
   adminNotes?: string; // Phản hồi từ quản trị viên, hiển thị cho chủ nhà khi bị từ chối hoặc chỉnh sửa
   design?: string; // Thiết kế
   serviceFees?: string; // Phí dịch vụ
+  electricityFee?: string;
+  waterFee?: string;
+  deposit?: string;
+  minimumLease?: string;
+  availabilityCheckedAt?: string; // yyyy-MM-dd, confirmed by staff
   contactPhone?: string; // Landlord-facing contact phone (distinct from admin-only landlordPhoneNumber)
 
   // SỬA: Ép kiểu chặt chẽ toàn bộ nội dung SEO/AI vào object này

@@ -74,7 +74,7 @@ service cloud.firestore {
     function ownsManaged(data) {
       return isAdmin() && data.get('ownerAdminId', '') == request.auth.uid;
     }
-    function manages(data) { return isDirector() || ownsManaged(data); }
+    function manages(data) { return isAdmin(); }
     function shared(data, kind) {
       let owner = data.get('ownerAdminId', '');
       return signedIn() && (kind != 'bookings' || isAdmin()) && owner != ''
@@ -132,11 +132,9 @@ service cloud.firestore {
             || request.auth.uid in get(/databases/$(database)/documents/customerLeadVisibility/$(key)).data.get('adminReaders', []))));
     }
     function userReadOk(userId, data) {
-      return isDirector()
-        || (data.role == 'user' && ((isAdmin() && (ownsManaged(data) || customerAssigned('users~' + userId) || customerLegacy(userId) || customerGranted(userId)))
-          || (customerLegacy(userId) && shared(data, 'customers'))))
-        || (data.role == 'collaborator' && (isLegacyAdmin() || ownsManaged(data) || shared(data, 'collaborators')))
-        || (data.role == 'landlord' && isAdmin());
+      return isAdmin()
+        || (data.role == 'user' && customerLegacy(userId) && shared(data, 'customers'))
+        || (data.role == 'collaborator' && shared(data, 'collaborators'));
     }
     function userProtectedUnchanged() {
       return !request.resource.data.diff(resource.data).affectedKeys()
@@ -236,6 +234,7 @@ service cloud.firestore {
           'name',
           'phone',
           'consultationPrice',
+          'viewingPreferences',
           'updatedAt',
         ]);
     }
@@ -249,6 +248,7 @@ service cloud.firestore {
           'clientName',
           'clientPhone',
           'consultationPrice',
+          'viewingPreferences',
           'address',
           'updatedAt',
         ]);
@@ -277,7 +277,11 @@ service cloud.firestore {
         || isAdmin()
         || (signedIn() && resource.data.landlordId == request.auth.uid);
 
-      allow create: if noPrivatePhone(request.resource.data) && (isAdmin() && request.resource.data.ownerAdminId == request.auth.uid
+      // New web listings use the server API. Legacy clients may still create an
+      // unnumbered document; only Admin SDK may allocate publicNumber.
+      allow create: if noPrivatePhone(request.resource.data)
+        && !request.resource.data.keys().hasAny(['publicNumber', 'creationFingerprint'])
+        && (isAdmin() && request.resource.data.ownerAdminId == request.auth.uid
         || (
           isLandlord()
           && request.resource.data.landlordId == request.auth.uid
@@ -285,7 +289,8 @@ service cloud.firestore {
           && !('ownerAdminId' in request.resource.data)
         ));
 
-      allow update: if noPrivatePhone(request.resource.data) && ownershipUnchanged() && (isAdmin()
+      allow update: if noPrivatePhone(request.resource.data) && ownershipUnchanged()
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['publicNumber', 'creationFingerprint']) && (isAdmin()
         || (
           isLandlord()
           && landlordKeepsOwnership()
@@ -322,6 +327,10 @@ service cloud.firestore {
       }
     }
 
+    match /listingCounters/{counterId} {
+      allow read, write: if false;
+    }
+
 
     // Role and ownership mutations go through the authenticated, audited server API.
     match /users/{userId} {
@@ -331,21 +340,15 @@ service cloud.firestore {
       allow get: if isOwner(userId) || userReadOk(userId, resource.data);
       allow list: if userReadOk(userId, resource.data);
       allow update: if userProtectedUnchanged() && (
-        (manages(resource.data) && !(resource.data.role in ['admin', 'director']))
-        || (isAdmin() && resource.data.role == 'landlord')
-        || (isAdmin() && resource.data.get('landlordApprovalStatus', '') == 'pending'
-          && request.resource.data.landlordApprovalStatus == 'rejected'
-          && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['landlordApprovalStatus', 'landlordRejectionReason']))
+        (isAdmin() && !(resource.data.role in ['admin', 'director']))
         || (isOwner(userId)
           && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['landlordApprovalStatus'])
             || request.resource.data.landlordApprovalStatus == 'pending')
           && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['landlordRejectionReason', 'collaboratorStatus']))
       );
-      allow delete: if manages(resource.data) && !(resource.data.role in ['admin', 'director']);
+      allow delete: if isAdmin() && !(resource.data.role in ['admin', 'director']);
       match /favorites/{apartmentId} {
-        allow get, list: if isOwner(userId) || isDirector()
-          || ownsManaged(get(/databases/$(database)/documents/users/$(userId)).data);
+        allow get, list: if isOwner(userId) || isAdmin();
         allow create, delete: if isOwner(userId);
         allow update: if false;
       }
@@ -355,24 +358,23 @@ service cloud.firestore {
       allow write: if false;
     }
     match /customerVisibility/{customerId} {
-      allow read: if isDirector();
+      allow read: if isAdmin();
       allow write: if false;
     }
     match /customerLeadVisibility/{customerKey} {
-      allow read: if isDirector();
+      allow read: if isAdmin();
       allow write: if false;
     }
     match /legacyBookingAccess/{bookingKey} {
-      allow read: if isDirector();
+      allow read: if isAdmin();
       allow write: if false;
     }
     match /customerWork/{customerKey} {
-      allow get: if isDirector() || (isAdmin() && resource.data.get('assignedAdminId', '') == request.auth.uid);
-      allow list: if isDirector();
+      allow read: if isAdmin();
       allow write: if false;
     }
     match /customerLeads/{customerId} {
-      allow read: if manages(resource.data) || leadReadable('customerLeads~' + customerId);
+      allow read: if isAdmin();
       allow write: if false;
     }
     match /operationsBulk/{jobId} {
@@ -380,7 +382,7 @@ service cloud.firestore {
       match /chunks/{chunkId} { allow read, write: if false; }
     }
     match /accessConfig/{configId} {
-      allow read: if isDirector();
+      allow read: if isAdmin();
       allow write: if false;
     }
     match /customerAccessState/{stateId} {
@@ -388,15 +390,15 @@ service cloud.firestore {
       allow write: if false;
     }
     match /customerRegistrations/{userId} {
-      allow read: if isDirector();
+      allow read: if isAdmin();
       allow write: if false;
     }
     match /shareRequests/{requestId} {
-      allow read: if isDirector();
+      allow read: if isAdmin();
       allow write: if false;
     }
     match /shareGrants/{grantId} {
-      allow read: if isDirector() || (signedIn() && userRole() != 'admin' && resource.data.recipientUid == request.auth.uid);
+      allow read: if isAdmin() || (signedIn() && resource.data.recipientUid == request.auth.uid);
       allow write: if false;
     }
     match /accessAudit/{eventId} {
@@ -429,7 +431,7 @@ service cloud.firestore {
         || ((signedIn() && userBookingCreateOk(request.resource.data)) && bookingOwnerFromApartment(request.resource.data)));
       allow update: if ownershipUnchanged() && (manages(resource.data)
         || assignedBookingUpdate()
-        || ((signedIn() && resource.data.userId == request.auth.uid) && userBookingMutableKeysOnly()));
+         || ((signedIn() && resource.data.userId == request.auth.uid) && resource.data.status in ['pending', 'approved'] && userBookingMutableKeysOnly()));
       allow delete: if manages(resource.data);
     }
 
@@ -440,7 +442,7 @@ service cloud.firestore {
         || ((isCollaborator() && ctvBookingCreateOk(request.resource.data)) && bookingOwnerFromApartment(request.resource.data)));
       allow update: if ownershipUnchanged() && (manages(resource.data)
         || assignedBookingUpdate()
-        || ((isCollaborator() && resource.data.ctvId == request.auth.uid) && ctvBookingMutableKeysOnly()));
+         || ((isCollaborator() && resource.data.ctvId == request.auth.uid) && resource.data.status in ['pending', 'approved'] && ctvBookingMutableKeysOnly()));
       allow delete: if manages(resource.data);
     }
 

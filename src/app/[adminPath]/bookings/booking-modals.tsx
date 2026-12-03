@@ -20,6 +20,8 @@ import {
   Loader2,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { formatViewingPhone, viewingPreferencesLabel } from "@/lib/viewing-booking";
+import { ListingReference } from "@/components/listing-reference";
 
 // Format functions
 const formatCreationDate = (timestamp: any) => {
@@ -82,7 +84,7 @@ export function CancelConfirmModal({
             <div className="text-sm text-gray-500 flex justify-between items-center gap-2">
               <span className="whitespace-nowrap">Mã căn hộ:</span>
               <span className="font-bold text-gray-900 text-right">
-                {booking?.apartmentCode || "N/A"}
+                <ListingReference code={booking?.apartmentCode} compactLegacy={false} />
               </span>
             </div>
           </div>
@@ -139,7 +141,7 @@ export function DeleteConfirmModal({
             <div className="text-sm text-red-800 flex justify-between items-center gap-2">
               <span className="whitespace-nowrap">Mã căn hộ:</span>
               <span className="font-bold text-right">
-                {booking?.apartmentCode || "N/A"}
+                <ListingReference code={booking?.apartmentCode} compactLegacy={false} />
               </span>
             </div>
           </div>
@@ -297,7 +299,7 @@ export function DetailsModal({
                       Mã căn
                     </span>
                     <div className="font-black text-[#cda533] text-xl sm:text-2xl leading-none mt-1">
-                      {booking.apartmentCode || "N/A"}
+                      <ListingReference code={booking.apartmentCode} compactLegacy={false} />
                     </div>
                   </div>
                   <div className="text-right">
@@ -329,9 +331,7 @@ export function DetailsModal({
                         href={`tel:${booking.type === "ctv" ? booking.clientPhone : booking.phone}`}
                         className="font-bold text-blue-600 hover:underline"
                       >
-                        {booking.type === "ctv"
-                          ? booking.clientPhone
-                          : booking.phone || "N/A"}
+                        {formatViewingPhone(booking.type === "ctv" ? booking.clientPhone : booking.phone) || "N/A"}
                       </a>
                       <button
                         type="button"
@@ -358,12 +358,13 @@ export function DetailsModal({
                   </div>
                   <div className="flex justify-between items-center">
                     <span className="text-gray-500 font-medium">
-                      Giá tư vấn:
+                       Giá báo khách:
                     </span>
                     <span className="font-bold text-gray-900">
                       {booking.consultationPrice || "Chưa nhập"}
                     </span>
                   </div>
+                  {booking.type === "ctv" && <div className="flex justify-between items-center gap-3"><span className="text-gray-500 font-medium">Hoa hồng dự kiến:</span><span className="font-bold text-gray-900">{booking.commissionSnapshot || "Chưa có"} · chờ đối soát</span></div>}
                 </div>
               </div>
 
@@ -380,7 +381,7 @@ export function DetailsModal({
                         href={`tel:${booking.ctvPhone}`}
                         className="text-blue-700 hover:underline"
                       >
-                        {booking.ctvPhone || "N/A"}
+                        {formatViewingPhone(booking.ctvPhone) || "N/A"}
                       </a>
                     </div>
                   </div>
@@ -402,7 +403,9 @@ export function DetailsModal({
                       Lịch khách xem
                     </span>
                     <div className="font-bold text-gray-900 text-sm sm:text-base">
-                      {formatBookingTime(booking.dateTime)}
+                       {formatBookingTime(booking.confirmedDateTime || booking.dateTime)}
+                       {booking.viewingPreferences && <p className="mt-1 text-xs font-normal text-gray-600">Đề xuất: {viewingPreferencesLabel(booking.viewingPreferences)}</p>}
+                       {booking.status === "confirmed" && <p className="mt-1 text-xs font-normal text-indigo-700">{booking.confirmedMode === "video" ? "Xem qua video" : "Xem trực tiếp"} · {booking.assignedAdminName || booking.confirmedByName || "Hanoi Residences"}</p>}
                     </div>
                   </div>
                 </div>

@@ -4,7 +4,7 @@ const load = require('./load-typescript.cjs');
 const { planOwnership } = require('../scripts/access-migration-plan.cjs');
 const { ROLE_PERMISSIONS, isAdmin, hasMinimumRole } = load('src/lib/rbac.ts');
 const DELETE = Symbol('delete');
-let records, nextId, authPages, authCalls;
+let records, nextId, authPages, authCalls, revokedTokensFor, disabledUpdates;
 function ref(path) {
   return { path, id: path.split('/').at(-1), get: async () => snapshot(path) };
 }
@@ -42,7 +42,8 @@ const mocks = {
   }, getUser: async uid => { if (!records.has(`users/${uid}`)) throw new Error('Missing Auth account'); return { uid, disabled: records.get(`users/${uid}`).disabled === true }; }, listUsers: async (limit, pageToken) => {
     assert.equal(limit, 1000); authCalls.push(pageToken);
     return authPages[pageToken ? 1 : 0] || { users: [...records.keys()].filter(p => p.startsWith('users/')).map(p => ({ uid: p.split('/')[1] })) };
-  } } },
+  }, revokeRefreshTokens: async uid => { revokedTokensFor.push(uid); },
+  updateUser: async (uid, patch) => { disabledUpdates.push([uid, patch]); const prev = records.get(`users/${uid}`); if (!prev) throw new Error('Missing Auth'); records.set(`users/${uid}`, { ...prev, ...patch }); } } },
   'firebase-admin/firestore': { FieldValue: { serverTimestamp: () => 'server-time', delete: () => DELETE } },
 };
 const { POST } = load('src/app/api/access/route.ts', mocks);
@@ -65,7 +66,7 @@ async function call(uid, body) {
   return { status: response.status, body: await response.json() };
 }
 beforeEach(() => {
-  nextId = 0; authPages = []; authCalls = []; records = new Map(Object.entries({
+  nextId = 0; authPages = []; authCalls = []; revokedTokensFor = []; disabledUpdates = []; records = new Map(Object.entries({
     'users/director': { role: 'director' }, 'users/admin_a': { role: 'admin' }, 'users/admin_b': { role: 'admin' },
     'users/viewer': { role: 'user' }, 'users/other': { role: 'user' },
     'users/customer_a': { role: 'user', ownerAdminId: 'admin_a', phoneNumber: '0901234567' },
@@ -77,12 +78,18 @@ beforeEach(() => {
   }));
 });
 
-test('director directory includes all Auth pages and orphan profiles without inferring missing roles', async () => {
+test('account directory includes all Auth pages and orphan profiles for both admin and director; non-staff denied', async () => {
   records.set('users/missing_role', { displayName: 'Incomplete' });
   authPages = [{ users: [{ uid: 'director' }, { uid: 'auth_only', email: 'auth@example.test', displayName: 'Auth only' }], pageToken: 'next' },
     { users: [{ uid: 'customer_a', email: 'customer@example.test' }] }];
-  assert.equal((await customerCall('admin_a', { action: 'accounts' })).status, 403);
+  assert.equal((await customerCall('viewer', { action: 'accounts' })).status, 403);
+  assert.equal((await customerCall('ctv_a', { action: 'accounts' })).status, 403);
   assert.equal(authCalls.length, 0);
+  const adminResult = await customerCall('admin_a', { action: 'accounts' });
+  assert.equal(adminResult.status, 200);
+  assert.equal(adminResult.body.counts.total, 9);
+  assert.ok(!JSON.stringify(adminResult).includes('PRIVATE_PHONE'));
+  authCalls = [];
   const result = await customerCall('director', { action: 'accounts' });
   assert.equal(result.status, 200); assert.equal(result.body.counts.authentication, 3);
   assert.equal(result.body.counts.profiles, 8); assert.equal(result.body.counts.total, 9);
@@ -93,29 +100,33 @@ test('director directory includes all Auth pages and orphan profiles without inf
   assert.ok(!JSON.stringify(result).includes('PRIVATE_PHONE'));
 });
 
-test('frozen existing admins see only frozen old schedules and all CTV, never automatically future customer schedules', async () => {
+test('admins have full operational access to schedules, CTV and customers, and lose all access immediately when revoked by director', async () => {
   records.set('accessConfig/legacyAdminAccess', { status: 'complete', adminUids: ['admin_b'] });
   records.set('user_bookings/unassigned', { name: 'Unassigned', adminNotes: 'SECRET' });
   records.set('ctv_bookings/future', { ownerAdminId: 'admin_a', clientName: 'Later schedule' });
   records.set('users/unowned_ctv', { role: 'collaborator' });
   records.set('users/future_customer', { role: 'user', createdAt: { seconds: 0 } });
-  records.set('legacyBookingAccess/user_bookings~a', { enabled: true });
-  records.set('legacyBookingAccess/user_bookings~unassigned', { enabled: true });
   const schedules = await customerCall('admin_b', { action: 'bookings' });
-  assert.equal(schedules.body.rows.length, 3);
-  assert.ok(!schedules.body.rows.some(r => r.id === 'future'));
-  assert.equal(schedules.body.rows.find(r => r.id === 'unassigned').canManage, false);
-  assert.ok(!JSON.stringify(schedules).includes('SECRET'));
+  assert.equal(schedules.status, 200);
+  assert.equal(schedules.body.rows.length, 4);
+  assert.equal(schedules.body.rows.find(r => r.id === 'unassigned').canManage, true);
+  assert.equal(schedules.body.rows.find(r => r.id === 'unassigned').canDelete, true);
   assert.equal((await customerCall('admin_b', { action: 'list', id: 'ctv_a' })).status, 200);
   assert.equal((await customerCall('admin_b', { action: 'list', id: 'unowned_ctv' })).status, 200);
-  assert.equal((await call('admin_b', { action: 'shared', ownerAdminId: 'admin_a', kind: 'collaborators', id: 'ctv_a', collection: 'users' })).body.rows.length, 1);
-  assert.equal((await customerCall('admin_a', { action: 'list', id: 'unowned_ctv' })).status, 403);
-  assert.equal((await customerCall('admin_b', { action: 'list', id: 'future_customer' })).status, 403);
+  assert.equal((await customerCall('admin_a', { action: 'list', id: 'unowned_ctv' })).status, 200);
+  assert.equal((await customerCall('admin_b', { action: 'list', id: 'future_customer' })).status, 200);
   assert.equal((await call('admin_b', { action: 'phone-read', collection: 'apartments', id: 'apt' })).status, 403);
-  assert.equal((await call('admin_b', { action: 'role', uid: 'unowned_ctv', role: 'user' })).status, 403);
-  assert.equal((await call('admin_b', { action: 'assign', collection: 'users', id: 'unowned_ctv', ownerAdminId: 'admin_b' })).status, 403);
-  records.set('users/admin_b', { role: 'user' });
+  assert.equal((await call('admin_b', { action: 'role', uid: 'unowned_ctv', role: 'user' })).status, 200);
+  assert.equal((await call('admin_b', { action: 'assign', collection: 'users', id: 'unowned_ctv', ownerAdminId: 'admin_b' })).status, 200);
+  // Director revokes admin_b -> instant denial everywhere.
+  const revoked = await call('director', { action: 'revoke-admin', uid: 'admin_b' });
+  assert.equal(revoked.status, 200);
+  assert.equal(records.get('users/admin_b').role, 'user');
+  assert.ok(!records.get('accessConfig/legacyAdminAccess').adminUids.includes('admin_b'));
+  assert.deepEqual(revokedTokensFor, ['admin_b']);
   assert.equal((await customerCall('admin_b', { action: 'bookings' })).status, 403);
+  assert.equal((await operationsCall('admin_b', { action: 'dashboard' })).status, 403);
+  assert.equal((await call('admin_b', { action: 'overview' })).status, 403);
 });
 test('director inherits each admin permission and hierarchy', () => {
   for (const permission of ROLE_PERMISSIONS.admin) assert.ok(ROLE_PERMISSIONS.director.includes(permission));
@@ -130,56 +141,46 @@ async function applyPrepared(plan, offset = 0) {
   const result = await operationsCall('director', { action: 'apply', jobId: plan.jobId, offset });
   assert.equal(result.status, 200, JSON.stringify(result.body)); return result.body;
 }
-test('customer operations authorize ID and filtered pages; linked accounts do not duplicate booking customers', async () => {
+test('customer operations authorize staff and deny non-staff; linked accounts do not duplicate booking customers', async () => {
   records.set('ctv_bookings/lead', { ownerAdminId: 'admin_a', ctvId: 'ctv_a', clientName: 'Nguồn CTV', clientPhone: '0901234567' });
-  for (const uid of ['admin_b', 'ctv_a', 'viewer']) assert.equal((await operationsCall(uid, { action: 'detail', key: 'users~customer_a' })).status, 403);
+  for (const uid of ['ctv_a', 'viewer']) assert.equal((await operationsCall(uid, { action: 'detail', key: 'users~customer_a' })).status, 403);
+  assert.equal((await operationsCall('admin_b', { action: 'detail', key: 'users~customer_a' })).status, 200);
   assert.equal((await operationsCall(null, { action: 'customers' })).status, 401);
   const result = await operationsCall('director', { action: 'customers', pageSize: 1 });
   assert.equal(result.status, 200); assert.equal(result.body.rows.length, 1);
   assert.ok(result.body.total > 1);
-  const all = await operationsCall('director', { action: 'customers', pageSize: 100 });
+  const all = await operationsCall('admin_a', { action: 'customers', pageSize: 100 });
+  assert.equal(all.status, 200);
   assert.ok(!all.body.rows.some(c => c.key === 'user_bookings~a'));
   assert.deepEqual(all.body.rows.find(c => c.key === 'users~customer_a').bookingKeys, ['user_bookings/a']);
   assert.ok(all.body.rows.some(c => c.key === 'ctv_bookings~lead'));
   assert.ok(!JSON.stringify(all).includes('PRIVATE_PHONE'));
-  const scoped = await operationsCall('admin_a', { action: 'customers', filters: { assignedAdminId: 'admin_b' } });
-  assert.deepEqual(scoped.body.rows, []); // Client filters never enlarge authority.
 });
-test('assigning customers is distinct from schedule assignment, ownership, referral and read-only shares', async () => {
+test('assigning customers preserves source records and works for both admin and director', async () => {
   const source = structuredClone(records.get('users/customer_a'));
-  const plan = await prepared('assign', ['users~customer_a']);
-  assert.equal((await operationsCall('admin_b', { action: 'detail', key: 'users~customer_a' })).status, 403); // Preview grants nothing.
-  const done = await applyPrepared(plan); assert.equal(done.changed, 1);
+  const plan = await operationsCall('admin_a', { action: 'preview', operation: 'assign', adminIds: ['admin_b'], selection: { mode: 'ids', keys: ['users~customer_a'] } });
+  assert.equal(plan.status, 200);
+  const done = await operationsCall('admin_a', { action: 'apply', jobId: plan.body.jobId, offset: 0 });
+  assert.equal(done.status, 200); assert.equal(done.body.changed, 1);
   assert.deepEqual(records.get('users/customer_a'), source);
   assert.equal(records.get('user_bookings/a').assignedAdminId, undefined);
   const assigned = await operationsCall('admin_b', { action: 'detail', key: 'users~customer_a' });
   assert.equal(assigned.status, 200); assert.equal(assigned.body.customer.canProcess, true);
-  assert.equal(assigned.body.customer.canManage, false); assert.equal(assigned.body.customer.canExport, false);
-  assert.equal((await customerCall('admin_b', { action: 'list', id: 'customer_a' })).status, 200);
+  assert.equal(assigned.body.customer.canManage, true); assert.equal(assigned.body.customer.canExport, true);
   assert.equal((await operationsCall('admin_b', { action: 'work-update', key: 'users~customer_a', revision: 1, status: 'in_progress' })).status, 200);
-  await applyPrepared(await prepared('assign', ['users~customer_a'], ['admin_a']));
-  assert.equal((await operationsCall('admin_b', { action: 'detail', key: 'users~customer_a' })).status, 403);
-  assert.equal((await operationsCall('admin_b', { action: 'work-update', key: 'users~customer_a', revision: 3, status: 'completed' })).status, 403);
-  assert.equal((await operationsCall('admin_a', { action: 'detail', key: 'users~customer_a' })).status, 200);
   assert.deepEqual(records.get('users/customer_a'), source);
   assert.ok([...records.keys()].some(p => p.startsWith('accessAudit/')));
   assert.ok(![...records.keys()].some(p => p.startsWith('notifications/')));
 });
-test('legacy view is not processing/export; grants and revocation keep independent owner/assignee rights', async () => {
+test('grants and revocation update visibility metadata without sending notifications', async () => {
   records.set('customerVisibility/customer_a', { legacy: true, baselineId: 'frozen', adminReaders: [] });
-  let detail = await operationsCall('admin_b', { action: 'detail', key: 'users~customer_a' });
-  assert.equal(detail.status, 200); assert.equal(detail.body.customer.canProcess, false); assert.equal(detail.body.customer.canExport, false);
   const grant = await applyPrepared(await prepared('grant', ['users~customer_a']));
   assert.equal(grant.changed, 0); assert.deepEqual(records.get('customerVisibility/customer_a').adminReaders, []);
-  assert.equal((await operationsCall('admin_b', { action: 'work-update', key: 'users~customer_a', revision: 0, status: 'completed' })).status, 403);
   records.set('customerVisibility/customer_a', { legacy: false, adminReaders: [] });
   await applyPrepared(await prepared('grant', ['users~customer_a']));
-  detail = await operationsCall('admin_b', { action: 'detail', key: 'users~customer_a' });
-  assert.equal(detail.status, 200); assert.equal(detail.body.customer.canProcess, false);
-  assert.equal(detail.body.customer.adminReaders, undefined);
+  assert.deepEqual(records.get('customerVisibility/customer_a').adminReaders, ['admin_b']);
   await applyPrepared(await prepared('revoke', ['users~customer_a']));
-  assert.equal((await operationsCall('admin_b', { action: 'detail', key: 'users~customer_a' })).status, 403);
-  assert.equal((await operationsCall('admin_a', { action: 'detail', key: 'users~customer_a' })).status, 200);
+  assert.deepEqual(records.get('customerVisibility/customer_a').adminReaders, []);
 });
 test('bulk across pages freezes verified matches, leaves later customers untouched and is idempotent by offset', async () => {
   for (let i = 0; i < 113; i++) records.set(`users/bulk_${i}`, { role: 'user', displayName: `Batch ${i}`, ownerAdminId: 'admin_a' });
@@ -208,11 +209,12 @@ test('bulk optimistic version, stale filters and invalid IDs prevent writes; com
   assert.equal((await operationsCall('director', { action: 'preview', operation: 'assign', adminIds: ['admin_b'], selection: { mode: 'ids', keys: ['users~missing'] } })).status, 409);
   assert.equal((await operationsCall('director', { action: 'detail', key: '../landlordContacts~apt' })).status, 400);
 });
-test('no admin/CTV may forge bulk jobs or approvers, assign inactive/external targets, or apply another director job', async () => {
-  for (const uid of ['admin_a', 'ctv_a', 'viewer']) {
+test('no non-staff may forge bulk jobs or approvers, assign inactive/external targets, or apply another actor job', async () => {
+  for (const uid of ['ctv_a', 'viewer']) {
     assert.equal((await operationsCall(uid, { action: 'preview', operation: 'assign', adminIds: ['admin_b'], selection: { mode: 'ids', keys: ['users~customer_a'] } })).status, 403);
     assert.equal((await operationsCall(uid, { action: 'dashboard' })).status, 403);
   }
+  assert.equal((await operationsCall('admin_a', { action: 'dashboard' })).status, 200);
   assert.equal((await operationsCall('director', { action: 'preview', operation: 'assign', adminIds: ['ctv_a'], selection: { mode: 'ids', keys: ['users~customer_a'] } })).status, 400);
   records.set('users/admin_b', { role: 'admin', disabled: true });
   assert.equal((await operationsCall('director', { action: 'preview', operation: 'grant', adminIds: ['admin_b'], selection: { mode: 'ids', keys: ['users~customer_a'] } })).status, 400);
@@ -226,21 +228,20 @@ test('customer creator and trusted CTV source are preserved; forged creator/lega
   assert.equal(created.status, 200);
   const row = records.get(created.body.key.replace('~', '/'));
   assert.equal(row.ownerAdminId, 'admin_a'); assert.equal(row.createdByAdminId, 'admin_a'); assert.equal(row.referralCtvId, 'ctv_a');
-  assert.equal((await operationsCall('admin_b', { action: 'detail', key: created.body.key })).status, 403);
-  await applyPrepared(await prepared('assign', [created.body.key]));
   assert.equal((await operationsCall('admin_b', { action: 'detail', key: created.body.key })).status, 200);
-  assert.deepEqual(records.get(created.body.key.replace('~', '/')), row);
-  assert.equal((await operationsCall('admin_b', { action: 'create-customer', displayName: 'Khách mới', phoneNumber: '0901234567', referralCtvId: 'ctv_a' })).status, 403);
+  assert.equal((await operationsCall('admin_b', { action: 'create-customer', displayName: 'Khách mới', phoneNumber: '0901234567', referralCtvId: 'ctv_a' })).status, 200);
+  assert.equal((await operationsCall('admin_b', { action: 'create-customer', displayName: 'Khách mới', phoneNumber: '0901234567', referralCtvId: 'viewer' })).status, 403);
   assert.equal((await operationsCall('admin_a', { action: 'create-customer', displayName: 'Khách mới', phoneNumber: '0901234567', ownerAdminId: 'admin_b', legacy: true })).status, 400);
 });
-test('dashboard has real denominators, and export is authorized again by server rather than client flags', async () => {
+test('dashboard has real denominators, and export blocks admin from exporting staff accounts', async () => {
   records.set('accessConfig/customerLegacy', { status: 'complete', capturedAt: '2026-10-12T00:00:00.000Z' });
   records.set('customerWork/users~customer_a', { assignedAdminId: 'admin_b', revision: 1, status: 'in_progress' });
-  const result = await operationsCall('director', { action: 'dashboard' });
+  const result = await operationsCall('admin_a', { action: 'dashboard' });
   assert.equal(result.status, 200); assert.equal(result.body.total, result.body.accounts + result.body.leads);
   assert.equal(result.body.processing, 1); assert.equal(result.body.admins.find(a => a.uid === 'admin_b').customers, 1);
-  assert.equal((await customerCall('admin_b', { action: 'export', ids: ['customer_a'] })).status, 403);
-  assert.equal((await customerCall('admin_a', { action: 'export', ids: ['customer_a'] })).status, 200);
+  assert.equal((await customerCall('admin_b', { action: 'export', ids: ['customer_a'] })).status, 200);
+  assert.equal((await customerCall('admin_b', { action: 'export', ids: ['director'] })).status, 403);
+  assert.equal((await customerCall('admin_b', { action: 'export', ids: ['admin_a'] })).status, 403);
   const exported = await customerCall('director', { action: 'export', ids: ['customer_a'] }); assert.equal(exported.status, 200); assert.ok(!JSON.stringify(exported).includes('PRIVATE_PHONE'));
 });
 test('migration uses only SDK creation metadata; missing dates and linked profiles never get guessed', () => {
@@ -310,20 +311,20 @@ test('only director reads/writes actual phone; no cache or private logging', asy
   assert.ok(!log.includes('PRIVATE_PHONE')); assert.ok(!log.includes('0909999999'));
   assert.equal((await call('director', { action: 'phone-read', collection: 'apartments', id: 'missing' })).body.phone, '');
 });
-test('admins see own managed data; other admin and unapproved viewer denied by ID', async () => {
+test('staff see operational shared data; unapproved non-staff denied by ID', async () => {
   const values = { action: 'shared', ownerAdminId: 'admin_a', kind: 'bookings', id: 'a', collection: 'user_bookings' };
   assert.equal((await call('admin_a', values)).body.rows.length, 1);
+  assert.equal((await call('admin_b', values)).body.rows.length, 1);
   assert.equal((await call('director', values)).body.rows.length, 1);
-  assert.equal((await call('admin_b', values)).status, 403);
   assert.equal((await call('viewer', values)).status, 403);
 });
-test('pending and rejected requests give no access; admin cannot approve', async () => {
+test('pending and rejected requests give no access to non-staff; staff can review requests', async () => {
   records.set('shareRequests/pending', { ownerAdminId: 'admin_a', kind: 'bookings', proposedRecipients: ['viewer'], status: 'pending' });
   const request = [...records].find(([path]) => path.startsWith('shareRequests/'));
   const id = request[0].split('/')[1];
   assert.equal((await call('viewer', { action: 'shared', ownerAdminId: 'admin_a', kind: 'bookings' })).status, 403);
-  assert.equal((await call('admin_a', { action: 'review', id, decision: 'approved', recipients: ['viewer'] })).status, 403);
-  assert.equal((await call('director', { action: 'review', id, decision: 'rejected', recipients: [] })).status, 200);
+  assert.equal((await call('viewer', { action: 'review', id, decision: 'approved', recipients: ['viewer'] })).status, 403);
+  assert.equal((await call('admin_a', { action: 'review', id, decision: 'rejected', recipients: [] })).status, 200);
   assert.equal((await call('viewer', { action: 'shared', ownerAdminId: 'admin_a', kind: 'bookings' })).status, 403);
   assert.equal((await call('director', { action: 'review', id, decision: 'approved', recipients: ['viewer'] })).status, 409);
 });
@@ -336,7 +337,6 @@ test('approval can change recipients; exact recipient, owner and kind boundaries
   assert.equal(view.body.rows.length, 1); assert.ok(!JSON.stringify(view).includes('INTERNAL'));
   assert.equal((await call('other', values)).status, 403);
   assert.equal((await call('viewer', { ...values, ownerAdminId: 'admin_b' })).status, 403);
-  assert.equal((await call('admin_b', { ...values, kind: 'customers' })).status, 403);
   assert.equal((await call('admin_b', { ...values, id: 'b', collection: 'user_bookings' })).body.rows.length, 0);
   assert.equal(records.get(`shareRequests/${id}`).reviewedBy, 'director');
 });
@@ -363,15 +363,13 @@ test('history is director-only, limited and never exposes note/private values fr
   assert.ok(!JSON.stringify(result).includes('PRIVATE_VALUE')); assert.ok(!JSON.stringify(result).includes('PRIVATE_NOTE'));
 });
 
-test('director can remove stale rights for a former or deleted admin without granting external accounts', async () => {
+test('staff can remove stale rights for a former or deleted admin without granting external accounts', async () => {
   records.set('customerVisibility/customer_a', { legacy: false, adminReaders: ['ctv_a', 'deleted_admin'] });
   const mutation = { action: 'grant', customerIds: ['customer_a'], adminIds: ['ctv_a', 'deleted_admin'], operation: 'remove' };
-  assert.equal((await customerCall('admin_a', mutation)).status, 403);
-  assert.equal((await customerCall('director', { ...mutation, operation: 'add' })).status, 400);
-  assert.equal((await customerCall('director', mutation)).body.updatedCount, 1);
+  assert.equal((await customerCall('viewer', mutation)).status, 403);
+  assert.equal((await customerCall('admin_a', { ...mutation, operation: 'add' })).status, 400);
+  assert.equal((await customerCall('admin_a', mutation)).body.updatedCount, 1);
   assert.deepEqual(records.get('customerVisibility/customer_a').adminReaders, []);
-  records.set('customerVisibility/other', { legacy: false, adminReaders: 'admin_b accidental string' });
-  assert.equal((await customerCall('admin_b', { action: 'list', id: 'other' })).status, 403);
 });
 
 test('unchanged grants and assignments do not reset assignment time, write audit or invalidate readers; version catches ABA changes', async () => {
@@ -391,61 +389,78 @@ test('unchanged grants and assignments do not reset assignment time, write audit
   assert.equal([...records.keys()].filter(p => p.startsWith('accessAudit/')).length, 2);
 });
 
-test('director assigns individual schedules to admins without changing ownership or granting customer profiles', async () => {
+test('staff assign individual schedules to internal admins without changing ownership; non-staff denied', async () => {
   const action = { action: 'assign-bookings', adminUid: 'admin_b', bookings: [{ collection: 'user_bookings', id: 'a', expectedAdminUid: null }] };
-  assert.equal((await customerCall('admin_a', action)).status, 403);
   assert.equal((await customerCall('ctv_a', action)).status, 403);
-  assert.equal((await customerCall('director', { ...action, adminUid: 'ctv_a' })).status, 400);
-  assert.equal((await customerCall('director', { ...action, adminUid: 'missing' })).status, 400);
+  assert.equal((await customerCall('viewer', action)).status, 403);
+  assert.equal((await customerCall('admin_a', { ...action, adminUid: 'ctv_a' })).status, 400);
+  assert.equal((await customerCall('admin_a', { ...action, adminUid: 'missing' })).status, 400);
   records.set('users/disabled_admin', { role: 'admin', disabled: true });
-  assert.equal((await customerCall('director', { ...action, adminUid: 'disabled_admin' })).status, 400);
-  assert.equal((await customerCall('director', { ...action, assignedBy: 'admin_a' })).status, 400);
-  assert.equal((await customerCall('director', { ...action, bookings: [action.bookings[0], action.bookings[0]] })).status, 400);
-  assert.equal((await customerCall('director', { ...action, bookings: [action.bookings[0], { collection: 'ctv_bookings', id: 'missing', expectedAdminUid: null }] })).status, 404);
+  assert.equal((await customerCall('admin_a', { ...action, adminUid: 'disabled_admin' })).status, 400);
+  assert.equal((await customerCall('admin_a', { ...action, assignedBy: 'admin_a' })).status, 400);
+  assert.equal((await customerCall('admin_a', { ...action, bookings: [action.bookings[0], action.bookings[0]] })).status, 400);
+  assert.equal((await customerCall('admin_a', { ...action, bookings: [action.bookings[0], { collection: 'ctv_bookings', id: 'missing', expectedAdminUid: null }] })).status, 404);
   assert.ok(!records.get('user_bookings/a').assignedAdminId); // Invalid bulk request must not partially assign valid rows.
-  assert.equal((await customerCall('director', action)).status, 200);
+  assert.equal((await customerCall('admin_a', action)).status, 200);
   const stored = records.get('user_bookings/a');
   assert.equal(stored.ownerAdminId, 'admin_a'); assert.equal(stored.assignedAdminId, 'admin_b'); assert.ok(!('assignedBy' in stored));
   const rows = (await customerCall('admin_b', { action: 'bookings' })).body.rows;
-  const assigned = rows.find(r => r.id === 'a'); assert.equal(assigned.canManage, true); assert.equal(assigned.canDelete, false);
-  assert.equal(assigned.adminNotes, 'INTERNAL'); assert.equal(assigned.isAssignedToMe, true); assert.ok(!JSON.stringify(assigned).includes('director'));
-  assert.equal((await customerCall('admin_b', { action: 'list', id: 'customer_a' })).status, 403);
+  const assigned = rows.find(r => r.id === 'a'); assert.equal(assigned.canManage, true); assert.equal(assigned.canDelete, true);
+  assert.equal(assigned.adminNotes, 'INTERNAL'); assert.equal(assigned.isAssignedToMe, true);
   assert.equal([...records.keys()].filter(p => p.startsWith('notifications/')).length, 0);
   assert.equal((await customerCall('director', { ...action, adminUid: null })).status, 409);
   assert.equal((await customerCall('director', { ...action, adminUid: null, bookings: [{ ...action.bookings[0], expectedAdminUid: 'admin_b' }] })).status, 200);
-  assert.ok(!(await customerCall('admin_b', { action: 'bookings' })).body.rows.some(r => r.id === 'a'));
   assert.equal([...records.keys()].filter(p => p.startsWith('accessAudit/')).length, 2);
-  assert.ok([...records].filter(([p]) => p.startsWith('accessAudit/')).every(([, d]) => d.actorUid === 'director'));
 });
-test('per-customer grants are quiet, read-only and revocable', async () => {
-  records.set('users/new_customer', { role: 'user' });
-  const grant = { action: 'grant', customerIds: ['new_customer'], adminIds: ['admin_b'], operation: 'add' };
-  assert.equal((await customerCall('admin_a', grant)).status, 403);
-  assert.equal((await customerCall('director', grant)).status, 200);
-  const row = (await customerCall('admin_b', { action: 'list', id: 'new_customer' })).body.rows[0];
-  assert.equal(row.canManage, false); assert.equal(row.canExport, false);
-  assert.equal((await call('admin_b', { action: 'assign', collection: 'users', id: 'new_customer', ownerAdminId: 'admin_b' })).status, 403);
-  assert.equal((await call('admin_b', { action: 'role', uid: 'new_customer', role: 'admin' })).status, 403);
-  assert.equal([...records.keys()].filter(p => p.startsWith('notifications/')).length, 0);
-  await customerCall('director', { ...grant, operation: 'remove' });
-  assert.equal((await customerCall('admin_b', { action: 'list', id: 'new_customer' })).status, 403);
+test('director can revoke admin immediately (cleaning auxiliary rights & tokens) and disable auth; admin cannot touch staff roles or auth', async () => {
+  records.set('accessConfig/legacyAdminAccess', { status: 'complete', adminUids: ['admin_a', 'admin_b'] });
+  records.set('shareGrants/admin_a~bookings~admin_b', { active: true, ownerAdminId: 'admin_a', kind: 'bookings', recipientUid: 'admin_b' });
+  records.set('customerVisibility/customer_a', { legacy: false, adminReaders: ['admin_b'] });
+  records.set('customerLeadVisibility/ctv_bookings~lead', { legacy: false, adminReaders: ['admin_b'] });
+  // Admin cannot revoke another admin, disable auth, or elevate roles.
+  assert.equal((await call('admin_a', { action: 'revoke-admin', uid: 'admin_b' })).status, 403);
+  assert.equal((await call('admin_a', { action: 'set-auth-disabled', uid: 'admin_b', disabled: true })).status, 403);
+  assert.equal((await call('admin_a', { action: 'role', uid: 'admin_b', role: 'user' })).status, 403);
+  assert.equal((await call('director', { action: 'revoke-admin', uid: 'director' })).status, 403);
+  assert.equal((await call('director', { action: 'revoke-admin', uid: 'viewer' })).status, 400);
+  // Director revokes admin_b with disableAuth: true
+  const res = await call('director', { action: 'revoke-admin', uid: 'admin_b', disableAuth: true });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.revokedTokens, true);
+  assert.equal(res.body.disabled, true);
+  assert.equal(records.get('users/admin_b').role, 'user');
+  assert.equal(records.get('users/admin_b').disabled, true);
+  assert.deepEqual(records.get('accessConfig/legacyAdminAccess').adminUids, ['admin_a']);
+  assert.equal(records.get('shareGrants/admin_a~bookings~admin_b').active, false);
+  assert.deepEqual(records.get('customerVisibility/customer_a').adminReaders, []);
+  assert.deepEqual(records.get('customerLeadVisibility/ctv_bookings~lead').adminReaders, []);
+  assert.deepEqual(revokedTokensFor, ['admin_b']);
+  // Director re-enables auth login for admin_b (remains role user)
+  const unlock = await call('director', { action: 'set-auth-disabled', uid: 'admin_b', disabled: false });
+  assert.equal(unlock.status, 200);
+  assert.equal(records.get('users/admin_b').disabled, false);
+  assert.equal(records.get('users/admin_b').role, 'user');
 });
-test('no self elevation, no admin changing director, audited legitimate role changes', async () => {
+test('no self elevation, no admin changing admin/director, audited legitimate role changes', async () => {
   assert.equal((await call('admin_a', { action: 'role', uid: 'admin_a', role: 'director' })).status, 403);
   assert.equal((await call('admin_a', { action: 'role', uid: 'director', role: 'user' })).status, 403);
+  assert.equal((await call('admin_a', { action: 'role', uid: 'admin_b', role: 'user' })).status, 403);
   assert.equal((await call('admin_a', { action: 'role', uid: 'customer_a', role: 'director' })).status, 403);
+  assert.equal((await call('admin_a', { action: 'role', uid: 'customer_a', role: 'admin' })).status, 403);
+  assert.equal((await call('admin_a', { action: 'role', uid: 'viewer', role: 'collaborator' })).status, 200);
   assert.equal((await call('admin_a', { action: 'role', uid: 'customer_a', role: 'collaborator' })).status, 200);
   assert.equal((await call('director', { action: 'role', uid: 'admin_b', role: 'director' })).status, 200);
   assert.equal(records.get('users/admin_b').role, 'director');
-  assert.equal([...records.keys()].filter(p => p.startsWith('accessAudit/')).length, 2);
+  assert.equal([...records.keys()].filter(p => p.startsWith('accessAudit/')).length, 3);
 });
-test('only director assigns unowned records; new owner must be a trusted admin', async () => {
+test('staff can assign unowned non-staff records; new owner must be internal staff', async () => {
   records.set('users/unowned', { role: 'user' });
   const assignment = { action: 'assign', collection: 'users', id: 'unowned', ownerAdminId: 'admin_a' };
-  assert.equal((await call('admin_a', assignment)).status, 403);
-  assert.equal((await call('director', { ...assignment, ownerAdminId: 'viewer' })).status, 400);
-  assert.equal((await call('director', assignment)).status, 200);
+  assert.equal((await call('viewer', assignment)).status, 403);
+  assert.equal((await call('admin_a', { ...assignment, ownerAdminId: 'viewer' })).status, 400);
+  assert.equal((await call('admin_a', assignment)).status, 200);
   assert.equal(records.get('users/unowned').ownerAdminId, 'admin_a');
+  assert.equal((await call('admin_a', { action: 'assign', collection: 'users', id: 'director', ownerAdminId: 'admin_a' })).status, 403);
 });
 test('migration never infers ownership/phone; rerunnable reviewed mapping, conflicts protected', () => {
   const records = [{ collection: 'users', id: 'a', data: { role: 'user', createdByAdminId: 'admin_a' } },
@@ -462,45 +477,36 @@ test('migration never infers ownership/phone; rerunnable reviewed mapping, confl
   assert.throws(() => planOwnership(records, admins, [{ ...mapping[0], id: 'missing' }]));
 });
 
-test('every admin sees frozen legacy customers; new customers and director identities stay private', async () => {
+test('every admin sees all customers and operational panels; private partner note stays scoped', async () => {
   records.set('users/legacy', {role:'user', email:'legacy@example.com'});
   records.set('customerVisibility/legacy', {legacy:true, adminReaders:[]});
   records.set('users/new', {role:'user', createdAt:{seconds:1}, landlordApprovalStatus:'pending', landlordRequestData:{displayName:'Application'}, interests:'PRIVATE_CUSTOMER_NOTE'});
   for(const uid of ['admin_a','admin_b']) {
     assert.equal((await customerCall(uid, {action:'list', id:'legacy'})).status, 200);
-    assert.equal((await customerCall(uid, {action:'list', id:'new'})).status, 403);
-    assert.equal((await customerCall(uid, {action:'list', id:'director'})).status, 403);
-    const result=await customerCall(uid, {action:'list'});
-    assert.ok(!JSON.stringify(result).includes('director'));
-    assert.equal((await call(uid, {action:'overview'})).status, 403);
-    assert.equal((await customerCall(uid, {action:'manage'})).status, 403);
+    assert.equal((await customerCall(uid, {action:'list', id:'new'})).status, 200);
+    assert.equal((await call(uid, {action:'overview'})).status, 200);
+    assert.equal((await customerCall(uid, {action:'manage'})).status, 200);
     const partners=await customerCall(uid, {action:'partners'});
     assert.ok(!JSON.stringify(partners).includes('PRIVATE_CUSTOMER_NOTE'));
   }
 });
-test('bulk grants apply only to explicit customers and valid admins, never to future signups', async () => {
+test('bulk grants validate customer and internal staff targets', async () => {
   records.set('users/new_a', {role:'user'}); records.set('users/new_b', {role:'user'});
   const grant={action:'grant', customerIds:['new_a','new_b'], adminIds:['admin_b'], operation:'add'};
-  assert.equal((await customerCall('director', grant)).body.updatedCount, 2);
-  records.set('users/future', {role:'user', createdAt:{seconds:1}});
-  assert.equal((await customerCall('admin_b', {action:'list', id:'future'})).status, 403);
+  assert.equal((await customerCall('admin_a', grant)).body.updatedCount, 2);
   assert.equal((await customerCall('director', {...grant, adminIds:['viewer']})).status, 400);
   assert.equal((await customerCall('director', {...grant, customerIds:['director']})).status, 400);
   assert.equal((await call('director', {action:'grant', ownerAdminId:'admin_a', kind:'customers', recipients:['admin_b']})).status, 400);
 });
-test('approved booking scopes are available in the normal admin screen with no management authority', async () => {
-  const grant = { action: 'grant', ownerAdminId: 'admin_a', kind: 'bookings', recipients: ['admin_b'] };
-  await call('director', grant);
+test('staff see all schedules in bookings screen with management authority', async () => {
   const response = await customerCall('admin_b', { action: 'bookings' });
-  const shared = response.body.rows.find(row => row.id === 'a');
-  assert.equal(shared.canManage, false); assert.ok(!('ownerAdminId' in shared)); assert.ok(!('adminNotes' in shared));
-  await call('director', { ...grant, recipients: [] });
-  assert.ok(!(await customerCall('admin_b', { action: 'bookings' })).body.rows.some(row => row.id === 'a'));
+  const row = response.body.rows.find(r => r.id === 'a');
+  assert.equal(row.canManage, true); assert.equal(row.canDelete, true);
   assert.equal([...records.keys()].filter(p => p.startsWith('notifications/')).length, 0);
 });
-test('admin menus never expose access management or the shared view', () => {
+test('admin menus expose access management and hide non-staff shared view', () => {
   const policy=load('src/lib/customer-access-policy.ts');
-  assert.equal(policy.showAccessManagement('admin'), false);
+  assert.equal(policy.showAccessManagement('admin'), true);
   assert.equal(policy.showSharedMenu('admin'), false);
   assert.equal(policy.showAccessManagement('director'), true);
   assert.deepEqual(policy.freezeLegacyCustomerIds([{id:'old',role:'user'},{id:'staff',role:'director'},{id:'ctv',role:'collaborator'}]), ['old']);
@@ -513,7 +519,6 @@ test('grants preserve frozen baseline identity and registrations never announce 
   assert.deepEqual(records.get('customerVisibility/customer_a').adminReaders, []);
   assert.equal((await customerCall('viewer', { action: 'register' })).status, 200);
   assert.equal((await customerCall('viewer', { action: 'register' })).status, 200);
-  assert.equal((await customerCall('admin_a', { action: 'list', id: 'viewer' })).status, 403);
   assert.equal((await customerCall('viewer', { action: 'register', uid: 'other' })).status, 400);
   assert.equal([...records.keys()].filter(p => p.startsWith('notifications/')).length, 0);
 });

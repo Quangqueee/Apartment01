@@ -20,17 +20,32 @@ function render(file, role, resource, props = {}) {
   const exported = load(file, mocks);
   return renderToStaticMarkup(React.createElement(exported.default || exported.AdminSidebar, props));
 }
-test('admin sidebar renders familiar operations without director, access, shared-data or audit menus', () => {
+test('admin sidebar exposes operations center while hiding shared-data menu', () => {
   const admin = render('src/components/admin-sidebar.tsx', 'admin');
   assert.match(admin, /Danh sách Khách hàng/); assert.match(admin, /Quản lý lịch hẹn/);
-  for (const label of ['Điều hành', 'Quyền xem dữ liệu', 'Dữ liệu được chia sẻ', 'Giám đốc', 'Lịch sử thao tác']) assert.ok(!admin.includes(label), label);
+  assert.match(admin, /Điều hành/);
+  for (const label of ['Dữ liệu được chia sẻ', 'Lịch sử thao tác']) assert.ok(!admin.includes(label), label);
   const director = render('src/components/admin-sidebar.tsx', 'director'); assert.match(director, /Điều hành/);
 });
-test('director customer UI denies other roles even when a resource cache is incorrectly populated', () => {
-  for (const role of ['admin', 'collaborator', 'user']) {
+test('operations customer UI allows admin and director, denies non-staff roles even with cached data', () => {
+  for (const role of ['collaborator', 'user']) {
     const html = render('src/components/customer-access-manager.tsx', role, { data: { rows: [{ displayName: 'SHOULD_NOT_RENDER' }] } });
     assert.match(html, /Không có quyền truy cập/); assert.ok(!html.includes('SHOULD_NOT_RENDER')); assert.ok(!html.includes('Cấp quyền xem'));
   }
+  const adminHtml = render('src/components/customer-access-manager.tsx', 'admin', { data: { rows: [], admins: [], collaborators: [], total: 0, page: 1, pageSize: 25, baselineReady: true } });
+  assert.match(adminHtml, /Khách hàng tập trung/);
+});
+test('director activity audit UI is director-only; access management hides audit and admin revocation from admin', () => {
+  const adminAudit = render('src/components/director-activity.tsx', 'admin', { data: { events: [{ id: '1', actorUid: 'director', action: 'admin-revoked', count: 1, target: ['users/admin_a'], createdAt: null }] } }, { accounts: [] });
+  assert.match(adminAudit, /Chỉ Giám đốc mới xem được lịch sử thao tác/);
+  assert.ok(!adminAudit.includes('Truất quyền Admin'));
+  const adminAccess = render('src/components/access-management.tsx', 'admin', { data: { accounts: [{ uid: 'admin_b', label: 'Admin B', role: 'admin' }], requests: [], grants: [], legacyAdminAccess: [], total: 0, accountsCount: 0, leads: 0, newCustomers: 0, unknownAge: 0, unassigned: 0, processing: 0, todayBookings: 0, unassignedBookings: 0, baselineReady: true, admins: [] } });
+  assert.match(adminAccess, /Trung tâm điều hành/);
+  assert.ok(!adminAccess.includes('Lịch sử thao tác'));
+  assert.ok(!adminAccess.includes('Truất quyền Admin'));
+  const directorAccess = render('src/components/access-management.tsx', 'director', { data: { accounts: [{ uid: 'admin_b', label: 'Admin B', role: 'admin' }], requests: [], grants: [], legacyAdminAccess: [], total: 0, accountsCount: 0, leads: 0, newCustomers: 0, unknownAge: 0, unassigned: 0, processing: 0, todayBookings: 0, unassignedBookings: 0, baselineReady: true, admins: [] } });
+  assert.match(directorAccess, /Điều hành của Giám đốc/);
+  assert.match(directorAccess, /Lịch sử thao tác/);
 });
 test('director dashboard displays loading, retryable error and zero real counts without invented statistics', () => {
   assert.match(render('src/components/director-dashboard.tsx', 'director', { loading: true }), /role="status"/);

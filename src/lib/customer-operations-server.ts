@@ -68,9 +68,9 @@ export async function loadOperationCustomers(tx: Transaction) {
   return { rows, profiles, bookings: sources.slice(1, 4).flatMap((s, i) => s.docs.map(d => ({ id: d.id, collection: CUSTOMER_SOURCES[i + 1], ...d.data() }))),
     baselineReady: baseline.data()?.status === 'complete' };
 }
-export function visibleCustomer(row: OperationCustomer, director: boolean, uid: string) {
+export function visibleCustomer(row: OperationCustomer, staff: boolean, uid: string) {
   const own = row.ownerAdminId === uid, assigned = row.assignedAdminId === uid;
   const { adminReaders, ...publicRow } = row;
-  return { ...publicRow, canProcess: director || own || assigned, canManage: director || own,
-    canExport: director || own, ...(director ? { adminReaders } : {}) };
+  return { ...publicRow, canProcess: staff || own || assigned, canManage: staff || own,
+    canExport: staff || own, ...(staff ? { adminReaders } : {}) };
 }

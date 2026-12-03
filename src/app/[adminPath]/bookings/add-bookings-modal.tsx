@@ -430,7 +430,7 @@ export function AddBookingModal({
             </div>
           </div>
           <div className="space-y-2">
-            <label className="text-sm font-semibold">Giá tư vấn</label>
+            <label className="text-sm font-semibold">Giá báo khách (nếu khác giá đăng)</label>
             <input
               type="text"
               name="consultationPrice"

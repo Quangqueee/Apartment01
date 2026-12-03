@@ -1,30 +1,19 @@
 "use client";
-import { LandlordContact } from "@/components/landlord-contact";
 import JSZip from "jszip";
 import { Progress } from "@/components/ui/progress";
-import ReactMarkdown from "react-markdown";
 import { formatPrice } from "@/lib/utils";
-import { ROOM_TYPES } from "@/lib/constants";
 import BookingWidget from "@/components/booking-widget";
 import {
-  MapPin,
-  Maximize,
-  LayoutGrid,
   Heart,
-  Hash,
   Share,
   Check,
   Link as LinkIcon,
   Clock,
-  Sparkles,
-  Star,
-  Phone,
   ArrowRight,
   ChevronLeft,
   ChevronRight,
   Copy,
   X,
-  ArrowLeft,
   Download,
   Loader2,
 } from "lucide-react";
@@ -32,7 +21,7 @@ import { Button } from "@/components/ui/button";
 import { Apartment } from "@/lib/types";
 import ClientFormattedDate from "@/components/client-formatted-date";
 import { useAuth } from "@/context/auth-context";
-import { useState, useEffect, useLayoutEffect, useRef } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
@@ -49,6 +38,7 @@ import {
 import { setApartmentFavorite } from "@/lib/favorites-client";
 import ApartmentCard from "@/components/apartment-card";
 import ApartmentImageGallery from "@/components/apartment-image-gallery";
+import ApartmentInformation from "@/components/apartment-information";
 import {
   copyFromElement,
   copyOrShareText,
@@ -122,11 +112,6 @@ const ZaloSvgIcon = ({ className }: { className?: string }) => (
     ></path>
   </svg>
 );
-
-const getRoomTypeLabel = (value: string) => {
-  const roomType = ROOM_TYPES.find((rt) => rt.value === value);
-  return roomType ? roomType.label : value;
-};
 
 function ShareModal({
   isOpen,
@@ -340,70 +325,6 @@ function ShareModal({
   );
 }
 
-function InfoBox({
-  icon: Icon,
-  label,
-  value,
-}: {
-  icon: any;
-  label: string;
-  value: string;
-}) {
-  return (
-    <div className="bg-white p-5 rounded-2xl border border-gray-100 flex flex-col justify-between h-28 hover:border-primary/30 hover:shadow-lg transition-all duration-300 group">
-      <div className="flex items-center gap-2 text-[10px] font-black text-gray-400 uppercase tracking-widest group-hover:text-primary transition-colors">
-        <Icon className="h-4 w-4" /> {label}
-      </div>
-      <div className="font-bold text-gray-900 text-lg truncate" title={value}>
-        {value}
-      </div>
-    </div>
-  );
-}
-
-function FeatureRow({
-  icon: Icon,
-  title,
-  desc,
-}: {
-  icon: any;
-  title: string;
-  desc: React.ReactNode;
-}) {
-  return (
-    <div className="flex gap-3 md:gap-5 items-start">
-      <div className="shrink-0 size-7 md:size-auto md:p-3 md:rounded-xl md:bg-primary/5 md:text-primary">
-        <Icon className="h-7 w-7 md:h-6 md:w-6 text-[#222222] md:text-primary" />
-      </div>
-      <div className="min-w-0">
-        <h4 className="font-semibold md:font-bold text-[#222222] text-[15px] md:text-base mb-0 md:mb-1 leading-5">
-          {title}
-        </h4>
-        <p className="text-[#757575] md:text-gray-500 text-[13px] md:text-sm leading-5 md:leading-relaxed">
-          {desc}
-        </p>
-      </div>
-    </div>
-  );
-}
-
-function HighlightCard({
-  icon: Icon,
-  label,
-}: {
-  icon: any;
-  label: string;
-}) {
-  return (
-    <div className="flex-1 min-w-0 self-stretch flex flex-col justify-between gap-2 border border-[#e2e2e2] rounded-2xl p-3">
-      <Icon className="h-7 w-7 text-[#222222] shrink-0" />
-      <p className="font-semibold text-[12px] leading-4 tracking-[0.04px] text-[#222222] break-words">
-        {label}
-      </p>
-    </div>
-  );
-}
-
 function RelatedApartments({ related }: { related: Apartment[] }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
@@ -514,11 +435,8 @@ export default function ApartmentDetailsPageClient({
   const [shareOpen, setShareOpen] = useState(false);
   const [isGalleryLightboxOpen, setIsGalleryLightboxOpen] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
-  const [isDescModalOpen, setIsDescModalOpen] = useState(false);
-  const descRef = useRef<HTMLDivElement>(null);
   const infoCopyRef = useRef<HTMLTextAreaElement>(null);
   const infoCopyLockRef = useRef(false);
-  const [descOverflows, setDescOverflows] = useState(false);
 
   useEffect(() => {
     ensureCopyField();
@@ -549,6 +467,8 @@ export default function ApartmentDetailsPageClient({
   const displaySourceCode = getDisplaySourceCode(
     apartment.sourceCode,
     userData?.role,
+    apartment.id,
+    apartment.publicNumber,
   );
 
   const handleDownloadImages = async () => {
@@ -784,40 +704,6 @@ export default function ApartmentDetailsPageClient({
     setIsFavorited(favoriteIds.includes(apartmentId));
   }, [user, favoriteIds, apartmentId]);
 
-  useLayoutEffect(() => {
-    if (authLoading || isCollaborator) {
-      setDescOverflows(false);
-      return;
-    }
-
-    const el = descRef.current;
-    if (!el) return;
-
-    const checkOverflow = () => {
-      const node = descRef.current;
-      if (!node) return;
-      const inner = node.firstElementChild as HTMLElement | null;
-      const clampedOverflow = node.scrollHeight > node.clientHeight + 1;
-      const innerOverflow = inner
-        ? inner.scrollHeight > node.clientHeight + 1
-        : false;
-      setDescOverflows(clampedOverflow || innerOverflow);
-    };
-
-    checkOverflow();
-    const observer = new ResizeObserver(checkOverflow);
-    observer.observe(el);
-    if (el.firstElementChild) observer.observe(el.firstElementChild);
-    return () => observer.disconnect();
-  }, [
-    authLoading,
-    isCollaborator,
-    apartmentId,
-    apartment.details,
-    apartment.aiContent?.description,
-    apartment.aiContent?.highlights,
-  ]);
-
   const handleFavoriteToggle = (e?: React.MouseEvent) => {
     e?.stopPropagation();
     if (!user) {
@@ -910,105 +796,14 @@ export default function ApartmentDetailsPageClient({
   const displayDate = apartment.updatedAt?.seconds
     ? apartment.updatedAt
     : apartment.createdAt;
-  const dateInMs = displayDate?.seconds
-    ? displayDate.seconds * 1000
-    : Date.now();
-  const daysPassed = Math.floor(
-    (Date.now() - dateInMs) / (1000 * 60 * 60 * 24),
-  );
-  const isOldListing = daysPassed >= 10;
-
-  let statusLabel = "";
-  let statusTextColor = "";
-  let statusDotColor = "";
-  let statusHeader = "Tình trạng";
-
-  if (isCollaborator) {
-    if (isRented) {
-      statusLabel = "Tạm hết";
-      statusTextColor = "text-gray-500";
-      statusDotColor = "bg-gray-400";
-    } else if (isOldListing) {
-      statusLabel = "Liên hệ xác nhận";
-      statusTextColor = "text-amber-600";
-      statusDotColor = "bg-amber-500";
-    } else {
-      statusLabel = "Còn trống";
-      statusTextColor = "text-green-600";
-      statusDotColor = "bg-green-500";
-    }
-  } else {
-    const hasPetFriendly = apartment.tags?.includes("pet_friendly");
-    const hasLakeView = apartment.tags?.includes("lake_view");
-
-    if (hasPetFriendly) {
-      statusHeader = "Đặc trưng";
-      statusLabel = "Pet Friendly";
-      statusTextColor = "text-emerald-600";
-      statusDotColor = "bg-emerald-500";
-    } else if (hasLakeView) {
-      statusHeader = "Đặc trưng";
-      statusLabel = "Lake View";
-      statusTextColor = "text-sky-600";
-      statusDotColor = "bg-sky-500";
-    } else if (isRented || isOldListing) {
-      statusHeader = "Độ Hot";
-      const B2C_TAGS = [
-        { label: "Hot Deal", color: "text-red-600", dot: "bg-red-500" },
-        { label: "Trending", color: "text-orange-600", dot: "bg-orange-500" },
-        { label: "Best Price", color: "text-blue-600", dot: "bg-blue-500" },
-        { label: "Hot Listing", color: "text-rose-600", dot: "bg-rose-500" },
-        {
-          label: "Great Value",
-          color: "text-indigo-600",
-          dot: "bg-indigo-500",
-        },
-        {
-          label: "Unique Property",
-          color: "text-violet-600",
-          dot: "bg-violet-500",
-        },
-      ];
-      const tagIndex =
-        apartmentId
-          .split("")
-          .reduce((acc: number, char: string) => acc + char.charCodeAt(0), 0) %
-        B2C_TAGS.length;
-      const selectedTag = B2C_TAGS[tagIndex];
-      statusLabel = selectedTag.label;
-      statusTextColor = selectedTag.color;
-      statusDotColor = selectedTag.dot;
-    } else {
-      statusLabel = "Còn trống";
-      statusTextColor = "text-green-600";
-      statusDotColor = "bg-green-500";
-    }
-  }
-
-  // ✅ Đã bọc ReactMarkdown bằng div và đọc chuẩn aiContent.description
-  const renderB2CContent = () => {
-    const ai = apartment.aiContent;
-
-    if (!ai || !ai.description) {
-      return (
-        <div className="whitespace-pre-wrap text-[16px] text-gray-700 leading-relaxed">
-          {apartment.details || "Thông tin đang được cập nhật..."}
-        </div>
-      );
-    }
-
-    return (
-      <div className="prose prose-gray max-w-none text-gray-700">
-        <ReactMarkdown>
-          {ai.description +
-            (ai.highlights && ai.highlights.length > 0
-              ? "\n\n**Điểm nổi bật:**\n" +
-                ai.highlights.map((h: string) => `- ${h}`).join("\n")
-              : "")}
-        </ReactMarkdown>
-      </div>
-    );
-  };
+  const checkedAt = apartment.availabilityCheckedAt && /^\d{4}-\d{2}-\d{2}$/.test(apartment.availabilityCheckedAt)
+    ? new Date(`${apartment.availabilityCheckedAt}T00:00:00+07:00`).getTime()
+    : NaN;
+  const recentlyChecked = Number.isFinite(checkedAt) && checkedAt <= Date.now() && Date.now() - checkedAt < 7 * 24 * 60 * 60 * 1000;
+  const statusHeader = "Tình trạng căn";
+  const statusLabel = isRented ? "Đã cho thuê" : recentlyChecked ? "Đã xác minh gần đây" : "Cần xác nhận còn trống";
+  const statusTextColor = isRented ? "text-gray-500" : recentlyChecked ? "text-green-700" : "text-amber-700";
+  const statusDotColor = isRented ? "bg-gray-400" : recentlyChecked ? "bg-green-500" : "bg-amber-500";
 
   return (
     <>
@@ -1031,102 +826,12 @@ export default function ApartmentDetailsPageClient({
         payload={sharePayload}
       />
 
-      <Dialog open={isDescModalOpen} onOpenChange={setIsDescModalOpen}>
-        <DialogContent
-          className={cn(
-            "p-0 border-none shadow-2xl z-[100] gap-0 bg-white flex flex-col [&>button.absolute]:hidden",
-            "sm:max-w-[780px] sm:max-h-[85vh] sm:rounded-2xl overflow-hidden",
-            "dialog-fullscreen-mobile",
-            "max-sm:data-[state=open]:animate-in max-sm:data-[state=closed]:animate-out",
-            "max-sm:data-[state=open]:slide-in-from-bottom-full max-sm:data-[state=closed]:slide-out-to-bottom-full",
-            "max-sm:duration-350 max-sm:ease-out",
-          )}
-        >
-          <DialogHeader className="pwa-safe-header px-5 py-4 sm:px-6 sm:py-5 border-b border-gray-100 flex flex-row items-center gap-4 sticky top-0 bg-white z-10 shrink-0 text-left">
-            <button
-              type="button"
-              aria-label="Trở về"
-              onClick={() => setIsDescModalOpen(false)}
-              className="p-2 -ml-2 rounded-full hover:bg-gray-100 transition-colors focus:outline-none"
-            >
-              <X className="h-5 w-5 hidden sm:block text-gray-900" />
-              <ArrowLeft className="h-5 w-5 sm:hidden text-gray-900" />
-            </button>
-            <DialogTitle className="font-semibold text-[20px] text-gray-900 m-0 !mt-0 leading-none">
-              {isCollaborator
-                ? "Thông tin chi tiết"
-                : "Giới thiệu về chỗ ở này"}
-            </DialogTitle>
-          </DialogHeader>
-
-          <div className="px-6 py-6 overflow-y-auto flex-1 pwa-safe-footer">
-            <LandlordContact id={apartment.id} editable />
-            {isCollaborator ? (
-              <div className="bg-white rounded-2xl mb-6">
-                <div className="grid grid-cols-2 gap-4 mb-5">
-                  <div className="bg-gray-50 border border-gray-100 p-4 rounded-xl shadow-sm">
-                    <div className="text-xs font-bold text-gray-500 uppercase tracking-wide mb-1">
-                      Hoa hồng:
-                    </div>
-                    <div className="text-gray-900 font-bold text-lg">
-                      {formatCommission(apartment.commission)}
-                    </div>
-                  </div>
-
-                  {isAdmin ? (
-                    <div className="bg-gray-50 border border-gray-100 p-4 rounded-xl shadow-sm">
-                      <div className="text-xs font-bold text-gray-500 uppercase tracking-wide mb-1">
-                        Số liên hệ hiển thị:
-                      </div>
-                      <div className="text-gray-900 font-bold text-lg">
-                        {apartment.landlordPhoneNumber || "Chưa có"}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="bg-gray-50 border border-gray-100 p-4 rounded-xl shadow-sm">
-                      <div className="text-xs font-bold text-gray-500 uppercase tracking-wide mb-1">
-                        Mã căn:
-                      </div>
-                      <div className="text-gray-900 font-bold text-lg">
-                        {displaySourceCode}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex justify-between items-center mb-3">
-                  <div className="font-bold text-gray-900 flex items-center gap-2">
-                    📝 Thông tin:
-                  </div>
-                  <Button
-                    onClick={handleCopyInternalInfo}
-                    variant="outline"
-                    size="sm"
-                    className="h-8 text-gray-700 border-gray-200 hover:bg-gray-100 bg-white font-semibold"
-                  >
-                    <Copy className="w-3.5 h-3.5 mr-1.5" /> Sao chép nhanh
-                  </Button>
-                </div>
-
-                <div className="bg-gray-50 border border-gray-100 rounded-xl p-4 whitespace-pre-wrap text-[15px] text-gray-700 shadow-inner">
-                  {apartment.details || "Không có thông tin ghi chú."}
-                </div>
-              </div>
-            ) : (
-              <div className="prose prose-gray max-w-none text-[16px] leading-relaxed prose-headings:text-gray-900 prose-headings:font-semibold prose-headings:text-lg prose-p:text-gray-700 prose-strong:text-gray-900">
-                {renderB2CContent()}
-              </div>
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
-
       <main className="flex-1 bg-white min-h-screen font-body text-[#222222] overflow-x-clip">
         <div className="pt-0 md:pt-6">
           <div className="container mx-auto px-0 md:px-6">
             <ApartmentImageGallery
               imageUrls={apartment.imageUrls}
-              apartmentCode={apartment.sourceCode}
+              apartmentCode={displaySourceCode}
               onLightboxChange={setIsGalleryLightboxOpen}
             >
               {isCollaborator && (
@@ -1211,14 +916,14 @@ export default function ApartmentDetailsPageClient({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[14px] leading-5 text-[#222222]">
-                  <span className="inline-flex items-center gap-1">
-                    <Star className="h-4 w-4 fill-[#222222] text-[#222222]" />
+                  <span className="inline-flex items-center gap-2">
+                    <span aria-hidden="true" className={cn("h-2 w-2 rounded-full", statusDotColor)} />
                     <span className={cn("font-normal", statusTextColor)}>
                       {statusLabel}
                     </span>
                   </span>
                   <span>·</span>
-                  <span className="font-semibold underline underline-offset-2">
+                  <span className="break-all font-semibold underline underline-offset-2">
                     {displaySourceCode}
                   </span>
                   <span>·</span>
@@ -1241,179 +946,21 @@ export default function ApartmentDetailsPageClient({
                   <div className="flex items-center gap-1.5 text-[13px] md:text-xs font-medium text-[#757575] md:text-gray-500 md:bg-gray-50 md:px-3 md:py-1.5 md:rounded-full md:border md:border-gray-100 md:w-fit">
                     <Clock className="h-3.5 w-3.5" />
                     <span>
-                      Ngày đăng: <ClientFormattedDate date={displayDate} />
+                      Cập nhật: <ClientFormattedDate date={displayDate} />
                     </span>
                   </div>
                 </div>
               </div>
 
-              <div className="h-px w-full bg-[#e2e2e2] md:hidden" />
-
-              <div className="py-4 md:py-0 md:border-b md:border-gray-100 md:pb-8 md:mb-8">
-                <p className="font-semibold text-[18px] md:text-[20px] leading-6 md:leading-7 tracking-[-0.08px] text-[#222222] mb-3">
-                  {getRoomTypeLabel(apartment.roomType)} tại{" "}
-                  {apartment.district || "Hà Nội"}
-                </p>
-
-                <div className="flex gap-[11px] md:hidden">
-                  <HighlightCard
-                    icon={Maximize}
-                    label={`${apartment.area} m²`}
-                  />
-                  <HighlightCard
-                    icon={LayoutGrid}
-                    label={getRoomTypeLabel(apartment.roomType)}
-                  />
-                  <HighlightCard icon={Hash} label={displaySourceCode} />
-                </div>
-
-                <div className="hidden md:grid grid-cols-4 gap-4">
-                  <InfoBox
-                    icon={Maximize}
-                    label="Diện tích"
-                    value={`${apartment.area} m²`}
-                  />
-                  <InfoBox
-                    icon={LayoutGrid}
-                    label="Thiết kế"
-                    value={getRoomTypeLabel(apartment.roomType)}
-                  />
-                  <InfoBox
-                    icon={MapPin}
-                    label="Khu vực"
-                    value={apartment.district}
-                  />
-                  <InfoBox
-                    icon={Hash}
-                    label="Mã căn"
-                    value={displaySourceCode}
-                  />
-                </div>
-              </div>
-
-              <div className="h-px w-full bg-[#e2e2e2] md:hidden" />
-
-              <div className="py-4 md:py-0 md:pb-8 md:border-b md:border-gray-100 md:mb-8">
-                <div className="flex justify-between items-center mb-3">
-                  <h3 className="text-[18px] md:text-2xl font-semibold text-[#222222] leading-6 md:leading-7 tracking-[-0.08px] md:tracking-normal font-airbnb">
-                    {isCollaborator
-                      ? "Thông tin chi tiết"
-                      : "Giới thiệu về chỗ ở này"}
-                  </h3>
-                  {isCollaborator && (
-                    <Button
-                      onClick={handleCopyInternalInfo}
-                      variant="outline"
-                      size="sm"
-                      className="h-8 text-gray-700 border-gray-200 hover:bg-gray-100 bg-white font-semibold flex items-center gap-1.5"
-                    >
-                      <Copy className="h-3.5 w-3.5" /> Sao chép
-                    </Button>
-                  )}
-                </div>
-
-                {isCollaborator && (
-                  <div className="grid grid-cols-2 gap-3 mb-3">
-                    <div className=" bg-gray-50 border border-gray-100 p-3 rounded-xl shadow-sm">
-                      <div className="text-xs font-bold text-gray-500 uppercase tracking-wide mb-1">
-                        Hoa hồng:
-                      </div>
-                      <div className="text-gray-900 font-bold text-lg">
-                        {formatCommission(apartment.commission)}
-                      </div>
-                    </div>
-
-                    {isAdmin ? (
-                      <div className="bg-gray-50 border border-gray-100 p-3 rounded-xl shadow-sm">
-                        <div className="text-xs font-bold text-gray-500 uppercase tracking-wide mb-1">
-                          Số liên hệ hiển thị:
-                        </div>
-                        <div className="text-gray-900 font-bold text-lg">
-                          {apartment.landlordPhoneNumber || "Chưa có"}
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="bg-gray-50 border border-gray-100 p-3 rounded-xl shadow-sm">
-                        <div className="text-xs font-bold text-gray-500 uppercase tracking-wide mb-1">
-                          Mã căn:
-                        </div>
-                        <div className="text-gray-900 font-bold text-lg">
-                          {displaySourceCode}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <div className="relative">
-                  <div
-                    ref={descRef}
-                    className={cn(
-                      "text-[#222222] md:text-gray-700 text-[16px] leading-6 md:leading-[1.6]",
-                      isCollaborator
-                        ? "whitespace-pre-wrap"
-                        : "line-clamp-3 max-h-[4.5rem] md:max-h-[4.8rem] [&_p]:my-0 [&_ul]:my-0 [&_ol]:my-0",
-                    )}
-                  >
-                    {isCollaborator ? (
-                      <div className="whitespace-pre-wrap">
-                        {apartment.details}
-                      </div>
-                    ) : (
-                      <div className="prose prose-gray max-w-none">
-                        {renderB2CContent()}
-                      </div>
-                    )}
-                  </div>
-
-                  {!isCollaborator && descOverflows && (
-                    <div className="absolute bottom-0 left-0 w-full h-6 bg-gradient-to-t from-white to-transparent pointer-events-none" />
-                  )}
-                </div>
-
-                {!isCollaborator && descOverflows && (
-                  <button
-                    onClick={() => setIsDescModalOpen(true)}
-                    className="mt-2 inline-flex items-center gap-1 text-[16px] font-semibold text-[#222222] underline underline-offset-2 md:no-underline md:mt-3 md:px-6 md:py-3 md:bg-gray-100 md:hover:bg-gray-200 md:rounded-xl md:transition-colors"
-                  >
-                    Hiển thị thêm
-                    <ChevronRight className="h-5 w-5 md:hidden" />
-                  </button>
-                )}
-              </div>
-
-              <div className="h-px w-full bg-[#e2e2e2] md:hidden" />
-
-              <div className="py-4 space-y-3 md:hidden">
-                <FeatureRow
-                  icon={Star}
-                  title={statusHeader}
-                  desc={statusLabel}
-                />
-                <FeatureRow
-                  icon={Phone}
-                  title="Hotline 24/7"
-                  desc="081.2442.111"
-                />
-                <FeatureRow
-                  icon={Sparkles}
-                  title="Thông tin minh bạch"
-                  desc="Hình ảnh thực tế, giá niêm yết rõ ràng, không thu phí trung gian."
-                />
-              </div>
-
-              <div className="hidden md:block pb-8 space-y-6">
-                <FeatureRow
-                  icon={Star}
-                  title="Dịch vụ chuyên nghiệp"
-                  desc="Cam kết chất lượng, hỗ trợ 24/7 từ Hanoi Residences."
-                />
-                <FeatureRow
-                  icon={Sparkles}
-                  title="Thông tin minh bạch"
-                  desc="Hình ảnh thực tế, giá niêm yết rõ ràng, không thu phí trung gian."
-                />
-              </div>
+              <ApartmentInformation
+                apartment={apartment}
+                displayCode={displaySourceCode}
+                formattedPrice={formattedPrice}
+                isCollaborator={isCollaborator}
+                isAdmin={isAdmin}
+                commissionLabel={formatCommission(apartment.commission)}
+                onCopyInternalInfo={handleCopyInternalInfo}
+              />
             </div>
 
             <div className="lg:col-span-4 relative">

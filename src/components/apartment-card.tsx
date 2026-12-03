@@ -12,17 +12,13 @@ import {
   Heart,
   ChevronLeft,
   ChevronRight,
-  Flame,
-  TrendingUp,
-  Tag,
-  Star,
-  Sparkles,
   CheckCircle2,
+  Clock3,
   Dog,
   Waves,
 } from "lucide-react";
 import { formatRelativeTime, formatPrice, cn, timestampSeconds } from "@/lib/utils";
-import { getDisplaySourceCode } from "@/lib/source-code";
+import { canViewInternalSourceCode, getDisplaySourceCode, getReadableListingCode } from "@/lib/source-code";
 import { useIsMobile } from "@/hooks/use-mobile";
 
 export default memo(function ApartmentCard({
@@ -298,58 +294,32 @@ export default memo(function ApartmentCard({
   let TagIcon = null;
 
   const isRented = apartment.status === "rented";
-  const dateInMs = timeToDisplay?.seconds
-    ? timeToDisplay.seconds * 1000
-    : Date.now();
-  const daysPassed = Math.floor(
-    (Date.now() - dateInMs) / (1000 * 60 * 60 * 24),
-  );
-  const isOldListing = daysPassed >= 10;
+  const checkedAt = apartment.availabilityCheckedAt && /^\d{4}-\d{2}-\d{2}$/.test(apartment.availabilityCheckedAt)
+    ? new Date(`${apartment.availabilityCheckedAt}T00:00:00+07:00`).getTime()
+    : NaN;
+  const recentlyChecked = Number.isFinite(checkedAt) && checkedAt <= Date.now() && Date.now() - checkedAt < 7 * 24 * 60 * 60 * 1000;
 
-  if (isCollaborator) {
-    if (isRented) {
-      tagLabel = "Tạm hết";
-      tagBgClass = "bg-gray-500";
-    } else if (isOldListing) {
-      tagLabel = "Liên hệ xác nhận";
-      tagBgClass = "bg-amber-500";
-    } else {
-      tagLabel = "Còn trống";
-      tagBgClass = "bg-[#5cb85c]";
-    }
+  if (isRented) {
+    tagLabel = "Đã cho thuê";
+    tagBgClass = "bg-gray-500";
+  } else if (recentlyChecked) {
+    tagLabel = "Đã xác minh gần đây";
+    tagBgClass = "bg-green-600";
+    TagIcon = CheckCircle2;
+  } else if (!isCollaborator && apartment.tags?.includes("pet_friendly")) {
+    tagLabel = "Cho phép thú cưng";
+    tagBgClass = "bg-emerald-600";
+    TagIcon = Dog;
+  } else if (!isCollaborator && apartment.tags?.includes("lake_view")) {
+    tagLabel = "Tầm nhìn hồ";
+    tagBgClass = "bg-sky-600";
+    TagIcon = Waves;
+  } else if (isCollaborator) {
+    tagLabel = "Cần xác nhận";
+    tagBgClass = "bg-amber-600";
+    TagIcon = Clock3;
   } else {
-    const hasPetFriendly = apartment.tags?.includes("pet_friendly");
-    const hasLakeView = apartment.tags?.includes("lake_view");
-
-    if (hasPetFriendly) {
-      tagLabel = "Pet Friendly";
-      tagBgClass = "bg-emerald-500";
-      TagIcon = Dog;
-    } else if (hasLakeView) {
-      tagLabel = "Lake View";
-      tagBgClass = "bg-sky-500";
-      TagIcon = Waves;
-    } else if (isRented || isOldListing) {
-      const B2C_TAGS = [
-        { label: "Hot Deal", bg: "bg-red-500", icon: Flame },
-        { label: "Trending", bg: "bg-orange-500", icon: TrendingUp },
-        { label: "Best Price", bg: "bg-blue-500", icon: Tag },
-        { label: "Hot Listing", bg: "bg-rose-500", icon: Flame },
-        { label: "Great Value", bg: "bg-indigo-500", icon: Star },
-        { label: "Unique Property", bg: "bg-violet-500", icon: Sparkles },
-      ];
-      const tagIndex =
-        apartment.id
-          .split("")
-          .reduce((acc, char) => acc + char.charCodeAt(0), 0) % B2C_TAGS.length;
-      tagLabel = B2C_TAGS[tagIndex].label;
-      tagBgClass = B2C_TAGS[tagIndex].bg;
-      TagIcon = B2C_TAGS[tagIndex].icon;
-    } else {
-      tagLabel = "Available";
-      tagBgClass = "bg-green-500";
-      TagIcon = CheckCircle2;
-    }
+    tagLabel = null;
   }
 
   // Loại bỏ hoàn toàn tiêu đề chuẩn SEO trên UI để trả lại sự tối giản, ngắn gọn
@@ -428,7 +398,9 @@ export default memo(function ApartmentCard({
                 : "right-3 top-3 px-2 py-1 text-xs",
             )}
           >
-            ID: {getDisplaySourceCode(apartment.sourceCode, userData?.role)}
+            Mã: {canViewInternalSourceCode(userData?.role)
+              ? getDisplaySourceCode(apartment.sourceCode, userData?.role, apartment.id, apartment.publicNumber)
+              : getReadableListingCode(getDisplaySourceCode(apartment.sourceCode, userData?.role, apartment.id, apartment.publicNumber))}
           </div>
 
           <div

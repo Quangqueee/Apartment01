@@ -1,0 +1,122 @@
+import { createHash } from "crypto";
+import { NextRequest, NextResponse } from "next/server";
+import { FieldValue } from "firebase-admin/firestore";
+import { z } from "zod";
+import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { generateSearchKeywords } from "@/lib/utils";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const roomType = z.enum(["studio", "1n1k", "2n1k", "3n1k", "4n1k", "duplex", "penthouse", "other"]);
+const common = {
+  title: z.string().trim().min(1).max(300),
+  roomType,
+  district: z.string().trim().min(1).max(150),
+  area: z.number().finite().nonnegative(),
+  price: z.number().finite().nonnegative(),
+  details: z.string().max(50000),
+  commission: z.union([z.string().max(100), z.number().finite()]).optional(),
+  status: z.enum(["available", "rented"]).optional(),
+  imageUrls: z.array(z.string().min(1).max(2000)).max(50),
+  aiContent: z.record(z.unknown()).nullable().optional(),
+};
+const schema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("admin"), requestId: z.string().uuid(), data: z.object({
+    ...common,
+    sourceCode: z.string().trim().min(1).max(100),
+    address: z.string().trim().min(1).max(500),
+    landlordPhoneNumber: z.string().max(30),
+    tags: z.array(z.enum(["pet_friendly", "lake_view"])).max(2).optional(),
+    serviceFees: z.string().max(1000).optional(),
+    electricityFee: z.string().max(200).optional(),
+    waterFee: z.string().max(200).optional(),
+    deposit: z.string().max(200).optional(),
+    minimumLease: z.string().max(200).optional(),
+    availabilityCheckedAt: z.string().max(20).optional(),
+  }).strict() }).strict(),
+  z.object({ kind: z.literal("landlord"), requestId: z.string().uuid(), data: z.object({
+    ...common,
+    contactPhone: z.string().max(30),
+  }).strict() }).strict(),
+]);
+
+class CreateError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    const bearer = request.headers.get("authorization");
+    if (!bearer?.startsWith("Bearer ")) throw new CreateError(401, "Vui lòng đăng nhập.");
+    let uid: string;
+    try { uid = (await adminAuth.verifyIdToken(bearer.slice(7), true)).uid; }
+    catch { throw new CreateError(401, "Phiên đăng nhập không hợp lệ."); }
+    const input = schema.parse(await request.json());
+    const actor = (await adminDb.doc(`users/${uid}`).get()).data();
+    if (!actor || (input.kind === "admin" ? !["admin", "director"].includes(actor.role) : actor.role !== "landlord")) {
+      throw new CreateError(403, "Tài khoản không có quyền tạo căn hộ này.");
+    }
+    const fingerprint = createHash("sha256").update(JSON.stringify({ uid, input })).digest("hex");
+    const apartmentRef = adminDb.doc(`apartments/${input.requestId}`);
+    const counterRef = adminDb.doc("listingCounters/apartments");
+    let payload: Record<string, unknown>;
+    if (input.kind === "admin") {
+      const data = input.data;
+      payload = {
+        ...data,
+        commission: data.commission ?? "",
+        aiContent: data.aiContent ?? null,
+        status: data.status || "available",
+        tags: data.tags || [],
+        serviceFees: data.serviceFees || "",
+        electricityFee: data.electricityFee || "",
+        waterFee: data.waterFee || "",
+        deposit: data.deposit || "",
+        minimumLease: data.minimumLease || "",
+        availabilityCheckedAt: data.availabilityCheckedAt || "",
+        searchKeywords: generateSearchKeywords(`${data.title} ${data.address} ${data.sourceCode}`.trim()),
+        submissionStatus: "published",
+        ownerAdminId: uid,
+      };
+    } else {
+      const data = input.data;
+      payload = {
+        ...data,
+        commission: data.commission ?? "",
+        aiContent: data.aiContent ?? null,
+        status: data.status || "available",
+        sourceCode: "",
+        address: data.district,
+        landlordPhoneNumber: data.contactPhone,
+        tags: [],
+        searchKeywords: generateSearchKeywords(`${data.title} ${data.district}`.trim()),
+        submissionStatus: "pending",
+        landlordId: uid,
+      };
+    }
+
+    const result = await adminDb.runTransaction(async tx => {
+      const [existing, counter] = await Promise.all([tx.get(apartmentRef), tx.get(counterRef)]);
+      if (existing.exists) {
+        if (existing.data()?.creationFingerprint !== fingerprint) throw new CreateError(409, "Yêu cầu tạo căn đã thay đổi. Hãy tải lại trang rồi thử lại.");
+        return { id: apartmentRef.id, publicNumber: existing.data()?.publicNumber, created: false };
+      }
+      const last = counter.data()?.last;
+      if (!counter.exists || !Number.isSafeInteger(last) || last < 0) {
+        throw new CreateError(503, "Hệ thống cấp mã căn chưa sẵn sàng. Vui lòng thử lại sau.");
+      }
+      const publicNumber = last + 1;
+      tx.create(apartmentRef, { ...payload, publicNumber, creationFingerprint: fingerprint,
+        createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+      tx.update(counterRef, { last: publicNumber, updatedAt: FieldValue.serverTimestamp() });
+      return { id: apartmentRef.id, publicNumber, created: true };
+    });
+    return NextResponse.json(result);
+  } catch (error) {
+    if (!(error instanceof CreateError) && !(error instanceof z.ZodError)) console.error("create apartment:", error);
+    const status = error instanceof CreateError ? error.status : error instanceof z.ZodError ? 400 : 500;
+    return NextResponse.json({ error: error instanceof CreateError ? error.message :
+      status === 400 ? "Thông tin căn hộ không hợp lệ." : "Không thể tạo căn hộ. Vui lòng thử lại." }, { status });
+  }
+}

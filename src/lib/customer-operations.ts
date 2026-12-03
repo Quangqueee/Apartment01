@@ -35,9 +35,9 @@ export function customerMatches(c: OperationCustomer, f: CustomerFilters) {
     && (!f.source || f.source === 'all' || c.source === f.source)
     && (!f.createdFrom || !!day && day >= f.createdFrom) && (!f.createdTo || !!day && day <= f.createdTo);
 }
-export function customerCanRead(c: OperationCustomer, role: string, uid: string) {
-  return role === 'director' || role === 'admin' && (c.legacy || c.ownerAdminId === uid || c.assignedAdminId === uid || c.adminReaders.includes(uid));
+export function customerCanRead(_c: OperationCustomer, role: string, _uid: string) {
+  return role === 'director' || role === 'admin';
 }
-export function customerCanProcess(c: OperationCustomer, role: string, uid: string) {
-  return role === 'director' || role === 'admin' && (c.ownerAdminId === uid || c.assignedAdminId === uid);
+export function customerCanProcess(_c: OperationCustomer, role: string, _uid: string) {
+  return role === 'director' || role === 'admin';
 }

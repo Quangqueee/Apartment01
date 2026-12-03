@@ -74,6 +74,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { cn } from "@/lib/utils";
 import { hasHyphenSourceCode } from "@/lib/source-code";
+import { extractLeaseTerms, fillMissingLeaseTerms, LEASE_TERM_FIELDS } from "@/lib/lease-terms-extractor";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
@@ -134,7 +135,12 @@ const formSchema = z
     landlordPhoneNumber: z.string().optional(),
     status: z.enum(["available", "rented"]).optional(),
     tags: z.array(z.enum(["pet_friendly", "lake_view"])).optional(),
-    serviceFees: z.string().optional(),
+    serviceFees: z.string().max(1000).optional(),
+    electricityFee: z.string().max(100).optional(),
+    waterFee: z.string().max(100).optional(),
+    deposit: z.string().max(100).optional(),
+    minimumLease: z.string().max(100).optional(),
+    availabilityCheckedAt: z.string().optional(),
     contactPhone: z.string().optional(),
   })
   .superRefine((data, ctx) => {
@@ -410,6 +416,7 @@ export default function ApartmentForm({
     createInitialPreviewItems(apartment?.imageUrls || []),
   );
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const createRequestIdRef = useRef<string | null>(null);
 
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
@@ -450,6 +457,11 @@ export default function ApartmentForm({
       tags: apartment?.tags || [],
       imageUrls: flattenImageSources(apartment?.imageUrls || []),
       serviceFees: apartment?.serviceFees || "",
+      electricityFee: apartment?.electricityFee || "",
+      waterFee: apartment?.waterFee || "",
+      deposit: apartment?.deposit || "",
+      minimumLease: apartment?.minimumLease || "",
+      availabilityCheckedAt: apartment?.availabilityCheckedAt || "",
       contactPhone: apartment?.contactPhone || "",
     },
   });
@@ -503,6 +515,11 @@ export default function ApartmentForm({
         tags: apartment.tags || [],
         imageUrls: flattenImageSources(apartment.imageUrls || []),
         serviceFees: apartment.serviceFees || "",
+        electricityFee: apartment.electricityFee || "",
+        waterFee: apartment.waterFee || "",
+        deposit: apartment.deposit || "",
+        minimumLease: apartment.minimumLease || "",
+        availabilityCheckedAt: apartment.availabilityCheckedAt || "",
         contactPhone: apartment.contactPhone || "",
       });
 
@@ -640,6 +657,20 @@ export default function ApartmentForm({
     [handleFiles],
   );
 
+  const fillFeesFromDescription = (aiDescription?: string) => {
+    if (mode !== "admin") return [];
+    const current = Object.fromEntries(LEASE_TERM_FIELDS.map((field) => [field, form.getValues(field) || ""])) as Record<(typeof LEASE_TERM_FIELDS)[number], string>;
+    const extraction = extractLeaseTerms({
+      details: form.getValues("details"),
+      aiDescription: aiDescription ?? form.getValues("listingSummary") ?? apartment?.aiContent?.description,
+    });
+    const { values, filled } = fillMissingLeaseTerms(current, extraction);
+    for (const field of filled) {
+      form.setValue(field, values[field] || "", { shouldDirty: true, shouldValidate: true });
+    }
+    return filled;
+  };
+
   const handleAutoExtractDetails = () => {
     const detailsText = form.getValues("details") || "";
     if (!detailsText.trim()) {
@@ -699,16 +730,19 @@ export default function ApartmentForm({
         }
       }
 
-      if (extracted) {
+      const feeFields = fillFeesFromDescription();
+      if (extracted || feeFields.length) {
         toast({
           title: "Trích xuất thành công",
-          description: "Đã tự động điền Dạng phòng, Diện tích và Giá thuê.",
+          description: feeFields.length
+            ? `Đã gợi ý ${feeFields.length} khoản phí/điều kiện còn trống. Vui lòng kiểm tra trước khi lưu.`
+            : "Đã tự động điền Dạng phòng, Diện tích và Giá thuê.",
           className: "bg-green-50 text-green-900 border-green-200",
         });
       } else {
         toast({
           title: "Không tìm thấy dữ liệu",
-          description: "Không thể tự động nhận diện thông số từ văn bản này.",
+          description: "Không tìm thấy thông số hoặc khoản phí mới để điền.",
           variant: "destructive",
         });
       }
@@ -788,9 +822,13 @@ export default function ApartmentForm({
         form.setValue("highlights", highlightsStr, { shouldValidate: true });
       }
 
+      const suggestedFees = fillFeesFromDescription(generatedContent);
+
       toast({
         title: "Thành công! ✨",
-        description: "AI đã tạo tiêu đề, mô tả và điểm nổi bật chuẩn SEO.",
+        description: suggestedFees.length
+          ? `Đã tạo nội dung và gợi ý ${suggestedFees.length} khoản phí/điều kiện còn trống. Vui lòng kiểm tra trước khi lưu.`
+          : "AI đã tạo tiêu đề, mô tả và điểm nổi bật chuẩn SEO.",
         className: "bg-purple-50 text-purple-900 border-purple-200",
       });
     } catch (error: any) {
@@ -911,6 +949,12 @@ export default function ApartmentForm({
         price: values.price,
         commission: values.commission,
         details: values.details,
+        serviceFees: values.serviceFees,
+        electricityFee: values.electricityFee,
+        waterFee: values.waterFee,
+        deposit: values.deposit,
+        minimumLease: values.minimumLease,
+        availabilityCheckedAt: values.availabilityCheckedAt,
         aiContent: aiContentData,
         address: values.address || "",
         landlordPhoneNumber: values.landlordPhoneNumber || "",
@@ -942,10 +986,12 @@ export default function ApartmentForm({
       };
 
       if (mode === "landlord") {
+        if (!apartment?.id) createRequestIdRef.current ||= crypto.randomUUID();
         await saveLandlordApartmentClient(
           user.uid,
           landlordPayload,
           apartment?.id,
+          createRequestIdRef.current || undefined,
         );
         if (!apartment?.id) {
           await notifyAdmins({
@@ -957,11 +1003,14 @@ export default function ApartmentForm({
         }
       } else {
         const { imageUrlsJson: _imageUrlsJson, ...adminFields } = adminPayload;
+        if (!apartment?.id) createRequestIdRef.current ||= crypto.randomUUID();
         await saveAdminApartmentClient(
           { ...adminFields, imageUrls: uploadedUrls },
           apartment?.id,
+          createRequestIdRef.current || undefined,
         );
       }
+      createRequestIdRef.current = null;
 
       await revalidateApartmentCacheAction(apartment?.id);
 
@@ -1046,7 +1095,7 @@ export default function ApartmentForm({
                           className="h-7 text-xs text-blue-600 hover:text-blue-700 hover:bg-blue-50"
                         >
                           <Sparkles className="h-3.5 w-3.5 mr-1" /> Điền nhanh
-                          thông số
+                          thông số & phí
                         </Button>
                       </div>
                       <FormControl>
@@ -1410,6 +1459,17 @@ export default function ApartmentForm({
                     </FormItem>
                   )}
                 />
+                {mode === "admin" && <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {([
+                    ["serviceFees", "Phí dịch vụ và phụ phí", "VD: Miễn phí hoặc 200.000đ/tháng"],
+                    ["electricityFee", "Tiền điện", "VD: 4.000đ/kWh"],
+                    ["waterFee", "Tiền nước", "VD: 100.000đ/người/tháng"],
+                    ["deposit", "Tiền cọc", "VD: 1 tháng tiền thuê"],
+                    ["minimumLease", "Thời hạn thuê tối thiểu", "VD: 6 tháng"],
+                  ] as const).map(([name, label, placeholder]) => <FormField key={name} control={form.control} name={name} render={({ field }) => <FormItem className={name === "serviceFees" ? "sm:col-span-2" : undefined}><FormLabel>{label}</FormLabel><FormControl>{name === "serviceFees" ? <Textarea placeholder="Mỗi khoản phí một dòng, ví dụ: Phí giặt sấy: 150k/người" className="min-h-24" {...field} /> : <Input placeholder={placeholder} {...field} />}</FormControl><FormMessage /></FormItem>} />)}
+                  <FormField control={form.control} name="availabilityCheckedAt" render={({ field }) => <FormItem><FormLabel>Ngày xác minh còn trống</FormLabel><FormControl><Input type="date" max={new Date().toISOString().slice(0, 10)} {...field} /></FormControl><FormMessage /></FormItem>} />
+                  <p className="text-xs text-gray-500 sm:col-span-2">Nút “Điền nhanh” chỉ gợi ý vào ô còn trống. Kiểm tra các khoản được tách từ mô tả trước khi lưu; ô trống sẽ hiển thị “Chưa cập nhật”.</p>
+                </div>}
                 <FormField
                   control={form.control}
                   name="district"
@@ -1483,7 +1543,7 @@ export default function ApartmentForm({
                           <Input placeholder="VD. TH0012" {...field} />
                         </FormControl>
                         {hasHyphenSourceCode(field.value) && (
-                          <FormDescription>Khách sẽ thấy: 888</FormDescription>
+                          <FormDescription>Khách sẽ thấy mã tin HR theo ID duy nhất; mã nguồn này chỉ hiện cho CTV và Admin.</FormDescription>
                         )}
                         <FormMessage />
                       </FormItem>

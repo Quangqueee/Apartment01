@@ -69,7 +69,7 @@ export default function CustomerAccessManager({ accounts = [], openBookings }: {
     catch (e) { if (session === epoch.current) setDetailError(e instanceof Error ? e.message : 'Không thể tải chi tiết'); }
     finally { if (session === epoch.current) setDetailLoading(false); }
   };
-  if (userData?.role !== 'director') return <p role="alert">Không có quyền truy cập.</p>;
+  if (!['admin', 'director'].includes(userData?.role || '')) return <p role="alert">Không có quyền truy cập.</p>;
   return <div className="space-y-4 overflow-x-hidden">
     <div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="text-xl font-semibold">Khách hàng tập trung</h2><p className="text-sm text-muted-foreground">Giao việc và cấp quyền xem là hai thao tác riêng. Giữ nguyên người tạo, nguồn giới thiệu và phản hồi hiện tại.</p></div><Button variant="outline" disabled={busy || refreshing} onClick={reload}>Tải lại</Button></div>
     <Input type="search" className="text-base" aria-label="Tìm khách hàng" placeholder="Tên, điện thoại, email hoặc CTV giới thiệu" value={query} onChange={e => setQuery(e.target.value)} disabled={busy} />

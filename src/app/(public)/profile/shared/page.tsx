@@ -25,7 +25,7 @@ export default function Page() {
     generation.current++; setRows([]); setGrants([]); setError(''); setBusy(false);
     if (!user || loading) return;
     if (userData?.role === 'admin' || userData?.role === 'director') {
-      router.replace(`/${ADMIN_PATH}/${userData.role === 'director' ? 'access' : 'users'}`);
+      router.replace(`/${ADMIN_PATH}/access`);
       return;
     }
     try {

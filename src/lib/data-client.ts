@@ -17,7 +17,7 @@ import {
 import { getFirestore } from "firebase/firestore";
 import { initializeFirebase } from "@/firebase";
 import { Apartment, UserProfile } from "./types";
-import { toApartment } from "./data"; // Assuming toApartment can be used on client
+import { toApartment } from "./apartment-mapper";
 import { matchesApartmentSearch } from "./utils";
 import { isPriceInRange, parsePriceRange } from "./price-range";
 import { mergeFavoriteIds } from "./favorites";

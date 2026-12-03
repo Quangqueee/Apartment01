@@ -13,7 +13,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 
 type Booking = WorkBooking;
 type Admin = { uid: string; displayName: string; email: string };
-const statuses: Record<string, string> = { pending: 'Chờ xử lý', approved: 'Đã duyệt lịch', contacted: 'Đã dẫn khách', failed: 'Hủy / từ chối' };
+const statuses: Record<string, string> = { pending: 'Chờ xác nhận', approved: 'Đã tiếp nhận', confirmed: 'Đã xác nhận', contacted: 'Đã dẫn khách', failed: 'Hủy / từ chối' };
 export default function BookingAssignmentManager({ customerBookingKeys = null, clearCustomer }: { customerBookingKeys?: string[] | null; clearCustomer?: () => void }) {
   const { user, userData } = useAuth(), { toast } = useToast();
   const { data, loading, refreshing, error, reload: load } = useDirectorResource<{ rows: Booking[]; admins: Admin[] }>('bookings');
@@ -66,11 +66,11 @@ export default function BookingAssignmentManager({ customerBookingKeys = null, c
     } catch (e) { setSelected([]); selectedAssignments.current = {}; selectedVersions.current = {}; toast({ variant: 'destructive', title: 'Chưa xử lý hết lịch', description: `${completed.length}/${action.payload.length} lịch đã xử lý. ${e instanceof Error ? e.message : 'Vui lòng thử lại.'} Chọn lại các lịch còn cần xử lý.` }); }
     finally { await load(); setBusy(false); }
   };
-  if (userData?.role !== 'director') return null;
+  if (!['admin', 'director'].includes(userData?.role || '')) return null;
   if (loading) return <p role="status">Đang tải lịch cần phân công…</p>;
   return <div className="space-y-5 overflow-x-hidden">
     {!!customerBookingKeys && <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3"><p className="text-sm">Đang lọc {customerBookingKeys.length} lịch liên kết với khách đã chọn.</p><Button size="sm" variant="outline" onClick={clearCustomer}>Xem tất cả khách</Button></div>}
-    <div className="flex flex-wrap justify-between gap-3"><div className="space-y-1"><h2 className="text-xl font-semibold">Giám đốc phân công Admin dẫn khách</h2><p className="text-sm text-muted-foreground">CTV cung cấp nguồn khách; Admin nội bộ nhận việc dẫn khách. Mặc định chỉ chọn lịch đang mở, theo thứ tự ngày hẹn.</p></div><Button variant="outline" disabled={refreshing || busy} onClick={load}>{refreshing ? 'Đang cập nhật…' : 'Tải lại lịch'}</Button></div>
+    <div className="flex flex-wrap justify-between gap-3"><div className="space-y-1"><h2 className="text-xl font-semibold">Phân công Admin dẫn khách</h2><p className="text-sm text-muted-foreground">CTV cung cấp nguồn khách; Admin nội bộ nhận việc dẫn khách. Mặc định chỉ chọn lịch đang mở, theo thứ tự ngày hẹn.</p></div><Button variant="outline" disabled={refreshing || busy} onClick={load}>{refreshing ? 'Đang cập nhật…' : 'Tải lại lịch'}</Button></div>
     <div className="grid gap-3 sm:grid-cols-3">{[['Toàn bộ lịch', bookings.length], ['Chưa phân công', bookings.filter(b => !b.assignedAdminId).length], ['Đã có Admin phụ trách', bookings.filter(b => !!b.assignedAdminId).length]].map(([title, count]) => <Card key={title}><CardContent className="p-4"><p className="text-sm text-muted-foreground">{title}</p><p className="text-2xl font-bold mt-1">{count}</p></CardContent></Card>)}</div>
     {error && <div role="alert" className="space-y-2"><p className="text-red-600">{error}</p><Button variant="outline" onClick={load}>Thử lại</Button></div>}
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">

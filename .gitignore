@@ -14,6 +14,7 @@
 /coverage
 /.test-runtime/
 *-migration-report.json
+/migration-backups/
 
 # next.js
 /.next/

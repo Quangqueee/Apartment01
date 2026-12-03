@@ -47,15 +47,14 @@ export async function POST(request: NextRequest) {
     const input = bodySchema.parse(await request.json()), actorRef = adminDb.doc(`users/${actorUid}`);
     const role = (await actorRef.get()).data()?.role;
     if (!['admin', 'director'].includes(role)) deny();
-    const director = role === 'director';
-    if (['dashboard', 'preview', 'apply'].includes(input.action) && !director) deny();
+    const staff = true;
 
     if (input.action === 'create-customer') {
       const ref = adminDb.collection('customerLeads').doc();
       await adminDb.runTransaction(async tx => {
-        const [actor, ctv, baseline] = await Promise.all([tx.get(actorRef), input.referralCtvId ? tx.get(adminDb.doc(`users/${input.referralCtvId}`)) : Promise.resolve(null), tx.get(adminDb.doc('accessConfig/legacyAdminAccess'))]);
+        const [actor, ctv] = await Promise.all([tx.get(actorRef), input.referralCtvId ? tx.get(adminDb.doc(`users/${input.referralCtvId}`)) : Promise.resolve(null)]);
         if (actor.data()?.role !== role) deny();
-        if (input.referralCtvId && (ctv?.data()?.role !== 'collaborator' || !(director || ctv.data()?.ownerAdminId === actorUid || stringIds(baseline.data()?.adminUids).includes(actorUid)))) deny();
+        if (input.referralCtvId && ctv?.data()?.role !== 'collaborator') deny();
         tx.set(ref, { displayName: input.displayName, phoneNumber: input.phoneNumber, interests: input.interests,
           ...(input.referralCtvId ? { referralCtvId: input.referralCtvId } : {}), ownerAdminId: actorUid, createdByAdminId: actorUid,
           createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
@@ -78,11 +77,11 @@ export async function POST(request: NextRequest) {
       return reply(await adminDb.runTransaction(async tx => {
         const [actor, customer] = await Promise.all([tx.get(actorRef), readOperationCustomer(tx, input.key)]);
         if (actor.data()?.role !== role || !customer || !customerCanRead(customer.row, role, actorUid)) deny();
-        if (director && customer.row.collection === 'users') {
+        if (customer.row.collection === 'users') {
           const bookings = await tx.get(adminDb.collection('user_bookings').where('userId', '==', customer.row.id));
           customer.row.bookingKeys = bookings.docs.filter(s => s.data().isExternal !== true).map(s => `user_bookings/${s.id}`);
-        } else if (director && ['user_bookings', 'ctv_bookings', 'guest_consultations'].includes(customer.row.collection)) customer.row.bookingKeys = [`${customer.row.collection}/${customer.row.id}`];
-        return { customer: visibleCustomer(customer.row, director, actorUid) };
+        } else if (['user_bookings', 'ctv_bookings', 'guest_consultations'].includes(customer.row.collection)) customer.row.bookingKeys = [`${customer.row.collection}/${customer.row.id}`];
+        return { customer: visibleCustomer(customer.row, staff, actorUid) };
       }));
     }
     if (input.action === 'apply') {
@@ -93,7 +92,7 @@ export async function POST(request: NextRequest) {
       return reply(await adminDb.runTransaction(async tx => {
         const jobRef = adminDb.doc(`operationsBulk/${input.jobId}`);
         const [actor, snapshot] = await Promise.all([tx.get(actorRef), tx.get(jobRef)]);
-        if (actor.data()?.role !== 'director') deny();
+        if (!['admin', 'director'].includes(actor.data()?.role)) deny();
         const job = snapshot.data(); if (!job || job.actorUid !== actorUid) deny();
         const progress = () => ({ total: job!.total, processed: job!.processed, changed: job!.changed, done: job!.processed === job!.total, jobId: input.jobId });
         // Retrying a committed request never advances a second chunk or duplicates its audit.
@@ -107,7 +106,7 @@ export async function POST(request: NextRequest) {
           Promise.all(job!.adminIds.map((id: string) => tx.get(adminDb.doc(`users/${id}`)))),
           Promise.all(entries.map(e => readOperationCustomer(tx, e.key))),
         ]);
-        if (job!.operation !== 'revoke' && admins.some(s => s.data()?.role !== 'admin')) throw new AccessError(400, 'Chỉ chọn Admin nội bộ đang hoạt động.');
+        if (job!.operation !== 'revoke' && admins.some(s => !['admin', 'director'].includes(s.data()?.role))) throw new AccessError(400, 'Chỉ chọn Admin nội bộ đang hoạt động.');
         const changes: { key: string; before: unknown; after: unknown }[] = [];
         const writes: { path: string; data: Record<string, any> }[] = [];
         for (let i = 0; i < customers.length; i++) {
@@ -142,7 +141,7 @@ export async function POST(request: NextRequest) {
     const result = await adminDb.runTransaction(async tx => {
       const [actor, state] = await Promise.all([tx.get(actorRef), loadOperationCustomers(tx)]);
       if (actor.data()?.role !== role) deny();
-      const admins = state.profiles.filter(s => s.data().role === 'admin').map(s => ({ uid: s.id, displayName: safeText(s.data().displayName) || safeText(s.data().email) || s.id, email: safeText(s.data().email) }));
+      const admins = state.profiles.filter(s => ['admin', 'director'].includes(s.data().role)).map(s => ({ uid: s.id, displayName: safeText(s.data().displayName) || safeText(s.data().email) || s.id, email: safeText(s.data().email) }));
       const ctvNames = new Map(state.profiles.filter(s => s.data().role === 'collaborator').map(s => [s.id, safeText(s.data().displayName) || s.id]));
       for (const c of state.rows) if (c.referralCtvId) c.referralName = ctvNames.get(c.referralCtvId) || c.referralName;
       if (input.action === 'dashboard') {
@@ -159,8 +158,8 @@ export async function POST(request: NextRequest) {
         const matched = state.rows.filter(c => customerCanRead(c, role, actorUid) && (!input.workOnly || customerCanProcess(c, role, actorUid)) && customerMatches(c, input.filters))
           .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '') || a.key.localeCompare(b.key));
         const page = Math.min(input.page, Math.max(1, Math.ceil(matched.length / input.pageSize)));
-        return { rows: matched.slice((page - 1) * input.pageSize, page * input.pageSize).map(c => visibleCustomer(c, director, actorUid)),
-          total: matched.length, page, pageSize: input.pageSize, ...(director ? { admins, collaborators: [...ctvNames].map(([uid, displayName]) => ({ uid, displayName })), baselineReady: state.baselineReady } : {}) };
+        return { rows: matched.slice((page - 1) * input.pageSize, page * input.pageSize).map(c => visibleCustomer(c, staff, actorUid)),
+          total: matched.length, page, pageSize: input.pageSize, admins, collaborators: [...ctvNames].map(([uid, displayName]) => ({ uid, displayName })), baselineReady: state.baselineReady };
       }
       if (input.action === 'preview') {
         const ids = [...new Set(input.adminIds)];

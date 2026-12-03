@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  addDoc,
   collection,
   deleteDoc,
   deleteField,
@@ -35,6 +34,12 @@ export type AdminApartmentWriteInput = {
   status?: ApartmentStatus;
   tags?: FeatureTag[];
   imageUrls: string[];
+  serviceFees?: string;
+  electricityFee?: string;
+  waterFee?: string;
+  deposit?: string;
+  minimumLease?: string;
+  availabilityCheckedAt?: string;
 };
 
 export type LandlordApartmentWriteInput = {
@@ -50,6 +55,23 @@ export type LandlordApartmentWriteInput = {
   imageUrls: string[];
   aiContent?: AiContent | null;
 };
+
+async function createApartmentWithNumber(
+  kind: "admin" | "landlord",
+  data: AdminApartmentWriteInput | LandlordApartmentWriteInput,
+  requestId: string,
+): Promise<{ id: string; publicNumber: number }> {
+  const user = auth.currentUser;
+  if (!user) throw new Error("Vui lòng đăng nhập trước khi tạo căn hộ.");
+  const response = await fetch("/api/apartments/create", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${await user.getIdToken()}` },
+    body: JSON.stringify({ kind, requestId, data }),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "Không thể tạo căn hộ.");
+  return { id: result.id, publicNumber: result.publicNumber };
+}
 
 function searchText(parts: Array<string | undefined>) {
   return generateSearchKeywords(parts.filter(Boolean).join(" ").trim());
@@ -72,6 +94,7 @@ async function tryDeleteImages(imageUrls: string[] | undefined) {
 export async function saveAdminApartmentClient(
   input: AdminApartmentWriteInput,
   apartmentId?: string,
+  requestId = crypto.randomUUID(),
 ): Promise<{ id: string }> {
   try {
     const payload = {
@@ -89,6 +112,12 @@ export async function saveAdminApartmentClient(
       status: input.status || "available",
       tags: input.tags || [],
       imageUrls: input.imageUrls,
+      serviceFees: input.serviceFees || "",
+      electricityFee: input.electricityFee || "",
+      waterFee: input.waterFee || "",
+      deposit: input.deposit || "",
+      minimumLease: input.minimumLease || "",
+      availabilityCheckedAt: input.availabilityCheckedAt || "",
       searchKeywords: searchText([
         input.title,
         input.address,
@@ -103,13 +132,7 @@ export async function saveAdminApartmentClient(
       return { id: apartmentId };
     }
 
-    const created = await addDoc(collection(db, "apartments"), {
-      ...payload,
-      submissionStatus: "published",
-      ownerAdminId: auth.currentUser!.uid,
-      createdAt: serverTimestamp(),
-    });
-    return { id: created.id };
+    return createApartmentWithNumber("admin", input, requestId);
   } catch (error) {
     console.error("saveAdminApartmentClient:", error);
     throw error;
@@ -120,6 +143,7 @@ export async function saveLandlordApartmentClient(
   uid: string,
   input: LandlordApartmentWriteInput,
   apartmentId?: string,
+  requestId = crypto.randomUUID(),
 ): Promise<{ id: string }> {
   try {
     const payload = {
@@ -145,15 +169,8 @@ export async function saveLandlordApartmentClient(
       return { id: apartmentId };
     }
 
-    const created = await addDoc(collection(db, "apartments"), {
-      ...payload,
-      sourceCode: "",
-      submissionStatus: "pending",
-      landlordId: uid,
-      tags: [],
-      createdAt: serverTimestamp(),
-    });
-    return { id: created.id };
+    if (auth.currentUser?.uid !== uid) throw new Error("Phiên đăng nhập không hợp lệ.");
+    return createApartmentWithNumber("landlord", input, requestId);
   } catch (error) {
     console.error("saveLandlordApartmentClient:", error);
     throw error;

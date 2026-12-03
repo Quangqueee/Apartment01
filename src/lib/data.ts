@@ -23,6 +23,7 @@ import {
 } from "firebase/firestore";
 import { unstable_cache } from "next/cache";
 import { firestore } from "@/firebase/server-init";
+import { adminDb } from "@/firebase/admin-init";
 import { Apartment, Favorite, UserProfile } from "./types";
 import {
   planApartmentTextSearch,
@@ -32,63 +33,14 @@ import { isPriceInRange, parsePriceRange } from "./price-range";
 import { APARTMENTS_CACHE_TAG } from "./apartment-cache-tag";
 import { LISTING_REVALIDATE } from "./cache-policy";
 import { mergeFavoriteIds, normalizeFavoriteIds } from "./favorites";
+import { toApartment } from "./apartment-mapper";
+
+export { toApartment } from "./apartment-mapper";
 
 const FEATURED_DISTRICTS = ["Tây Hồ", "Ba Đình", "Đống Đa", "Cầu Giấy"] as const;
 
 const apartmentsCollection = collection(firestore, "apartments");
 const usersCollection = collection(firestore, "users");
-
-// DÁN ĐOẠN MỚI NÀY VÀO
-export const toApartment = (docSnap: DocumentData): Apartment => {
-  const { actualLandlordPhone: _privatePhone, ownerPhone: _ownerPhone, ...data } = docSnap.data();
-
-  // 1. Helper bóc tách Timestamp an toàn (chống lỗi cache)
-  const toPlainTimestamp = (ts: any) => {
-    if (!ts) return { seconds: 0, nanoseconds: 0 };
-    if (typeof ts.toMillis === "function") {
-      const ms = ts.toMillis();
-      return {
-        seconds: Math.floor(ms / 1000),
-        nanoseconds: (ms % 1000) * 1e6,
-      };
-    }
-    if (typeof ts.toDate === "function") {
-      return { seconds: ts.seconds, nanoseconds: ts.nanoseconds };
-    }
-    const seconds = ts.seconds ?? ts._seconds;
-    if (typeof seconds === "number") {
-      return {
-        seconds,
-        nanoseconds: ts.nanoseconds ?? ts._nanoseconds ?? 0,
-      };
-    }
-    return { seconds: 0, nanoseconds: 0 };
-  };
-
-  const createdAt = toPlainTimestamp(data.createdAt);
-  const updatedAt = toPlainTimestamp(data.updatedAt);
-
-  // 2. Xử lý triệt để kẻ gây lỗi ẩn nấp bên trong aiContent
-  const aiContent = data.aiContent
-    ? {
-      ...data.aiContent,
-      updatedAt: data.aiContent.updatedAt?.toDate
-        ? data.aiContent.updatedAt.toDate().toISOString() // Dữ liệu thật từ Firebase
-        : data.aiContent.updatedAt?.seconds
-          ? new Date(data.aiContent.updatedAt.seconds * 1000).toISOString() // Dữ liệu bị Cache
-          : data.aiContent.updatedAt ?? null,
-    }
-    : null;
-
-  return {
-    ...data,
-    id: docSnap.id,
-    createdAt,
-    updatedAt,
-    aiContent,
-    imageUrls: Array.isArray(data.imageUrls) ? data.imageUrls : [],
-  } as Apartment;
-};
 
 export const toFavorite = (docSnap: DocumentData): Favorite => {
   const data = docSnap.data();
@@ -161,6 +113,41 @@ export async function getApartments(
 
   if (roomTypeArray.length > 0) {
     whereClauses.push(where("roomType", "in", roomTypeArray));
+  }
+
+  const numericCode = /^HR-(\d{1,12})$/i.exec(searchQuery?.trim() || "")?.[1];
+  if (numericCode) {
+    try {
+      const matches = await adminDb.collection("apartments").where("publicNumber", "==", Number(numericCode)).limit(2).get();
+      if (matches.size === 1 && matches.docs[0].data().submissionStatus === "published") {
+        const found = await getDoc(doc(firestore, "apartments", matches.docs[0].id));
+        if (found.exists()) {
+          const apartment = toApartment(found);
+          const price = priceRange && priceRange !== "all" ? parsePriceRange(priceRange) : null;
+          const match = (!districtArray.length || districtArray.includes(apartment.district))
+            && (!roomTypeArray.length || roomTypeArray.includes(apartment.roomType))
+            && (!price || isPriceInRange(apartment.price, price));
+          return { apartments: match && page <= 1 ? [apartment] : [], totalResults: match ? 1 : 0, nextCursor: null };
+        }
+      }
+    } catch (error) { console.error("Public apartment number lookup failed:", error); }
+    return { apartments: [], totalResults: 0, nextCursor: null };
+  }
+
+  const publicCodeId = /^HR-([A-Za-z0-9_-]{1,128})$/i.exec(searchQuery?.trim() || "")?.[1];
+  if (publicCodeId) {
+    try {
+      const found = await getDoc(doc(firestore, "apartments", publicCodeId));
+      if (found.exists() && found.data().submissionStatus === "published") {
+        const apartment = toApartment(found);
+        const price = priceRange && priceRange !== "all" ? parsePriceRange(priceRange) : null;
+        const matches = (!districtArray.length || districtArray.includes(apartment.district))
+          && (!roomTypeArray.length || roomTypeArray.includes(apartment.roomType))
+          && (!price || isPriceInRange(apartment.price, price));
+        return { apartments: matches && page <= 1 ? [apartment] : [], totalResults: matches ? 1 : 0, nextCursor: null };
+      }
+    } catch (error) { console.error("Public listing code lookup failed:", error); }
+    return { apartments: [], totalResults: 0, nextCursor: null };
   }
 
   const searchPlan = searchQuery?.trim()

@@ -1,19 +1,15 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useAuth } from "@/context/auth-context";
 import { db } from "@/firebase";
 import {
   collection,
-  addDoc,
-  serverTimestamp,
   getDocs,
   query,
   where,
 } from "firebase/firestore";
 import { useToast } from "@/hooks/use-toast";
-import { createNotification, notifyAdmins } from "@/lib/notifications";
-import { ADMIN_PATH } from "@/lib/constants";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -24,7 +20,8 @@ import {
 import { Heart, Phone, Loader2, UserPlus, Users, Search } from "lucide-react";
 import { cn, formatPrice } from "@/lib/utils";
 import { Apartment } from "@/lib/types";
-import { getDisplaySourceCode } from "@/lib/source-code";
+import { canViewInternalSourceCode, getDisplaySourceCode, getReadableListingCode } from "@/lib/source-code";
+import { localViewingNow, validViewingPhone, validateViewingSlots, type ViewingSlot } from "@/lib/viewing-booking";
 
 // Helper function to remove Vietnamese tone marks
 const removeVietnameseTones = (str: string = "") => {
@@ -67,6 +64,7 @@ export default function BookingWidget({
 
   const [isOpen, setIsOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const requestIdRef = useRef<string | null>(null);
 
   const [ctvList, setCtvList] = useState<any[]>([]);
   const [ctvSearchTerm, setCtvSearchTerm] = useState("");
@@ -86,11 +84,16 @@ export default function BookingWidget({
     ctvId: "",
     ctvName: "",
     ctvPhone: "",
+    viewingMode: "in_person" as "in_person" | "video",
+    contactChannel: "zalo" as "zalo" | "phone" | "whatsapp" | "email",
+    contactEmail: "",
+    moveInDate: "",
+    extraSlots: [] as ViewingSlot[],
+    clientConsent: false,
   });
 
   const role = userData?.role;
   const isCollaborator = role === "collaborator" || (role === "admin" || role === "director");
-  const isGuest = !user;
 
   const isCtvSelectedFromList = !!(
     formData.ctvId && formData.ctvId !== "manual_entry"
@@ -161,139 +164,46 @@ export default function BookingWidget({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
+    const slots = [{ date: formData.bookingDate, time: formData.bookingTime }, ...formData.extraSlots];
+    const slotError = validateViewingSlots(slots);
+    const phone = useCtvFields ? formData.clientPhone : formData.phone;
+    if (slotError || !validViewingPhone(phone) || (formData.contactChannel === "email" && !formData.contactEmail) ||
+      (role === "collaborator" && !formData.clientConsent)) {
+      toast({ variant: "destructive", title: slotError || "Kiểm tra lại thông tin liên hệ và xác nhận của khách." });
+      return;
+    }
     setIsSubmitting(true);
 
     try {
-      let collectionName = "guest_consultations";
-
-      let finalDateTime = formData.bookingTime
-        ? `${formData.bookingDate}T${formData.bookingTime}`
-        : formData.bookingDate;
-
-      let payload: any = {
-        apartmentId: apartment.id,
-        ...(apartment.ownerAdminId ? { ownerAdminId: apartment.ownerAdminId } : {}),
-        apartmentCode: apartment.sourceCode,
-        apartmentLink: window.location.href.slice(0, 500),
-        notes: formData.notes,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-        status: (role === "admin" || role === "director") ? "approved" : "pending",
-      };
-
-      if ((role === "admin" || role === "director")) {
-        if (formData.adminBookingType === "ctv") {
-          collectionName = "ctv_bookings";
-          payload = {
-            ...payload,
-            ctvId: formData.ctvId || "manual_entry",
-            ctvName: formData.ctvName || "Chưa rõ",
-            ctvPhone: formData.ctvPhone || "N/A",
-            address: apartment.title,
-            consultationPrice: formData.consultationPrice,
-            clientName: formData.clientName,
-            clientPhone: formData.clientPhone,
-            budget: formData.budget,
-            dateTime: finalDateTime,
-            createdByAdminId: user?.uid,
-            ownerAdminId: user?.uid,
-          };
-        } else {
-          collectionName = "user_bookings";
-          payload = {
-            ...payload,
-            name: formData.clientName,
-            phone: formData.clientPhone,
-            budget: formData.budget,
-            consultationPrice: formData.consultationPrice,
-            dateTime: finalDateTime,
-            isExternal: true,
-            createdByAdminId: user?.uid,
-            ownerAdminId: user?.uid,
-          };
-        }
-      } else if (role === "collaborator") {
-        collectionName = "ctv_bookings";
-        payload = {
-          ...payload,
-          ctvId: user?.uid,
-          ctvName:
-            userData?.displayName || user?.displayName || "Cộng tác viên",
-          ctvPhone: userData?.phoneNumber || user?.phoneNumber || "N/A",
-          address: apartment.title,
-          consultationPrice: formData.consultationPrice,
-          clientName: formData.clientName,
-          clientPhone: formData.clientPhone,
-          budget: formData.budget,
-          dateTime: finalDateTime,
-        };
-      } else if (role === "user") {
-        collectionName = "user_bookings";
-        payload = {
-          ...payload,
-          userId: user?.uid,
-          name: formData.name,
-          phone: formData.phone,
-          budget: formData.budget,
-          dateTime: finalDateTime,
-        };
-      } else {
-        payload = {
-          ...payload,
-          name: formData.name,
-          phone: formData.phone,
-          budget: formData.budget,
-          dateTime: finalDateTime,
-        };
-      }
-
-      await addDoc(collection(db, collectionName), payload);
-
-      const successMessage = `Bạn đã đặt lịch hẹn thành công cho căn ${getDisplaySourceCode(apartment.sourceCode, role) || "N/A"}.`;
-
-      if (role === "collaborator") {
-        await notifyAdmins({
-          title: "Lịch hẹn CTV mới",
-          message: `CTV ${userData?.displayName || user?.displayName || "Cộng tác viên"} đã đặt lịch dẫn khách ${formData.clientName || "khách hàng"} xem mã căn ${apartment.sourceCode || "N/A"}.`,
-          type: "new_booking",
-          link: `/${ADMIN_PATH}/bookings`,
-        });
-        if (user?.uid) {
-          await createNotification({
-            recipientId: user.uid,
-            title: "Đặt lịch thành công",
-            message: successMessage,
-            type: "new_booking",
-            link: "/profile/bookings",
-          });
-        }
-      } else if (role === "user" && user) {
-        await notifyAdmins({
-          title: "Lịch hẹn mới từ khách hàng",
-          message: `Khách ${formData.name || userData?.displayName || "Người dùng"} đã đặt lịch mới xem mã căn ${apartment.sourceCode || "N/A"}.`,
-          type: "new_booking",
-          link: `/${ADMIN_PATH}/bookings`,
-        });
-        await createNotification({
-          recipientId: user.uid,
-          title: "Đặt lịch thành công",
-          message: successMessage,
-          type: "new_booking",
-          link: "/profile/bookings",
-        });
-      } else if (isGuest) {
-        await notifyAdmins({
-          title: "Khách vãng lai đặt lịch tư vấn",
-          message: `Khách ${formData.name || "vãng lai"} (SĐT: ${formData.phone || "N/A"}) đã đặt lịch mới xem mã căn ${apartment.sourceCode || "N/A"}.`,
-          type: "new_booking",
-          link: `/${ADMIN_PATH}/bookings`,
-        });
-      }
+      const requestId = requestIdRef.current || crypto.randomUUID();
+      requestIdRef.current = requestId;
+      const response = await fetch("/api/viewing-bookings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(user ? { Authorization: `Bearer ${await user.getIdToken()}` } : {}) },
+        body: JSON.stringify({
+          requestId, apartmentId: apartment.id,
+          name: useCtvFields ? formData.clientName : formData.name,
+          phone, budget: formData.budget, notes: formData.notes,
+          quotedPrice: formData.consultationPrice,
+          viewingMode: formData.viewingMode, contactChannel: formData.contactChannel,
+          contactEmail: formData.contactEmail, moveInDate: formData.moveInDate,
+          slots, adminBookingType: formData.adminBookingType,
+          ctvId: formData.ctvId, ctvName: formData.ctvName, ctvPhone: formData.ctvPhone,
+          clientConsent: formData.clientConsent,
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Không thể gửi yêu cầu.");
 
       toast({
-        title: "Gửi yêu cầu thành công!",
+        title: isAdminRole ? "Đã tạo lịch trong hệ thống" : "Đã nhận yêu cầu xem nhà",
+        description: isAdminRole
+          ? "Yêu cầu đã được lưu. Bạn có thể xem và chốt lịch trong mục Lịch hẹn."
+          : "Yêu cầu đã được ghi nhận. Nhân viên sẽ liên hệ xác nhận ngày giờ.",
         className: "bg-green-50 text-green-900 border-green-200",
       });
+      requestIdRef.current = null;
       setIsOpen(false);
       setCtvSearchTerm("");
       setFormData({
@@ -308,12 +218,16 @@ export default function BookingWidget({
         ctvId: "",
         ctvName: "",
         ctvPhone: "",
+        contactEmail: "",
+        moveInDate: "",
+        extraSlots: [],
+        clientConsent: false,
       });
     } catch (error) {
       toast({
         variant: "destructive",
-        title: "Lỗi",
-        description: "Vui lòng thử lại.",
+        title: "Chưa xác nhận được yêu cầu",
+        description: error instanceof Error ? error.message : "Vui lòng thử lại. Hệ thống sẽ tránh tạo yêu cầu trùng.",
       });
     } finally {
       setIsSubmitting(false);
@@ -322,16 +236,14 @@ export default function BookingWidget({
 
   const getButtonText = () => {
     if ((role === "admin" || role === "director")) return "Thêm lịch cho căn này";
-    if (isCollaborator) return "Đặt lịch dẫn khách";
-    if (role === "user") return "Đặt lịch xem phòng";
-    return "Nhận tư vấn";
+    if (isCollaborator) return "Gửi yêu cầu dẫn khách";
+    return "Yêu cầu xem nhà";
   };
 
   const getMobileButtonText = () => {
     if ((role === "admin" || role === "director")) return "Thêm lịch";
-    if (isCollaborator) return "Đặt lịch";
-    if (role === "user") return "Đặt lịch";
-    return "Nhận tư vấn";
+    if (isCollaborator) return "Yêu cầu dẫn khách";
+    return "Yêu cầu xem nhà";
   };
 
   const formattedPrice =
@@ -341,6 +253,7 @@ export default function BookingWidget({
 
   const isAdminRole = (role === "admin" || role === "director");
   const useCtvFields = role === "collaborator" || isAdminRole;
+  const showCommission = role === "collaborator" || (isAdminRole && formData.adminBookingType === "ctv");
 
   const inputClass =
     "w-full border border-[#e2e2e2] rounded-lg px-3 py-2.5 text-base outline-none focus:border-[#cda533] focus:ring-1 focus:ring-[#cda533]";
@@ -358,6 +271,7 @@ export default function BookingWidget({
               <input
                 required
                 type="text"
+                maxLength={80}
                 name="clientName"
                 value={formData.clientName}
                 onChange={handleChange}
@@ -371,6 +285,7 @@ export default function BookingWidget({
               <input
                 required
                 type="tel"
+                maxLength={24}
                 name="clientPhone"
                 value={formData.clientPhone}
                 onChange={handleChange}
@@ -383,7 +298,9 @@ export default function BookingWidget({
               <label className={labelClass}>Mã căn</label>
               <input
                 type="text"
-                value={getDisplaySourceCode(apartment.sourceCode, role)}
+                value={canViewInternalSourceCode(role)
+                  ? getDisplaySourceCode(apartment.sourceCode, role, apartment.id, apartment.publicNumber)
+                  : getReadableListingCode(getDisplaySourceCode(apartment.sourceCode, role, apartment.id, apartment.publicNumber))}
                 readOnly
                 className={`${inputClass} bg-gray-50 text-gray-500`}
               />
@@ -393,6 +310,7 @@ export default function BookingWidget({
               <input
                 type="text"
                 name="budget"
+                maxLength={200}
                 value={formData.budget}
                 onChange={handleChange}
                 placeholder="VD: 5-7tr"
@@ -400,50 +318,24 @@ export default function BookingWidget({
               />
             </div>
           </div>
+          {showCommission && <div className="rounded-lg bg-gray-50 p-3 text-sm space-y-1">
+            <p>Giá thuê đăng: <strong>{formattedPrice}/tháng</strong></p>
+            <p>Hoa hồng CTV dự kiến: <strong>{apartment.commission ? String(apartment.commission) : "Liên hệ Admin"}</strong></p>
+            <p className="text-xs text-gray-500">Hoa hồng chỉ được chốt khi hoàn tất giao dịch và đối soát.</p>
+          </div>}
           <div className="flex flex-col gap-1.5">
-            <label className={labelClass}>
-              Giá tư vấn <span className="text-red-500">*</span>
-            </label>
+            <label className={labelClass}>Giá báo khách (nếu khác giá đăng)</label>
             <input
-              required
               type="text"
               name="consultationPrice"
+              maxLength={100}
               value={formData.consultationPrice}
               onChange={handleChange}
               placeholder="Giá báo khách..."
               className={inputClass}
             />
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="flex flex-col gap-1.5">
-              <label className={labelClass}>
-                Ngày dẫn khách <span className="text-red-500">*</span>
-              </label>
-              <input
-                required
-                type="date"
-                name="bookingDate"
-                value={formData.bookingDate}
-                onChange={handleChange}
-                className={inputClass}
-              />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <label className={labelClass}>
-                Giờ dẫn{" "}
-                <span className="text-gray-400 text-[11px] font-normal">
-                  (Có thể bỏ trống)
-                </span>
-              </label>
-              <input
-                type="time"
-                name="bookingTime"
-                value={formData.bookingTime}
-                onChange={handleChange}
-                className={inputClass}
-              />
-            </div>
-          </div>
+          {role === "collaborator" && <label className="flex items-start gap-2 text-sm text-gray-700"><input type="checkbox" checked={formData.clientConsent} onChange={e => setFormData(prev => ({ ...prev, clientConsent: e.target.checked }))} required />Khách đã đồng ý để tôi gửi thông tin liên hệ cho Hanoi Residences.</label>}
         </>
       ) : (
         <>
@@ -454,6 +346,7 @@ export default function BookingWidget({
             <input
               required
               type="text"
+                maxLength={80}
               name="name"
               value={formData.name}
               onChange={handleChange}
@@ -467,47 +360,19 @@ export default function BookingWidget({
             <input
               required
               type="tel"
+                maxLength={24}
               name="phone"
               value={formData.phone}
               onChange={handleChange}
               className={inputClass}
             />
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="flex flex-col gap-1.5">
-              <label className={labelClass}>
-                Ngày xem <span className="text-red-500">*</span>
-              </label>
-              <input
-                required
-                type="date"
-                name="bookingDate"
-                value={formData.bookingDate}
-                onChange={handleChange}
-                className={inputClass}
-              />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <label className={labelClass}>
-                Giờ xem{" "}
-                <span className="text-gray-400 text-[11px] font-normal">
-                  (Có thể bỏ trống)
-                </span>
-              </label>
-              <input
-                type="time"
-                name="bookingTime"
-                value={formData.bookingTime}
-                onChange={handleChange}
-                className={inputClass}
-              />
-            </div>
-          </div>
           <div className="flex flex-col gap-1.5">
             <label className={labelClass}>Ngân sách</label>
             <input
               type="text"
               name="budget"
+                maxLength={200}
               value={formData.budget}
               onChange={handleChange}
               placeholder="VD: 5-7 triệu"
@@ -517,10 +382,42 @@ export default function BookingWidget({
         </>
       )}
 
+      <div className="space-y-2">
+        <p className={labelClass}>Hình thức xem nhà</p>
+        <div className="flex gap-4 text-sm">
+          <label><input type="radio" name="viewingMode" value="in_person" checked={formData.viewingMode === "in_person"} onChange={handleChange} /> Xem trực tiếp</label>
+          <label><input type="radio" name="viewingMode" value="video" checked={formData.viewingMode === "video"} onChange={handleChange} /> Xem qua video</label>
+        </div>
+      </div>
+      <div className="space-y-2">
+        <p className={labelClass}>Thời gian đề xuất <span className="text-red-500">*</span></p>
+        <p className="text-xs text-gray-500">Chọn tối đa 3 phương án. Để trống giờ nếu linh hoạt (trừ hôm nay). Nhân viên sẽ liên hệ chốt một giờ cụ thể trong khung 08:00–22:00, hẹn trước ít nhất 2 giờ.</p>
+        {[{ date: formData.bookingDate, time: formData.bookingTime }, ...formData.extraSlots].map((slot, index) => (
+          <div className="grid grid-cols-2 gap-2" key={index}>
+            <input aria-label={`Ngày xem phương án ${index + 1}`} required type="date" min={localViewingNow().slice(0, 10)} value={slot.date} onChange={e => index === 0 ? setFormData(prev => ({ ...prev, bookingDate: e.target.value })) : setFormData(prev => ({ ...prev, extraSlots: prev.extraSlots.map((s, i) => i === index - 1 ? { ...s, date: e.target.value } : s) }))} className={`${inputClass} min-w-0`} />
+            <input aria-label={`Giờ xem phương án ${index + 1}`} type="time" min="08:00" max="22:00" value={slot.time} onChange={e => index === 0 ? setFormData(prev => ({ ...prev, bookingTime: e.target.value })) : setFormData(prev => ({ ...prev, extraSlots: prev.extraSlots.map((s, i) => i === index - 1 ? { ...s, time: e.target.value } : s) }))} className={`${inputClass} min-w-0`} />
+            {index > 0 && <button className="col-span-2 justify-self-end text-xs text-red-600" type="button" aria-label={`Xóa phương án ${index + 1}`} onClick={() => setFormData(prev => ({ ...prev, extraSlots: prev.extraSlots.filter((_, i) => i !== index - 1) }))}>Xóa phương án này</button>}
+          </div>
+        ))}
+        {formData.extraSlots.length < 2 && <button type="button" className="text-sm font-semibold text-[#cda533]" onClick={() => setFormData(prev => ({ ...prev, extraSlots: [...prev.extraSlots, { date: "", time: "" }] }))}>+ Thêm thời gian khác</button>}
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <label className={labelClass}>{useCtvFields ? "Liên hệ với khách qua" : "Liên hệ qua"}
+          <select name="contactChannel" value={formData.contactChannel} onChange={handleChange} className={inputClass}>
+            <option value="zalo">Zalo</option><option value="phone">Điện thoại</option><option value="whatsapp">WhatsApp</option><option value="email">Email</option>
+          </select>
+        </label>
+        <label className={labelClass}>Dự kiến chuyển vào
+          <input type="date" name="moveInDate" min={formData.bookingDate || localViewingNow().slice(0, 10)} value={formData.moveInDate} onChange={handleChange} className={inputClass} />
+        </label>
+      </div>
+      {formData.contactChannel === "email" && <label className={labelClass}>Email liên hệ <span className="text-red-500">*</span><input type="email" required maxLength={120} name="contactEmail" value={formData.contactEmail} onChange={handleChange} className={inputClass} /></label>}
+
       <div className="flex flex-col gap-1.5">
         <label className={labelClass}>Lưu ý thêm</label>
         <textarea
           name="notes"
+          maxLength={2000}
           value={formData.notes}
           onChange={handleChange}
           placeholder="Khu vực cần tìm, ngày cần chuyển, có xe điện, có nuôi pet..."
@@ -657,12 +554,12 @@ export default function BookingWidget({
           hideMobileBar && "hidden",
         )}
       >
-        <div className="flex-1 min-w-0">
+        <div className="flex-1 min-w-0" aria-label={`Giá thuê ${formattedPrice} mỗi tháng`}>
           <div className="flex items-baseline gap-1">
-            <p className="font-bold text-[20px] leading-7 tracking-[-0.08px] text-[#cda533] truncate">
-              {formattedPrice}
+            <p className="font-bold text-[18px] leading-7 tracking-[-0.08px] text-[#a3832e] whitespace-nowrap">
+              {typeof apartment.price === "number" ? `${apartment.price.toLocaleString("vi-VN", { maximumFractionDigits: 3 })} triệu` : formattedPrice}
             </p>
-            <p className="font-normal text-[14px] leading-5 text-[#757575] shrink-0">
+            <p className="font-normal text-[12px] leading-5 text-[#757575] shrink-0">
               /tháng
             </p>
           </div>
@@ -670,7 +567,7 @@ export default function BookingWidget({
         <button
           type="button"
           onClick={() => setIsOpen(true)}
-          className="shrink-0 min-w-[148px] bg-gradient-to-r from-[#FF385C] to-[#D70466] hover:from-[#E31C5F] hover:to-[#BD0458] active:scale-[0.98] text-white font-bold text-[15px] leading-5 px-5 py-3.5 rounded-xl shadow-[0_8px_20px_rgba(215,4,102,0.35)] transition-all"
+          className="shrink-0 min-w-[148px] bg-gradient-to-r from-[#FF385C] to-[#D70466] hover:from-[#E31C5F] hover:to-[#BD0458] active:scale-[0.98] text-white font-bold text-[15px] leading-5 px-4 py-3.5 rounded-xl shadow-[0_8px_20px_rgba(215,4,102,0.35)] transition-all"
         >
           {getMobileButtonText()}
         </button>
@@ -825,7 +722,7 @@ export default function BookingWidget({
               {isSubmitting ? (
                 <Loader2 className="animate-spin h-5 w-5" />
               ) : (
-                "Xác nhận tạo lịch"
+                isAdminRole ? "Tạo yêu cầu trong hệ thống" : "Gửi yêu cầu xem nhà"
               )}
             </Button>
           </form>

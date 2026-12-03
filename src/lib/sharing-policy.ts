@@ -9,15 +9,14 @@ export function grantId(owner: string, kind: ShareKind, recipient: string) {
   // UID values are validated at the API boundary; use an unambiguous encoding.
   return `${owner}~${kind}~${recipient}`;
 }
-export function canManageOwned(role: UserRole, uid: string, owner?: string) {
-  return role === 'director' || (role === 'admin' && owner === uid);
+export function canManageOwned(role: UserRole, _uid: string, _owner?: string) {
+  return role === 'director' || role === 'admin';
 }
 export function canChangeRole(actorRole: UserRole, actorUid: string, targetUid: string,
-  targetRole: string, nextRole: string, owner?: string, landlordRequest = false) {
+  targetRole: string, nextRole: string, _owner?: string, _landlordRequest = false) {
   if (actorUid === targetUid) return false;
   if (actorRole === 'director') return ['user', 'collaborator', 'landlord', 'admin', 'director'].includes(nextRole);
   return actorRole === 'admin' && !['admin', 'director'].includes(targetRole)
-    && (owner === actorUid || landlordRequest)
     && ['user', 'collaborator', 'landlord'].includes(nextRole);
 }
 

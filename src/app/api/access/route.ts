@@ -31,6 +31,10 @@ const bodySchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('role'), uid: uidSchema,
     role: z.enum(['user', 'collaborator', 'landlord', 'admin', 'director']),
     approveLandlord: z.boolean().optional() }).strict(),
+  z.object({ action: z.literal('revoke-admin'), uid: uidSchema,
+    disableAuth: z.boolean().optional() }).strict(),
+  z.object({ action: z.literal('set-auth-disabled'), uid: uidSchema,
+    disabled: z.boolean() }).strict(),
   z.object({ action: z.literal('assign'), collection: z.enum(managedCollections), id: idSchema,
     ownerAdminId: uidSchema }).strict(),
   z.object({ action: z.literal('unassigned'), collection: z.enum(managedCollections) }).strict(),
@@ -70,21 +74,17 @@ export async function POST(request: NextRequest) {
     }
 
     if (input.action === 'overview') {
-      if (!director) denied();
-      const requestsQuery = director ? adminDb.collection('shareRequests')
-        : adminDb.collection('shareRequests').where('ownerAdminId', '==', actorUid);
-      const grantsQuery = director ? adminDb.collection('shareGrants')
-        : adminDb.collection('shareGrants').where(staff ? 'ownerAdminId' : 'recipientUid', '==', actorUid);
+      if (!staff) denied();
       const [requests, grants, accounts, legacyAdmins] = await Promise.all([
-        staff ? requestsQuery.get() : Promise.resolve(null), grantsQuery.get(),
-        staff ? adminDb.collection('users').get() : Promise.resolve(null),
+        adminDb.collection('shareRequests').get(),
+        adminDb.collection('shareGrants').get(),
+        adminDb.collection('users').get(),
         adminDb.doc('accessConfig/legacyAdminAccess').get(),
       ]);
-      // Admins get only a minimal account picker; no customer/CTV profile data outside their scope.
-      const picker = accounts?.docs.map(s => ({ uid: s.id, label: directoryText(s.data().displayName) || directoryText(s.data().email) || s.id,
-        email: directoryText(s.data().email), role: directoryText(s.data().role) || 'unclassified' })) || [];
+      const picker = accounts.docs.map(s => ({ uid: s.id, label: directoryText(s.data().displayName) || directoryText(s.data().email) || s.id,
+        email: directoryText(s.data().email), role: directoryText(s.data().role) || 'unclassified' }));
       if ((await actorRef.get()).data()?.role !== role) denied();
-      return reply({ requests: requests?.docs.map(s => ({ ...s.data(), id: s.id })) || [],
+      return reply({ requests: requests.docs.map(s => ({ ...s.data(), id: s.id })),
         grants: grants.docs.map(s => ({ ...s.data(), id: s.id })), accounts: picker,
         legacyAdminAccess: legacyAdmins.data()?.status === 'complete' ? legacyAdmins.data()?.adminUids || [] : [] });
     }
@@ -97,10 +97,7 @@ export async function POST(request: NextRequest) {
         const freshActor = (await tx.get(actorRef)).data();
         if (input.kind === 'bookings' && !['admin', 'director'].includes(freshActor?.role)) denied();
         const grant = (await tx.get(ref)).data();
-        const legacy = (await tx.get(adminDb.doc('accessConfig/legacyAdminAccess'))).data();
-        if (!(freshActor?.role === 'director' || (freshActor?.role === 'admin' && input.ownerAdminId === actorUid)
-          || (freshActor?.role === 'admin' && input.kind === 'collaborators' && legacy?.adminUids?.includes(actorUid) === true)
-          || grant?.active === true)) denied();
+        if (!(['admin', 'director'].includes(freshActor?.role) || grant?.active === true)) denied();
       });
       const rows: Record<string, unknown>[] = [];
       if (input.id && (!input.collection || !collections.includes(input.collection))) denied();
@@ -112,19 +109,17 @@ export async function POST(request: NextRequest) {
           const data = s.data();
           if (!data || data.ownerAdminId !== input.ownerAdminId) continue;
           if (collection === 'users' && data.role !== (input.kind === 'collaborators' ? 'collaborator' : 'user')) continue;
-          if (input.kind === 'customers' && role !== 'director') {
+          if (input.kind === 'customers' && !staff) {
             const permission = (await adminDb.doc(`customerVisibility/${s.id}`).get()).data();
-            if (permission?.legacy !== true && !(role === 'admin' && data.ownerAdminId === actorUid)) continue;
+            if (permission?.legacy !== true) continue;
           }
           rows.push(sharedView(s.id, collection, data));
         }
       }
       // Recheck after reads so a concurrent revocation cannot authorize a later response.
-      const [freshActor, freshGrant, legacy] = await Promise.all([actorRef.get(), ref.get(), adminDb.doc('accessConfig/legacyAdminAccess').get()]);
+      const [freshActor, freshGrant] = await Promise.all([actorRef.get(), ref.get()]);
       if (input.kind === 'bookings' && !['admin', 'director'].includes(freshActor.data()?.role)) denied();
-      if (!(freshActor.data()?.role === 'director' || (freshActor.data()?.role === 'admin' && input.ownerAdminId === actorUid)
-        || (freshActor.data()?.role === 'admin' && input.kind === 'collaborators' && legacy.data()?.adminUids?.includes(actorUid) === true)
-        || freshGrant.data()?.active === true)) denied();
+      if (!(['admin', 'director'].includes(freshActor.data()?.role) || freshGrant.data()?.active === true)) denied();
       return reply({ rows });
     }
 
@@ -136,9 +131,9 @@ export async function POST(request: NextRequest) {
     }
 
     if (input.action === 'unassigned') {
-      if (!director) denied();
+      if (!staff) denied();
       const docs = await adminDb.collection(input.collection).get();
-      if ((await actorRef.get()).data()?.role !== 'director') denied();
+      if ((await actorRef.get()).data()?.role !== role) denied();
       return reply({ rows: docs.docs.filter(s => !s.data().ownerAdminId
         && !(input.collection === 'users' && ['admin', 'director'].includes(s.data().role))).map(s => ({ id: s.id,
         label: s.data().title || s.data().displayName || s.data().name || s.data().clientName || s.id,
@@ -146,6 +141,10 @@ export async function POST(request: NextRequest) {
     }
 
     const auditRef = adminDb.collection('accessAudit').doc();
+    const postAuth: { revokeTokensForUid: string | null; setAuthDisabledForUid: { uid: string; disabled: boolean } | null } = {
+      revokeTokensForUid: null,
+      setAuthDisabledForUid: null,
+    };
     await adminDb.runTransaction(async tx => {
       const freshActor = (await tx.get(actorRef)).data();
       const currentRole = freshActor?.role as UserRole;
@@ -163,21 +162,117 @@ export async function POST(request: NextRequest) {
         tx.set(auditRef, audit(actorUid, 'phone-update', contactRef.path, null, { updated: true }));
         return;
       }
-      if (input.action === 'role') {
+      if (input.action === 'revoke-admin') {
+        if (!isDirector || input.uid === actorUid) denied();
+        const targetRef = adminDb.doc(`users/${input.uid}`);
+        const [targetSnap, legacySnap, activeGrants, customerVis, leadVis] = await Promise.all([
+          tx.get(targetRef),
+          tx.get(adminDb.doc('accessConfig/legacyAdminAccess')),
+          tx.get(adminDb.collection('shareGrants').where('recipientUid', '==', input.uid).where('active', '==', true)),
+          tx.get(adminDb.collection('customerVisibility')),
+          tx.get(adminDb.collection('customerLeadVisibility')),
+        ]);
+        const target = targetSnap.data();
+        if (!target) throw new AccessError(404, 'Không tìm thấy tài khoản.');
+        if (target.role !== 'admin') throw new AccessError(400, 'Chỉ có thể truất quyền tài khoản đang là Admin.');
+        tx.update(targetRef, {
+          role: 'user',
+          requestStatus: FieldValue.delete(),
+          adminRevokedAt: FieldValue.serverTimestamp(),
+          adminRevokedBy: actorUid,
+        });
+        const legacyData = legacySnap.data();
+        if (legacySnap.exists && Array.isArray(legacyData?.adminUids) && legacyData.adminUids.includes(input.uid)) {
+          tx.update(legacySnap.ref, {
+            adminUids: legacyData.adminUids.filter((id: unknown) => id !== input.uid),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
+        for (const g of activeGrants.docs) {
+          tx.update(g.ref, { active: false, updatedBy: actorUid, updatedAt: FieldValue.serverTimestamp() });
+        }
+        for (const docSnap of [...customerVis.docs, ...leadVis.docs]) {
+          const readers = docSnap.data()?.adminReaders;
+          if (Array.isArray(readers) && readers.includes(input.uid)) {
+            tx.update(docSnap.ref, {
+              adminReaders: readers.filter((id: unknown) => id !== input.uid),
+              updatedBy: actorUid,
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          }
+        }
+        tx.set(adminDb.doc('customerAccessState/records'), { updatedAt: FieldValue.serverTimestamp() });
+        tx.set(auditRef, audit(actorUid, 'admin-revoked', targetRef.path,
+          { role: target.role }, { role: 'user', disableAuth: input.disableAuth === true }));
+        postAuth.revokeTokensForUid = input.uid;
+        if (input.disableAuth === true) postAuth.setAuthDisabledForUid = { uid: input.uid, disabled: true };
+        return;
+      }
+      if (input.action === 'set-auth-disabled') {
+        if (!isDirector || input.uid === actorUid) denied();
         const targetRef = adminDb.doc(`users/${input.uid}`);
         const target = (await tx.get(targetRef)).data();
+        if (target?.role === 'director') throw new AccessError(403, 'Hãy hạ vai trò Giám đốc trước khi khóa đăng nhập.');
+        tx.set(adminDb.doc('customerAccessState/records'), { updatedAt: FieldValue.serverTimestamp() });
+        tx.set(auditRef, audit(actorUid, input.disabled ? 'account-disabled' : 'account-enabled',
+          targetRef.path, null, { disabled: input.disabled }));
+        postAuth.setAuthDisabledForUid = { uid: input.uid, disabled: input.disabled };
+        if (input.disabled) postAuth.revokeTokensForUid = input.uid;
+        return;
+      }
+      if (input.action === 'role') {
+        const targetRef = adminDb.doc(`users/${input.uid}`);
+        const targetSnap = await tx.get(targetRef);
+        const target = targetSnap.data();
         if (!target) throw new AccessError(404, 'Không tìm thấy tài khoản.');
         const landlordRequest = target.landlordApprovalStatus === 'pending' && input.role === 'landlord' && input.approveLandlord === true;
         if (!canChangeRole(currentRole, actorUid, input.uid, target.role, input.role, target.ownerAdminId, landlordRequest)) denied();
         if (input.approveLandlord && input.role !== 'landlord') denied();
+        const demotingStaff = ['admin', 'director'].includes(target.role) && !['admin', 'director'].includes(input.role);
+        let legacySnap = null;
+        let activeGrants = null;
+        let customerVis = null;
+        let leadVis = null;
+        if (demotingStaff) {
+          [legacySnap, activeGrants, customerVis, leadVis] = await Promise.all([
+            tx.get(adminDb.doc('accessConfig/legacyAdminAccess')),
+            tx.get(adminDb.collection('shareGrants').where('recipientUid', '==', input.uid).where('active', '==', true)),
+            tx.get(adminDb.collection('customerVisibility')),
+            tx.get(adminDb.collection('customerLeadVisibility')),
+          ]);
+        }
         tx.update(targetRef, { role: input.role, requestStatus: FieldValue.delete(),
-          ...(input.approveLandlord ? { landlordApprovalStatus: 'approved' } : {}) });
+          ...(input.approveLandlord ? { landlordApprovalStatus: 'approved' } : {}),
+          ...(demotingStaff ? { adminRevokedAt: FieldValue.serverTimestamp(), adminRevokedBy: actorUid } : {}) });
+        if (demotingStaff && legacySnap?.exists && Array.isArray(legacySnap.data()?.adminUids) && legacySnap.data()!.adminUids.includes(input.uid)) {
+          tx.update(legacySnap.ref, {
+            adminUids: legacySnap.data()!.adminUids.filter((id: unknown) => id !== input.uid),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
+        if (demotingStaff && activeGrants) {
+          for (const g of activeGrants.docs) {
+            tx.update(g.ref, { active: false, updatedBy: actorUid, updatedAt: FieldValue.serverTimestamp() });
+          }
+        }
+        if (demotingStaff && customerVis && leadVis) {
+          for (const docSnap of [...customerVis.docs, ...leadVis.docs]) {
+            const readers = docSnap.data()?.adminReaders;
+            if (Array.isArray(readers) && readers.includes(input.uid)) {
+              tx.update(docSnap.ref, {
+                adminReaders: readers.filter((id: unknown) => id !== input.uid),
+                updatedBy: actorUid,
+                updatedAt: FieldValue.serverTimestamp(),
+              });
+            }
+          }
+        }
         tx.set(adminDb.doc('customerAccessState/records'), { updatedAt: FieldValue.serverTimestamp() });
         tx.set(auditRef, audit(actorUid, 'role-change', targetRef.path, { role: target.role }, { role: input.role }));
+        if (demotingStaff) postAuth.revokeTokensForUid = input.uid;
         return;
       }
       if (input.action === 'assign') {
-        if (!isDirector) denied();
         const owner = (await tx.get(adminDb.doc(`users/${input.ownerAdminId}`))).data();
         if (!['admin', 'director'].includes(owner?.role)) throw new AccessError(400, 'Chủ sở hữu phải là Admin hoặc Giám đốc.');
         const targetRef = adminDb.doc(`${input.collection}/${input.id}`);
@@ -192,12 +287,10 @@ export async function POST(request: NextRequest) {
         return;
       }
       if (input.action === 'request') {
-        if (!isDirector) denied();
         if (input.kind === 'customers') throw new AccessError(400, 'Chọn khách hàng cụ thể ở khu vực Khách hàng.');
-        // Admin can only propose sharing their own lists; recipients must exist.
         const targets = await Promise.all(input.recipients.map(uid => tx.get(adminDb.doc(`users/${uid}`))));
         if (!input.recipients.length || targets.some(s => !s.exists)) throw new AccessError(400, 'Chọn tài khoản hợp lệ.');
-        if (input.kind === 'bookings' && targets.some(s => s.data()?.role !== 'admin')) throw new AccessError(400, 'Lịch dẫn khách chỉ được chia sẻ cho Admin nội bộ.');
+        if (input.kind === 'bookings' && targets.some(s => !['admin', 'director'].includes(s.data()?.role))) throw new AccessError(400, 'Lịch dẫn khách chỉ được chia sẻ cho Admin nội bộ.');
         const ref = adminDb.collection('shareRequests').doc();
         tx.set(ref, { ownerAdminId: actorUid, kind: input.kind, proposedRecipients: input.recipients,
           note: input.note, status: 'pending', createdAt: FieldValue.serverTimestamp() });
@@ -206,7 +299,6 @@ export async function POST(request: NextRequest) {
         return;
       }
       if (input.action === 'review' || input.action === 'grant') {
-        if (!isDirector) denied();
         const requestRef = input.action === 'review' ? adminDb.doc(`shareRequests/${input.id}`) : null;
         const pending = requestRef ? (await tx.get(requestRef)).data() : null;
         if (requestRef && (!pending || pending.status !== 'pending')) throw new AccessError(409, 'Đề nghị đã được xử lý hoặc không tồn tại.');
@@ -221,7 +313,7 @@ export async function POST(request: NextRequest) {
         const old = await tx.get(adminDb.collection('shareGrants').where('ownerAdminId', '==', owner).where('kind', '==', kind).where('active', '==', true));
         const targets = await Promise.all(input.recipients.map(uid => tx.get(adminDb.doc(`users/${uid}`))));
         if (!rejected && targets.some(s => !s.exists)) throw new AccessError(400, 'Tài khoản được cấp quyền không tồn tại.');
-        if (!rejected && kind === 'bookings' && targets.some(s => s.data()?.role !== 'admin')) throw new AccessError(400, 'Lịch dẫn khách chỉ được chia sẻ cho Admin nội bộ.');
+        if (!rejected && kind === 'bookings' && targets.some(s => !['admin', 'director'].includes(s.data()?.role))) throw new AccessError(400, 'Lịch dẫn khách chỉ được chia sẻ cho Admin nội bộ.');
         const previous = old.docs.filter(s => s.data().active).map(s => s.data().recipientUid);
         if (!rejected) {
           // Replace the exact recipient list, atomically revoke removed recipients.
@@ -239,7 +331,27 @@ export async function POST(request: NextRequest) {
             requestId: requestRef?.id || null }));
       }
     });
-    return reply({ success: true });
+    let revokedTokens = false;
+    let authUpdated = false;
+    const { revokeTokensForUid, setAuthDisabledForUid } = postAuth;
+    if (setAuthDisabledForUid && typeof adminAuth.updateUser === 'function') {
+      try {
+        await adminAuth.updateUser(setAuthDisabledForUid.uid, { disabled: setAuthDisabledForUid.disabled });
+        authUpdated = true;
+      } catch (err) {
+        if (input.action === 'set-auth-disabled') throw new AccessError(404, 'Không tìm thấy tài khoản đăng nhập (Auth) để cập nhật.');
+        console.error('setAuthDisabled after revoke:', err);
+      }
+    }
+    if (revokeTokensForUid && typeof adminAuth.revokeRefreshTokens === 'function') {
+      try {
+        await adminAuth.revokeRefreshTokens(revokeTokensForUid);
+        revokedTokens = true;
+      } catch (err) {
+        console.error('revokeRefreshTokens:', err);
+      }
+    }
+    return reply({ success: true, ...(revokeTokensForUid ? { revokedTokens } : {}), ...(setAuthDisabledForUid ? { authUpdated, disabled: setAuthDisabledForUid.disabled } : {}) });
   } catch (error) {
     // No request bodies, private values, credential errors or document contents in logs.
     const status = error instanceof AccessError ? error.status : error instanceof z.ZodError ? 400 : 500;
