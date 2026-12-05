@@ -14,6 +14,7 @@ import {
 } from "firebase/firestore";
 import { useToast } from "@/hooks/use-toast";
 import { notifyAdmins } from "@/lib/notifications";
+import { triggerTelegramEvent } from "@/lib/telegram-client";
 import { ADMIN_PATH } from "@/lib/constants";
 import { Loader2, Search, UserPlus, Users } from "lucide-react";
 import {
@@ -154,6 +155,9 @@ export function AddBookingModal({
         updatedAt: serverTimestamp(),
       };
 
+      let createdCollection: "ctv_bookings" | "user_bookings" = "user_bookings";
+      let createdDocId = "";
+
       if (addForm.bookingType === "ctv") {
         payload = {
           ...payload,
@@ -165,7 +169,9 @@ export function AddBookingModal({
           createdByAdminId: user?.uid,
           ownerAdminId: user?.uid,
         };
-        await addDoc(collection(db, "ctv_bookings"), payload);
+        const createdRef = await addDoc(collection(db, "ctv_bookings"), payload);
+        createdCollection = "ctv_bookings";
+        createdDocId = createdRef.id;
       } else {
         payload = {
           ...payload,
@@ -175,10 +181,19 @@ export function AddBookingModal({
           createdByAdminId: user?.uid,
           ownerAdminId: user?.uid,
         };
-        await addDoc(collection(db, "user_bookings"), payload);
+        const createdRef = await addDoc(collection(db, "user_bookings"), payload);
+        createdCollection = "user_bookings";
+        createdDocId = createdRef.id;
       }
 
       await notifyAdminsOfManualBooking(addForm.name, addForm.apartmentCode);
+      if (createdDocId) {
+        void triggerTelegramEvent({
+          event: "manual_booking_created",
+          collection: createdCollection,
+          bookingId: createdDocId,
+        });
+      }
 
       toast({
         title: "Đã tạo lịch thành công",

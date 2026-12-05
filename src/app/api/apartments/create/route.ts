@@ -6,6 +6,11 @@ import { adminAuth, adminDb } from "@/firebase/admin-init";
 import { todayVietnamIso } from "@/lib/apartment-availability";
 import { getPartnerSyncConfig } from "@/lib/partner-sync";
 import { dispatchApartmentToPartner } from "@/lib/partner-sync-server";
+import {
+  buildApartmentRawInfo,
+  notifyTelegramPendingSubmission,
+  notifyTelegramSafe,
+} from "@/lib/telegram-bot";
 import { generateSearchKeywords } from "@/lib/utils";
 
 export const runtime = "nodejs";
@@ -174,6 +179,18 @@ export async function POST(request: NextRequest) {
       } catch (syncError) {
         console.error("partner outbound sync failed:", syncError);
       }
+    }
+
+    if (input.kind === "landlord" && result.created) {
+      await notifyTelegramSafe(() =>
+        notifyTelegramPendingSubmission({
+          apartment: buildApartmentRawInfo(result.id, {
+            ...payload,
+            publicNumber: result.publicNumber,
+          }),
+          submitterName: String(actor?.displayName || actor?.email || ""),
+        }),
+      );
     }
 
     return NextResponse.json({

@@ -11,6 +11,10 @@ import {
   verifyPartnerSyncRequest,
   type PartnerApartmentInboxItem,
 } from "@/lib/partner-sync";
+import {
+  notifyTelegramPartnerSyncInbox,
+  notifyTelegramSafe,
+} from "@/lib/telegram-bot";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -142,6 +146,30 @@ export async function POST(request: NextRequest) {
       } catch (notifyErr) {
         console.error("Partner sync notify admins error:", notifyErr);
       }
+      await notifyTelegramSafe(() =>
+        notifyTelegramPartnerSyncInbox({
+          originSiteId: payload.originSiteId,
+          apartment: {
+            sourceCode: payload.apartment.sourceCode,
+            title: payload.apartment.title,
+            address: payload.apartment.address,
+            district: payload.apartment.district,
+            category: payload.apartment.category,
+            roomType: payload.apartment.roomType,
+            area: payload.apartment.area,
+            price: payload.apartment.price,
+            commission: payload.apartment.commission,
+            electricityFee: payload.apartment.electricityFee,
+            waterFee: payload.apartment.waterFee,
+            internetFee: payload.apartment.internetFee,
+            serviceFees: payload.apartment.serviceFees,
+            deposit: payload.apartment.deposit,
+            minimumLease: payload.apartment.minimumLease,
+            details: payload.apartment.details,
+            imageCount: payload.apartment.imageUrls.length,
+          },
+        }),
+      );
     }
 
     return NextResponse.json(

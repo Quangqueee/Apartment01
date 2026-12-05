@@ -8,6 +8,11 @@ import {
   todayIsoVietnam,
   type DealRecord,
 } from "@/lib/deals";
+import {
+  lookupApartmentRawInfo,
+  notifyTelegramNewDeal,
+  notifyTelegramSafe,
+} from "@/lib/telegram-bot";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -254,6 +259,15 @@ export async function POST(request: NextRequest) {
         )
         .catch(() => {});
     }
+
+    await notifyTelegramSafe(async () => {
+      const apartment = await lookupApartmentRawInfo(
+        adminDb,
+        record.apartmentId,
+        record.apartmentCode,
+      );
+      return notifyTelegramNewDeal({ deal: record, apartment });
+    });
 
     return NextResponse.json({ id: code, deal: record });
   } catch (error) {

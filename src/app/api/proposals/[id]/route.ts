@@ -15,6 +15,12 @@ import {
   validViewingPhone,
 } from "@/lib/viewing-booking";
 import { extractClientIp } from "@/lib/booking-anti-abuse";
+import {
+  buildApartmentRawInfo,
+  notifyTelegramProposalConfirmed,
+  notifyTelegramSafe,
+  type TelegramApartmentRawInfo,
+} from "@/lib/telegram-bot";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -319,11 +325,13 @@ export async function PATCH(
         );
 
         const pickedCodes: string[] = [];
+        const pickedApartmentsRaw: TelegramApartmentRawInfo[] = [];
         const batch = adminDb.batch();
 
         for (const aptSnap of pickedSnaps) {
           if (!aptSnap.exists) continue;
           const apt = aptSnap.data() || {};
+          pickedApartmentsRaw.push(buildApartmentRawInfo(aptSnap.id, apt));
           const publicCode = getPublicListingCode(aptSnap.id, apt.publicNumber);
           const readablePublicCode =
             publicCode && publicCode !== "Chưa cấp mã"
@@ -435,6 +443,19 @@ export async function PATCH(
         });
 
         await batch.commit();
+        await notifyTelegramSafe(() =>
+          notifyTelegramProposalConfirmed({
+            proposalId: id,
+            customerName: effectiveCustomerName,
+            customerPhone: parsed.clientPhone,
+            advisorName,
+            apartments: pickedApartmentsRaw,
+            viewingDate: effectiveDate,
+            viewingTime: effectiveTime,
+            viewingMode: parsed.viewingMode,
+            feedback: parsed.clientFeedback,
+          }),
+        );
       } catch (bookingErr) {
         console.error("Proposal auto-booking creation error:", bookingErr);
       }

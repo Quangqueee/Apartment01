@@ -19,6 +19,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import AdminCommissionRevenueWidget from "@/components/admin/commission-revenue-widget";
+import AdminTelegramBotWidget from "@/components/admin/telegram-bot-widget";
 import {
   BedDouble,
   Building2,
@@ -734,6 +735,8 @@ export default function AdminDashboardPage() {
       </div>
 
       <AdminCommissionRevenueWidget />
+
+      <AdminTelegramBotWidget />
 
       <Card className="border-gray-100 shadow-sm">
         <CardHeader className="pb-3">

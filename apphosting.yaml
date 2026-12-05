@@ -25,3 +25,15 @@ env:
     secret: PARTNER_SYNC_SECRET
     availability:
       - RUNTIME
+  - variable: TELEGRAM_ENABLED
+    value: "true"
+  - variable: TELEGRAM_CHAT_ID
+    value: "-1006086102947"
+  - variable: TELEGRAM_BOT_TOKEN
+    secret: TELEGRAM_BOT_TOKEN
+    availability:
+      - RUNTIME
+  - variable: TELEGRAM_CRON_SECRET
+    secret: TELEGRAM_CRON_SECRET
+    availability:
+      - RUNTIME

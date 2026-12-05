@@ -5,6 +5,11 @@ import { adminAuth, adminDb } from "@/firebase/admin-init";
 import { validateViewingSlots } from "@/lib/viewing-booking";
 import { getReadableListingCode } from "@/lib/source-code";
 import { ADMIN_PATH } from "@/lib/constants";
+import {
+  lookupApartmentRawInfo,
+  notifyTelegramBookingConfirmed,
+  notifyTelegramSafe,
+} from "@/lib/telegram-bot";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -83,9 +88,44 @@ export async function POST(request: NextRequest) {
           });
         }
       }
-      return { changed: true, responsibleName };
+      return {
+        changed: true,
+        responsibleName,
+        apartmentId: String(booking.apartmentId || ""),
+        apartmentCode: String(booking.apartmentInternalCode || booking.apartmentCode || booking.apartmentId || input.bookingId),
+        clientName: String(booking.clientName || booking.name || "Khách hàng"),
+        clientPhone: String(booking.clientPhone || booking.phone || ""),
+        ctvName: input.collection === "ctv_bookings" ? String(booking.ctvName || "") : "",
+        assignedAdminName: String(booking.assignedAdminName || ""),
+        confirmedByName: String(actor.displayName || actor.email || "Admin"),
+      };
     });
-    return NextResponse.json({ ...result, dateTime, mode: input.mode });
+    if (result.changed) {
+      await notifyTelegramSafe(async () => {
+        const apartment = await lookupApartmentRawInfo(
+          adminDb,
+          result.apartmentId,
+          result.apartmentCode,
+        );
+        return notifyTelegramBookingConfirmed({
+          apartmentCode: result.apartmentCode || input.bookingId,
+          apartment,
+          clientName: result.clientName || "Khách hàng",
+          clientPhone: result.clientPhone,
+          ctvName: result.ctvName || undefined,
+          dateTime,
+          mode: input.mode,
+          confirmedByName: result.confirmedByName || result.responsibleName,
+          assignedAdminName: result.assignedAdminName || result.responsibleName,
+        });
+      });
+    }
+    return NextResponse.json({
+      changed: result.changed,
+      responsibleName: result.responsibleName,
+      dateTime,
+      mode: input.mode,
+    });
   } catch (error) {
     if (!(error instanceof ConfirmError) && !(error instanceof z.ZodError)) console.error("confirm viewing booking:", error);
     const status = error instanceof ConfirmError ? error.status : error instanceof z.ZodError ? 400 : 500;

@@ -3,6 +3,10 @@ import { FieldValue } from "firebase-admin/firestore";
 import { z } from "zod";
 import { adminAuth, adminDb } from "@/firebase/admin-init";
 import { blockedStayDate, quoteStay, stayInterval, stayIntervalsOverlap, type StaySelection } from "@/lib/stay-pricing";
+import {
+  notifyTelegramSafe,
+  notifyTelegramStayBooking,
+} from "@/lib/telegram-bot";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -82,6 +86,32 @@ export async function POST(request: NextRequest) {
         ...(isCtvActor && { commissionSnapshot: commissionSnap?.data()?.commission || "" }),
         notes: input.notes, status: "pending", createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
       });
+      await notifyTelegramSafe(() =>
+        notifyTelegramStayBooking({
+          bookingId: booking.id,
+          apartmentCode: String(apartment.sourceCode || ""),
+          apartmentTitle: String(apartment.title || input.apartmentId),
+          district: String(apartment.district || ""),
+          address: String(apartment.address || ""),
+          roomType: String(apartment.roomType || ""),
+          area: Number.isFinite(Number(apartment.area)) ? Number(apartment.area) : undefined,
+          nightlyPrice: Number.isFinite(Number(apartment.nightlyPrice))
+            ? Number(apartment.nightlyPrice)
+            : undefined,
+          commission: commissionSnap?.data()?.commission || apartment.commission || "",
+          details: String(apartment.details || ""),
+          guestName: input.guestName,
+          guestPhone: input.guestPhone,
+          guestsCount: input.guestsCount,
+          stayType: input.selection.stayType,
+          checkInAt: proposed.checkInAt,
+          checkOutAt: proposed.checkOutAt,
+          rateLabel: quote.rateLabel,
+          totalAmount: quote.totalAmount,
+          ctvName: isCtvActor ? String(actor.displayName || "CTV") : undefined,
+          notes: input.notes,
+        }),
+      );
       return NextResponse.json({ id: booking.id, totalAmount: quote.totalAmount });
     }
 

@@ -6,6 +6,7 @@ import { db } from "@/firebase";
 import { doc, serverTimestamp, setDoc } from "firebase/firestore";
 import { useToast } from "@/hooks/use-toast";
 import { notifyAdmins } from "@/lib/notifications";
+import { triggerTelegramEvent } from "@/lib/telegram-client";
 import { ADMIN_PATH } from "@/lib/constants";
 import { useState, useEffect, useRef } from "react";
 import { Loader2, Users, CheckCircle2, PhoneCall } from "lucide-react";
@@ -173,6 +174,7 @@ export default function CtvRegisterPage() {
         type: "system",
         link: `/${ADMIN_PATH}/users`,
       });
+      void triggerTelegramEvent({ event: "ctv_register" });
 
       // Thời gian hiển thị Toast (10 giây)
       const toastDuration = 60000; // 60 giây

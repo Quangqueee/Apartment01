@@ -9,6 +9,13 @@ import { directoryText, mergeAccountDirectory } from '@/lib/director-account-dir
 import { assignmentVersion } from '@/lib/booking-workflow';
 import { ADMIN_PATH } from '@/lib/constants';
 import { getPublicListingCode } from '@/lib/source-code';
+import {
+  lookupApartmentRawInfo,
+  notifyTelegramBookingAssigned,
+  notifyTelegramBookingChanged,
+  notifyTelegramNewUserSignup,
+  notifyTelegramSafe,
+} from '@/lib/telegram-bot';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -68,14 +75,25 @@ export async function POST(request: NextRequest) {
     const role = (await actorRef.get()).data()?.role as UserRole;
     if (input.action === 'register') {
       if (role !== 'user') deny();
-      await adminDb.runTransaction(async tx => {
+      const registeredProfile = await adminDb.runTransaction(async tx => {
         const signal = adminDb.doc(`customerRegistrations/${actorUid}`);
         const [profile, previous] = await Promise.all([tx.get(actorRef), tx.get(signal)]);
         if (profile.data()?.role !== 'user') deny();
-        if (previous.exists) return;
+        if (previous.exists) return null;
         tx.set(signal, { registeredAt: FieldValue.serverTimestamp() });
         tx.set(adminDb.doc('customerAccessState/records'), { updatedAt: FieldValue.serverTimestamp() });
+        const pData = profile.data() || {};
+        return {
+          displayName: directoryText(pData.displayName),
+          email: directoryText(pData.email),
+          phoneNumber: directoryText(pData.phoneNumber),
+        };
       });
+      if (registeredProfile) {
+        await notifyTelegramSafe(() =>
+          notifyTelegramNewUserSignup(registeredProfile),
+        );
+      }
       return reply({ success: true });
     }
     if (!['admin', 'director', 'agent'].includes(role)) deny();
@@ -97,7 +115,7 @@ export async function POST(request: NextRequest) {
         try { if ((await adminAuth.getUser(input.adminUid)).disabled) throw new Error('Disabled'); }
         catch { throw new AccessError(400, 'Admin nhận việc phải có tài khoản đăng nhập đang hoạt động.'); }
       }
-      const changedCount = await adminDb.runTransaction(async tx => {
+      const assignResult = await adminDb.runTransaction(async tx => {
         const [actor, admin, bookings] = await Promise.all([tx.get(actorRef),
           input.adminUid ? tx.get(adminDb.doc(`users/${input.adminUid}`)) : Promise.resolve(null),
           Promise.all(input.bookings.map(b => tx.get(adminDb.doc(`${b.collection}/${b.id}`)))),
@@ -115,7 +133,7 @@ export async function POST(request: NextRequest) {
           before: b.data()?.assignedAdminId || null,
           after: input.adminUid,
         })).filter(c => c.before !== c.after);
-        if (!changes.length) return 0;
+        if (!changes.length) return { count: 0, actorName: '', assigneeName: null as string | null, items: [] as Array<{ apartmentId: string; apartmentCode: string; clientName: string; clientPhone?: string; dateTime?: string; ctvName?: string }> };
         // If requested, also resolve and read customerWork docs BEFORE writes.
         const customerSyncTargets: { key: string; workSnap: FirebaseFirestore.DocumentSnapshot }[] = [];
         if (input.alsoAssignCustomer === true && input.adminUid) {
@@ -132,8 +150,9 @@ export async function POST(request: NextRequest) {
           for (let i = 0; i < keyList.length; i++) customerSyncTargets.push({ key: keyList[i], workSnap: workSnaps[i] });
         }
         const actorName = directoryText(actor.data()?.displayName) || directoryText(actor.data()?.email) || 'Quản lý';
+        const assigneeName = input.adminUid ? directoryText(admin?.data()?.displayName) || directoryText(admin?.data()?.email) || 'Nhân viên' : null;
         for (const c of changes) tx.update(adminDb.doc(c.path), { assignedAdminId: input.adminUid,
-          assignedAdminName: input.adminUid ? directoryText(admin?.data()?.displayName) || directoryText(admin?.data()?.email) || 'Nhân viên' : '',
+          assignedAdminName: assigneeName || '',
           assignedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
         for (const target of customerSyncTargets) {
           const prev = target.workSnap.data() || {};
@@ -186,9 +205,43 @@ export async function POST(request: NextRequest) {
           target: changes.map(c => c.path), before: changes.map(c => ({ path: c.path, assignedAdminId: c.before })),
           after: changes.map(c => ({ path: c.path, assignedAdminId: c.after })), createdAt: FieldValue.serverTimestamp() });
         tx.set(adminDb.doc('customerAccessState/records'), { updatedAt: FieldValue.serverTimestamp() });
-        return changes.length;
+        return {
+          count: changes.length,
+          actorName,
+          assigneeName,
+          items: changes.map(c => ({
+            apartmentId: directoryText(c.data.apartmentId),
+            apartmentCode: directoryText(c.data.apartmentInternalCode || c.data.apartmentCode || c.data.apartmentId) || c.id,
+            clientName: directoryText(c.data.clientName || c.data.name) || 'Khách hàng',
+            clientPhone: directoryText(c.data.clientPhone || c.data.phone),
+            dateTime: directoryText(c.data.confirmedDateTime || c.data.dateTime),
+            ctvName: c.collection === 'ctv_bookings' ? directoryText(c.data.ctvName) : '',
+          })),
+        };
       });
-      return reply({ success: true, updatedCount: changedCount, unchangedCount: input.bookings.length - changedCount });
+      if (assignResult.count > 0) {
+        await notifyTelegramSafe(async () => {
+          const enrichedItems = await Promise.all(
+            assignResult.items.slice(0, 8).map(async (item) => ({
+              ...item,
+              apartment: await lookupApartmentRawInfo(
+                adminDb,
+                item.apartmentId,
+                item.apartmentCode,
+              ),
+            })),
+          );
+          return notifyTelegramBookingAssigned({
+            actorName: assignResult.actorName,
+            assigneeName: assignResult.assigneeName,
+            items: [
+              ...enrichedItems,
+              ...assignResult.items.slice(8),
+            ],
+          });
+        });
+      }
+      return reply({ success: true, updatedCount: assignResult.count, unchangedCount: input.bookings.length - assignResult.count });
     }
     if (input.action === 'remind-booking') {
       const statusLabels: Record<string, string> = {
@@ -319,9 +372,55 @@ export async function POST(request: NextRequest) {
           }
         }
         tx.set(adminDb.doc('customerAccessState/records'), { updatedAt: FieldValue.serverTimestamp() });
-        return { success: true, changed: true };
+        return {
+          success: true,
+          changed: true,
+          telegramMeta: statusChanged
+            ? {
+                apartmentId: directoryText(data.apartmentId),
+                apartmentCode: directoryText(data.apartmentInternalCode || data.apartmentCode || data.apartmentId) || input.id,
+                clientName: directoryText(data.clientName || data.name) || 'Khách hàng',
+                clientPhone: directoryText(data.clientPhone || data.phone),
+                ctvName: input.collection === 'ctv_bookings' ? directoryText(data.ctvName) : '',
+                assignedAdminName: directoryText(data.assignedAdminName),
+                actorName,
+                newDateTime: directoryText(data.confirmedDateTime || data.dateTime),
+                newStatus: input.status!,
+                note: input.adminNotes !== undefined ? input.adminNotes : directoryText(data.adminNotes),
+              }
+            : null,
+        };
       });
-      return reply(result);
+      if (result.changed && 'telegramMeta' in result && result.telegramMeta) {
+        const meta = result.telegramMeta;
+        const kind =
+          meta.newStatus === 'failed'
+            ? 'cancelled'
+            : meta.newStatus === 'contacted'
+              ? 'completed'
+              : 'status_updated';
+        await notifyTelegramSafe(async () => {
+          const apartment = await lookupApartmentRawInfo(
+            adminDb,
+            meta.apartmentId,
+            meta.apartmentCode,
+          );
+          return notifyTelegramBookingChanged({
+            kind,
+            apartmentCode: meta.apartmentCode,
+            apartment,
+            clientName: meta.clientName,
+            clientPhone: meta.clientPhone,
+            ctvName: meta.ctvName || undefined,
+            assignedAdminName: meta.assignedAdminName || undefined,
+            actorName: meta.actorName,
+            newDateTime: meta.newDateTime || undefined,
+            newStatus: meta.newStatus,
+            note: meta.note || undefined,
+          });
+        });
+      }
+      return reply({ success: result.success, changed: result.changed });
     }
     if (input.action === 'accounts') {
       const profiles = await adminDb.collection('users').get();

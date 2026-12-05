@@ -15,6 +15,11 @@ import {
 } from "@/lib/booking-anti-abuse";
 import { getPublicListingCode } from "@/lib/source-code";
 import { ADMIN_PATH } from "@/lib/constants";
+import {
+  buildApartmentRawInfo,
+  notifyTelegramSafe,
+  notifyTelegramViewingCartBooking,
+} from "@/lib/telegram-bot";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -260,6 +265,24 @@ export async function POST(request: NextRequest) {
     if (!isStaff) {
       await recordGuestBookingAttempt({ db: adminDb, request });
     }
+
+    await notifyTelegramSafe(() =>
+      notifyTelegramViewingCartBooking({
+        source: isStaff ? "staff" : uid ? "user" : "guest",
+        clientName: input.name,
+        clientPhone: input.phone,
+        slots: input.slots,
+        viewingMode: input.viewingMode,
+        contactChannel: input.contactChannel,
+        contactEmail: input.contactEmail,
+        moveInDate: input.moveInDate,
+        budget: input.budget,
+        notes: input.notes,
+        apartments: validApartments.map((apt) =>
+          buildApartmentRawInfo(apt.id, apt.data),
+        ),
+      }),
+    );
 
     return NextResponse.json({
       ok: true,

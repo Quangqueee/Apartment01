@@ -7,6 +7,11 @@ import { formatViewingPhone, validViewingDate, validViewingPhone, validateViewin
 import { checkGuestBookingAntiAbuse, recordGuestBookingAttempt } from "@/lib/booking-anti-abuse";
 import { getPublicListingCode } from "@/lib/source-code";
 import { ADMIN_PATH } from "@/lib/constants";
+import {
+  buildApartmentRawInfo,
+  notifyTelegramSafe,
+  notifyTelegramViewingBooking,
+} from "@/lib/telegram-bot";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -163,6 +168,37 @@ export async function POST(request: NextRequest) {
     });
     if (created && !isAdmin && !isCtv) {
       await recordGuestBookingAttempt({ db: adminDb, request });
+    }
+    if (created) {
+      await notifyTelegramSafe(() =>
+        notifyTelegramViewingBooking({
+          source: isCtv ? "ctv" : isAdmin ? "admin" : role === "user" ? "user" : "guest",
+          apartment: buildApartmentRawInfo(input.apartmentId, apartment),
+          clientName: input.name,
+          clientPhone: input.phone,
+          ctvName: isCtv
+            ? isAdmin
+              ? input.ctvName
+              : String(actor?.displayName || "Cộng tác viên")
+            : undefined,
+          ctvPhone: isCtv
+            ? isAdmin
+              ? input.ctvPhone
+              : String(actor?.phoneNumber || "")
+            : undefined,
+          createdByName: isAdmin
+            ? String(actor?.displayName || actor?.email || "Admin")
+            : undefined,
+          slots: input.slots,
+          viewingMode: input.viewingMode,
+          contactChannel: input.contactChannel,
+          contactEmail: input.contactEmail,
+          moveInDate: input.moveInDate,
+          budget: input.budget,
+          quotedPrice: input.quotedPrice,
+          notes: input.notes,
+        }),
+      );
     }
     return NextResponse.json({ id: ref.id, status: base.status, created });
   } catch (error) {

@@ -16,6 +16,7 @@ import {
 import { customerAccessApi, accessApi } from "@/lib/access-client";
 import { db } from "@/firebase";
 import { createNotification, notifyAdmins } from "@/lib/notifications";
+import { triggerTelegramEvent } from "@/lib/telegram-client";
 import { todayVietnamIso } from "@/lib/apartment-availability";
 import { ADMIN_PATH } from "@/lib/constants";
 import type { Apartment, SubmissionStatus } from "@/lib/types";
@@ -56,6 +57,7 @@ export async function createLandlordRequestClient(
       type: "landlord_request",
       link: `/${ADMIN_PATH}/partners`,
     });
+    void triggerTelegramEvent({ event: "partner_register" });
     return { success: true as const };
   } catch (error) {
     console.error("createLandlordRequestClient:", error);

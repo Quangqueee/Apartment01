@@ -43,6 +43,7 @@ import { useToast } from "@/hooks/use-toast";
 import { formatViewingPhone, validateViewingSlots, viewingPreferencesLabel } from "@/lib/viewing-booking";
 import { getPublicListingCode, getReadableListingCode } from "@/lib/source-code";
 import { ListingReference } from "@/components/listing-reference";
+import { triggerTelegramEvent } from "@/lib/telegram-client";
 
 interface Booking {
   id: string;
@@ -273,6 +274,19 @@ export default function BookingsManagementPage() {
       }
 
       await updateDoc(docRef, payload);
+
+      if (
+        finalDateTime !== (selectedBooking.dateTime || "") &&
+        (selectedBooking._collection === "user_bookings" ||
+          selectedBooking._collection === "ctv_bookings")
+      ) {
+        void triggerTelegramEvent({
+          event: "booking_rescheduled",
+          collection: selectedBooking._collection,
+          bookingId: selectedBooking.id,
+          previousDateTime: selectedBooking.dateTime || "",
+        });
+      }
 
       setBookings((prev) => {
         const updatedList = prev.map((b) =>

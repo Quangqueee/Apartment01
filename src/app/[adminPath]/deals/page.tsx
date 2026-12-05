@@ -18,6 +18,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Send,
   Trash2,
   TrendingUp,
   Users,
@@ -73,6 +74,40 @@ export default function AdminDealsPage() {
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingDeal, setEditingDeal] = useState<DealRecord | null>(null);
+  const [sendingDigest, setSendingDigest] = useState(false);
+
+  const handleSendTelegramDigest = async () => {
+    if (!user || sendingDigest) return;
+    setSendingDigest(true);
+    try {
+      const token = await user.getIdToken();
+      const res = await fetch("/api/telegram/admin", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ action: "digest" }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || "Không thể gửi bản tin Telegram.");
+      }
+      const s = data.stats || {};
+      toast({
+        title: "Đã gửi bản tin nhắc hạn tới nhóm Telegram!",
+        description: `${s.todayBookingsCount || 0} lịch hôm nay · ${(s.overdueLandlordCount || 0) + (s.dueSoonLandlordCount || 0)} đợt thu HH · ${s.pendingCtvPayoutCount || 0} chi CTV · ${s.expiringLeasesCount || 0} HĐ sắp hết hạn · ${s.newUsersTodayCount || 0} TK mới · ${s.newCtvRequestsTodayCount || 0} đơn CTV.`,
+      });
+    } catch (err) {
+      toast({
+        variant: "destructive",
+        title: "Gửi Telegram thất bại",
+        description: err instanceof Error ? err.message : "Vui lòng thử lại.",
+      });
+    } finally {
+      setSendingDigest(false);
+    }
+  };
 
   const isAdmin =
     userData?.role === "admin" || userData?.role === "director";
@@ -441,6 +476,21 @@ export default function AdminDealsPage() {
               </option>
             ))}
           </select>
+
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => void handleSendTelegramDigest()}
+            disabled={sendingDigest}
+            className="h-10 rounded-xl border-sky-200 text-sky-800 hover:bg-sky-50 gap-1.5 text-xs font-semibold"
+          >
+            {sendingDigest ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Send className="h-3.5 w-3.5" />
+            )}
+            Gửi nhắc hạn Telegram
+          </Button>
 
           <Button
             type="button"
