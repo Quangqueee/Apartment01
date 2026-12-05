@@ -1,39 +1,94 @@
 import { Suspense } from "react";
-import Image from "next/image"; // 1. Import thẻ Image của Next.js
+import Image from "next/image";
+import { Star } from "lucide-react";
 import FilterControls from "./filter-controls";
 
-export default function Hero() {
+export default function Hero({ totalListings }: { totalListings?: number }) {
   return (
-    <section className="relative -mt-24 flex min-h-[90vh] w-full items-center overflow-hidden md:-mt-28 lg:-mt-[7.25rem]">
+    <section className="relative flex min-h-[640px] w-full items-start overflow-hidden md:items-center lg:min-h-[720px]">
+      {/* Ảnh nền Hero tràn lên tận đỉnh hòa với Header trong suốt */}
       <div className="absolute inset-0 z-0">
         <Image
           src="/images/hero-bg.webp"
-          alt="Hanoi Residences Hero"
-          fill // Tự động lấp đầy thẻ div cha
-          priority // QUAN TRỌNG NHẤT: Ép trình duyệt tải ảnh này đầu tiên, không được delay!
-          fetchPriority="high" // THÊM DÒNG NÀY ĐỂ FIX LỖI PAGESPEED
-          quality={50} // Giảm chất lượng ảnh xuống 50% để tăng tốc độ tải trang
-          sizes="100vw" // Khẳng định ảnh này luôn chiếm 100% chiều rộng màn hình
+          alt="Hanoi Residences — Không gian sống cho thuê tại Hà Nội"
+          fill
+          priority
+          fetchPriority="high"
+          quality={60}
+          sizes="100vw"
           className="object-cover"
         />
-        <div className="absolute inset-0 bg-black/40 bg-gradient-to-r from-black/80 to-transparent" />
+        <div className="absolute inset-0 bg-gradient-to-b from-[#0e0e0d]/70 via-[#141311]/55 to-[#121210]/85" />
       </div>
 
-      <div className="container relative z-10 mx-auto px-6 pt-24 lg:px-12 md:pt-28 lg:pt-[7.25rem]">
-        <div className="flex flex-col lg:flex-row items-center justify-between gap-12 lg:gap-20">
-          <div className="flex-1 text-white text-center lg:text-left max-w-2xl">
-            <h1 className="font-headline text-5xl md:text-8xl font-black uppercase leading-[0.95] tracking-tighter mb-8 animate-in fade-in slide-in-from-bottom-10 duration-1000">
-              Hanoi <br />{" "}
-              <span className="text-primary italic">Residences</span>
+      <div className="container relative z-10 mx-auto px-4 pb-12 pt-[calc(var(--site-header-height)+2rem)] sm:pt-[calc(var(--site-header-height)+2.5rem)] md:px-6 md:pb-16 md:pt-[calc(var(--site-header-height)+3rem)] lg:pb-20 lg:pt-[calc(var(--site-header-height)+3.5rem)]">
+        <div className="mx-auto max-w-5xl space-y-5 md:space-y-9">
+          {/* Tiêu đề chính phong cách editorial Nestliving */}
+          <div className="max-w-2xl space-y-3 md:space-y-4">
+            <h1 className="font-body text-[32px] font-bold leading-[1.1] tracking-tight text-white sm:text-5xl lg:text-[62px]">
+              Căn hộ cho thuê
+              <br />
+              tại Hà Nội.
             </h1>
-            <p className="font-body text-base md:text-xl font-medium opacity-80 italic border-l-0 lg:border-l-4 border-primary px-4 lg:pl-6 max-w-lg mx-auto lg:mx-0">
-              Không gian sống lý tưởng – Giải pháp hoàn hảo cho mọi ngân sách.
+
+            <p className="max-w-xl text-xs leading-relaxed text-stone-200/90 sm:text-base">
+              Căn hộ dịch vụ, chung cư, nhà nguyên căn và sàn văn phòng chọn lọc
+              với thông tin minh bạch, cập nhật liên tục mỗi ngày.
             </p>
+
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-stone-200/90 sm:text-sm">
+              <span className="inline-flex items-center gap-0.5 text-[#e5be54]">
+                {Array.from({ length: 5 }).map((_, i) => (
+                  <Star key={i} className="h-3.5 w-3.5 fill-current" />
+                ))}
+              </span>
+              <span>Hỗ trợ dẫn xem trực tiếp</span>
+              <span className="text-stone-400">·</span>
+              <span className="font-semibold text-white">
+                Người thuê không mất phí môi giới
+              </span>
+            </div>
           </div>
-          <div className="w-full sm:max-w-[480px] lg:w-[450px] shrink-0 animate-in fade-in slide-in-from-right-10 duration-1000 delay-300">
-            <Suspense fallback={<div className="min-h-[320px] w-full" />}>
-              <FilterControls />
-            </Suspense>
+
+          {/* Thanh tìm kiếm Nestliving */}
+          <Suspense
+            fallback={
+              <div className="h-36 w-full max-w-5xl rounded-2xl bg-white/90 animate-pulse" />
+            }
+          >
+            <FilterControls totalListings={totalListings} />
+          </Suspense>
+
+          {/* Thanh 3 chỉ số nổi bật phía dưới kiểu Nestliving */}
+          <div className="grid grid-cols-3 gap-4 pt-1 sm:max-w-xl sm:gap-8">
+            <div className="border-l-2 border-[#cda533]/80 pl-3.5">
+              <p className="text-xl font-bold tracking-tight text-white sm:text-2xl">
+                {typeof totalListings === "number" && totalListings > 0
+                  ? `${totalListings.toLocaleString("vi-VN")}+`
+                  : "500+"}
+              </p>
+              <p className="mt-0.5 text-[11px] font-medium text-stone-300 sm:text-xs">
+                Bất động sản chọn lọc
+              </p>
+            </div>
+
+            <div className="border-l-2 border-[#cda533]/80 pl-3.5">
+              <p className="text-xl font-bold tracking-tight text-white sm:text-2xl">
+                12 Quận
+              </p>
+              <p className="mt-0.5 text-[11px] font-medium text-stone-300 sm:text-xs">
+                Khắp nội thành Hà Nội
+              </p>
+            </div>
+
+            <div className="border-l-2 border-[#cda533]/80 pl-3.5">
+              <p className="text-xl font-bold tracking-tight text-white sm:text-2xl">
+                0đ phí
+              </p>
+              <p className="mt-0.5 text-[11px] font-medium text-stone-300 sm:text-xs">
+                Tư vấn &amp; dẫn xem nhà
+              </p>
+            </div>
           </div>
         </div>
       </div>

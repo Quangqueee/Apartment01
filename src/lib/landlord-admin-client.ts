@@ -16,6 +16,7 @@ import {
 import { customerAccessApi, accessApi } from "@/lib/access-client";
 import { db } from "@/firebase";
 import { createNotification, notifyAdmins } from "@/lib/notifications";
+import { todayVietnamIso } from "@/lib/apartment-availability";
 import { ADMIN_PATH } from "@/lib/constants";
 import type { Apartment, SubmissionStatus } from "@/lib/types";
 
@@ -116,6 +117,9 @@ export async function reviewApartmentSubmissionClient(
     const apartment = snap.data();
     await updateDoc(doc(db, "apartments", apartmentId), {
       ...updates,
+      ...(decision === "published" && apartment.status !== "rented"
+        ? { status: "available", availabilityCheckedAt: todayVietnamIso() }
+        : {}),
       submissionStatus: decision,
       updatedAt: Timestamp.now(),
     });

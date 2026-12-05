@@ -13,6 +13,17 @@ import {
 export function PwaHead() {
   return (
     <head>
+      <meta name="theme-color" content={PWA_THEME_COLOR} />
+      <meta
+        name="theme-color"
+        media="(prefers-color-scheme: light)"
+        content={PWA_THEME_COLOR}
+      />
+      <meta
+        name="theme-color"
+        media="(prefers-color-scheme: dark)"
+        content={PWA_THEME_COLOR}
+      />
       <meta name="apple-mobile-web-app-capable" content="yes" />
       <meta name="mobile-web-app-capable" content="yes" />
       <meta name="apple-mobile-web-app-title" content={SITE.name} />

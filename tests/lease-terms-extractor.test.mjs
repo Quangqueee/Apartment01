@@ -1,6 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { canEnrichServiceFees, extractLeaseTerms, fillMissingLeaseTerms } from "../src/lib/lease-terms-extractor.ts";
+import {
+  DEFAULT_DEPOSIT,
+  DEFAULT_MINIMUM_LEASE,
+  INCLUDED_IN_RENT,
+  INCLUDED_IN_SERVICE,
+  canEnrichServiceFees,
+  extractApartmentSpecs,
+  extractLeaseTerms,
+  fillMissingLeaseTerms,
+} from "../src/lib/lease-terms-extractor.ts";
 
 test("collects every explicit service charge in the supplied listing example", () => {
   const result = extractLeaseTerms({ aiDescription: `
@@ -44,6 +53,7 @@ test("does not infer fees from prose or overwrite a manual fee", () => {
   const current = {
     electricityFee: "3.800đ/số",
     waterFee: "",
+    internetFee: "",
     serviceFees: "",
     deposit: "",
     minimumLease: "",
@@ -80,10 +90,53 @@ test("reads compact original notes before the rewritten description", () => {
   });
   assert.equal(result.values.electricityFee, "4.000đ/số");
   assert.equal(result.values.waterFee, "35.000đ/khối");
-  assert.match(result.values.serviceFees, /Internet: 100\.000đ\/phòng/);
+  assert.equal(result.values.internetFee, "100.000đ/phòng");
   assert.match(result.values.serviceFees, /Dịch vụ chung: 220\.000đ\/người/);
   assert.equal(result.sources.electricityFee, "details");
   assert.deepEqual(result.conflicts, []);
+});
+
+test("applies smart defaults for omitted water, wifi, service fees, deposit and lease", () => {
+  const emptyCurrent = {
+    electricityFee: "",
+    waterFee: "",
+    internetFee: "",
+    serviceFees: "",
+    deposit: "",
+    minimumLease: "",
+  };
+
+  // Không ghi nước, dịch vụ, wifi -> đều là Đã bao gồm trong giá thuê
+  const allIncluded = fillMissingLeaseTerms(
+    emptyCurrent,
+    extractLeaseTerms({ details: "Điện 4k/số" }),
+    { applyDefaults: true },
+  );
+  assert.equal(allIncluded.values.electricityFee, "4.000đ/số");
+  assert.equal(allIncluded.values.waterFee, INCLUDED_IN_RENT);
+  assert.equal(allIncluded.values.serviceFees, INCLUDED_IN_RENT);
+  assert.equal(allIncluded.values.internetFee, INCLUDED_IN_RENT);
+  assert.equal(allIncluded.values.deposit, DEFAULT_DEPOSIT);
+  assert.equal(allIncluded.values.minimumLease, DEFAULT_MINIMUM_LEASE);
+
+  // Có ghi phí dịch vụ nhưng không ghi wifi -> Wifi là Đã bao gồm trong phí dịch vụ
+  const wifiInService = fillMissingLeaseTerms(
+    emptyCurrent,
+    extractLeaseTerms({ details: "Điện 4k5, Nước 150k/người, Dịch vụ: 150k/người" }),
+    { applyDefaults: true },
+  );
+  assert.equal(wifiInService.values.electricityFee, "4.500đ");
+  assert.equal(wifiInService.values.waterFee, "150.000đ/người");
+  assert.equal(wifiInService.values.internetFee, INCLUDED_IN_SERVICE);
+  assert.match(wifiInService.values.serviceFees || "", /150\.000đ\/người/);
+
+  // Trích xuất giá, diện tích, dạng phòng, hoa hồng từ tin gốc
+  const specs = extractApartmentSpecs("💸 Giá phòng:\n- 8tr\nThiết kế: Studio\nDiện tích: 35m2\nHH: 50%/12th\nNgõ 62 Ngọc Hà, Ba Đình");
+  assert.equal(specs.price, 8);
+  assert.equal(specs.area, 35);
+  assert.equal(specs.roomType, "studio");
+  assert.equal(specs.commission, "50%/12th");
+  assert.equal(specs.district, "Ba Đình");
 });
 
 test("ignores uncertain or non-price service descriptions", () => {

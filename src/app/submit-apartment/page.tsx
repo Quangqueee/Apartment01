@@ -1,7 +1,7 @@
 "use client";
 
 import { useAuth as useAppAuth } from "@/context/auth-context";
-import { Loader2, Home, PhoneCall } from "lucide-react";
+import { Loader2, Home, ListChecks } from "lucide-react";
 import Header from "@/components/header";
 import Footer from "@/components/footer";
 import Link from "next/link";
@@ -90,69 +90,24 @@ function SubmitApartmentContent() {
       <div className="flex min-h-screen flex-col bg-white">
         <Header />
         <main className="flex-1 container mx-auto px-6 py-20 max-w-3xl text-center flex flex-col items-center justify-center">
-          <div className="mx-auto mb-6 flex h-20 w-20 items-center justify-center rounded-[2rem] bg-orange-50 text-orange-600">
+          <div className="mx-auto mb-6 flex h-20 w-20 items-center justify-center rounded-[2rem] bg-amber-50 text-[#9b8052]">
             <Home className="h-10 w-10" />
           </div>
-          <h1 className="text-4xl font-black uppercase text-gray-900 tracking-tighter mb-4">
-            Đăng tin cho thuê căn hộ
+          <h1 className="text-3xl md:text-4xl font-bold text-stone-900 tracking-tight mb-4 font-headline">
+            Đăng nhà cho thuê
           </h1>
-          <p className="text-gray-500 mb-10 max-w-xl text-sm leading-relaxed">
-            Vui lòng đăng nhập hoặc tạo tài khoản chủ nhà trước khi gửi tin đăng
-            căn hộ.
+          <p className="text-stone-500 mb-10 max-w-xl text-sm leading-relaxed">
+            Đăng nhập tài khoản để gửi tin cho thuê căn hộ dịch vụ, chung cư,
+            nhà nguyên căn hoặc sàn văn phòng. Không cần chờ duyệt tài khoản chủ
+            nhà — đội ngũ Admin sẽ kiểm duyệt tin đăng trước khi hiển thị công
+            khai.
           </p>
           <Link
             href="/login?redirect=/submit-apartment"
-            className="rounded-2xl bg-gray-900 px-10 py-4 font-bold text-white hover:bg-orange-600 transition-all shadow-lg uppercase tracking-widest text-xs"
+            className="rounded-full bg-stone-900 px-10 py-4 font-semibold text-white hover:bg-[#cda533] transition-all shadow-lg text-sm"
           >
-            Đăng nhập / Đăng ký để tiếp tục
+            Đăng nhập / Đăng ký để đăng tin
           </Link>
-        </main>
-        <Footer />
-      </div>
-    );
-  }
-
-  if (userData?.role !== "landlord") {
-    const approvalStatus = userData?.landlordApprovalStatus;
-
-    return (
-      <div className="flex min-h-screen flex-col bg-white">
-        <Header />
-        <main className="flex-1 container mx-auto px-6 py-20 max-w-3xl text-center flex flex-col items-center justify-center">
-          <div className="mx-auto mb-6 flex h-20 w-20 items-center justify-center rounded-[2rem] bg-amber-50 text-amber-600">
-            <Home className="h-10 w-10" />
-          </div>
-          <h1 className="text-4xl font-black uppercase text-gray-900 tracking-tighter mb-4">
-            Đăng tin cho thuê căn hộ
-          </h1>
-          {approvalStatus === "pending" ? (
-            <p className="text-gray-500 mb-6 max-w-xl text-sm leading-relaxed">
-              Yêu cầu trở thành chủ nhà của bạn đang được xét duyệt. Vui lòng
-              quay lại sau khi được duyệt để đăng tin.
-            </p>
-          ) : approvalStatus === "rejected" ? (
-            <p className="text-gray-500 mb-6 max-w-xl text-sm leading-relaxed">
-              Yêu cầu trở thành chủ nhà của bạn chưa được duyệt. Vui lòng liên
-              hệ đội ngũ quản lý để biết thêm chi tiết.
-            </p>
-          ) : (
-            <p className="text-gray-500 mb-6 max-w-xl text-sm leading-relaxed">
-              Chỉ chủ nhà đã được duyệt mới có thể đăng tin căn hộ. Vui lòng
-              liên hệ đội ngũ quản lý để đăng ký trở thành chủ nhà.
-            </p>
-          )}
-          <div className="group relative flex items-center gap-2.5 overflow-hidden rounded-xl bg-gradient-to-r from-gray-900 to-gray-800 px-4 py-3 shadow-lg">
-            <div className="flex h-7 w-7 animate-pulse items-center justify-center rounded-full bg-orange-500/20 text-orange-400">
-              <PhoneCall className="h-3.5 w-3.5" />
-            </div>
-            <span className="text-xs font-medium text-gray-300">
-              Hỗ trợ nhanh:
-            </span>
-            <span className="rounded-lg border border-white/10 bg-white/10 px-2.5 py-1.5 text-[13px] font-black tracking-wide text-white shadow-sm backdrop-blur-md">
-              081.2442.111{" "}
-              <span className="font-medium text-gray-300">(Quang)</span>
-            </span>
-          </div>
         </main>
         <Footer />
       </div>
@@ -164,15 +119,26 @@ function SubmitApartmentContent() {
   return (
     <div className="flex min-h-screen flex-col bg-white">
       <Header />
-      <main className="flex-1 container mx-auto px-6 py-12 lg:py-24 overflow-x-hidden">
-        <h1 className="text-3xl font-black italic mb-2">
-          {isEditing ? "Cập nhật tin đăng căn hộ" : "Đăng tin cho thuê căn hộ"}
-        </h1>
-        <p className="text-gray-500 mb-6">
-          {isEditing
-            ? "Chỉnh sửa thông tin căn hộ. Sau khi lưu, Admin sẽ cần xét duyệt lại."
-            : "Điền thông tin căn hộ để gửi cho đội ngũ quản lý xét duyệt trước khi đăng công khai."}
-        </p>
+      <main className="flex-1 container mx-auto px-6 py-10 lg:py-16 overflow-x-hidden">
+        <div className="flex flex-wrap items-start justify-between gap-4 mb-6">
+          <div>
+            <h1 className="text-3xl font-bold font-headline tracking-tight text-stone-900 mb-2">
+              {isEditing ? "Cập nhật tin đăng cho thuê" : "Đăng nhà cho thuê"}
+            </h1>
+            <p className="text-stone-500 text-sm">
+              {isEditing
+                ? "Chỉnh sửa thông tin bất động sản. Sau khi lưu, Admin sẽ kiểm duyệt trước khi hiển thị."
+                : "Mọi thành viên đều có thể gửi tin đăng ngay. Admin sẽ duyệt và xuất bản lên hệ thống trong thời gian sớm nhất."}
+            </p>
+          </div>
+          <Link
+            href="/profile/apartments"
+            className="inline-flex items-center gap-2 rounded-full border border-stone-200 bg-stone-50 px-4 py-2 text-xs font-semibold text-stone-700 transition-colors hover:border-[#cda533] hover:bg-[#faf7f0] hover:text-stone-900"
+          >
+            <ListChecks className="h-4 w-4 text-[#9b8052]" />
+            Tin đã đăng của tôi
+          </Link>
+        </div>
 
         {/* CHỌN LOẠI HÌNH CHO THUÊ (chỉ khi tạo mới) */}
         {!isEditing && SHORT_TERM_PUBLIC_ACCESS && (

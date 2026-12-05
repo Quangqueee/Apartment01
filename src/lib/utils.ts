@@ -79,11 +79,53 @@ export function formatRelativeTime(timestamp: { seconds: number } | any) {
 
 const SEARCH_KEYWORD_MAX_GRAM = 5;
 
+const SEARCH_STOP_WORDS = new Set([
+  "can",
+  "ho",
+  "cho",
+  "thue",
+  "tai",
+  "o",
+  "ha",
+  "noi",
+  "quan",
+  "phuong",
+  "duong",
+  "pho",
+  "ngo",
+  "ngach",
+  "nha",
+  "phong",
+]);
+
+const ROOM_TYPE_SEARCH_SYNONYMS: Record<string, string> = {
+  studio: "studio",
+  "1n1k": "1n1k 1pn 1 phong ngu 1 ngu",
+  "2n1k": "2n1k 2pn 2 phong ngu 2 ngu",
+  "3n1k": "3n1k 3pn 3 phong ngu 3 ngu",
+  "4n1k": "4n1k 4pn 4 phong ngu 4 ngu",
+  duplex: "duplex thong tang",
+  penthouse: "penthouse",
+  other: "khac",
+};
+
+const CATEGORY_SEARCH_SYNONYMS: Record<string, string> = {
+  serviced_apartment: "chdv can ho dich vu apartment",
+  condo: "chung cu can ho chung cu condo",
+  whole_house: "nha nguyen can nha rieng mat pho",
+  office: "van phong san van phong mat bang office",
+};
+
+const TAG_SEARCH_SYNONYMS: Record<string, string> = {
+  pet_friendly: "pet thu cung cho meo",
+  lake_view: "view ho tam nhin ho",
+};
+
 export function tokenizeSearchKeywords(text: string): string[] {
   if (!text) return [];
 
   const normalized = removeVietnameseTones(text)
-    .replace(/[\/,\-_?]/g, " ")
+    .replace(/[\/,\-_?.:;()[\]{}#]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 
@@ -122,12 +164,20 @@ export function generateSearchKeywords(text: string): string[] {
 }
 
 export type ApartmentTextSearchPlan = {
+  rawQuery: string;
+  normalizedPhrase: string;
   tokens: string[];
+  meaningfulTokens: string[];
   firestoreValue: string;
   firestoreValues: string[];
 };
 
-/** AND mọi từ khóa của bất kỳ câu query nào. */
+/**
+ * Lập kế hoạch tìm kiếm thông minh:
+ * - Bỏ dấu, chuẩn hóa ký tự đặc biệt.
+ * - Chọn token mỏ neo (anchor) đặc trưng nhất để truy vấn Firestore không bị hụt
+ *   khi người dùng gõ từ khóa không liền kề (VD: "studio tây hồ", "pet ba đình", "2pn kim mã").
+ */
 export function planApartmentTextSearch(query: string): ApartmentTextSearchPlan | null {
   const tokens: string[] = [];
   const seen = new Set<string>();
@@ -140,11 +190,20 @@ export function planApartmentTextSearch(query: string): ApartmentTextSearchPlan 
 
   if (tokens.length === 0) return null;
 
-  const firestoreValue = tokens.slice(0, SEARCH_KEYWORD_MAX_GRAM).join(" ");
+  const meaningfulTokens = tokens.filter((t) => !SEARCH_STOP_WORDS.has(t));
+  const activeTokens = meaningfulTokens.length > 0 ? meaningfulTokens : tokens;
+
+  // Ưu tiên token dài nhất / đặc trưng nhất (vd tên đường, mã căn, tên quận) để làm mỏ neo Firestore
+  const anchorToken = [...activeTokens].sort((a, b) => b.length - a.length)[0];
+  const normalizedPhrase = tokens.join(" ");
+
   return {
+    rawQuery: query.trim(),
+    normalizedPhrase,
     tokens,
-    firestoreValue,
-    firestoreValues: searchKeywordIndexValues(firestoreValue),
+    meaningfulTokens: activeTokens,
+    firestoreValue: anchorToken,
+    firestoreValues: searchKeywordIndexValues(anchorToken),
   };
 }
 
@@ -153,43 +212,188 @@ type SearchableApartment = {
   publicNumber?: number | null;
   title?: string | null;
   address?: string | null;
+  district?: string | null;
   sourceCode?: string | null;
+  roomType?: string | null;
+  category?: string | null;
+  tags?: string[] | null;
+  details?: string | null;
   landlordPhoneNumber?: string | null;
+  aiContent?: {
+    seoTitle?: string | null;
+    description?: string | null;
+    highlights?: string[] | null;
+  } | null;
   searchKeywords?: string[] | null;
 };
+
+function expandTokenAliases(token: string): string[] {
+  if (/^[1-4]pn$/.test(token)) {
+    const n = token[0];
+    return [token, `${n}n1k`, `${n}n`];
+  }
+  if (/^[1-4]n1k$/.test(token)) {
+    const n = token[0];
+    return [token, `${n}pn`];
+  }
+  if (token === "chdv") return ["chdv", "serviced_apartment"];
+  if (token === "pet") return ["pet", "pet_friendly", "thu"];
+  return [token];
+}
+
+function tokenMatchesBucket(
+  token: string,
+  exactSet: Set<string>,
+  tokenList: string[],
+  allowPrefix: boolean,
+): "exact" | "prefix" | null {
+  const variants = expandTokenAliases(token);
+  for (const variant of variants) {
+    if (exactSet.has(variant)) return "exact";
+  }
+  if (allowPrefix && token.length >= 2) {
+    for (const variant of variants) {
+      if (tokenList.some((word) => word.startsWith(variant))) {
+        return "prefix";
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Chấm điểm mức độ khớp của căn hộ với truy vấn (0 = không khớp, >0 = càng cao càng liên quan).
+ * Hỗ trợ tìm tiếng Việt không dấu, tìm theo prefix, mã HR-..., mã nguồn, hạng mục, dạng phòng,
+ * tiện ích (pet/view hồ) và nội dung mô tả.
+ */
+export function scoreApartmentSearchMatch(
+  apt: SearchableApartment,
+  tokens: string[],
+  extraFields: Array<string | null | undefined> = [],
+  normalizedPhrase?: string,
+): number {
+  if (tokens.length === 0) return 1;
+
+  const publicPadded =
+    typeof apt.publicNumber === "number" && Number.isSafeInteger(apt.publicNumber) && apt.publicNumber > 0
+      ? String(apt.publicNumber).padStart(6, "0")
+      : "";
+  const publicPlain =
+    typeof apt.publicNumber === "number" && Number.isSafeInteger(apt.publicNumber) && apt.publicNumber > 0
+      ? String(apt.publicNumber)
+      : "";
+
+  const primaryText = normalizeSearchText(
+    [
+      apt.title,
+      apt.address,
+      apt.district,
+      apt.sourceCode,
+      apt.landlordPhoneNumber,
+      apt.id ? `HR-${apt.id}` : "",
+      publicPadded ? `HR-${publicPadded} HR${publicPadded} ${publicPadded} ${publicPlain}` : "",
+      ...extraFields,
+    ]
+      .filter(Boolean)
+      .join(" "),
+  );
+
+  const metaText = normalizeSearchText(
+    [
+      apt.roomType ? ROOM_TYPE_SEARCH_SYNONYMS[apt.roomType] || apt.roomType : "",
+      apt.category
+        ? CATEGORY_SEARCH_SYNONYMS[apt.category] || apt.category
+        : CATEGORY_SEARCH_SYNONYMS.serviced_apartment,
+      ...(apt.tags || []).map((t) => TAG_SEARCH_SYNONYMS[t] || t),
+      apt.aiContent?.seoTitle,
+    ]
+      .filter(Boolean)
+      .join(" "),
+  );
+
+  const secondaryText = normalizeSearchText(
+    [
+      apt.details,
+      apt.aiContent?.description,
+      ...(apt.aiContent?.highlights || []),
+    ]
+      .filter(Boolean)
+      .join(" "),
+  );
+
+  const indexedTokens = (apt.searchKeywords ?? [])
+    .map((keyword) => keyword.replace(/đ/g, "d"))
+    .filter(Boolean);
+  const indexedSet = new Set(indexedTokens);
+
+  const primaryList = primaryText ? primaryText.split(" ") : [];
+  const primarySet = new Set(primaryList);
+
+  const metaList = metaText ? metaText.split(" ") : [];
+  const metaSet = new Set(metaList);
+
+  const secondaryList = secondaryText ? secondaryText.split(" ") : [];
+  const secondarySet = new Set(secondaryList);
+
+  let score = 0;
+
+  const phrase = normalizedPhrase || tokens.join(" ");
+  if (phrase.length >= 2) {
+    const normalizedCode = normalizeSearchText(apt.sourceCode || "");
+    if (
+      (normalizedCode && normalizedCode === phrase) ||
+      (publicPadded && (phrase === `hr ${publicPadded}` || phrase === `hr${publicPadded}` || phrase === publicPadded))
+    ) {
+      score += 120;
+    } else if (primaryText.includes(phrase)) {
+      score += 65;
+    } else if (metaText.includes(phrase)) {
+      score += 30;
+    }
+  }
+
+  for (const token of tokens) {
+    const primaryHit = tokenMatchesBucket(token, primarySet, primaryList, true);
+    if (primaryHit) {
+      score += primaryHit === "exact" ? 18 : 10;
+      continue;
+    }
+
+    const indexedHit = tokenMatchesBucket(token, indexedSet, indexedTokens, false);
+    if (indexedHit) {
+      score += 16;
+      continue;
+    }
+
+    const metaHit = tokenMatchesBucket(token, metaSet, metaList, true);
+    if (metaHit) {
+      score += metaHit === "exact" ? 12 : 7;
+      continue;
+    }
+
+    const secondaryHit = tokenMatchesBucket(token, secondarySet, secondaryList, false);
+    if (secondaryHit) {
+      score += 5;
+      continue;
+    }
+
+    return 0;
+  }
+
+  return score;
+}
 
 export function matchesAllSearchTokens(
   apt: SearchableApartment,
   tokens: string[],
   extraFields: Array<string | null | undefined> = [],
 ): boolean {
-  if (tokens.length === 0) return true;
-
-  const indexed = new Set(
-    (apt.searchKeywords ?? []).map((keyword) => keyword.replace(/đ/g, "d")),
-  );
-  const textTokens = new Set(
-    tokenizeSearchKeywords(
-      [
-        apt.title,
-        apt.address,
-        apt.sourceCode,
-        apt.landlordPhoneNumber,
-        apt.id ? `HR-${apt.id}` : "",
-        apt.publicNumber ? `HR-${String(apt.publicNumber).padStart(6, "0")}` : "",
-        ...extraFields,
-      ]
-        .filter(Boolean)
-        .join(" "),
-    ),
-  );
-
-  return tokens.every((token) => indexed.has(token) || textTokens.has(token));
+  return scoreApartmentSearchMatch(apt, tokens, extraFields) > 0;
 }
 
 export function normalizeSearchText(text: string): string {
   return removeVietnameseTones(text || "")
-    .replace(/[\/,\-_?]/g, " ")
+    .replace(/[\/,\-_?.:;()[\]{}#]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -201,5 +405,5 @@ export function matchesApartmentSearch(
 ): boolean {
   const plan = planApartmentTextSearch(searchQuery);
   if (!plan) return true;
-  return matchesAllSearchTokens(apt, plan.tokens, extraFields);
+  return scoreApartmentSearchMatch(apt, plan.meaningfulTokens, extraFields, plan.normalizedPhrase) > 0;
 }

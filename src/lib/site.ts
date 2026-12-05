@@ -1,18 +1,49 @@
+const siteName =
+  process.env.NEXT_PUBLIC_SITE_NAME?.trim() || "Hanoi Residences";
+const sitePhone =
+  process.env.NEXT_PUBLIC_SITE_PHONE?.trim() || "+84812442111";
+const sitePhoneDisplay =
+  process.env.NEXT_PUBLIC_SITE_PHONE_DISPLAY?.trim() || "081.2442.111";
+const siteBaseUrl =
+  process.env.NEXT_PUBLIC_BASE_URL?.trim() || "https://hanoiresidence.site";
+
+const hasCustomSiteBrand = Boolean(process.env.NEXT_PUBLIC_SITE_NAME?.trim());
+
+const sameAsLinks = [
+  process.env.NEXT_PUBLIC_SITE_FACEBOOK_URL?.trim() ||
+    (hasCustomSiteBrand ? "" : "https://www.facebook.com/quangluxury.9999/"),
+  process.env.NEXT_PUBLIC_SITE_INSTAGRAM_URL?.trim() ||
+    (hasCustomSiteBrand ? "" : "https://www.instagram.com/qquangquee/"),
+  process.env.NEXT_PUBLIC_SITE_ZALO_URL?.trim() ||
+    (hasCustomSiteBrand
+      ? `https://zalo.me/${sitePhoneDisplay.replace(/\D/g, "")}`
+      : "https://zalo.me/0812442111"),
+].filter(Boolean);
+
 export const SITE = {
-  name: "Hanoi Residences",
-  legalName: "Hanoi Residences",
-  url: process.env.NEXT_PUBLIC_BASE_URL || "https://hanoiresidence.site",
+  name: siteName,
+  legalName: process.env.NEXT_PUBLIC_SITE_LEGAL_NAME?.trim() || siteName,
+  url: siteBaseUrl,
   locale: "vi_VN",
   language: "vi-VN",
   description:
+    process.env.NEXT_PUBLIC_SITE_DESCRIPTION?.trim() ||
     "Nền tảng cho thuê căn hộ cao cấp và căn hộ dịch vụ tại Hà Nội, phục vụ khách Việt Nam và cộng đồng chuyên gia nước ngoài.",
-  telephone: "+84812442111",
-  telephoneDisplay: "081.2442.111",
-  email: "quangluxury6886@gmail.com",
-  founderName: "Nguyễn Đức Quang",
-  founderJobTitle: "Chuyên viên tư vấn",
-  streetAddress: "21X Văn Chương",
-  addressLocality: "Đống Đa",
+  telephone: sitePhone,
+  telephoneDisplay: sitePhoneDisplay,
+  email:
+    process.env.NEXT_PUBLIC_SITE_EMAIL?.trim() ||
+    (hasCustomSiteBrand ? "" : "quangluxury6886@gmail.com"),
+  founderName:
+    process.env.NEXT_PUBLIC_SITE_FOUNDER_NAME?.trim() ||
+    (hasCustomSiteBrand ? siteName : "Nguyễn Đức Quang"),
+  founderJobTitle:
+    process.env.NEXT_PUBLIC_SITE_FOUNDER_TITLE?.trim() || "Chuyên viên tư vấn",
+  streetAddress:
+    process.env.NEXT_PUBLIC_SITE_ADDRESS?.trim() ||
+    (hasCustomSiteBrand ? "Hà Nội" : "21X Văn Chương"),
+  addressLocality:
+    process.env.NEXT_PUBLIC_SITE_DISTRICT?.trim() || "Đống Đa",
   addressRegion: "Hà Nội",
   addressCountry: "VN",
   geo: {
@@ -32,11 +63,7 @@ export const SITE = {
     "Thanh Xuân, Hà Nội",
     "Nam Từ Liêm, Hà Nội",
   ],
-  sameAs: [
-    "https://www.facebook.com/quangluxury.9999/",
-    "https://www.instagram.com/qquangquee/",
-    "https://zalo.me/0812442111",
-  ],
+  sameAs: sameAsLinks,
   ogImage: "/images/hero-bg.webp",
 } as const;
 

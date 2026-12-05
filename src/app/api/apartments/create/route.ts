@@ -3,14 +3,19 @@ import { NextRequest, NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { z } from "zod";
 import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { todayVietnamIso } from "@/lib/apartment-availability";
+import { getPartnerSyncConfig } from "@/lib/partner-sync";
+import { dispatchApartmentToPartner } from "@/lib/partner-sync-server";
 import { generateSearchKeywords } from "@/lib/utils";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const roomType = z.enum(["studio", "1n1k", "2n1k", "3n1k", "4n1k", "duplex", "penthouse", "other"]);
+const apartmentCategory = z.enum(["serviced_apartment", "condo", "whole_house", "office"]);
 const common = {
   title: z.string().trim().min(1).max(300),
+  category: apartmentCategory.optional(),
   roomType,
   district: z.string().trim().min(1).max(150),
   area: z.number().finite().nonnegative(),
@@ -31,6 +36,7 @@ const schema = z.discriminatedUnion("kind", [
     serviceFees: z.string().max(1000).optional(),
     electricityFee: z.string().max(200).optional(),
     waterFee: z.string().max(200).optional(),
+    internetFee: z.string().max(200).optional(),
     deposit: z.string().max(200).optional(),
     minimumLease: z.string().max(200).optional(),
     availabilityCheckedAt: z.string().max(20).optional(),
@@ -55,8 +61,8 @@ export async function POST(request: NextRequest) {
     catch { throw new CreateError(401, "Phiên đăng nhập không hợp lệ."); }
     const input = schema.parse(await request.json());
     const actor = (await adminDb.doc(`users/${uid}`).get()).data();
-    if (!actor || (input.kind === "admin" ? !["admin", "director"].includes(actor.role) : actor.role !== "landlord")) {
-      throw new CreateError(403, "Tài khoản không có quyền tạo căn hộ này.");
+    if (input.kind === "admin" && (!actor || !["admin", "director"].includes(actor.role))) {
+      throw new CreateError(403, "Tài khoản không có quyền tạo căn hộ quản trị.");
     }
     const fingerprint = createHash("sha256").update(JSON.stringify({ uid, input })).digest("hex");
     const apartmentRef = adminDb.doc(`apartments/${input.requestId}`);
@@ -66,39 +72,54 @@ export async function POST(request: NextRequest) {
     if (input.kind === "admin") {
       const { actualLandlordPhone: rawActualPhone, ...data } = input.data;
       actualLandlordPhone = (rawActualPhone || "").trim();
-      if (actualLandlordPhone && actor.role !== "director") {
+      if (actualLandlordPhone && actor?.role !== "director") {
         throw new CreateError(403, "Chỉ Giám đốc mới được lưu số chủ nhà thật.");
       }
       if (actualLandlordPhone && !/^[0-9+() \-]{8,20}$/.test(actualLandlordPhone)) {
         throw new CreateError(400, "Số chủ nhà thật không hợp lệ (8-20 ký tự số).");
       }
+      const effectiveStatus = data.status || "available";
+      const syncConfig = getPartnerSyncConfig();
       payload = {
         ...data,
+        category: data.category || "serviced_apartment",
         commission: data.commission ?? "",
         aiContent: data.aiContent ?? null,
-        status: data.status || "available",
+        status: effectiveStatus,
         tags: data.tags || [],
         serviceFees: data.serviceFees || "",
         electricityFee: data.electricityFee || "",
         waterFee: data.waterFee || "",
+        internetFee: data.internetFee || "",
         deposit: data.deposit || "",
         minimumLease: data.minimumLease || "",
-        availabilityCheckedAt: data.availabilityCheckedAt || "",
-        searchKeywords: generateSearchKeywords(`${data.title} ${data.address} ${data.sourceCode}`.trim()),
+        availabilityCheckedAt:
+          data.availabilityCheckedAt ||
+          (effectiveStatus === "available" ? todayVietnamIso() : ""),
+        searchKeywords: generateSearchKeywords(`${data.title} ${data.address} ${data.district} ${data.sourceCode}`.trim()),
         submissionStatus: "published",
         ownerAdminId: uid,
+        syncMeta: {
+          originType: "local",
+          originSiteId: syncConfig.siteId,
+          originApartmentId: apartmentRef.id,
+        },
       };
     } else {
       const data = input.data;
+      const effectiveStatus = data.status || "available";
       payload = {
         ...data,
+        category: data.category || "serviced_apartment",
         commission: data.commission ?? "",
         aiContent: data.aiContent ?? null,
-        status: data.status || "available",
+        status: effectiveStatus,
         sourceCode: "",
         address: data.district,
         landlordPhoneNumber: data.contactPhone,
         tags: [],
+        availabilityCheckedAt:
+          effectiveStatus === "available" ? todayVietnamIso() : "",
         searchKeywords: generateSearchKeywords(`${data.title} ${data.district}`.trim()),
         submissionStatus: "pending",
         landlordId: uid,
@@ -119,7 +140,7 @@ export async function POST(request: NextRequest) {
       tx.create(apartmentRef, { ...payload, publicNumber, creationFingerprint: fingerprint,
         createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
       tx.update(counterRef, { last: publicNumber, updatedAt: FieldValue.serverTimestamp() });
-      if (actualLandlordPhone && actor.role === "director") {
+      if (actualLandlordPhone && actor?.role === "director") {
         const contactRef = adminDb.doc(`landlordContacts/apartments~${apartmentRef.id}`);
         tx.set(contactRef, {
           phone: actualLandlordPhone,
@@ -139,7 +160,26 @@ export async function POST(request: NextRequest) {
       }
       return { id: apartmentRef.id, publicNumber, created: true };
     });
-    return NextResponse.json(result);
+
+    // Chiều gửi đi: chỉ tự động gửi khi Admin/Giám đốc tạo mới căn gốc trực tiếp
+    // (không gửi tin từ /submit-apartment và không làm lỗi giao dịch tạo căn nội bộ).
+    let partnerSync: Awaited<ReturnType<typeof dispatchApartmentToPartner>> | null = null;
+    if (input.kind === "admin" && result.created) {
+      try {
+        partnerSync = await dispatchApartmentToPartner({
+          apartmentId: result.id,
+          publicNumber: result.publicNumber,
+          apartmentData: payload,
+        });
+      } catch (syncError) {
+        console.error("partner outbound sync failed:", syncError);
+      }
+    }
+
+    return NextResponse.json({
+      ...result,
+      ...(partnerSync ? { partnerSync } : {}),
+    });
   } catch (error) {
     if (!(error instanceof CreateError) && !(error instanceof z.ZodError)) console.error("create apartment:", error);
     const status = error instanceof CreateError ? error.status : error instanceof z.ZodError ? 400 : 500;

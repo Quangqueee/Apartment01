@@ -10,7 +10,13 @@ import { DISTRICT_LANDINGS } from "@/lib/districts";
 
 export { APARTMENTS_CACHE_TAG };
 
-function applyLocalRevalidate(apartmentId?: string) {
+function normalizeApartmentIds(apartmentIds?: string | string[]): string[] {
+  if (!apartmentIds) return [];
+  const raw = Array.isArray(apartmentIds) ? apartmentIds : [apartmentIds];
+  return Array.from(new Set(raw.filter(Boolean)));
+}
+
+function applyLocalRevalidate(apartmentIds?: string | string[]) {
   unstable_expireTag(APARTMENTS_CACHE_TAG);
   revalidateTag(APARTMENTS_CACHE_TAG);
   revalidatePath("/", "layout");
@@ -27,9 +33,9 @@ function applyLocalRevalidate(apartmentId?: string) {
     revalidatePath(`/${landing.slug}`);
     unstable_expirePath(`/${landing.slug}`);
   }
-  if (apartmentId) {
-    revalidatePath(`/apartments/${apartmentId}`);
-    unstable_expirePath(`/apartments/${apartmentId}`);
+  for (const id of normalizeApartmentIds(apartmentIds)) {
+    revalidatePath(`/apartments/${id}`);
+    unstable_expirePath(`/apartments/${id}`);
   }
 }
 
@@ -38,7 +44,7 @@ function applyLocalRevalidate(apartmentId?: string) {
  * Skipped on production (NODE_ENV=production) to avoid a self-HTTP loop.
  * Requires REVALIDATE_SECRET on both local `.env` and App Hosting.
  */
-async function pingProductionRevalidate(apartmentId?: string) {
+async function pingProductionRevalidate(apartmentIds?: string | string[]) {
   if (process.env.NODE_ENV === "production") return;
   const secret = process.env.REVALIDATE_SECRET;
   if (!secret) return;
@@ -49,6 +55,8 @@ async function pingProductionRevalidate(apartmentId?: string) {
     "https://hanoiresidence.site"
   ).replace(/\/$/, "");
 
+  const ids = normalizeApartmentIds(apartmentIds);
+
   try {
     const res = await fetch(`${base}/api/revalidate`, {
       method: "POST",
@@ -56,7 +64,10 @@ async function pingProductionRevalidate(apartmentId?: string) {
         Authorization: `Bearer ${secret}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ apartmentId: apartmentId ?? null }),
+      body: JSON.stringify({
+        apartmentId: ids.length === 1 ? ids[0] : null,
+        apartmentIds: ids,
+      }),
       signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) {
@@ -75,11 +86,11 @@ async function pingProductionRevalidate(apartmentId?: string) {
  * expire* is immediate so push/sửa/xóa hiện ngay, không phụ thuộc TTL.
  */
 export async function revalidateApartmentListings(
-  apartmentId?: string,
+  apartmentIds?: string | string[],
   options?: { skipRemote?: boolean },
 ) {
-  applyLocalRevalidate(apartmentId);
+  applyLocalRevalidate(apartmentIds);
   if (!options?.skipRemote) {
-    await pingProductionRevalidate(apartmentId);
+    await pingProductionRevalidate(apartmentIds);
   }
 }

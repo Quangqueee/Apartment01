@@ -43,8 +43,10 @@ next-env.d.ts
 
 .genkit/*
 .env*
+!.env.example
 
 # firebase
+.firebase/logs/
 firebase-debug.log
 firestore-debug.log
 serviceAccountKey.json

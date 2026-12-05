@@ -2,7 +2,7 @@
 
 import { useRouter, useSearchParams } from "next/navigation";
 import { X } from "lucide-react";
-import { ROOM_TYPES } from "@/lib/constants";
+import { APARTMENT_CATEGORIES, ROOM_TYPES } from "@/lib/constants";
 import {
   parsePriceRange,
   PRICE_FILTER_MIN,
@@ -17,6 +17,9 @@ type SearchTag = {
 
 const getRoomTypeLabel = (value: string) =>
   ROOM_TYPES.find((item) => item.value === value)?.label || value;
+
+const getCategoryLabel = (value: string) =>
+  APARTMENT_CATEGORIES.find((item) => item.value === value)?.label || value;
 
 const formatPriceTag = (priceParam: string) => {
   const range = parsePriceRange(priceParam);
@@ -34,6 +37,8 @@ export default function SearchFilterTags() {
   const searchParams = useSearchParams();
 
   const query = searchParams.get("query") || "";
+  const categories =
+    searchParams.get("category")?.split(",").filter(Boolean) || [];
   const districts =
     searchParams.get("district")?.split(",").filter(Boolean) || [];
   const roomTypes =
@@ -51,6 +56,21 @@ export default function SearchFilterTags() {
       },
     });
   }
+
+  categories.forEach((cat) => {
+    tags.push({
+      id: `category-${cat}`,
+      label: getCategoryLabel(cat),
+      remove: (params) => {
+        const next = (params.get("category") || "")
+          .split(",")
+          .map((item) => item.trim())
+          .filter((item) => item && item !== cat);
+        if (next.length > 0) params.set("category", next.join(","));
+        else params.delete("category");
+      },
+    });
+  });
 
   districts.forEach((district) => {
     tags.push({

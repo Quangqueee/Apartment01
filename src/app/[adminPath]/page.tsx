@@ -18,6 +18,7 @@ import { useToast } from "@/hooks/use-toast";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import AdminCommissionRevenueWidget from "@/components/admin/commission-revenue-widget";
 import {
   BedDouble,
   Building2,
@@ -731,6 +732,8 @@ export default function AdminDashboardPage() {
           );
         })}
       </div>
+
+      <AdminCommissionRevenueWidget />
 
       <Card className="border-gray-100 shadow-sm">
         <CardHeader className="pb-3">

@@ -20,9 +20,8 @@ const config: Config = {
     },
     extend: {
       fontFamily: {
-        body: [
+        sans: [
           "var(--font-body)",
-          "Inter",
           "system-ui",
           "-apple-system",
           "BlinkMacSystemFont",
@@ -30,8 +29,34 @@ const config: Config = {
           "Roboto",
           "sans-serif",
         ],
-        airbnb: ["Inter", "Helvetica Neue", "Helvetica", "Arial", "sans-serif"],
-        headline: ["var(--font-headline)", "serif"],
+        body: [
+          "var(--font-body)",
+          "system-ui",
+          "-apple-system",
+          "BlinkMacSystemFont",
+          '"Segoe UI"',
+          "Roboto",
+          "sans-serif",
+        ],
+        airbnb: [
+          "var(--font-body)",
+          "system-ui",
+          "-apple-system",
+          "BlinkMacSystemFont",
+          '"Segoe UI"',
+          "Roboto",
+          "sans-serif",
+        ],
+        headline: [
+          "var(--font-body)",
+          "system-ui",
+          "-apple-system",
+          "BlinkMacSystemFont",
+          '"Segoe UI"',
+          "Roboto",
+          "sans-serif",
+        ],
+        serif: ["var(--font-headline)", "Georgia", "serif"],
       },
       colors: {
         background: "hsl(var(--background))",

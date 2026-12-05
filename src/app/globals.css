@@ -6,8 +6,8 @@
   /* Defined on :root so transformed overlays (dialog/sheet) still inherit insets */
   --safe-top: 0px;
   --safe-bottom: 0px;
-  /* Orange bar h-8 + nav h-16 */
-  --site-header-height: 6rem;
+  /* Single-row Nestliving-inspired dark header (includes iPhone notch/Dynamic Island inset) */
+  --site-header-height: calc(4rem + var(--safe-top));
 }
 
 @supports (padding-top: constant(safe-area-inset-top)) {
@@ -26,15 +26,13 @@
 
 @media (min-width: 768px) {
   :root {
-    /* Orange bar h-8 + nav md:h-20 */
-    --site-header-height: 7rem;
+    --site-header-height: calc(4.5rem + var(--safe-top));
   }
 }
 
 @media (min-width: 1024px) {
   :root {
-    /* Orange bar lg:h-9 + nav h-20 */
-    --site-header-height: 7.25rem;
+    --site-header-height: calc(4.5rem + var(--safe-top));
   }
 }
 
@@ -43,8 +41,41 @@ html {
   scroll-padding-top: var(--site-header-height);
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
+  overflow-x: clip;
+  overscroll-behavior-x: none;
   /* App-like: no double-tap zoom. Pinch of the page is locked on mobile / PWA below. */
   touch-action: manipulation;
+}
+
+/* Normalize iOS Safari / WebKit native date & time inputs so they never inflate or overflow containers */
+input[type="date"],
+input[type="time"],
+input[type="datetime-local"] {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  min-height: 2.75rem;
+  line-height: 1.25;
+  text-align: left;
+}
+
+input[type="date"]::-webkit-date-and-time-value,
+input[type="time"]::-webkit-date-and-time-value,
+input[type="datetime-local"]::-webkit-date-and-time-value {
+  text-align: left;
+  margin: 0;
+  min-height: 1.25em;
+}
+
+input[type="date"]::-webkit-datetime-edit,
+input[type="time"]::-webkit-datetime-edit,
+input[type="datetime-local"]::-webkit-datetime-edit {
+  padding: 0;
+  margin: 0;
 }
 
 /* iOS Safari zooms focused fields smaller than 16px — keep 16px even when page zoom is locked. */
@@ -53,6 +84,8 @@ html {
   body {
     /* Keep callout “Lưu ảnh”. Page pinch is locked via viewport maximum-scale=1. */
     touch-action: manipulation;
+    overflow-x: clip;
+    overscroll-behavior-x: none;
   }
 
   input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="image"]):not([type="file"]):not([type="color"]),
@@ -79,6 +112,16 @@ html {
 
     --border: 60 20% 88%;
     --input: 60 20% 90%;
+    --ring: 45 60% 50%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 20 14% 4%;
+
+    --accent: 45 40% 94%;
+    --accent-foreground: 20 14% 10%;
+
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 0 0% 100%;
 
     --radius: 0.75rem;
   }
@@ -96,8 +139,8 @@ html {
   h2,
   h3,
   .font-headline {
-    font-family: var(--font-headline), serif;
-    @apply tracking-tighter;
+    font-family: var(--font-body), system-ui, -apple-system, sans-serif;
+    letter-spacing: -0.02em;
   }
 
   /* SOP đào tạo: heading không chân, dễ đọc tiếng Việt — trừ Tầm nhìn & Lời kết */
@@ -167,22 +210,6 @@ body[data-scroll-locked] {
 }
 
 @media (display-mode: standalone) {
-  :root {
-    --site-header-height: calc(6rem + var(--safe-top));
-  }
-
-  @media (min-width: 768px) {
-    :root {
-      --site-header-height: calc(7rem + var(--safe-top));
-    }
-  }
-
-  @media (min-width: 1024px) {
-    :root {
-      --site-header-height: calc(7.25rem + var(--safe-top));
-    }
-  }
-
   html {
     min-height: 100dvh;
     overscroll-behavior: none;
@@ -240,6 +267,9 @@ body[data-scroll-locked] {
     max-width: none !important;
     transform: none !important;
     max-height: min(92dvh, calc(100dvh - var(--safe-top))) !important;
+    overflow-x: hidden !important;
+    overscroll-behavior: contain;
+    touch-action: pan-y;
   }
 
   .pwa-safe-header {

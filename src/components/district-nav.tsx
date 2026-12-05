@@ -99,14 +99,14 @@ export default function DistrictNav({
         aria-haspopup="menu"
         onClick={() => setOpen((value) => !value)}
         className={cn(
-          "flex items-center gap-1.5 text-sm font-semibold transition-colors",
+          "flex items-center gap-1.5 text-sm font-medium transition-colors whitespace-nowrap",
           open ||
             DISTRICT_LANDINGS.some((item) => pathname === `/${item.slug}`)
             ? tone === "light"
               ? "text-white"
               : "text-gray-900"
             : tone === "light"
-              ? "text-white hover:text-white/80"
+              ? "text-stone-200 hover:text-white"
               : "text-gray-600 hover:text-gray-900",
         )}
       >
@@ -121,18 +121,26 @@ export default function DistrictNav({
       <div
         role="menu"
         className={cn(
-          "absolute left-1/2 top-full z-50 w-[min(92vw,560px)] -translate-x-1/2 pt-3",
+          "absolute left-1/2 top-full z-50 w-[min(92vw,520px)] -translate-x-1/2 pt-3",
           open ? "visible pointer-events-auto" : "invisible pointer-events-none",
         )}
       >
         <div
           className={cn(
-            "overflow-x-hidden rounded-2xl border border-gray-100 bg-white p-3 shadow-xl shadow-black/10 transition-all",
+            "overflow-x-hidden rounded-2xl p-3 shadow-2xl transition-all",
+            tone === "light"
+              ? "border border-white/10 bg-[#181817] text-stone-200 shadow-black/40"
+              : "border border-gray-100 bg-white text-gray-700 shadow-black/10",
             open ? "translate-y-0 opacity-100" : "-translate-y-1 opacity-0",
           )}
         >
-        <p className="mb-2 px-2 text-[11px] font-semibold uppercase tracking-wider text-gray-400">
-          Căn hộ theo quận
+        <p
+          className={cn(
+            "mb-2 px-2 text-[11px] font-semibold uppercase tracking-wider",
+            tone === "light" ? "text-stone-400" : "text-gray-400",
+          )}
+        >
+          Bất động sản theo quận
         </p>
         <div className="grid grid-cols-2 gap-1 sm:grid-cols-3">
           {DISTRICT_LANDINGS.map((item) => {
@@ -148,10 +156,14 @@ export default function DistrictNav({
                   onNavigate?.();
                 }}
                 className={cn(
-                  "rounded-xl px-3 py-2.5 text-sm transition-colors",
+                  "rounded-xl px-3 py-2 text-sm transition-colors",
                   active
-                    ? "bg-[#cda533]/10 font-semibold text-[#cda533]"
-                    : "text-gray-700 hover:bg-gray-50",
+                    ? tone === "light"
+                      ? "bg-[#cda533]/20 font-semibold text-[#f1d47e]"
+                      : "bg-[#cda533]/10 font-semibold text-[#cda533]"
+                    : tone === "light"
+                      ? "text-stone-200 hover:bg-white/10 hover:text-white"
+                      : "text-gray-700 hover:bg-gray-50",
                 )}
               >
                 {item.name}

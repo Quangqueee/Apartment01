@@ -4,6 +4,7 @@ import { z } from "zod";
 import { db } from "@/firebase/index";
 import { revalidatePath } from "next/cache";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
+import { todayVietnamIso } from "@/lib/apartment-availability";
 import {
   doc,
   getDoc,
@@ -577,6 +578,8 @@ export async function approveAndResolvePushAction(adminUid: string, apartmentId:
   try {
     const docRef = doc(firestore, "apartments", apartmentId);
     await updateDoc(docRef, {
+      status: "available",
+      availabilityCheckedAt: todayVietnamIso(),
       isPushRequested: false,
       pushRequestedAt: deleteField(),
       updatedAt: Timestamp.now(),
@@ -604,6 +607,7 @@ export async function approveAndResolvePushBatchAction(
 
   try {
     const now = Date.now();
+    const today = todayVietnamIso();
     const CHUNK = 450;
     for (let i = 0; i < uniqueIds.length; i += CHUNK) {
       const chunk = uniqueIds.slice(i, i + CHUNK);
@@ -612,6 +616,8 @@ export async function approveAndResolvePushBatchAction(
         const globalIndex = i + chunkIndex;
         const ts = Timestamp.fromMillis(now + (uniqueIds.length - globalIndex));
         batch.update(doc(firestore, "apartments", id), {
+          status: "available",
+          availabilityCheckedAt: today,
           isPushRequested: false,
           pushRequestedAt: deleteField(),
           updatedAt: ts,
@@ -620,7 +626,7 @@ export async function approveAndResolvePushBatchAction(
       });
       await batch.commit();
     }
-    await revalidateApartmentListings();
+    await revalidateApartmentListings(uniqueIds);
     return { success: true, pushedCount: uniqueIds.length };
   } catch (error) {
     console.error("Error approving batch push:", error);

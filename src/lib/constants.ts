@@ -1,4 +1,4 @@
-import { RoomType } from "./types";
+import { ApartmentCategory, RoomType } from "./types";
 
 export const HANOI_DISTRICTS = [
   "Ba Đình",
@@ -23,6 +23,40 @@ export const PRICE_RANGES = [
   { label: "16 - 20tr", value: "16-20" },
   { label: "Trên 20tr", value: "20-" },
 ];
+
+export const APARTMENT_CATEGORIES: {
+  value: ApartmentCategory;
+  label: string;
+  shortLabel: string;
+}[] = [
+  { value: "serviced_apartment", label: "Căn hộ dịch vụ", shortLabel: "CHDV" },
+  { value: "condo", label: "Căn hộ chung cư", shortLabel: "Chung cư" },
+  { value: "whole_house", label: "Nhà nguyên căn", shortLabel: "Nhà nguyên căn" },
+  { value: "office", label: "Sàn văn phòng", shortLabel: "Văn phòng" },
+];
+
+export const DEFAULT_APARTMENT_CATEGORY: ApartmentCategory = "serviced_apartment";
+
+const VALID_CATEGORY_SET = new Set<string>(
+  APARTMENT_CATEGORIES.map((item) => item.value),
+);
+
+export function normalizeApartmentCategory(
+  value?: string | null,
+): ApartmentCategory {
+  if (value && VALID_CATEGORY_SET.has(value)) {
+    return value as ApartmentCategory;
+  }
+  return DEFAULT_APARTMENT_CATEGORY;
+}
+
+export function getApartmentCategoryMeta(value?: string | null) {
+  const normalized = normalizeApartmentCategory(value);
+  return (
+    APARTMENT_CATEGORIES.find((item) => item.value === normalized) ||
+    APARTMENT_CATEGORIES[0]
+  );
+}
 
 export const ROOM_TYPES: { label: string; value: RoomType }[] = [
   { label: "Studio", value: "studio" },
@@ -86,6 +120,20 @@ export const APARTMENT_DELETE_WINDOW_MS = 60 * 60 * 1000;
 // It serves as a default/fallback if the env var is not set.
 export const ADMIN_PATH = process.env.NEXT_PUBLIC_ADMIN_SECRET_PATH || "admin";
 
-export const GTM_ID = process.env.NEXT_PUBLIC_GTM_ID || "GTM-WBW36JRV";
+const IS_CUSTOM_SITE_DEPLOYMENT =
+  Boolean(process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim()) &&
+  process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim() !== "quang-apartment";
+
+export const GTM_ID =
+  process.env.NEXT_PUBLIC_GTM_ID !== undefined
+    ? process.env.NEXT_PUBLIC_GTM_ID.trim()
+    : IS_CUSTOM_SITE_DEPLOYMENT
+      ? ""
+      : "GTM-WBW36JRV";
+
 export const GA_MEASUREMENT_ID =
-  process.env.NEXT_PUBLIC_GA_ID || "G-4LXVB7FZW8";
+  process.env.NEXT_PUBLIC_GA_ID !== undefined
+    ? process.env.NEXT_PUBLIC_GA_ID.trim()
+    : IS_CUSTOM_SITE_DEPLOYMENT
+      ? ""
+      : "G-4LXVB7FZW8";

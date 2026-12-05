@@ -75,6 +75,7 @@ export function NavigationProgressProvider({
   const [pendingSearch, setPendingSearch] = useState<string | null>(null);
   const [overlay, setOverlay] = useState(false);
   const timeoutRef = useRef<number | null>(null);
+  const overlayTimerRef = useRef<number | null>(null);
   const startedFromRef = useRef<string | null>(null);
 
   const stop = useCallback(() => {
@@ -84,6 +85,10 @@ export function NavigationProgressProvider({
     if (timeoutRef.current) {
       window.clearTimeout(timeoutRef.current);
       timeoutRef.current = null;
+    }
+    if (overlayTimerRef.current) {
+      window.clearTimeout(overlayTimerRef.current);
+      overlayTimerRef.current = null;
     }
   }, []);
 
@@ -100,58 +105,46 @@ export function NavigationProgressProvider({
       startedFromRef.current = `${currentPath}${currentSearch}`;
       setPendingPath(dest.pathname);
       setPendingSearch(dest.search);
-      setOverlay(dest.pathname !== currentPath);
+      setOverlay(false);
+
+      if (overlayTimerRef.current) window.clearTimeout(overlayTimerRef.current);
+      // Chỉ hiện màn hình loading nếu chuyển trang mất > 380ms để tránh chớp trắng khó chịu
+      if (dest.pathname !== currentPath) {
+        overlayTimerRef.current = window.setTimeout(() => {
+          setOverlay(true);
+        }, 380);
+      }
+
       if (timeoutRef.current) window.clearTimeout(timeoutRef.current);
-      timeoutRef.current = window.setTimeout(stop, 12000);
+      timeoutRef.current = window.setTimeout(stop, 10000);
     },
     [stop],
   );
 
+  // Chỉ lắng nghe `click` ở pha bubble (sau khi các nút như So sánh / Yêu thích đã xử lý xong)
+  // KHÔNG dùng `pointerdown` để tránh chớp trắng toàn màn hình khi người dùng chạm vào card để lướt trên mobile.
   useEffect(() => {
-    let startX = 0;
-    let startY = 0;
-    let armedHref: string | null = null;
-
-    const disarm = () => {
-      armedHref = null;
-    };
-
-    const onPointerDown = (event: PointerEvent) => {
+    const onClick = (event: MouseEvent) => {
+      if (event.defaultPrevented) return;
       const target = event.target;
       if (!(target instanceof Element)) return;
+      if (
+        target.closest(
+          "button, input, select, textarea, [data-no-nav-progress='true']",
+        )
+      ) {
+        return;
+      }
       const anchor = target.closest("a");
       if (!anchor || !shouldHandleAnchor(anchor, event)) return;
-      armedHref = anchor.href;
-      startX = event.clientX;
-      startY = event.clientY;
       start(anchor.href);
     };
 
-    const onPointerMove = (event: PointerEvent) => {
-      if (!armedHref) return;
-      const dx = event.clientX - startX;
-      const dy = event.clientY - startY;
-      if (dx * dx + dy * dy > 144) {
-        disarm();
-        stop();
-      }
-    };
-
-    const onPointerUp = () => {
-      armedHref = null;
-    };
-
-    document.addEventListener("pointerdown", onPointerDown, true);
-    document.addEventListener("pointermove", onPointerMove, true);
-    document.addEventListener("pointerup", onPointerUp, true);
-    document.addEventListener("pointercancel", stop, true);
+    document.addEventListener("click", onClick, false);
     return () => {
-      document.removeEventListener("pointerdown", onPointerDown, true);
-      document.removeEventListener("pointermove", onPointerMove, true);
-      document.removeEventListener("pointerup", onPointerUp, true);
-      document.removeEventListener("pointercancel", stop, true);
+      document.removeEventListener("click", onClick, false);
     };
-  }, [start, stop]);
+  }, [start]);
 
   useEffect(() => () => stop(), [stop]);
 
@@ -202,8 +195,7 @@ function NavigationUrlWatcher({
     const moved = Boolean(startedFrom && current !== startedFrom);
     if (current !== dest && !moved) return;
 
-    // Keep the overlay through the first paint of loading.tsx / new page.
-    const timer = window.setTimeout(onReached, 180);
+    const timer = window.setTimeout(onReached, 120);
     return () => window.clearTimeout(timer);
   }, [
     onReached,
@@ -237,12 +229,14 @@ function NavigationProgressChrome({
         style={{ top: "var(--safe-top)" }}
         aria-hidden
       >
-        {pending ? <div className="nav-progress-bar h-full bg-[#cda533]" /> : null}
+        {pending ? (
+          <div className="nav-progress-bar h-full bg-[#cda533]" />
+        ) : null}
       </div>
       {pending && overlay ? (
         <div
           className={cn(
-            "pointer-events-none fixed inset-x-0 z-[55] flex items-center justify-center overflow-x-hidden bg-[#FBF8F3]",
+            "pointer-events-none fixed inset-x-0 z-[55] flex items-center justify-center overflow-x-hidden bg-[#FBF8F3]/85 backdrop-blur-xs transition-opacity duration-200",
             isAdmin
               ? "inset-0"
               : "top-0 bottom-[calc(4rem+var(--safe-bottom))] md:bottom-0",

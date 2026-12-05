@@ -204,6 +204,7 @@ export function districtFromPathname(pathname: string): string | undefined {
 export type SearchHrefInput = {
   query?: string;
   districts?: string[];
+  category?: string;
   price?: string;
   roomType?: string;
   sort?: string;
@@ -217,6 +218,7 @@ export function buildSearchHref(input: SearchHrefInput): string {
   const params = new URLSearchParams();
 
   if (input.query) params.set("query", input.query);
+  if (input.category) params.set("category", input.category);
   if (districts.length > 0) {
     params.set("district", districts.join(","));
   }

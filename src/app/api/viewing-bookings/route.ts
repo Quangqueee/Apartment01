@@ -4,6 +4,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import { z } from "zod";
 import { adminAuth, adminDb } from "@/firebase/admin-init";
 import { formatViewingPhone, validViewingDate, validViewingPhone, validateViewingSlots } from "@/lib/viewing-booking";
+import { checkGuestBookingAntiAbuse, recordGuestBookingAttempt } from "@/lib/booking-anti-abuse";
 import { getPublicListingCode } from "@/lib/source-code";
 import { ADMIN_PATH } from "@/lib/constants";
 
@@ -60,6 +61,19 @@ export async function POST(request: NextRequest) {
     const isAdmin = role === "admin" || role === "director";
     const isCtv = role === "collaborator" || role === "agent" || (isAdmin && input.adminBookingType === "ctv");
     if (isCtv && !input.clientConsent && !isAdmin) throw new BookingError(400, "Vui lòng xác nhận khách đã đồng ý chia sẻ số liên hệ.");
+
+    if (!isAdmin && !isCtv) {
+      const antiAbuse = await checkGuestBookingAntiAbuse({
+        db: adminDb,
+        request,
+        phone: input.phone,
+        uid,
+        requestedApartmentIds: [input.apartmentId],
+      });
+      if (!antiAbuse.allowed) {
+        throw new BookingError(antiAbuse.status, antiAbuse.reason || "Không thể gửi yêu cầu lúc này.");
+      }
+    }
 
     const collectionName = isCtv ? "ctv_bookings" : role === "user" || isAdmin ? "user_bookings" : "guest_consultations";
     const ref = adminDb.doc(`${collectionName}/${input.requestId}`);
@@ -147,6 +161,9 @@ export async function POST(request: NextRequest) {
       });
       return true;
     });
+    if (created && !isAdmin && !isCtv) {
+      await recordGuestBookingAttempt({ db: adminDb, request });
+    }
     return NextResponse.json({ id: ref.id, status: base.status, created });
   } catch (error) {
     if (!(error instanceof BookingError) && !(error instanceof z.ZodError)) console.error("viewing-bookings API:", error);

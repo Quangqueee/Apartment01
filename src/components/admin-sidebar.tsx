@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { signOut } from "firebase/auth";
 import type { LucideIcon } from "lucide-react";
 import {
+  ArrowLeftRight,
   BedDouble,
   BookOpen,
   Building2,
@@ -22,6 +23,7 @@ import {
   ShieldCheck,
   UserCheck,
   Users,
+  Wallet,
 } from "lucide-react";
 import {
   Sidebar,
@@ -104,6 +106,14 @@ const ADMIN_SECTIONS: NavSectionConfig[] = [
           pathname.includes("/bookings") && !pathname.includes("/stay-bookings"),
       },
       {
+        href: `/${ADMIN_PATH}/deals`,
+        label: "Deal & Hoa hồng",
+        tooltip: "Phễu Deal, Tiến độ thanh toán HH, Doanh thu & Nhắc tái ký",
+        icon: Wallet,
+        accent: true,
+        isActive: (pathname) => pathname.includes("/deals"),
+      },
+      {
         href: "/profile/shared",
         label: "Dữ liệu được chia sẻ",
         tooltip: "Dữ liệu được chia sẻ",
@@ -129,6 +139,13 @@ const ADMIN_SECTIONS: NavSectionConfig[] = [
         tooltip: "Tin chờ duyệt từ Chủ nhà",
         icon: CheckSquare,
         isActive: (pathname) => pathname.includes("/submissions"),
+      },
+      {
+        href: `/${ADMIN_PATH}/partner-sync`,
+        label: "Đồng bộ đối tác",
+        tooltip: "Duyệt căn hộ từ website đối tác & nhật ký gửi đi",
+        icon: ArrowLeftRight,
+        isActive: (pathname) => pathname.includes("/partner-sync"),
       },
       {
         href: `/${ADMIN_PATH}/partners`,

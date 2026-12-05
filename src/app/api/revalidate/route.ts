@@ -19,17 +19,28 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  let apartmentId: string | undefined;
+  let apartmentIds: string[] = [];
   try {
-    const body = (await request.json()) as { apartmentId?: string | null };
-    apartmentId = body.apartmentId || undefined;
+    const body = (await request.json()) as {
+      apartmentId?: string | null;
+      apartmentIds?: string[] | null;
+    };
+    if (Array.isArray(body.apartmentIds)) {
+      apartmentIds = body.apartmentIds.filter((id): id is string => typeof id === "string" && id.length > 0);
+    } else if (body.apartmentId) {
+      apartmentIds = [body.apartmentId];
+    }
   } catch {
-    apartmentId = undefined;
+    apartmentIds = [];
   }
 
   try {
-    await revalidateApartmentListings(apartmentId, { skipRemote: true });
-    return NextResponse.json({ revalidated: true, apartmentId: apartmentId ?? null });
+    await revalidateApartmentListings(apartmentIds, { skipRemote: true });
+    return NextResponse.json({
+      revalidated: true,
+      apartmentId: apartmentIds.length === 1 ? apartmentIds[0] : null,
+      apartmentIds,
+    });
   } catch (error) {
     console.error("revalidate API:", error);
     return NextResponse.json(

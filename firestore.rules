@@ -292,7 +292,7 @@ service cloud.firestore {
         && !request.resource.data.keys().hasAny(['publicNumber', 'creationFingerprint'])
         && (isAdmin() && request.resource.data.ownerAdminId == request.auth.uid
         || (
-          isLandlord()
+          signedIn()
           && request.resource.data.landlordId == request.auth.uid
           && request.resource.data.submissionStatus == 'pending'
           && !('ownerAdminId' in request.resource.data)
@@ -301,14 +301,14 @@ service cloud.firestore {
       allow update: if noPrivatePhone(request.resource.data) && ownershipUnchanged()
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['publicNumber', 'creationFingerprint']) && (isAdmin()
         || (
-          isLandlord()
+          signedIn()
           && landlordKeepsOwnership()
           && landlordDoesNotSelfPublish()
         ));
 
       allow delete: if isAdmin()
         || (
-          isLandlord()
+          signedIn()
           && resource.data.landlordId == request.auth.uid
         );
 
@@ -326,7 +326,7 @@ service cloud.firestore {
 
         allow create, update: if noPrivatePhone(request.resource.data) && (isAdmin()
           || (
-            isLandlord()
+            signedIn()
             && get(/databases/$(database)/documents/apartments/$(apartmentId)).data.landlordId
               == request.auth.uid
             && docId == 'contact'
@@ -485,7 +485,7 @@ service cloud.firestore {
         && !request.resource.data.keys().hasAny(['commission'])
         && (isAdmin() && request.resource.data.ownerAdminId == request.auth.uid
         || (
-          isLandlord()
+          signedIn()
           && request.resource.data.landlordId == request.auth.uid
           && request.resource.data.submissionStatus == 'pending'
           && request.resource.data.get('operationModel', 'partner') == 'partner'
@@ -496,7 +496,7 @@ service cloud.firestore {
         && !request.resource.data.keys().hasAny(['commission'])
         && ownershipUnchanged() && (isAdmin()
         || (
-          isLandlord()
+          signedIn()
           && landlordKeepsOwnership()
           && landlordDoesNotSelfPublish()
           && request.resource.data.get('operationModel', 'partner') == 'partner'
@@ -504,7 +504,7 @@ service cloud.firestore {
 
       allow delete: if isAdmin()
         || (
-          isLandlord()
+          signedIn()
           && resource.data.landlordId == request.auth.uid
         );
     }

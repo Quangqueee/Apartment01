@@ -14,11 +14,31 @@ import {
   type QueryConstraint,
 } from "firebase/firestore";
 import { db } from "@/firebase";
+import { APARTMENT_CATEGORIES } from "@/lib/constants";
+import { isMissingLeaseTerms } from "@/lib/lease-terms-extractor";
 import { matchesAllSearchTokens, planApartmentTextSearch } from "@/lib/utils";
-import type { Apartment } from "@/lib/types";
+import type { Apartment, ApartmentCategory } from "@/lib/types";
 
 const COLLECTION = "apartments";
-export const ADMIN_APARTMENTS_PAGE_SIZE = 10;
+export const ADMIN_APARTMENTS_PAGE_SIZE = 12;
+
+export type AdminCategoryFilter =
+  | "all"
+  | ApartmentCategory
+  | "missing_code"
+  | "unlabeled"
+  | "missing_lease_terms";
+
+export type AdminSortOption =
+  | "newest"
+  | "price-asc"
+  | "price-desc"
+  | "source-asc"
+  | "available-first";
+
+const VALID_CATEGORY_SET = new Set<string>(
+  APARTMENT_CATEGORIES.map((item) => item.value),
+);
 
 function mapApartment(docSnap: { id: string; data: () => unknown }): Apartment {
   return { id: docSnap.id, ...(docSnap.data() as object) } as Apartment;
@@ -28,9 +48,60 @@ function apartmentsCol() {
   return collection(db, COLLECTION);
 }
 
+function hasValidPublicNumber(apt: Apartment): boolean {
+  return (
+    typeof apt.publicNumber === "number" &&
+    Number.isSafeInteger(apt.publicNumber) &&
+    apt.publicNumber > 0
+  );
+}
+
+function hasExplicitCategory(apt: Apartment): boolean {
+  return Boolean(apt.category && VALID_CATEGORY_SET.has(apt.category));
+}
+
+function matchesAdminCategoryFilter(
+  apt: Apartment,
+  filter: AdminCategoryFilter,
+): boolean {
+  if (filter === "all") return true;
+  if (filter === "missing_code") return !hasValidPublicNumber(apt);
+  if (filter === "unlabeled") return !hasExplicitCategory(apt);
+  if (filter === "missing_lease_terms") return isMissingLeaseTerms(apt);
+  return apt.category === filter;
+}
+
+function sortAdminApartments(
+  items: Apartment[],
+  sortBy: AdminSortOption,
+): Apartment[] {
+  const copy = [...items];
+  copy.sort((a, b) => {
+    if (sortBy === "price-asc") {
+      return (a.price || 0) - (b.price || 0);
+    }
+    if (sortBy === "price-desc") {
+      return (b.price || 0) - (a.price || 0);
+    }
+    if (sortBy === "source-asc") {
+      return (a.sourceCode || "").localeCompare(b.sourceCode || "", "vi", {
+        numeric: true,
+        sensitivity: "base",
+      });
+    }
+    if (sortBy === "available-first") {
+      const aRented = a.status === "rented" ? 1 : 0;
+      const bRented = b.status === "rented" ? 1 : 0;
+      if (aRented !== bRented) return aRented - bRented;
+    }
+    return (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0);
+  });
+  return copy;
+}
+
 async function firstWhereEqual(
-  field: "sourceCode" | "landlordPhoneNumber",
-  value: string,
+  field: "sourceCode" | "landlordPhoneNumber" | "publicNumber",
+  value: string | number,
 ): Promise<Apartment | null> {
   const snap = await getDocs(
     query(apartmentsCol(), where(field, "==", value), limit(1)),
@@ -53,6 +124,12 @@ async function findExactAdminApartment(
   const lookups: Array<Promise<Apartment | null>> = [
     firstWhereEqual("sourceCode", trimmed),
   ];
+
+  const hrMatch = /^(?:HR[- ]?|#)0*(\d{1,12})$/i.exec(trimmed);
+  if (hrMatch) {
+    lookups.push(firstWhereEqual("publicNumber", Number(hrMatch[1])));
+  }
+
   const digits = trimmed.replace(/\D/g, "");
   if (digits.length >= 8) {
     lookups.push(firstWhereEqual("landlordPhoneNumber", trimmed));
@@ -101,6 +178,8 @@ export async function listAdminApartmentsPage(options: {
   cursorId?: string | null;
   searchQuery?: string;
   pushRequestedOnly?: boolean;
+  categoryFilter?: AdminCategoryFilter;
+  sortBy?: AdminSortOption;
 }): Promise<{
   apartments: Apartment[];
   nextCursorId: string | null;
@@ -110,10 +189,17 @@ export async function listAdminApartmentsPage(options: {
   const pageSize = options.pageSize ?? ADMIN_APARTMENTS_PAGE_SIZE;
   const searchQuery = options.searchQuery?.trim() ?? "";
   const pushRequestedOnly = options.pushRequestedOnly === true;
+  const categoryFilter = options.categoryFilter ?? "all";
+  const sortBy = options.sortBy ?? "newest";
   const cursorId = options.cursorId ?? null;
 
   try {
-    if (searchQuery && !cursorId && !pushRequestedOnly) {
+    if (
+      searchQuery &&
+      !cursorId &&
+      !pushRequestedOnly &&
+      categoryFilter === "all"
+    ) {
       const exact = await findExactAdminApartment(searchQuery);
       if (exact) {
         return { apartments: [exact], nextCursorId: null, total: 1 };
@@ -123,23 +209,22 @@ export async function listAdminApartmentsPage(options: {
     const col = apartmentsCol();
     const plan = searchQuery ? planApartmentTextSearch(searchQuery) : null;
 
-    // Hàng chờ đẩy thường rất ít: 1 query equality, sort/paginate trên client.
-    // Tránh composite index isPushRequested + createdAt khi chưa deploy.
+    // Nhánh 1: Hàng chờ đẩy từ chủ nhà
     if (pushRequestedOnly) {
       const snap = await getDocs(
-        query(col, where("isPushRequested", "==", true), limit(80)),
+        query(col, where("isPushRequested", "==", true), limit(120)),
       );
       let items = snap.docs
         .map(mapApartment)
-        .sort(
-          (a, b) =>
-            (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0),
-        );
+        .filter((apt) => matchesAdminCategoryFilter(apt, categoryFilter));
       if (plan) {
         items = items.filter((apt) =>
-          matchesAllSearchTokens(apt, plan.tokens, [apt.landlordPhoneNumber]),
+          matchesAllSearchTokens(apt, plan.meaningfulTokens, [
+            apt.landlordPhoneNumber,
+          ]),
         );
       }
+      items = sortAdminApartments(items, sortBy);
       const start = cursorId
         ? Math.max(0, items.findIndex((item) => item.id === cursorId) + 1)
         : 0;
@@ -148,53 +233,110 @@ export async function listAdminApartmentsPage(options: {
         apartments: pageItems,
         nextCursorId:
           start + pageItems.length < items.length
-            ? pageItems[pageItems.length - 1]?.id ?? null
+            ? (pageItems[pageItems.length - 1]?.id ?? null)
             : null,
         total: items.length,
       };
     }
 
-    const filters: QueryConstraint[] = [];
-    if (plan) {
-      filters.push(
-        where("searchKeywords", "array-contains", plan.firestoreValue),
-      );
-    }
+    const isExplicitCategoryFilter = VALID_CATEGORY_SET.has(categoryFilter);
+    const canUseNativeCursorQuery =
+      !plan &&
+      (categoryFilter === "all" || isExplicitCategoryFilter) &&
+      (sortBy === "newest" || sortBy === "price-asc" || sortBy === "price-desc");
 
-    const countPromise = cursorId
-      ? Promise.resolve(null)
-      : getCountFromServer(query(col, ...filters));
-
-    const pageFilters: QueryConstraint[] = [
-      ...filters,
-      orderBy("createdAt", "desc"),
-    ];
-    if (cursorId) {
-      const cursorSnap = await getDoc(doc(db, COLLECTION, cursorId));
-      if (cursorSnap.exists()) {
-        pageFilters.push(startAfter(cursorSnap));
+    // Nhánh 2 (nhanh, dùng composite index trực tiếp): phân trang cursor chỉ đọc đúng `pageSize` doc/trang
+    // kể cả khi có hàng chục nghìn căn hộ.
+    if (canUseNativeCursorQuery) {
+      const filters: QueryConstraint[] = [];
+      if (isExplicitCategoryFilter) {
+        filters.push(where("category", "==", categoryFilter));
       }
+
+      const countPromise = cursorId
+        ? Promise.resolve(null)
+        : getCountFromServer(query(col, ...filters));
+
+      const sortConstraint =
+        sortBy === "price-asc"
+          ? orderBy("price", "asc")
+          : sortBy === "price-desc"
+            ? orderBy("price", "desc")
+            : orderBy("createdAt", "desc");
+
+      const pageFilters: QueryConstraint[] = [...filters, sortConstraint];
+      if (cursorId) {
+        const cursorSnap = await getDoc(doc(db, COLLECTION, cursorId));
+        if (cursorSnap.exists()) {
+          pageFilters.push(startAfter(cursorSnap));
+        }
+      }
+      pageFilters.push(limit(pageSize));
+
+      const [pageSnap, countSnap] = await Promise.all([
+        getDocs(query(col, ...pageFilters)),
+        countPromise,
+      ]);
+
+      const apartments = pageSnap.docs.map(mapApartment);
+      const last = pageSnap.docs[pageSnap.docs.length - 1];
+      return {
+        apartments,
+        nextCursorId:
+          last && pageSnap.docs.length === pageSize ? last.id : null,
+        total: countSnap ? countSnap.data().count : 0,
+      };
     }
-    pageFilters.push(limit(pageSize));
 
-    const [pageSnap, countSnap] = await Promise.all([
-      getDocs(query(col, ...pageFilters)),
-      countPromise,
-    ]);
+    // Nhánh 3: tìm từ khóa, lọc thiếu mã / chưa gán nhãn / thiếu chi phí, hoặc sắp xếp theo mã ID / trạng thái
+    const baseQuery = plan
+      ? query(
+          col,
+          where("searchKeywords", "array-contains", plan.firestoreValue),
+          orderBy("createdAt", "desc"),
+          limit(500),
+        )
+      : query(col, orderBy("createdAt", "desc"), limit(500));
 
-    let apartments = pageSnap.docs.map(mapApartment);
+    const snap = await getDocs(baseQuery);
+    let items = snap.docs.map(mapApartment);
+
+    // Nếu tìm bằng anchor token ít kết quả (vd gõ số nhà, prefix, mã HR), quét rộng thêm
+    if (plan && items.length < 3) {
+      const broadSnap = await getDocs(
+        query(col, orderBy("createdAt", "desc"), limit(500)),
+      );
+      const byId = new Map<string, Apartment>();
+      for (const apt of items) byId.set(apt.id, apt);
+      for (const d of broadSnap.docs) {
+        if (!byId.has(d.id)) byId.set(d.id, mapApartment(d));
+      }
+      items = [...byId.values()];
+    }
+
     if (plan) {
-      apartments = apartments.filter((apt) =>
-        matchesAllSearchTokens(apt, plan.tokens, [apt.landlordPhoneNumber]),
+      items = items.filter((apt) =>
+        matchesAllSearchTokens(apt, plan.meaningfulTokens, [
+          apt.landlordPhoneNumber,
+        ]),
       );
     }
+    items = items.filter((apt) =>
+      matchesAdminCategoryFilter(apt, categoryFilter),
+    );
+    items = sortAdminApartments(items, sortBy);
 
-    const last = pageSnap.docs[pageSnap.docs.length - 1];
+    const start = cursorId
+      ? Math.max(0, items.findIndex((item) => item.id === cursorId) + 1)
+      : 0;
+    const pageItems = items.slice(start, start + pageSize);
     return {
-      apartments,
+      apartments: pageItems,
       nextCursorId:
-        last && pageSnap.docs.length === pageSize ? last.id : null,
-      total: countSnap ? countSnap.data().count : 0,
+        start + pageItems.length < items.length
+          ? (pageItems[pageItems.length - 1]?.id ?? null)
+          : null,
+      total: items.length,
     };
   } catch (error) {
     console.error("listAdminApartmentsPage:", error);

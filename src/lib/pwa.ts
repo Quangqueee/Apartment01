@@ -1,5 +1,5 @@
-export const PWA_THEME_COLOR = "#e07a2f";
-export const PWA_BACKGROUND_COLOR = "#FBF8F3";
+export const PWA_THEME_COLOR = "#141413";
+export const PWA_BACKGROUND_COLOR = "#141413";
 export const PWA_SHORT_NAME = "Hanoi Residences";
 export const PWA_ICON_192 = "/icons/icon-192.png";
 export const PWA_ICON_512 = "/icons/icon-512.png";

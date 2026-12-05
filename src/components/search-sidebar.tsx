@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useTransition } from "react";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
-import { HANOI_DISTRICTS, ROOM_TYPES } from "@/lib/constants";
+import { APARTMENT_CATEGORIES, HANOI_DISTRICTS, ROOM_TYPES } from "@/lib/constants";
 import {
   buildSearchHref,
   districtFromPathname,
@@ -55,6 +55,7 @@ export default function SearchSidebar({
   const [isPending, startTransition] = useTransition();
 
   const [query, setQuery] = useState("");
+  const [categories, setCategories] = useState<string[]>([]);
   const [districts, setDistricts] = useState<string[]>([]);
   const [roomTypes, setRoomTypes] = useState<string[]>([]);
   const [priceMinInput, setPriceMinInput] = useState("");
@@ -67,6 +68,7 @@ export default function SearchSidebar({
       urlPriceRange.max === null || urlPriceRange.max === PRICE_FILTER_MAX;
 
     setQuery(searchParams.get("query") || "");
+    setCategories(searchParams.get("category")?.split(",").filter(Boolean) || []);
     const fromQuery =
       searchParams.get("district")?.split(",").filter(Boolean) || [];
     const fromPath = districtFromPathname(pathname);
@@ -95,6 +97,7 @@ export default function SearchSidebar({
           query: hideQuery
             ? (searchParams.get("query") || "").trim()
             : query.trim(),
+          category: categories.join(","),
           districts,
           price:
             !isNoPriceInput && !isDefaultPrice
@@ -117,6 +120,7 @@ export default function SearchSidebar({
       ? (searchParams.get("query") || "").trim()
       : "";
     if (!hideQuery) setQuery("");
+    setCategories([]);
     setDistricts([]);
     setRoomTypes([]);
     setPriceMinInput("");
@@ -134,6 +138,35 @@ export default function SearchSidebar({
 
   const filterFields = (
     <>
+      <div className="space-y-2">
+        <p className="text-[11px] font-bold uppercase tracking-wider text-gray-500">
+          Hạng mục
+        </p>
+        <div className="flex flex-wrap gap-1.5 overflow-x-hidden">
+          {APARTMENT_CATEGORIES.map((item) => {
+            const checked = categories.includes(item.value);
+            return (
+              <button
+                key={item.value}
+                type="button"
+                aria-pressed={checked}
+                onClick={() =>
+                  setCategories(toggleValue(categories, item.value))
+                }
+                className={cn(
+                  "inline-flex h-8 max-w-full items-center rounded-full border px-3 text-xs font-semibold transition-colors",
+                  checked
+                    ? "border-[#cda533] bg-[#cda533] text-white"
+                    : "border-gray-200 bg-white text-gray-700 hover:border-gray-300",
+                )}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       <div className="space-y-2">
         <p className="text-[11px] font-bold uppercase tracking-wider text-gray-500">
           Khu vực

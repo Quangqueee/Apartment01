@@ -12,20 +12,26 @@ import {
   ArrowRight,
   ChevronLeft,
   ChevronRight,
-  Copy,
   X,
   Download,
   Loader2,
+  MapPin,
+  BadgeCheck,
+  Copy,
+  FolderPlus,
+  ShoppingBag,
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import { Apartment } from "@/lib/types";
 import ClientFormattedDate from "@/components/client-formatted-date";
 import { useAuth } from "@/context/auth-context";
+import { useCompare } from "@/context/compare-context";
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import { getDisplaySourceCode } from "@/lib/source-code";
+import { ROOM_TYPES, getApartmentCategoryMeta } from "@/lib/constants";
+import { getApartmentAvailabilityStatus } from "@/lib/apartment-availability";
 import Link from "next/link";
 import Header from "@/components/header";
 import Footer from "@/components/footer";
@@ -39,6 +45,8 @@ import { setApartmentFavorite } from "@/lib/favorites-client";
 import ApartmentCard from "@/components/apartment-card";
 import ApartmentImageGallery from "@/components/apartment-image-gallery";
 import ApartmentInformation from "@/components/apartment-information";
+import CreateProposalDialog from "@/components/create-proposal-dialog";
+import { buildZaloSharePost } from "@/lib/ctv-share-kit";
 import {
   copyFromElement,
   copyOrShareText,
@@ -423,16 +431,31 @@ export default function ApartmentDetailsPageClient({
   initialRelated: Apartment[];
 }) {
   const { user, userData, favoriteIds, loading: authLoading } = useAuth();
+  const {
+    isCompared,
+    toggleCompare,
+    proposalItems,
+    isInProposalCart,
+    toggleProposalCart,
+    viewingCartItems,
+    isInViewingCart,
+    toggleViewingCart,
+  } = useCompare();
   const { toast } = useToast();
   const router = useRouter();
 
   const apartment = initialApartment;
   const apartmentId = initialApartment.id;
+  const compared = isCompared(apartmentId);
+  const inProposalCart = isInProposalCart(apartmentId);
+  const inViewingCart = isInViewingCart(apartmentId);
 
   const [isFavorited, setIsFavorited] = useState(false);
   const [isFavLoading, setIsFavLoading] = useState(false);
 
   const [shareOpen, setShareOpen] = useState(false);
+  const [proposalOpen, setProposalOpen] = useState(false);
+  const [zaloCopied, setZaloCopied] = useState(false);
   const [isGalleryLightboxOpen, setIsGalleryLightboxOpen] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
   const infoCopyRef = useRef<HTMLTextAreaElement>(null);
@@ -788,7 +811,60 @@ export default function ApartmentDetailsPageClient({
     });
   };
 
-  const isRented = apartment.status === "rented";
+  const handleCopyZaloPost = async () => {
+    if (infoCopyLockRef.current) return;
+    infoCopyLockRef.current = true;
+    window.setTimeout(() => {
+      infoCopyLockRef.current = false;
+    }, 700);
+
+    const postText = buildZaloSharePost(apartment, {
+      shareUrl: getPageShareUrl(),
+      advisorName: userData?.displayName || user?.displayName || "",
+      advisorPhone: userData?.phoneNumber || "",
+      includeAdvisorContact: true,
+      hideDetailedAddress: true,
+    });
+
+    const ok =
+      copyFromElement(infoCopyRef.current, postText) ||
+      copyTextNow(postText) ||
+      (await copyOrShareText(postText, {
+        title: `Tin gửi khách ${displaySourceCode}`,
+      })) === "copied";
+
+    if (ok) {
+      setZaloCopied(true);
+      window.setTimeout(() => setZaloCopied(false), 2000);
+      toast({
+        title: "Đã copy mẫu tin chuẩn gửi khách!",
+        description: "Đã tự động ẩn SĐT chủ nhà, hoa hồng và số nhà chi tiết.",
+        className: "bg-emerald-50 text-emerald-900 border-emerald-200",
+      });
+    }
+  };
+
+  const proposalApartments = (() => {
+    const base = proposalItems.map((item) => ({
+      id: item.id,
+      title: item.title,
+      district: item.district,
+      price: item.price,
+      imageUrl: item.imageUrls?.[0],
+    }));
+    if (!base.some((item) => item.id === apartment.id)) {
+      base.unshift({
+        id: apartment.id,
+        title: apartment.title,
+        district: apartment.district,
+        price: apartment.price,
+        imageUrl: apartment.imageUrls?.[0],
+      });
+    }
+    return base.slice(0, 8);
+  })();
+
+  const availability = getApartmentAvailabilityStatus(apartment);
   const formattedPrice =
     typeof apartment.price === "number"
       ? `₫${(apartment.price * 1000000).toLocaleString("vi-VN")}`
@@ -796,14 +872,40 @@ export default function ApartmentDetailsPageClient({
   const displayDate = apartment.updatedAt?.seconds
     ? apartment.updatedAt
     : apartment.createdAt;
-  const checkedAt = apartment.availabilityCheckedAt && /^\d{4}-\d{2}-\d{2}$/.test(apartment.availabilityCheckedAt)
-    ? new Date(`${apartment.availabilityCheckedAt}T00:00:00+07:00`).getTime()
-    : NaN;
-  const recentlyChecked = Number.isFinite(checkedAt) && checkedAt <= Date.now() && Date.now() - checkedAt < 7 * 24 * 60 * 60 * 1000;
   const statusHeader = "Tình trạng căn";
-  const statusLabel = isRented ? "Đã cho thuê" : recentlyChecked ? "Đã xác minh gần đây" : "Cần xác nhận còn trống";
-  const statusTextColor = isRented ? "text-gray-500" : recentlyChecked ? "text-green-700" : "text-amber-700";
-  const statusDotColor = isRented ? "bg-gray-400" : recentlyChecked ? "bg-green-500" : "bg-amber-500";
+  const statusLabel = availability.label;
+  const statusTextColor =
+    availability.state === "rented"
+      ? "text-stone-600"
+      : availability.state === "available"
+        ? "text-emerald-700"
+        : "text-amber-800";
+  const statusDotColor =
+    availability.state === "rented"
+      ? "bg-stone-400"
+      : availability.state === "available"
+        ? "bg-emerald-500"
+        : "bg-amber-500";
+  const statusPillClass =
+    availability.state === "rented"
+      ? "border-stone-200 bg-stone-100 text-stone-600"
+      : availability.state === "available"
+        ? "border-emerald-200/80 bg-emerald-50 text-emerald-700"
+        : "border-amber-200/80 bg-amber-50 text-amber-800";
+
+  const categoryMeta = getApartmentCategoryMeta(apartment.category);
+  const roomTypeLabel =
+    ROOM_TYPES.find((item) => item.value === apartment.roomType)?.label ||
+    apartment.roomType ||
+    "Căn hộ";
+  const publicMetaTags = [
+    categoryMeta.label,
+    roomTypeLabel,
+    apartment.minimumLease?.trim() ? `HĐ ${apartment.minimumLease.trim()}` : "Thuê dài hạn",
+    ...(apartment.tags?.includes("pet_friendly") ? ["Cho phép thú cưng"] : []),
+    ...(apartment.tags?.includes("lake_view") ? ["Tầm nhìn hồ"] : []),
+    "Xem nhà miễn phí",
+  ];
 
   return (
     <>
@@ -825,6 +927,14 @@ export default function ApartmentDetailsPageClient({
         onClose={() => setShareOpen(false)}
         payload={sharePayload}
       />
+
+      {isCollaborator && (
+        <CreateProposalDialog
+          open={proposalOpen}
+          onOpenChange={setProposalOpen}
+          apartments={proposalApartments}
+        />
+      )}
 
       <main className="flex-1 bg-white min-h-screen font-body text-[#222222] overflow-x-clip">
         <div className="pt-0 md:pt-6">
@@ -877,24 +987,130 @@ export default function ApartmentDetailsPageClient({
           </div>
         </div>
 
-        <div className="container mx-auto px-6 mt-0 md:mt-12 mb-6 lg:mb-16 pb-20 lg:pb-0">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-0 lg:gap-12">
+        <div className="container mx-auto px-6 mt-0 md:mt-10 mb-6 lg:mb-16 pb-20 lg:pb-0">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-0 lg:gap-10">
             <div className="lg:col-span-8">
-              <div className="pt-4 pb-3 md:py-0 md:border-b md:border-gray-200 md:pb-6 md:mb-8 md:mt-2">
-                <div className="flex justify-between items-start gap-4 mb-2">
-                  <h1 className="text-[24px] md:text-[28px] font-semibold text-[#222222] leading-[30px] md:leading-[1.2] tracking-[-0.1px] font-airbnb">
+              <div className="pt-5 pb-5 md:pt-1 md:pb-6 space-y-4">
+                <div className="space-y-2">
+                  <p className="text-xs font-medium text-stone-500">
+                    {isCollaborator ? "Mã nguồn" : "Mã căn"}{" "}
+                    <span className="font-bold tracking-wide text-stone-900">
+                      {displaySourceCode}
+                    </span>
+                  </p>
+                  <h1 className="text-[24px] md:text-[32px] font-bold text-stone-900 leading-[1.2] tracking-[-0.02em] font-airbnb">
                     {isCollaborator
                       ? apartment.title
                       : apartment.aiContent?.seoTitle || apartment.title}
                   </h1>
+                </div>
 
-                  <div className="hidden md:flex shrink-0 mt-1 gap-2 items-center">
-                    {isCollaborator && (
-                      <Button
-                        variant="outline"
-                        className="rounded-full border-gray-200 hover:bg-gray-100 hover:text-[#cda533] gap-2 font-bold text-gray-600 transition-all h-10 px-4"
+                {/* Thanh hành động phong cách Nestliving */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleFavoriteToggle}
+                    disabled={isFavLoading}
+                    className={cn(
+                      "inline-flex items-center gap-2 rounded-full border px-4 py-2 text-xs md:text-sm font-semibold transition-all active:scale-[0.98]",
+                      isFavorited
+                        ? "border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100"
+                        : "border-stone-300 bg-white text-stone-800 hover:border-stone-400 hover:bg-stone-50",
+                    )}
+                  >
+                    <Heart
+                      className={cn(
+                        "h-4 w-4 shrink-0",
+                        isFavorited && "fill-current",
+                      )}
+                    />
+                    {isFavorited ? "Đã lưu" : "Lưu tin"}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => toggleCompare(apartment)}
+                    aria-pressed={compared}
+                    className={cn(
+                      "inline-flex items-center gap-2 rounded-full border px-4 py-2 text-xs md:text-sm font-semibold transition-all active:scale-[0.98]",
+                      compared
+                        ? "border-[#cda533] bg-[#faf7f0] text-stone-900"
+                        : "border-stone-300 bg-white text-stone-800 hover:border-stone-400 hover:bg-stone-50",
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors",
+                        compared
+                          ? "border-[#cda533] bg-[#cda533] text-white"
+                          : "border-stone-400 bg-white",
+                      )}
+                    >
+                      {compared && <Check className="h-3 w-3 stroke-[3]" />}
+                    </span>
+                    So sánh
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleOpenShare}
+                    className="inline-flex items-center gap-2 rounded-full border border-stone-300 bg-white px-4 py-2 text-xs md:text-sm font-semibold text-stone-800 transition-all hover:border-stone-400 hover:bg-stone-50 active:scale-[0.98]"
+                  >
+                    <Share className="h-4 w-4 shrink-0" />
+                    Chia sẻ
+                  </button>
+
+                  {!isCollaborator && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => toggleViewingCart(apartment)}
+                        aria-pressed={inViewingCart}
+                        className={cn(
+                          "inline-flex items-center gap-2 rounded-full border px-4 py-2 text-xs md:text-sm font-semibold transition-all active:scale-[0.98]",
+                          inViewingCart
+                            ? "border-[#cda533] bg-[#faf7f0] text-stone-900"
+                            : "border-stone-900 bg-stone-900 text-white hover:bg-stone-800",
+                        )}
+                      >
+                        <ShoppingBag className="h-4 w-4 shrink-0" />
+                        {inViewingCart
+                          ? `Đã vào giỏ xem (${viewingCartItems.length})`
+                          : "Thêm vào giỏ xem"}
+                      </button>
+
+                      {viewingCartItems.length > 0 && (
+                        <Link
+                          href="/gio-xem-nha"
+                          className="inline-flex items-center gap-1.5 rounded-full border border-[#cda533]/70 bg-[#cda533]/15 px-3.5 py-2 text-xs md:text-sm font-bold text-stone-900 hover:bg-[#cda533]/25 transition-colors"
+                        >
+                          Đặt lịch ngay ({viewingCartItems.length})
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </Link>
+                      )}
+                    </>
+                  )}
+
+                  {isCollaborator && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleCopyZaloPost}
+                        className="inline-flex items-center gap-2 rounded-full border border-[#cda533]/70 bg-[#faf7f0] px-4 py-2 text-xs md:text-sm font-semibold text-stone-900 transition-all hover:bg-[#cda533] hover:text-stone-950 active:scale-[0.98]"
+                      >
+                        {zaloCopied ? (
+                          <Check className="h-4 w-4 shrink-0 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-4 w-4 shrink-0 text-[#9b8052]" />
+                        )}
+                        {zaloCopied ? "Đã copy tin!" : "Copy tin gửi khách"}
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={handleDownloadImages}
                         disabled={isDownloading}
+                        className="inline-flex items-center gap-2 rounded-full border border-stone-300 bg-white px-4 py-2 text-xs md:text-sm font-semibold text-stone-800 transition-all hover:border-[#cda533] hover:bg-[#faf7f0] hover:text-[#9b8052] active:scale-[0.98] disabled:opacity-60"
                       >
                         {isDownloading ? (
                           <Loader2 className="h-4 w-4 animate-spin shrink-0" />
@@ -902,60 +1118,99 @@ export default function ApartmentDetailsPageClient({
                           <Download className="h-4 w-4 shrink-0" />
                         )}
                         Tải ảnh
-                      </Button>
+                        {apartment.imageUrls?.length
+                          ? ` (${apartment.imageUrls.length})`
+                          : ""}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => toggleProposalCart(apartment)}
+                        aria-pressed={inProposalCart}
+                        className={cn(
+                          "inline-flex items-center gap-2 rounded-full border px-4 py-2 text-xs md:text-sm font-semibold transition-all active:scale-[0.98]",
+                          inProposalCart
+                            ? "border-[#cda533] bg-[#faf7f0] text-stone-900"
+                            : "border-stone-300 bg-white text-stone-800 hover:border-[#cda533] hover:bg-[#faf7f0]",
+                        )}
+                      >
+                        <FolderPlus className="h-4 w-4 shrink-0 text-[#9b8052]" />
+                        {inProposalCart ? "Đã trong giỏ đề xuất" : "Thêm vào giỏ đề xuất"}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setProposalOpen(true)}
+                        className="inline-flex items-center gap-2 rounded-full border border-stone-900 bg-stone-900 px-4 py-2 text-xs md:text-sm font-semibold text-[#f3d684] transition-all hover:bg-stone-800 active:scale-[0.98]"
+                      >
+                        <FolderPlus className="h-4 w-4 shrink-0" />
+                        Tạo link đề xuất
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                {/* Vị trí & thời gian cập nhật */}
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm text-stone-600">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-stone-700">
+                    <MapPin aria-hidden="true" className="h-4 w-4 text-stone-500 shrink-0" />
+                    {apartment.district ? `${apartment.district}, Hà Nội` : "Hà Nội"}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-xs text-stone-500">
+                    <Clock aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                    Cập nhật: <ClientFormattedDate date={displayDate} />
+                  </span>
+                </div>
+
+                {/* Một trạng thái duy nhất + giá thuê trên desktop */}
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-0.5">
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs md:text-sm font-semibold",
+                      statusPillClass,
                     )}
-
-                    <Button
-                      variant="outline"
-                      className="rounded-full border-gray-200 hover:bg-gray-100 hover:text-green-800 gap-2 font-bold text-gray-600 transition-all h-10 px-4"
-                      onClick={handleOpenShare}
-                    >
-                      <Share className="h-4 w-4 shrink-0" /> Chia sẻ
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[14px] leading-5 text-[#222222]">
-                  <span className="inline-flex items-center gap-2">
-                    <span aria-hidden="true" className={cn("h-2 w-2 rounded-full", statusDotColor)} />
-                    <span className={cn("font-normal", statusTextColor)}>
-                      {statusLabel}
-                    </span>
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={cn("h-2 w-2 rounded-full", statusDotColor)}
+                    />
+                    {statusLabel}
                   </span>
-                  <span>·</span>
-                  <span className="break-all font-semibold underline underline-offset-2">
-                    {displaySourceCode}
-                  </span>
-                  <span>·</span>
-                  <span>
-                    {apartment.district}
-                    {apartment.district ? ", Hà Nội" : "Hà Nội"}
-                  </span>
-                </div>
 
-                <div className="flex flex-col gap-2 mt-3 md:mt-4">
-                  <div className="hidden md:flex items-baseline gap-1">
-                    <span className="text-[24px] font-bold tracking-tight text-[#cda533]">
+                  <div className="hidden md:flex items-baseline gap-1 lg:hidden">
+                    <span className="text-2xl font-bold tracking-tight text-stone-900">
                       {formattedPrice}
                     </span>
-                    <span className="text-gray-500 font-normal text-[16px]">
+                    <span className="text-sm font-normal text-stone-500">
                       /tháng
                     </span>
                   </div>
+                </div>
 
-                  <div className="flex items-center gap-1.5 text-[13px] md:text-xs font-medium text-[#757575] md:text-gray-500 md:bg-gray-50 md:px-3 md:py-1.5 md:rounded-full md:border md:border-gray-100 md:w-fit">
-                    <Clock className="h-3.5 w-3.5" />
-                    <span>
-                      Cập nhật: <ClientFormattedDate date={displayDate} />
+                {/* Nhóm tag đặc trưng kiểu Nestliving — chỉ hiển thị cho khách thuê, ẩn với CTV/Admin/Giám đốc */}
+                {!isCollaborator && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {publicMetaTags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="inline-flex items-center rounded-lg bg-[#f3efe7] px-3 py-1.5 text-xs font-semibold text-stone-700"
+                      >
+                        {tag}
+                      </span>
+                    ))}
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs">
+                      <BadgeCheck aria-hidden="true" className="h-3.5 w-3.5" />
+                      0đ phí môi giới
                     </span>
                   </div>
-                </div>
+                )}
               </div>
 
               <ApartmentInformation
                 apartment={apartment}
                 displayCode={displaySourceCode}
                 formattedPrice={formattedPrice}
+                availability={availability}
                 isCollaborator={isCollaborator}
                 isAdmin={isAdmin}
                 commissionLabel={formatCommission(apartment.commission)}
@@ -969,6 +1224,7 @@ export default function ApartmentDetailsPageClient({
                 isFavorited={isFavorited}
                 onFavoriteToggle={handleFavoriteToggle}
                 isFavLoading={isFavLoading}
+                availability={availability}
                 statusHeader={statusHeader}
                 statusLabel={statusLabel}
                 statusTextColor={statusTextColor}

@@ -6,6 +6,8 @@ import { FirebaseClientProvider } from "@/firebase/client-provider";
 import "./globals.css";
 import MobileNav from "@/components/mobile-nav";
 import MultiContact from "@/components/multi-contact";
+import CompareBar from "@/components/compare-bar";
+import { CompareProvider } from "@/context/compare-context";
 import { NavigationProgressProvider } from "@/components/navigation-progress";
 import { JsonLd } from "@/components/json-ld";
 import { PwaHead } from "@/components/pwa-head";
@@ -24,14 +26,13 @@ import {
 export const metadata: Metadata = {
   metadataBase: new URL(SITE.url),
   title: {
-    default: "Hanoi Residences | Cho thuê căn hộ & Căn hộ dịch vụ tại Hà Nội",
-    template: "%s | Hanoi Residences",
+    default: `${SITE.name} | Cho thuê căn hộ & Căn hộ dịch vụ tại Hà Nội`,
+    template: `%s | ${SITE.name}`,
   },
-  description:
-    "Nền tảng tìm thuê căn hộ uy tín tại Hà Nội. Khám phá ngay không gian lý tưởng để an cư và làm việc với thông tin minh bạch, hỗ trợ tận tâm.",
+  description: SITE.description,
   applicationName: SITE.name,
   manifest: PWA_MANIFEST_PATH,
-  authors: [{ name: SITE.founderName, url: SITE.sameAs[0] }],
+  authors: [{ name: SITE.founderName, url: SITE.sameAs[0] || SITE.url }],
   creator: SITE.founderName,
   publisher: SITE.name,
   keywords: [
@@ -71,9 +72,8 @@ export const metadata: Metadata = {
     },
   },
   openGraph: {
-    title: "Hanoi Residences | Cho thuê căn hộ & Căn hộ dịch vụ tại Hà Nội",
-    description:
-      "Nền tảng tìm thuê căn hộ uy tín tại Hà Nội. Khám phá ngay không gian lý tưởng để an cư và làm việc với thông tin minh bạch, hỗ trợ tận tâm.",
+    title: `${SITE.name} | Cho thuê căn hộ & Căn hộ dịch vụ tại Hà Nội`,
+    description: SITE.description,
     url: SITE.url,
     siteName: SITE.name,
     locale: SITE.locale,
@@ -83,15 +83,14 @@ export const metadata: Metadata = {
         url: SITE.ogImage,
         width: 1200,
         height: 630,
-        alt: "Hanoi Residences - Thuê căn hộ tại Hà Nội",
+        alt: `${SITE.name} - Thuê căn hộ tại Hà Nội`,
       },
     ],
   },
   twitter: {
     card: "summary_large_image",
-    title: "Hanoi Residences | Cho thuê căn hộ & Căn hộ dịch vụ tại Hà Nội",
-    description:
-      "Nền tảng tìm thuê căn hộ uy tín tại Hà Nội. Khám phá ngay không gian lý tưởng để an cư và làm việc với thông tin minh bạch, hỗ trợ tận tâm.",
+    title: `${SITE.name} | Cho thuê căn hộ & Căn hộ dịch vụ tại Hà Nội`,
+    description: SITE.description,
     images: [SITE.ogImage],
   },
   icons: {
@@ -134,7 +133,7 @@ const beVietnamPro = Be_Vietnam_Pro({
 
 const playfairDisplay = Playfair_Display({
   subsets: ["latin", "vietnamese"],
-  weight: ["400", "700", "900"],
+  weight: ["400", "500", "600", "700", "800"],
   style: ["normal", "italic"],
   display: "swap",
   variable: "--font-headline",
@@ -146,7 +145,7 @@ export default function RootLayout({
   return (
     <html lang="vi" data-scroll-behavior="smooth" suppressHydrationWarning>
       <PwaHead />
-      <GoogleTagManager gtmId={GTM_ID} />
+      {GTM_ID ? <GoogleTagManager gtmId={GTM_ID} /> : null}
       <body
         className={cn(
           "min-h-dvh bg-background font-body text-foreground antialiased overflow-x-clip",
@@ -158,20 +157,23 @@ export default function RootLayout({
 
         {/* FirebaseClientProvider already nests FirebaseProvider + AuthProvider */}
         <FirebaseClientProvider>
-          <NavigationProgressProvider>
-            <div className="relative flex min-h-dvh flex-col overflow-x-clip">
-              <main className="flex-1 overflow-x-clip pb-[calc(6rem+var(--safe-bottom))] md:pb-0">
-                {children}
-              </main>
-            </div>
-            <MultiContact />
-            <MobileNav />
-            <PwaOrientationLock />
-            <ClientToaster />
-          </NavigationProgressProvider>
+          <CompareProvider>
+            <NavigationProgressProvider>
+              <div className="relative flex min-h-dvh flex-col overflow-x-clip">
+                <main className="flex-1 overflow-x-clip pb-[calc(6rem+var(--safe-bottom))] md:pb-0">
+                  {children}
+                </main>
+              </div>
+              <CompareBar />
+              <MultiContact />
+              <MobileNav />
+              <PwaOrientationLock />
+              <ClientToaster />
+            </NavigationProgressProvider>
+          </CompareProvider>
         </FirebaseClientProvider>
       </body>
-      <GoogleAnalytics gaId={GA_MEASUREMENT_ID} />
+      {GA_MEASUREMENT_ID ? <GoogleAnalytics gaId={GA_MEASUREMENT_ID} /> : null}
     </html>
   );
 }

@@ -33,9 +33,12 @@ function getAdminPageTitle(pathname: string, isAgent = false) {
   if (pathname.includes("/apartments")) return "Danh sách Căn hộ";
   if (pathname.includes("/users")) return isAgent ? "Khách được phân công" : "Khách hàng & Tài khoản";
   if (pathname.includes("/bookings") && !pathname.includes("/stay-bookings")) return isAgent ? "Lịch dẫn khách của tôi" : "Quản lý lịch hẹn";
+  if (pathname.includes("/deals")) return "Deal, Doanh thu Hoa hồng & Tái ký";
+  if (pathname.includes("/proposals")) return "Giỏ đề xuất gửi khách";
   if (pathname.includes("/short-term")) return "Căn hộ ngắn hạn";
   if (pathname.includes("/stay-bookings")) return "Đặt phòng ngắn hạn";
   if (pathname.includes("/submissions")) return "Duyệt tin đăng";
+  if (pathname.includes("/partner-sync")) return "Đồng bộ căn hộ đối tác";
   if (pathname.includes("/partners")) return "Quản lý Đối tác";
   return "Quản trị Hanoi Residences";
 }

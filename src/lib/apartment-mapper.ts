@@ -1,4 +1,5 @@
 import type { DocumentData } from "firebase/firestore";
+import { normalizeApartmentCategory } from "./constants";
 import type { Apartment } from "./types";
 
 /** Shared by public server listings and authenticated client lists. */
@@ -34,6 +35,7 @@ export const toApartment = (docSnap: DocumentData): Apartment => {
     }
     : null;
 
-  return { ...data, id: docSnap.id, createdAt, updatedAt, aiContent,
+  return { ...data, id: docSnap.id, category: normalizeApartmentCategory(data.category),
+    createdAt, updatedAt, aiContent,
     imageUrls: Array.isArray(data.imageUrls) ? data.imageUrls : [] } as Apartment;
 };

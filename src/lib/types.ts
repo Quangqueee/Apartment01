@@ -9,6 +9,11 @@ export type RoomType =
   | "duplex"
   | "penthouse"
   | "other";
+export type ApartmentCategory =
+  | "serviced_apartment"
+  | "condo"
+  | "whole_house"
+  | "office";
 export type ApartmentStatus = "available" | "rented"; // "available": Còn trống, "rented": Đã cho thuê
 export type FeatureTag = "pet_friendly" | "lake_view";
 
@@ -28,11 +33,20 @@ export interface AiContent {
   } | any;
 }
 
+export interface ApartmentSyncMeta {
+  originType: "local" | "partner";
+  originSiteId: string;
+  originApartmentId: string;
+  inboxId?: string;
+  syncedAt?: string;
+}
+
 export interface Apartment {
   id: string;
   title: string;
   sourceCode: string; // For admin use
   publicNumber?: number; // Stable public listing sequence, assigned by server
+  category?: ApartmentCategory; // Hạng mục: CHDV, Chung cư, Nhà nguyên căn, Sàn văn phòng
   roomType: RoomType;
   area: number; // in m²
   district: string;
@@ -59,6 +73,7 @@ export interface Apartment {
   serviceFees?: string; // Phí dịch vụ
   electricityFee?: string;
   waterFee?: string;
+  internetFee?: string; // Chi phí mạng / Wifi
   deposit?: string;
   minimumLease?: string;
   availabilityCheckedAt?: string; // yyyy-MM-dd, confirmed by staff
@@ -66,6 +81,7 @@ export interface Apartment {
 
   // SỬA: Ép kiểu chặt chẽ toàn bộ nội dung SEO/AI vào object này
   aiContent?: AiContent | null;
+  syncMeta?: ApartmentSyncMeta | null;
 
   createdAt: {
     seconds: number;
@@ -220,6 +236,7 @@ export interface Favorite {
   };
 }
 export interface LandlordApartmentInput {
+  category?: ApartmentCategory;
   title: string;
   roomType: RoomType;
   district: string;

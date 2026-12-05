@@ -84,7 +84,7 @@ export default function MobileNav() {
   const pathname = usePathname();
   const router = useRouter();
   const { user, loading: authLoading } = useAuth();
-  const { start, pendingPath } = useNavProgress();
+  const { pendingPath } = useNavProgress();
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
@@ -165,11 +165,6 @@ export default function MobileNav() {
               aria-current={isActive ? "page" : undefined}
               aria-busy={isPending || undefined}
               aria-label={label}
-              onPointerDown={(event) => {
-                if (event.pointerType === "touch" || event.pointerType === "pen") {
-                  start(targetHref);
-                }
-              }}
               className={cn(
                 "flex min-w-0 flex-1 flex-col items-center justify-center gap-1 px-0.5",
                 "text-[10px] font-semibold leading-none tracking-tight",

@@ -31,6 +31,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { Card, CardContent } from "@/components/ui/card";
+import DuplicateWarningPanel from "@/components/duplicate-warning-panel";
 import { CheckCircle2, XCircle, Eye, Building, Loader2 } from "lucide-react";
 import { formatDate } from "@/lib/utils";
 
@@ -369,6 +370,15 @@ export default function AdminSubmissionsPage() {
 
           {selectedSubmission && (
             <div className="space-y-4 py-2">
+              <DuplicateWarningPanel
+                title={selectedSubmission.title}
+                address={address || selectedSubmission.address}
+                district={selectedSubmission.district}
+                sourceCode={sourceCode || selectedSubmission.sourceCode}
+                price={selectedSubmission.price}
+                area={selectedSubmission.area}
+                excludeId={selectedSubmission.id}
+              />
               <div className="p-4 bg-gray-50 rounded-xl space-y-2 text-sm border">
                 <p><strong className="text-gray-700">Tiêu đề:</strong> {selectedSubmission.title}</p>
                 <p><strong className="text-gray-700">Dạng phòng:</strong> {selectedSubmission.roomType} | <strong className="text-gray-700">Quận:</strong> {selectedSubmission.district} | <strong className="text-gray-700">Diện tích:</strong> {selectedSubmission.area} m²</p>

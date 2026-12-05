@@ -6,6 +6,7 @@ import SearchSidebar from "@/components/search-sidebar";
 import SearchMobileBar from "@/components/search-mobile-bar";
 import SearchPagination from "@/components/search-pagination";
 import ApartmentCard from "@/components/apartment-card";
+import { APARTMENT_CATEGORIES } from "@/lib/constants";
 import type { Apartment } from "@/lib/types";
 import { Suspense } from "react";
 import { cn } from "@/lib/utils";
@@ -19,9 +20,11 @@ export const toParamString = (value: unknown) => {
 };
 
 function SearchResultsHeading({
+  title,
   totalResults,
   className,
 }: {
+  title: string;
   totalResults: number;
   className?: string;
 }) {
@@ -34,10 +37,10 @@ function SearchResultsHeading({
     >
       <div className="min-w-0">
         <h1 className="font-headline text-lg font-black uppercase tracking-tight text-gray-900 md:text-2xl">
-          Kết quả tìm kiếm
+          {title}
         </h1>
         <p className="mt-1 text-sm font-bold uppercase tracking-widest text-amber-700 md:text-lg">
-          {totalResults} căn hộ
+          {totalResults} bất động sản
         </p>
       </div>
 
@@ -57,6 +60,7 @@ export default async function SearchResults({
 }) {
   const query = toParamString(searchParams.query);
   const district = toParamString(searchParams.district);
+  const category = toParamString(searchParams.category);
   const price = toParamString(searchParams.price);
   const roomType = toParamString(searchParams.roomType);
   const sort = toParamString(searchParams.sort);
@@ -67,6 +71,13 @@ export default async function SearchResults({
     Number(toParamString(searchParams.page) || "1") || 1,
   );
 
+  const selectedCategories = category.split(",").map((c) => c.trim()).filter(Boolean);
+  const headingTitle =
+    selectedCategories.length === 1
+      ? APARTMENT_CATEGORIES.find((item) => item.value === selectedCategories[0])?.label ||
+        "Kết quả tìm kiếm"
+      : "Kết quả tìm kiếm";
+
   let apartments: Apartment[] = [];
   let totalResults = 0;
   let nextCursor: string | null = null;
@@ -74,7 +85,7 @@ export default async function SearchResults({
   try {
     // Cùng bộ dữ liệu/khóa cache với trang chủ khi không có bộ lọc.
     // Cursor cũ trên URL vẫn điều hướng theo page để số lượng luôn đồng bộ.
-    const defaultListing = !query && !district && !price && !roomType && (!sort || sort === "newest");
+    const defaultListing = !query && !district && !category && !price && !roomType && (!sort || sort === "newest");
     const result = defaultListing
       ? requestedPage === 1
         ? await getCachedHomeApartments()
@@ -82,7 +93,7 @@ export default async function SearchResults({
       : await getCachedPublishedApartments(
           query, district, price, roomType,
           cursor || before ? 1 : requestedPage,
-          SEARCH_PAGE_SIZE, sort, cursor, before,
+          SEARCH_PAGE_SIZE, sort, cursor, before, category,
         );
     apartments = result.apartments;
     totalResults = result.totalResults;
@@ -104,6 +115,7 @@ export default async function SearchResults({
       <main className="flex-1 overflow-x-clip">
         <section className="mx-auto w-full max-w-[1920px] overflow-x-clip px-4 py-4 lg:px-8 md:py-5">
           <SearchResultsHeading
+            title={headingTitle}
             totalResults={totalResults}
             className="lg:hidden"
           />
@@ -122,6 +134,7 @@ export default async function SearchResults({
 
             <div className="min-w-0 overflow-x-hidden">
               <SearchResultsHeading
+                title={headingTitle}
                 totalResults={totalResults}
                 className="hidden lg:flex"
               />
@@ -151,6 +164,7 @@ export default async function SearchResults({
                 prevAnchor={apartments[0]?.id ?? null}
                 query={query}
                 district={district}
+                category={category}
                 price={price}
                 roomType={roomType}
                 sort={sort}

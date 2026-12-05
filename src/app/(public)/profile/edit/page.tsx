@@ -30,7 +30,15 @@ export default function ProfileEditPage() {
     displayName: "",
     phoneNumber: "",
     preferredDistrict: "",
+    bankName: "",
+    bankAccountName: "",
+    bankAccountNumber: "",
   });
+
+  const userRole = String(userData?.role || "").toLowerCase();
+  const isStaffAccount = ["collaborator", "agent", "admin", "director"].includes(
+    userRole,
+  );
 
   useEffect(() => {
     if (user || userData) {
@@ -38,6 +46,9 @@ export default function ProfileEditPage() {
         displayName: userData?.displayName || user?.displayName || "",
         phoneNumber: userData?.phoneNumber || "",
         preferredDistrict: userData?.preferredDistrict || "",
+        bankName: userData?.bankName || "",
+        bankAccountName: userData?.bankAccountName || "",
+        bankAccountNumber: userData?.bankAccountNumber || "",
       });
     }
   }, [user, userData]);
@@ -228,6 +239,50 @@ export default function ProfileEditPage() {
                 placeholder="VD: Tây Hồ, Ba Đình..."
               />
             </div>
+
+            {isStaffAccount && (
+              <div className="space-y-4 rounded-3xl border border-emerald-200/80 bg-emerald-50/40 p-5">
+                <p className="text-xs font-black uppercase tracking-widest text-emerald-900">
+                  Tài khoản ngân hàng nhận hoa hồng
+                </p>
+                <div className="space-y-3">
+                  <Input
+                    value={formData.bankName}
+                    onChange={(e) =>
+                      setFormData({ ...formData, bankName: e.target.value })
+                    }
+                    className="h-14 rounded-2xl border-none bg-white px-5 font-semibold shadow-sm"
+                    placeholder="Tên ngân hàng (VD: Vietcombank, Techcombank, MB...)"
+                  />
+                  <Input
+                    value={formData.bankAccountName}
+                    onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        bankAccountName: e.target.value.toUpperCase(),
+                      })
+                    }
+                    className="h-14 rounded-2xl border-none bg-white px-5 font-semibold shadow-sm"
+                    placeholder="Tên chủ tài khoản (VD: NGUYEN VAN A)"
+                  />
+                  <Input
+                    inputMode="numeric"
+                    value={formData.bankAccountNumber}
+                    onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        bankAccountNumber: e.target.value.replace(
+                          /[^\d\s-]/g,
+                          "",
+                        ),
+                      })
+                    }
+                    className="h-14 rounded-2xl border-none bg-white px-5 font-mono font-bold shadow-sm"
+                    placeholder="Số tài khoản ngân hàng"
+                  />
+                </div>
+              </div>
+            )}
 
             <Button
               onClick={handleUpdate}

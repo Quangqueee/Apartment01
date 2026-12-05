@@ -1,5 +1,6 @@
 "use client";
 import { LandlordContact } from "@/components/landlord-contact";
+import DuplicateWarningPanel from "@/components/duplicate-warning-panel";
 import React from "react";
 
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -27,9 +28,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   ADMIN_PATH,
+  APARTMENT_CATEGORIES,
+  DEFAULT_APARTMENT_CATEGORY,
   HANOI_DISTRICTS,
   MAX_APARTMENT_IMAGES,
   ROOM_TYPES,
+  normalizeApartmentCategory,
 } from "@/lib/constants";
 import { Apartment, ApartmentStatus, FeatureTag } from "@/lib/types";
 import {
@@ -40,6 +44,7 @@ import {
   saveAdminApartmentClient,
   saveLandlordApartmentClient,
 } from "@/lib/apartments-write-client";
+import { todayVietnamIso } from "@/lib/apartment-availability";
 import { notifyAdmins } from "@/lib/notifications";
 import { useAuth as useAppAuth } from "@/context/auth-context";
 import { useToast } from "@/hooks/use-toast";
@@ -89,7 +94,14 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { cn } from "@/lib/utils";
 import { hasHyphenSourceCode } from "@/lib/source-code";
-import { extractLeaseTerms, fillMissingLeaseTerms, LEASE_TERM_FIELDS } from "@/lib/lease-terms-extractor";
+import {
+  DEFAULT_DEPOSIT,
+  DEFAULT_MINIMUM_LEASE,
+  LEASE_TERM_FIELDS,
+  extractApartmentSpecs,
+  extractLeaseTerms,
+  fillMissingLeaseTerms,
+} from "@/lib/lease-terms-extractor";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
@@ -112,6 +124,9 @@ const formSchema = z
   .object({
     formMode: z.enum(["admin", "landlord"]),
     title: z.string().min(5, "Địa chỉ hiển thị phải có ít nhất 5 ký tự."),
+    category: z
+      .enum(["serviced_apartment", "condo", "whole_house", "office"])
+      .default(DEFAULT_APARTMENT_CATEGORY),
     roomType: z.enum([
       "studio",
       "1n1k",
@@ -153,6 +168,7 @@ const formSchema = z
     serviceFees: z.string().max(1000).optional(),
     electricityFee: z.string().max(100).optional(),
     waterFee: z.string().max(100).optional(),
+    internetFee: z.string().max(100).optional(),
     deposit: z.string().max(100).optional(),
     minimumLease: z.string().max(100).optional(),
     availabilityCheckedAt: z.string().optional(),
@@ -476,6 +492,7 @@ export default function ApartmentForm({
       formMode: mode,
       title: apartment?.title || "",
       sourceCode: apartment?.sourceCode || "",
+      category: normalizeApartmentCategory(apartment?.category),
       roomType: apartment?.roomType || "studio",
       district: apartment?.district || "",
       area: apartment?.area || 0,
@@ -501,9 +518,12 @@ export default function ApartmentForm({
       serviceFees: apartment?.serviceFees || "",
       electricityFee: apartment?.electricityFee || "",
       waterFee: apartment?.waterFee || "",
-      deposit: apartment?.deposit || "",
-      minimumLease: apartment?.minimumLease || "",
-      availabilityCheckedAt: apartment?.availabilityCheckedAt || "",
+      internetFee: apartment?.internetFee || "",
+      deposit: apartment?.deposit ?? (!apartment ? DEFAULT_DEPOSIT : ""),
+      minimumLease:
+        apartment?.minimumLease ?? (!apartment ? DEFAULT_MINIMUM_LEASE : ""),
+      availabilityCheckedAt:
+        apartment?.availabilityCheckedAt ?? (!apartment ? todayVietnamIso() : ""),
       contactPhone: apartment?.contactPhone || "",
     },
   });
@@ -532,6 +552,7 @@ export default function ApartmentForm({
         formMode: mode,
         title: apartment.title || "",
         sourceCode: apartment.sourceCode || "",
+        category: normalizeApartmentCategory(apartment.category),
         roomType: apartment.roomType || "studio",
         district: apartment.district || "",
         area: apartment.area || 0,
@@ -559,6 +580,7 @@ export default function ApartmentForm({
         serviceFees: apartment.serviceFees || "",
         electricityFee: apartment.electricityFee || "",
         waterFee: apartment.waterFee || "",
+        internetFee: apartment.internetFee || "",
         deposit: apartment.deposit || "",
         minimumLease: apartment.minimumLease || "",
         availabilityCheckedAt: apartment.availabilityCheckedAt || "",
@@ -699,16 +721,30 @@ export default function ApartmentForm({
     [handleFiles],
   );
 
-  const fillFeesFromDescription = (aiDescription?: string) => {
+  const fillFeesFromDescription = (
+    aiDescription?: string,
+    applyDefaults = false,
+  ) => {
     if (mode !== "admin") return [];
-    const current = Object.fromEntries(LEASE_TERM_FIELDS.map((field) => [field, form.getValues(field) || ""])) as Record<(typeof LEASE_TERM_FIELDS)[number], string>;
+    const current = Object.fromEntries(
+      LEASE_TERM_FIELDS.map((field) => [field, form.getValues(field) || ""]),
+    ) as Record<(typeof LEASE_TERM_FIELDS)[number], string>;
     const extraction = extractLeaseTerms({
       details: form.getValues("details"),
-      aiDescription: aiDescription ?? form.getValues("listingSummary") ?? apartment?.aiContent?.description,
+      aiDescription:
+        aiDescription ??
+        form.getValues("listingSummary") ??
+        apartment?.aiContent?.description,
     });
-    const { values, filled } = fillMissingLeaseTerms(current, extraction);
+    const { values, filled } = fillMissingLeaseTerms(current, extraction, {
+      applyDefaults,
+      splitLegacyWifi: true,
+    });
     for (const field of filled) {
-      form.setValue(field, values[field] || "", { shouldDirty: true, shouldValidate: true });
+      form.setValue(field, values[field] || "", {
+        shouldDirty: true,
+        shouldValidate: true,
+      });
     }
     return filled;
   };
@@ -726,86 +762,56 @@ export default function ApartmentForm({
     }
 
     try {
-      let extracted = false;
-
-      const roomMatch = detailsText.match(
-        /(studio|1n1k|2n1k|3n1k|4n1k|duplex|penthouse)/i,
+      const filledLabels: string[] = [];
+      const specs = extractApartmentSpecs(
+        detailsText,
+        `${form.getValues("title") || ""} ${form.getValues("address") || ""}`,
       );
-      if (roomMatch && roomMatch[1]) {
-        form.setValue("roomType", roomMatch[1].toLowerCase() as any, {
-          shouldValidate: true,
-        });
-        extracted = true;
+
+      if (specs.roomType) {
+        form.setValue("roomType", specs.roomType, { shouldValidate: true });
+        filledLabels.push("Dạng phòng");
       }
 
-      const areaMatch = detailsText.match(
-        /(?:diện tích|thiết kế)[:\s]*(\d+)\s*(?:m2|m²|m)/i,
-      );
-      if (areaMatch && areaMatch[1]) {
-        form.setValue("area", parseInt(areaMatch[1], 10), {
-          shouldValidate: true,
-        });
-        extracted = true;
+      if (specs.area) {
+        form.setValue("area", specs.area, { shouldValidate: true });
+        filledLabels.push("Diện tích");
       }
 
-      const priceStr = detailsText.toLowerCase();
-      const matchTr = priceStr.match(/giá.*?:?\s*\n*\s*(\d+)\s*tr\s*(\d+)?/);
+      if (specs.price !== undefined) {
+        form.setValue("price", specs.price, { shouldValidate: true });
+        filledLabels.push("Giá thuê");
+      }
 
-      if (matchTr) {
-        const base = parseInt(matchTr[1], 10);
-        const fraction = matchTr[2]
-          ? parseInt(matchTr[2], 10) / Math.pow(10, matchTr[2].length)
-          : 0;
-        form.setValue("price", base + fraction, { shouldValidate: true });
-        extracted = true;
-      } else {
-        const matchNum = priceStr.match(
-          /giá.*?:?\s*\n*\s*([\d\.,]+)\s*(vnd|vnđ)?/,
-        );
-        if (matchNum) {
-          let num = parseFloat(
-            matchNum[1].replace(/\./g, "").replace(/,/g, "."),
-          );
-          const finalPrice = num > 1000 ? num / 1000000 : num;
-          form.setValue("price", finalPrice, { shouldValidate: true });
-          extracted = true;
+      if (specs.commission && !form.getValues("commission")?.trim()) {
+        form.setValue("commission", specs.commission, { shouldValidate: true });
+        filledLabels.push("Hoa hồng");
+      }
+
+      if (specs.district && !form.getValues("district")) {
+        form.setValue("district", specs.district, { shouldValidate: true });
+        filledLabels.push("Quận");
+      }
+
+      const feeFields = fillFeesFromDescription(undefined, true);
+      if (filledLabels.length > 0 || feeFields.length > 0) {
+        const summaryParts: string[] = [];
+        if (filledLabels.length > 0) {
+          summaryParts.push(filledLabels.join(", "));
         }
-      }
-
-      if (!form.getValues("district")) {
-        const normalizedCombined = `${form.getValues("title") || ""} ${form.getValues("address") || ""} ${detailsText}`
-          .toLowerCase()
-          .normalize("NFD")
-          .replace(/[\u0300-\u036f]/g, "")
-          .replace(/đ/g, "d");
-        const matchedDistrict = HANOI_DISTRICTS.find((d) =>
-          normalizedCombined.includes(
-            d
-              .toLowerCase()
-              .normalize("NFD")
-              .replace(/[\u0300-\u036f]/g, "")
-              .replace(/đ/g, "d"),
-          ),
-        );
-        if (matchedDistrict) {
-          form.setValue("district", matchedDistrict, { shouldValidate: true });
-          extracted = true;
+        if (feeFields.length > 0) {
+          summaryParts.push(`${feeFields.length} mục chi phí & điều kiện thuê`);
         }
-      }
-
-      const feeFields = fillFeesFromDescription();
-      if (extracted || feeFields.length) {
         toast({
-          title: "Trích xuất thành công",
-          description: feeFields.length
-            ? `Đã gợi ý ${feeFields.length} khoản phí/điều kiện còn trống. Vui lòng kiểm tra trước khi lưu.`
-            : "Đã tự động điền Dạng phòng, Diện tích và Giá thuê.",
+          title: "Điền nhanh thành công",
+          description: `Đã điền: ${summaryParts.join(" + ")}. Vui lòng kiểm tra lại trước khi lưu.`,
           className: "bg-green-50 text-green-900 border-green-200",
         });
       } else {
         toast({
-          title: "Không tìm thấy dữ liệu",
-          description: "Không tìm thấy thông số hoặc khoản phí mới để điền.",
+          title: "Không tìm thấy dữ liệu mới",
+          description:
+            "Các trường thông số và chi phí đã có dữ liệu hoặc chưa nhận diện được thêm.",
           variant: "destructive",
         });
       }
@@ -1012,6 +1018,7 @@ export default function ApartmentForm({
       const adminPayload = {
         title: values.title,
         sourceCode: values.sourceCode || "",
+        category: values.category || DEFAULT_APARTMENT_CATEGORY,
         roomType: values.roomType,
         district: values.district,
         area: values.area,
@@ -1021,6 +1028,7 @@ export default function ApartmentForm({
         serviceFees: values.serviceFees,
         electricityFee: values.electricityFee,
         waterFee: values.waterFee,
+        internetFee: values.internetFee,
         deposit: values.deposit,
         minimumLease: values.minimumLease,
         availabilityCheckedAt: values.availabilityCheckedAt,
@@ -1037,6 +1045,7 @@ export default function ApartmentForm({
 
       const landlordPayload = {
         title: values.title,
+        category: values.category || DEFAULT_APARTMENT_CATEGORY,
         roomType: values.roomType,
         district: values.district,
         area: values.area,
@@ -1134,10 +1143,25 @@ export default function ApartmentForm({
 
   const watchedSeoTitle = form.watch("seoTitle") || "";
   const watchedSeoDesc = form.watch("seoDescription") || "";
+  const watchedTitle = form.watch("title") || "";
+  const watchedAddress = form.watch("address") || "";
+  const watchedDistrict = form.watch("district") || "";
+  const watchedSourceCode = form.watch("sourceCode") || "";
+  const watchedPrice = form.watch("price");
+  const watchedArea = form.watch("area");
 
   return (
     <Form {...form}>
       <form onSubmit={form.handleSubmit(onSubmit, onInvalid)} className="space-y-6 pb-16">
+        <DuplicateWarningPanel
+          title={watchedTitle}
+          address={watchedAddress}
+          district={watchedDistrict}
+          sourceCode={watchedSourceCode}
+          price={watchedPrice}
+          area={watchedArea}
+          excludeId={apartment?.id}
+        />
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
           <div className="space-y-6 lg:col-span-8">
             <Card className="border-gray-200 shadow-sm">
@@ -1195,6 +1219,38 @@ export default function ApartmentForm({
                           {...field}
                         />
                       </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <FormField
+                  control={form.control}
+                  name="category"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Hạng mục bất động sản *</FormLabel>
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                        {APARTMENT_CATEGORIES.map((item) => {
+                          const active =
+                            (field.value || DEFAULT_APARTMENT_CATEGORY) ===
+                            item.value;
+                          return (
+                            <button
+                              key={item.value}
+                              type="button"
+                              onClick={() => field.onChange(item.value)}
+                              className={`rounded-xl border px-3 py-2.5 text-left text-xs font-semibold transition-all ${
+                                active
+                                  ? "border-[#cda533] bg-[#faf7f0] text-stone-900 ring-1 ring-[#cda533]"
+                                  : "border-gray-200 bg-white text-gray-600 hover:border-gray-300 hover:bg-gray-50"
+                              }`}
+                            >
+                              {item.label}
+                            </button>
+                          );
+                        })}
+                      </div>
                       <FormMessage />
                     </FormItem>
                   )}
@@ -1314,10 +1370,11 @@ export default function ApartmentForm({
                 <CardContent className="space-y-4">
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                     {([
-                      ["electricityFee", "Tiền điện", "VD: 4.000đ/kWh"],
-                      ["waterFee", "Tiền nước", "VD: 100.000đ/người/tháng"],
-                      ["deposit", "Tiền cọc", "VD: 1 tháng tiền thuê"],
-                      ["minimumLease", "Thời hạn tối thiểu", "VD: 6 tháng"],
+                      ["electricityFee", "Tiền điện", "VD: 4.000đ/số hoặc Giá dân"],
+                      ["waterFee", "Tiền nước", "VD: 100.000đ/người hoặc Đã bao gồm"],
+                      ["internetFee", "Chi phí mạng / Wifi", "VD: 100.000đ/phòng hoặc Đã bao gồm"],
+                      ["deposit", "Tiền cọc", "VD: 1 tháng tiền nhà"],
+                      ["minimumLease", "Thời hạn tối thiểu", "VD: 1 năm"],
                     ] as const).map(([name, label, placeholder]) => (
                       <FormField
                         key={name}
@@ -1343,7 +1400,7 @@ export default function ApartmentForm({
                           <FormControl>
                             <Input
                               type="date"
-                              max={new Date().toISOString().slice(0, 10)}
+                              max={todayVietnamIso()}
                               {...field}
                             />
                           </FormControl>

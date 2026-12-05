@@ -17,11 +17,13 @@ import { auth, db, storage } from "@/firebase";
 import { generateSearchKeywords } from "@/lib/utils";
 import { notifyAdmins } from "@/lib/notifications";
 import { ADMIN_PATH } from "@/lib/constants";
-import type { AiContent, ApartmentStatus, FeatureTag, RoomType } from "@/lib/types";
+import { todayVietnamIso } from "@/lib/apartment-availability";
+import type { AiContent, ApartmentCategory, ApartmentStatus, FeatureTag, RoomType } from "@/lib/types";
 
 export type AdminApartmentWriteInput = {
   title: string;
   sourceCode: string;
+  category?: ApartmentCategory;
   roomType: RoomType;
   district: string;
   area: number;
@@ -37,6 +39,7 @@ export type AdminApartmentWriteInput = {
   serviceFees?: string;
   electricityFee?: string;
   waterFee?: string;
+  internetFee?: string;
   deposit?: string;
   minimumLease?: string;
   availabilityCheckedAt?: string;
@@ -45,6 +48,7 @@ export type AdminApartmentWriteInput = {
 
 export type LandlordApartmentWriteInput = {
   title: string;
+  category?: ApartmentCategory;
   roomType: RoomType;
   district: string;
   area: number;
@@ -101,6 +105,7 @@ export async function saveAdminApartmentClient(
     const payload = {
       title: input.title,
       sourceCode: input.sourceCode,
+      category: input.category || "serviced_apartment",
       roomType: input.roomType,
       district: input.district,
       area: input.area,
@@ -116,12 +121,14 @@ export async function saveAdminApartmentClient(
       serviceFees: input.serviceFees || "",
       electricityFee: input.electricityFee || "",
       waterFee: input.waterFee || "",
+      internetFee: input.internetFee || "",
       deposit: input.deposit || "",
       minimumLease: input.minimumLease || "",
       availabilityCheckedAt: input.availabilityCheckedAt || "",
       searchKeywords: searchText([
         input.title,
         input.address,
+        input.district,
         input.sourceCode,
         input.landlordPhoneNumber,
       ]),
@@ -155,6 +162,7 @@ export async function saveLandlordApartmentClient(
   try {
     const payload = {
       title: input.title,
+      category: input.category || "serviced_apartment",
       roomType: input.roomType,
       district: input.district,
       area: input.area,
@@ -213,15 +221,6 @@ async function commitChunkedUpdates(
   }
 }
 
-function todayVietnamIso() {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Bangkok",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
-}
-
 /** Admin cập nhật nhanh trạng thái còn trống / tạm hết ngay trên danh sách căn hộ. */
 export async function updateAdminApartmentStatusClient(
   apartmentId: string,
@@ -238,6 +237,43 @@ export async function updateAdminApartmentStatusClient(
   } catch (error) {
     console.error("updateAdminApartmentStatusClient:", error);
     return { error: "Không thể cập nhật trạng thái căn hộ." };
+  }
+}
+
+/** Admin gán nhanh hạng mục (CHDV / Chung cư / Nhà nguyên căn / Sàn văn phòng) cho 1 căn. */
+export async function updateAdminApartmentCategoryClient(
+  apartmentId: string,
+  category: ApartmentCategory,
+) {
+  try {
+    await updateDoc(doc(db, "apartments", apartmentId), {
+      category,
+      updatedAt: Timestamp.now(),
+    });
+    return { success: true as const };
+  } catch (error) {
+    console.error("updateAdminApartmentCategoryClient:", error);
+    return { error: "Không thể cập nhật hạng mục căn hộ." };
+  }
+}
+
+/** Admin gán nhanh hạng mục hàng loạt cho nhiều căn hộ đã chọn. */
+export async function updateApartmentsCategoryBatchClient(
+  apartmentIds: string[],
+  category: ApartmentCategory,
+) {
+  try {
+    const uniqueIds = Array.from(new Set(apartmentIds.filter(Boolean)));
+    if (uniqueIds.length === 0) return { error: "Chưa chọn căn hộ nào." };
+    const now = Timestamp.now();
+    await commitChunkedUpdates(uniqueIds, () => ({
+      category,
+      updatedAt: now,
+    }));
+    return { success: true as const, updatedCount: uniqueIds.length };
+  } catch (error) {
+    console.error("updateApartmentsCategoryBatchClient:", error);
+    return { error: "Không thể gán hạng mục hàng loạt." };
   }
 }
 

@@ -251,8 +251,10 @@ export async function deleteApartmentAction(id: string) {
 }
 
 /** Chỉ revalidate cache Next (local + production khi có REVALIDATE_SECRET). Ghi Firestore phải làm trên client đã login. */
-export async function revalidateApartmentCacheAction(apartmentId?: string) {
-  await revalidateApartmentListings(apartmentId);
+export async function revalidateApartmentCacheAction(
+  apartmentIds?: string | string[],
+) {
+  await revalidateApartmentListings(apartmentIds);
   return { success: true };
 }
 

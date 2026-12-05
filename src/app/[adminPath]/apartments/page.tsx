@@ -1,13 +1,6 @@
 "use client";
 
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import Image from "next/image";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -24,11 +17,17 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
-  MoreHorizontal,
   PlusCircle,
   Search,
   ClipboardCopy,
@@ -43,6 +42,13 @@ import {
   RefreshCcw,
   Sparkles,
   Wrench,
+  Hash,
+  Tags,
+  ImageIcon,
+  ArrowUpDown,
+  AlertTriangle,
+  ExternalLink,
+  ReceiptText,
 } from "lucide-react";
 import Link from "next/link";
 import {
@@ -59,11 +65,15 @@ import {
   listUnmigratedAiApartmentsClient,
   applyAiMigrationClient,
   updateAdminApartmentStatusClient,
+  updateAdminApartmentCategoryClient,
+  updateApartmentsCategoryBatchClient,
 } from "@/lib/apartments-write-client";
 import {
   ADMIN_APARTMENTS_PAGE_SIZE,
   getAdminApartmentCounts,
   listAdminApartmentsPage,
+  type AdminCategoryFilter,
+  type AdminSortOption,
 } from "@/lib/admin-apartments-client";
 import { Input } from "@/components/ui/input";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
@@ -84,7 +94,13 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { ADMIN_PATH } from "@/lib/constants";
+import {
+  ADMIN_PATH,
+  APARTMENT_CATEGORIES,
+  ROOM_TYPES,
+} from "@/lib/constants";
+import { isMissingLeaseTerms } from "@/lib/lease-terms-extractor";
+import type { ApartmentCategory } from "@/lib/types";
 import { useAuth as useAuthContext } from "@/context/auth-context";
 import { db } from "@/firebase";
 import { consumeApartmentDeleteQuota } from "@/lib/apartment-delete-quota";
@@ -112,8 +128,28 @@ export default function ApartmentsPage() {
   const [publishedCount, setPublishedCount] = useState(0);
   const [pushRequestCount, setPushRequestCount] = useState(0);
 
-  // Quản lý Tab hiển thị ("all" hoặc "push_requests")
+  // Quản lý Tab hiển thị ("all" hoặc "push_requests"), lọc hạng mục & sắp xếp
   const [activeTab, setActiveTab] = useState<"all" | "push_requests">("all");
+  const [categoryFilter, setCategoryFilter] =
+    useState<AdminCategoryFilter>("all");
+  const [sortBy, setSortBy] = useState<AdminSortOption>("newest");
+  const [savingCategoryId, setSavingCategoryId] = useState<string | null>(null);
+  const [bulkCategoryRunning, setBulkCategoryRunning] =
+    useState<ApartmentCategory | null>(null);
+
+  // Tool đồng bộ mã HR-..., gán hạng mục CHDV & tự điền chi phí/điều kiện thuê cho dữ liệu cũ
+  const [syncDialogOpen, setSyncDialogOpen] = useState(false);
+  const [syncStatsLoading, setSyncStatsLoading] = useState(false);
+  const [syncRunningMode, setSyncRunningMode] = useState<
+    null | "publicNumber" | "category" | "leaseTerms" | "all"
+  >(null);
+  const [syncStats, setSyncStats] = useState<{
+    totalApartments: number;
+    missingPublicNumber: number;
+    missingCategory: number;
+    missingLeaseTerms: number;
+    lastPublicNumber: number;
+  } | null>(null);
 
   const currentPage = Math.max(
     1,
@@ -180,6 +216,8 @@ export default function ApartmentsPage() {
           cursorId: page === 1 ? null : cursorByPageRef.current[page] ?? null,
           searchQuery: appliedQuery,
           pushRequestedOnly: activeTab === "push_requests",
+          categoryFilter,
+          sortBy,
         });
         if (seq !== requestSeqRef.current) return;
         if (result.error) {
@@ -201,7 +239,7 @@ export default function ApartmentsPage() {
         }
       }
     },
-    [activeTab, appliedQuery, pathname, router, toast],
+    [activeTab, appliedQuery, categoryFilter, sortBy, pathname, router, toast],
   );
 
   const refetchCurrent = useCallback(async () => {
@@ -214,7 +252,7 @@ export default function ApartmentsPage() {
   useEffect(() => {
     cursorByPageRef.current = { 1: null };
     hasRowsRef.current = false;
-  }, [appliedQuery, activeTab]);
+  }, [appliedQuery, activeTab, categoryFilter, sortBy]);
 
   useEffect(() => {
     void loadCounts();
@@ -222,7 +260,7 @@ export default function ApartmentsPage() {
 
   useEffect(() => {
     void loadPage(effectivePage);
-  }, [effectivePage, appliedQuery, activeTab, loadPage]);
+  }, [effectivePage, appliedQuery, activeTab, categoryFilter, sortBy, loadPage]);
 
   useEffect(() => {
     const maybeReload = () => {
@@ -267,6 +305,115 @@ export default function ApartmentsPage() {
     const params = new URLSearchParams(searchParams.toString());
     params.set("page", "1");
     router.push(`${pathname}?${params.toString()}`);
+  };
+
+  const handleCategoryFilterChange = (nextFilter: AdminCategoryFilter) => {
+    setCategoryFilter(nextFilter);
+    setSelectedIds(new Set());
+    if (effectivePage !== 1) {
+      const params = new URLSearchParams(searchParams.toString());
+      params.set("page", "1");
+      router.push(`${pathname}?${params.toString()}`);
+    }
+  };
+
+  const handleSortChange = (nextSort: AdminSortOption) => {
+    setSortBy(nextSort);
+    if (effectivePage !== 1) {
+      const params = new URLSearchParams(searchParams.toString());
+      params.set("page", "1");
+      router.push(`${pathname}?${params.toString()}`);
+    }
+  };
+
+  const handleQuickCategory = async (
+    apt: { id: string; category?: string },
+    nextCategory: ApartmentCategory,
+  ) => {
+    if (apt.category === nextCategory || savingCategoryId === apt.id) return;
+    const prevCategory = apt.category;
+    const wasUnlabeled = !prevCategory;
+    setSavingCategoryId(apt.id);
+    // Cập nhật giao diện tức thì (optimistic)
+    setApartments((prev) =>
+      prev.map((item) =>
+        item.id === apt.id ? { ...item, category: nextCategory } : item,
+      ),
+    );
+    try {
+      const result = await updateAdminApartmentCategoryClient(
+        apt.id,
+        nextCategory,
+      );
+      if (result.error) {
+        setApartments((prev) =>
+          prev.map((item) =>
+            item.id === apt.id ? { ...item, category: prevCategory } : item,
+          ),
+        );
+        toast({
+          variant: "destructive",
+          title: "Lỗi gán hạng mục",
+          description: result.error,
+        });
+        return;
+      }
+      if (wasUnlabeled) {
+        setSyncStats((prev) =>
+          prev
+            ? {
+                ...prev,
+                missingCategory: Math.max(0, prev.missingCategory - 1),
+              }
+            : prev,
+        );
+      }
+      const catLabel =
+        APARTMENT_CATEGORIES.find((c) => c.value === nextCategory)?.label ||
+        nextCategory;
+      toast({
+        title: `Đã gán: ${catLabel}`,
+        duration: 1800,
+      });
+      void revalidateApartmentCacheAction(apt.id);
+    } finally {
+      setSavingCategoryId(null);
+    }
+  };
+
+  const handleBulkCategory = async (nextCategory: ApartmentCategory) => {
+    const ids = orderedSelectedIds();
+    if (ids.length === 0 || bulkCategoryRunning) return;
+    setBulkCategoryRunning(nextCategory);
+    try {
+      const result = await updateApartmentsCategoryBatchClient(
+        ids,
+        nextCategory,
+      );
+      if (result.error) {
+        toast({
+          variant: "destructive",
+          title: "Lỗi gán hạng mục hàng loạt",
+          description: result.error,
+        });
+        return;
+      }
+      const catLabel =
+        APARTMENT_CATEGORIES.find((c) => c.value === nextCategory)?.label ||
+        nextCategory;
+      toast({
+        title: `Đã gán ${result.updatedCount} căn → ${catLabel}`,
+        className: "bg-green-50 text-green-900 border-green-200",
+      });
+      clearSelection();
+      await Promise.all([
+        revalidateApartmentCacheAction(ids.length <= 50 ? ids : undefined),
+        refetchCurrent(),
+        loadLegacySyncStats(true),
+      ]);
+    } finally {
+      setBulkCategoryRunning(null);
+    }
   };
 
   const toggleSelect = (id: string) => {
@@ -430,7 +577,7 @@ export default function ApartmentsPage() {
         if (!authUser) return;
         const result = await approveAndResolvePushBatchClient(ids);
         if (!result.error) {
-          await revalidateApartmentCacheAction();
+          await revalidateApartmentCacheAction(ids);
           await refetchCurrent();
         }
         if (result?.error) {
@@ -449,7 +596,7 @@ export default function ApartmentsPage() {
       } else {
         const result = await pushApartmentsBatchClient(ids);
         if (!result.error) {
-          await revalidateApartmentCacheAction();
+          await revalidateApartmentCacheAction(ids);
           await refetchCurrent();
         }
         if (result?.error) {
@@ -510,6 +657,99 @@ export default function ApartmentsPage() {
       });
       router.refresh();
     }, 500);
+  };
+
+  const loadLegacySyncStats = useCallback(
+    async (silent = false) => {
+      if (!authUser) return;
+      if (!silent) setSyncStatsLoading(true);
+      try {
+        const token = await authUser.getIdToken();
+        const res = await fetch("/api/apartments/backfill-legacy", {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Không thể quét dữ liệu.");
+        setSyncStats(data);
+      } catch (error: any) {
+        if (!silent) {
+          toast({
+            variant: "destructive",
+            title: "Không quét được dữ liệu",
+            description: error?.message || "Vui lòng thử lại.",
+          });
+        }
+      } finally {
+        if (!silent) setSyncStatsLoading(false);
+      }
+    },
+    [authUser, toast],
+  );
+
+  // Tự động nhận diện căn thiếu mã HR hoặc chưa gán nhãn hạng mục khi mở trang
+  useEffect(() => {
+    if (authUser) {
+      void loadLegacySyncStats(true);
+    }
+  }, [authUser, loadLegacySyncStats]);
+
+  const handleOpenLegacySync = () => {
+    setSyncDialogOpen(true);
+    void loadLegacySyncStats();
+  };
+
+  const handleRunLegacySync = async (
+    mode: "publicNumber" | "category" | "leaseTerms" | "all",
+  ) => {
+    if (!authUser || syncRunningMode) return;
+    setSyncRunningMode(mode);
+    try {
+      const token = await authUser.getIdToken();
+      const res = await fetch("/api/apartments/backfill-legacy", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ mode }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Không thể đồng bộ.");
+
+      const rangeText =
+        data.rangeStart && data.rangeEnd
+          ? ` (HR-${String(data.rangeStart).padStart(6, "0")} → HR-${String(data.rangeEnd).padStart(6, "0")})`
+          : "";
+
+      const summaryParts: string[] = [];
+      if (data.numberedCount > 0) {
+        summaryParts.push(`cấp mã HR cho ${data.numberedCount} căn${rangeText}`);
+      }
+      if (data.categorizedCount > 0) {
+        summaryParts.push(`gán CHDV cho ${data.categorizedCount} căn`);
+      }
+      if (data.leaseTermsCount > 0) {
+        summaryParts.push(`tự điền chi phí/điều kiện thuê cho ${data.leaseTermsCount} căn`);
+      }
+
+      toast({
+        title: "Đồng bộ thành công!",
+        description:
+          summaryParts.length > 0
+            ? `Đã ${summaryParts.join(", ")}.`
+            : "Tất cả dữ liệu đã đầy đủ, không có căn nào cần cập nhật thêm.",
+        className: "bg-green-50 text-green-900 border-green-200",
+      });
+      await Promise.all([loadLegacySyncStats(true), refetchCurrent()]);
+    } catch (error: any) {
+      toast({
+        variant: "destructive",
+        title: "Đồng bộ thất bại",
+        description: error?.message || "Vui lòng thử lại.",
+      });
+    } finally {
+      setSyncRunningMode(null);
+    }
   };
 
   const handleRefreshPublicCache = () => {
@@ -706,6 +946,26 @@ export default function ApartmentsPage() {
         </div>
         <div className="flex gap-2 flex-wrap">
           <Button
+            onClick={handleOpenLegacySync}
+            variant="outline"
+            disabled={isPending}
+            className="text-amber-800 border-amber-200 bg-amber-50/50 hover:bg-amber-50"
+          >
+            <Hash className="mr-2 h-4 w-4 text-amber-600" />
+            Cấp mã HR &amp; Đồng bộ
+            {syncStats &&
+              syncStats.missingPublicNumber +
+                syncStats.missingCategory +
+                syncStats.missingLeaseTerms >
+                0 && (
+                <span className="ml-2 rounded-full bg-amber-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                  {syncStats.missingPublicNumber +
+                    syncStats.missingCategory +
+                    syncStats.missingLeaseTerms}
+                </span>
+              )}
+          </Button>
+          <Button
             onClick={handleRefreshPublicCache}
             variant="outline"
             disabled={isPending}
@@ -725,7 +985,11 @@ export default function ApartmentsPage() {
                 Tiện ích nâng cao
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="bg-white z-[100] shadow-lg border-gray-200 w-60">
+            <DropdownMenuContent align="end" className="bg-white z-[100] shadow-lg border-gray-200 w-64">
+              <DropdownMenuItem onClick={handleOpenLegacySync} className="cursor-pointer text-amber-800 font-medium">
+                <Hash className="mr-2 h-4 w-4" />
+                Cấp mã HR &amp; gán hạng mục cũ
+              </DropdownMenuItem>
               <DropdownMenuItem onClick={handleAiMigrate} className="cursor-pointer text-purple-700 font-medium">
                 <Sparkles className="mr-2 h-4 w-4" />
                 Tối ưu SEO AI hàng loạt
@@ -746,6 +1010,108 @@ export default function ApartmentsPage() {
           </Button>
         </div>
       </div>
+
+      {/* BANNER TỰ ĐỘNG NHẬN DIỆN CĂN THIẾU MÃ HR, CHƯA GÁN HẠNG MỤC HOẶC THIẾU CHI PHÍ (>= 3 TRƯỜNG) */}
+      {syncStats &&
+        (syncStats.missingPublicNumber > 0 ||
+          syncStats.missingCategory > 0 ||
+          syncStats.missingLeaseTerms > 0) && (
+          <div className="flex flex-col gap-3 rounded-2xl border border-amber-200 bg-amber-50/70 p-4 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex items-start gap-3">
+              <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div className="text-sm text-amber-950">
+                <p className="font-bold">
+                  Tự động phát hiện dữ liệu chưa cập nhật đầy đủ
+                </p>
+                <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-amber-900/80">
+                  {syncStats.missingPublicNumber > 0 && (
+                    <span>
+                      <strong>{syncStats.missingPublicNumber} căn</strong> thiếu mã{" "}
+                      <code>HR-...</code>
+                    </span>
+                  )}
+                  {syncStats.missingCategory > 0 && (
+                    <span>
+                      · <strong>{syncStats.missingCategory} căn</strong> chưa gán hạng mục
+                    </span>
+                  )}
+                  {syncStats.missingLeaseTerms > 0 && (
+                    <span>
+                      · <strong>{syncStats.missingLeaseTerms} căn</strong> thiếu chi phí / cột mạng Wifi
+                    </span>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {syncStats.missingPublicNumber > 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!!syncRunningMode}
+                  onClick={() => handleRunLegacySync("publicNumber")}
+                  className="h-8 rounded-lg bg-stone-900 text-xs font-semibold text-white hover:bg-stone-800"
+                >
+                  {syncRunningMode === "publicNumber" ? (
+                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Hash className="mr-1.5 h-3.5 w-3.5 text-[#cda533]" />
+                  )}
+                  Cấp mã HR ({syncStats.missingPublicNumber})
+                </Button>
+              )}
+              {syncStats.missingCategory > 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!!syncRunningMode}
+                  onClick={() => handleRunLegacySync("category")}
+                  variant="outline"
+                  className="h-8 rounded-lg border-amber-300 bg-white text-xs font-semibold text-stone-900 hover:bg-amber-100"
+                >
+                  {syncRunningMode === "category" ? (
+                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Tags className="mr-1.5 h-3.5 w-3.5 text-amber-700" />
+                  )}
+                  Gán CHDV ({syncStats.missingCategory})
+                </Button>
+              )}
+              {syncStats.missingLeaseTerms > 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!!syncRunningMode}
+                  onClick={() => handleRunLegacySync("leaseTerms")}
+                  variant="outline"
+                  className="h-8 rounded-lg border-emerald-300 bg-white text-xs font-semibold text-emerald-900 hover:bg-emerald-50"
+                >
+                  {syncRunningMode === "leaseTerms" ? (
+                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <ReceiptText className="mr-1.5 h-3.5 w-3.5 text-emerald-700" />
+                  )}
+                  Tự điền chi phí ({syncStats.missingLeaseTerms})
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                disabled={!!syncRunningMode}
+                onClick={() => handleRunLegacySync("all")}
+                className="h-8 rounded-lg bg-[#cda533] text-xs font-bold text-stone-950 hover:bg-[#b88e22]"
+              >
+                {syncRunningMode === "all" && (
+                  <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                )}
+                Đồng bộ tất cả
+              </Button>
+            </div>
+          </div>
+        )}
 
       {/* THANH TAB CHUYỂN ĐỔI */}
       <div className="flex border-b border-gray-200 gap-6">
@@ -777,83 +1143,212 @@ export default function ApartmentsPage() {
       </div>
 
       <div
-        className={`bg-white p-4 rounded-xl shadow-sm border border-gray-100 ${
+        className={`bg-white p-4 rounded-2xl shadow-sm border border-stone-200/80 ${
           isRefreshing ? "opacity-70" : ""
         }`}
       >
-        <div className="sticky top-0 z-20 -mx-4 mb-4 flex flex-col gap-3 bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between border-b border-gray-100">
-          <div className="flex w-full flex-col gap-2 sm:flex-row sm:items-center md:max-w-xl">
-            <form
-              onSubmit={handleSearch}
-              className="relative w-full md:max-w-sm"
-            >
-              <Input
-                placeholder="Tìm địa chỉ, Mã ID hoặc SĐT..."
-                value={queryVal}
-                onChange={(e) => setQueryVal(e.target.value)}
-                className="pr-10 bg-gray-50 border-gray-200 text-base"
-              />
-              <Button
-                type="submit"
-                size="icon"
-                variant="ghost"
-                className="absolute right-1 top-1/2 h-8 w-8 -translate-y-1/2"
+        {/* THANH TÌM KIẾM, LỌC NHANH, SẮP XẾP & THAO TÁC HÀNG LOẠT */}
+        <div className="sticky top-0 z-20 -mx-4 mb-4 space-y-3 border-b border-stone-100 bg-white/95 px-4 py-3 backdrop-blur-md">
+          <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex flex-1 flex-col gap-2 sm:flex-row sm:items-center">
+              <form
+                onSubmit={handleSearch}
+                className="relative w-full sm:max-w-sm"
               >
-                <Search className="h-4 w-4 text-gray-400" />
-              </Button>
-            </form>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                lastFocusFetchRef.current = 0;
-                void refetchCurrent();
-              }}
-              disabled={isRefreshing || isPending}
-              className="shrink-0"
-            >
-              {isRefreshing ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              ) : (
-                <RefreshCcw className="mr-2 h-4 w-4" />
-              )}
-              Tải lại danh sách
-            </Button>
+                <Input
+                  placeholder="Tìm địa chỉ, Mã ID, HR-... hoặc SĐT..."
+                  value={queryVal}
+                  onChange={(e) => setQueryVal(e.target.value)}
+                  className="pr-10 bg-stone-50 border-stone-200 text-sm"
+                />
+                <Button
+                  type="submit"
+                  size="icon"
+                  variant="ghost"
+                  className="absolute right-1 top-1/2 h-8 w-8 -translate-y-1/2"
+                >
+                  <Search className="h-4 w-4 text-stone-400" />
+                </Button>
+              </form>
+
+              <div className="flex items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1.5 text-xs font-medium text-stone-700">
+                  <ArrowUpDown className="h-3.5 w-3.5 text-stone-400 shrink-0" />
+                  <select
+                    aria-label="Sắp xếp danh sách căn hộ"
+                    value={sortBy}
+                    onChange={(e) =>
+                      handleSortChange(e.target.value as AdminSortOption)
+                    }
+                    className="bg-transparent font-semibold text-stone-800 outline-none cursor-pointer"
+                  >
+                    <option value="newest">Mới cập nhật</option>
+                    <option value="available-first">Còn trống trước</option>
+                    <option value="price-asc">Giá: Thấp → Cao</option>
+                    <option value="price-desc">Giá: Cao → Thấp</option>
+                    <option value="source-asc">Mã ID (A → Z)</option>
+                  </select>
+                </label>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    lastFocusFetchRef.current = 0;
+                    void Promise.all([
+                      refetchCurrent(),
+                      loadLegacySyncStats(true),
+                    ]);
+                  }}
+                  disabled={isRefreshing || isPending}
+                  className="shrink-0 h-8 text-xs"
+                >
+                  {isRefreshing ? (
+                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCcw className="mr-1.5 h-3.5 w-3.5" />
+                  )}
+                  Tải lại
+                </Button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-stone-200 bg-stone-50 px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100">
+                <Checkbox
+                  checked={
+                    allPageSelected
+                      ? true
+                      : somePageSelected
+                        ? "indeterminate"
+                        : false
+                  }
+                  onCheckedChange={toggleSelectPage}
+                  aria-label="Chọn tất cả căn ở trang này"
+                />
+                <span>Chọn trang này ({currentApartments.length})</span>
+              </label>
+            </div>
           </div>
 
+          {/* Bộ lọc nhanh theo hạng mục & trạng thái đồng bộ */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { value: "all", label: "Tất cả" },
+                ...APARTMENT_CATEGORIES.map((c) => ({
+                  value: c.value,
+                  label: c.shortLabel,
+                })),
+                {
+                  value: "missing_code",
+                  label: `Thiếu mã HR${
+                    syncStats?.missingPublicNumber
+                      ? ` (${syncStats.missingPublicNumber})`
+                      : ""
+                  }`,
+                },
+                {
+                  value: "unlabeled",
+                  label: `Chưa gán nhãn${
+                    syncStats?.missingCategory
+                      ? ` (${syncStats.missingCategory})`
+                      : ""
+                  }`,
+                },
+                {
+                  value: "missing_lease_terms",
+                  label: `Thiếu chi phí${
+                    syncStats?.missingLeaseTerms
+                      ? ` (${syncStats.missingLeaseTerms})`
+                      : ""
+                  }`,
+                },
+              ] as { value: AdminCategoryFilter; label: string }[]
+            ).map((pill) => {
+              const active = categoryFilter === pill.value;
+              const isWarn =
+                pill.value === "missing_code" ||
+                pill.value === "unlabeled" ||
+                pill.value === "missing_lease_terms";
+              return (
+                <button
+                  key={pill.value}
+                  type="button"
+                  onClick={() => handleCategoryFilterChange(pill.value)}
+                  className={`rounded-full border px-3 py-1 text-xs font-semibold transition-all ${
+                    active
+                      ? isWarn
+                        ? "border-amber-600 bg-amber-600 text-white"
+                        : "border-stone-900 bg-stone-900 text-white"
+                      : isWarn
+                        ? "border-amber-200 bg-amber-50/70 text-amber-800 hover:bg-amber-100"
+                        : "border-stone-200 bg-white text-stone-600 hover:border-stone-300 hover:bg-stone-50"
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Thanh thao tác hàng loạt khi có căn được chọn */}
           {selectedCount > 0 && (
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-sm text-gray-500">
-                Đã chọn{" "}
-                <span className="font-bold text-gray-800">{selectedCount}</span>
-              </span>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={clearSelection}
-                disabled={isPending}
-              >
-                <X className="mr-1 h-4 w-4" /> Bỏ chọn
-              </Button>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#cda533]/40 bg-[#faf7f0] px-3 py-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-stone-700">
+                  Đã chọn{" "}
+                  <strong className="text-stone-950">{selectedCount}</strong>{" "}
+                  căn
+                </span>
+                <button
+                  type="button"
+                  onClick={clearSelection}
+                  disabled={isPending || !!bulkCategoryRunning}
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-stone-500 hover:bg-white hover:text-stone-900"
+                >
+                  <X className="h-3.5 w-3.5" /> Bỏ chọn
+                </button>
+
+                <span className="hidden h-4 w-px bg-stone-300 sm:inline-block" />
+
+                <span className="text-xs font-semibold text-stone-500">
+                  Gán nhanh:
+                </span>
+                {APARTMENT_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat.value}
+                    type="button"
+                    disabled={!!bulkCategoryRunning || isPending}
+                    onClick={() => void handleBulkCategory(cat.value)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-xs font-semibold text-stone-800 transition-colors hover:border-[#cda533] hover:bg-amber-50 disabled:opacity-50"
+                  >
+                    {bulkCategoryRunning === cat.value && (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    )}
+                    {cat.shortLabel}
+                  </button>
+                ))}
+              </div>
+
               <Button
                 type="button"
                 size="sm"
                 onClick={() => setBulkDialogOpen(true)}
-                disabled={isPending}
+                disabled={isPending || !!bulkCategoryRunning}
                 className={
                   activeTab === "push_requests"
-                    ? "bg-green-600 hover:bg-green-700 text-white font-bold"
-                    : "bg-blue-600 hover:bg-blue-700 text-white font-bold"
+                    ? "h-8 bg-green-600 hover:bg-green-700 text-white text-xs font-bold"
+                    : "h-8 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold"
                 }
               >
                 {isPending ? (
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
                 ) : activeTab === "push_requests" ? (
-                  <CheckCircle className="mr-2 h-4 w-4" />
+                  <CheckCircle className="mr-1.5 h-3.5 w-3.5" />
                 ) : (
-                  <ArrowUpCircle className="mr-2 h-4 w-4" />
+                  <ArrowUpCircle className="mr-1.5 h-3.5 w-3.5" />
                 )}
                 {activeTab === "push_requests" ? "Duyệt & Đẩy" : "Đẩy nhanh"}
               </Button>
@@ -861,355 +1356,340 @@ export default function ApartmentsPage() {
           )}
         </div>
 
-        {/* BẢNG DESKTOP */}
-        <div className="hidden md:block rounded-lg border border-gray-100 overflow-hidden">
-          <TooltipProvider>
-            <Table>
-              <TableHeader>
-                <TableRow className="bg-gray-50/50">
-                  <TableHead className="w-10 px-2">
-                    <Checkbox
-                      checked={
-                        allPageSelected
-                          ? true
-                          : somePageSelected
-                            ? "indeterminate"
-                            : false
-                      }
-                      onCheckedChange={toggleSelectPage}
-                      aria-label="Chọn trang này"
-                      className="translate-y-[1px]"
-                    />
-                  </TableHead>
-                  <TableHead className="w-12 text-center px-2">TT</TableHead>
-                  <TableHead>Địa chỉ</TableHead>
-                  <TableHead>Mã ID</TableHead>
-                  <TableHead>Trạng thái</TableHead>
-                  <TableHead>SĐT hiển thị</TableHead>
-                  <TableHead>Giá</TableHead>
-                  <TableHead>Cập nhật</TableHead>
-                  <TableHead className="text-center">Hành động</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {currentApartments.length === 0 ? (
-                  <TableRow>
-                    <TableCell
-                      colSpan={9}
-                      className="text-center py-8 text-gray-500"
-                    >
-                      {activeTab === "push_requests"
-                        ? "Không có yêu cầu nào đang chờ."
-                        : "Không tìm thấy căn hộ nào."}
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  currentApartments.map((apt: any, index: number) => (
-                    <TableRow
-                      key={apt.id}
-                      className="hover:bg-gray-50"
-                      data-state={selectedIds.has(apt.id) ? "selected" : undefined}
-                    >
-                      <TableCell className="px-2">
-                        <Checkbox
-                          checked={selectedIds.has(apt.id)}
-                          onCheckedChange={() => toggleSelect(apt.id)}
-                          aria-label={`Chọn căn hộ ${apt.sourceCode || apt.address}`}
-                        />
-                      </TableCell>
-                      <TableCell className="text-center px-2 text-gray-500 font-medium tabular-nums">
-                        {startIndex + index + 1}
-                      </TableCell>
-                      <TableCell className="font-medium">
+        {/* LƯỚI CARD CÓ ẢNH BÌA (THAY THẾ HOÀN TOÀN DẠNG BẢNG) */}
+        <TooltipProvider>
+          {currentApartments.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-stone-200 bg-stone-50/70 py-14 text-center text-sm text-stone-500">
+              {activeTab === "push_requests"
+                ? "Không có yêu cầu nào đang chờ."
+                : "Không tìm thấy căn hộ nào khớp bộ lọc hiện tại."}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              {currentApartments.map((apt: any, index: number) => {
+                const isSelected = selectedIds.has(apt.id);
+                const coverUrl =
+                  Array.isArray(apt.imageUrls) && apt.imageUrls.length > 0
+                    ? apt.imageUrls[0]
+                    : null;
+                const photoCount = Array.isArray(apt.imageUrls)
+                  ? apt.imageUrls.length
+                  : 0;
+                const hasPublicCode =
+                  typeof apt.publicNumber === "number" &&
+                  Number.isSafeInteger(apt.publicNumber) &&
+                  apt.publicNumber > 0;
+                const publicCode = hasPublicCode
+                  ? `HR-${String(apt.publicNumber).padStart(6, "0")}`
+                  : null;
+                const roomLabel =
+                  ROOM_TYPES.find((r) => r.value === apt.roomType)?.label ||
+                  apt.roomType ||
+                  "";
+                const updatedLabel = formatDate(
+                  apt.updatedAt && apt.updatedAt.seconds > 0
+                    ? apt.updatedAt
+                    : apt.createdAt,
+                );
+                const isExplicitCategory = Boolean(
+                  apt.category &&
+                    APARTMENT_CATEGORIES.some((c) => c.value === apt.category),
+                );
+                const needsLeaseTerms = isMissingLeaseTerms(apt);
+
+                return (
+                  <Card
+                    key={apt.id}
+                    className={`group overflow-hidden rounded-2xl border transition-all ${
+                      isSelected
+                        ? "border-[#cda533] bg-[#fffdf7] ring-1 ring-[#cda533]/40 shadow-sm"
+                        : "border-stone-200/90 bg-white hover:border-stone-300 hover:shadow-md"
+                    }`}
+                  >
+                    <CardContent className="flex flex-col sm:flex-row p-0">
+                      {/* ẢNH BÌA: BẤM VÀO MỞ TRANG CHỈNH SỬA */}
+                      <div className="relative h-48 w-full shrink-0 overflow-hidden bg-stone-100 sm:h-auto sm:w-44 md:w-48">
                         <Link
                           href={`/${ADMIN_PATH}/apartments/${apt.id}/edit`}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="text-primary hover:underline font-bold"
+                          className="block h-full w-full"
+                          title="Bấm để mở trang chỉnh sửa căn hộ"
                         >
-                          {apt.address}
-                        </Link>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex flex-col gap-1">
-                          <span className="text-sm font-bold">
-                            {apt.sourceCode || "N/A"}
-                          </span>
-                          {apt.isPushRequested && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-extrabold bg-amber-100 text-amber-800 animate-pulse border border-amber-300 w-fit">
-                              🔥 Chủ nhà xin đẩy top
-                            </span>
+                          {coverUrl ? (
+                            <Image
+                              src={coverUrl}
+                              alt={apt.address || apt.title || "Căn hộ"}
+                              fill
+                              sizes="(max-width: 640px) 100vw, 192px"
+                              quality={45}
+                              loading={index < 4 ? "eager" : "lazy"}
+                              className="object-cover transition-transform duration-300 group-hover:scale-105"
+                            />
+                          ) : (
+                            <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-stone-400">
+                              <ImageIcon className="h-6 w-6" />
+                              <span className="text-[11px]">Chưa có ảnh</span>
+                            </div>
                           )}
+                        </Link>
+
+                        {/* Checkbox chọn nhanh trên góc ảnh */}
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="absolute left-2 top-2 z-10 flex h-6 w-6 items-center justify-center rounded-md bg-white/90 shadow-sm backdrop-blur-xs"
+                        >
+                          <Checkbox
+                            checked={isSelected}
+                            onCheckedChange={() => toggleSelect(apt.id)}
+                            aria-label={`Chọn căn hộ ${apt.sourceCode || apt.address}`}
+                          />
                         </div>
-                      </TableCell>
-                      <TableCell>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
+
+                        {/* Số thứ tự + tổng số ảnh */}
+                        <span className="pointer-events-none absolute bottom-2 left-2 rounded-md bg-black/65 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums backdrop-blur-xs">
+                          #{startIndex + index + 1}
+                        </span>
+                        {photoCount > 0 && (
+                          <span className="pointer-events-none absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-md bg-black/65 px-1.5 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
+                            <ImageIcon className="h-2.5 w-2.5" />
+                            {photoCount}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* THÔNG TIN & THAO TÁC NHANH */}
+                      <div className="flex min-w-0 flex-1 flex-col justify-between gap-2.5 p-3.5">
+                        <div className="space-y-1.5">
+                          {/* Hàng 1: Địa chỉ + Giá */}
+                          <div className="flex items-start justify-between gap-2">
+                            <Link
+                              href={`/${ADMIN_PATH}/apartments/${apt.id}/edit`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="line-clamp-1 text-sm font-bold text-stone-900 hover:text-[#9b8052] hover:underline"
+                              title={apt.address || apt.title}
+                            >
+                              {apt.address || apt.title}
+                            </Link>
+                            <span className="shrink-0 text-sm font-bold text-emerald-700 whitespace-nowrap">
+                              {apt.price} tr
+                            </span>
+                          </div>
+
+                          {/* Hàng 2: Mã nội bộ · Mã HR khách · Thông số · Ngày */}
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <span className="rounded-md bg-stone-900 px-1.5 py-0.5 font-mono font-bold text-white">
+                              {apt.sourceCode || "N/A"}
+                            </span>
+                            {publicCode ? (
+                              <span className="rounded-md bg-stone-100 px-1.5 py-0.5 font-mono font-semibold text-stone-700">
+                                {publicCode}
+                              </span>
+                            ) : (
+                              <span className="rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 font-semibold text-amber-800">
+                                Thiếu mã HR
+                              </span>
+                            )}
+                            {(roomLabel || apt.area) && (
+                              <span className="text-stone-500">
+                                {roomLabel}
+                                {roomLabel && apt.area ? " · " : ""}
+                                {apt.area ? `${apt.area}m²` : ""}
+                              </span>
+                            )}
+                            {updatedLabel && (
+                              <span className="ml-auto text-stone-400 tabular-nums">
+                                {updatedLabel}
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Hàng 3: Trạng thái (1-click toggle) + SĐT copy + Push request */}
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                             <button
                               type="button"
                               disabled={isPending}
                               onClick={() => void handleToggleStatus(apt)}
-                              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
+                              title={`Bấm để đổi sang ${apt.status === "rented" ? "Còn trống" : "Tạm hết"}`}
+                              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
                                 apt.status === "rented"
-                                  ? "border-gray-200 bg-gray-100 text-gray-600 hover:bg-gray-200"
+                                  ? "border-stone-200 bg-stone-100 text-stone-600 hover:bg-stone-200"
                                   : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
                               }`}
                             >
                               <span
                                 className={`h-1.5 w-1.5 rounded-full ${
-                                  apt.status === "rented" ? "bg-gray-400" : "bg-emerald-500"
+                                  apt.status === "rented"
+                                    ? "bg-stone-400"
+                                    : "bg-emerald-500"
                                 }`}
                               />
-                              {apt.status === "rented" ? "Tạm hết" : "Còn trống"}
+                              {apt.status === "rented"
+                                ? "Tạm hết"
+                                : "Đang trống"}
                             </button>
-                          </TooltipTrigger>
-                          <TooltipContent className="bg-white z-[100] border shadow-md">
-                            <p>
-                              Bấm để đổi sang {apt.status === "rented" ? "Còn trống" : "Tạm hết"}
-                            </p>
-                          </TooltipContent>
-                        </Tooltip>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex items-center gap-2">
-                          <span>{apt.landlordPhoneNumber}</span>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-6 w-6"
-                            onClick={() => handleCopy(apt.landlordPhoneNumber)}
-                          >
-                            <ClipboardCopy className="h-3 w-3" />
-                          </Button>
-                        </div>
-                      </TableCell>
-                      <TableCell className="font-bold text-green-600">
-                        {apt.price} tr
-                      </TableCell>
-                      <TableCell>
-                        {formatDate(
-                          apt.updatedAt && apt.updatedAt.seconds > 0
-                            ? apt.updatedAt
-                            : apt.createdAt,
-                        )}
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex items-center justify-center gap-1">
-                          {activeTab === "push_requests" ? (
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <Button
-                                  size="sm"
-                                  onClick={() => handleAcceptPush(apt.id)}
-                                  disabled={isPending}
-                                  className="bg-green-600 hover:bg-green-700 text-white text-xs h-8 px-3 font-bold flex items-center gap-1"
-                                >
-                                  <CheckCircle className="h-4 w-4" /> Chấp nhận
-                                  & Đẩy top
-                                </Button>
-                              </TooltipTrigger>
-                              <TooltipContent className="bg-white z-[100] border shadow-md">
-                                <p>Phê duyệt đẩy căn hộ</p>
-                              </TooltipContent>
-                            </Tooltip>
-                          ) : (
-                            <>
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    onClick={() => handlePushClick(apt.id)}
-                                    disabled={isPending}
-                                    className="text-blue-600 hover:text-blue-700 hover:bg-blue-50"
-                                  >
-                                    <ArrowUpCircle className="h-4 w-4" />
-                                  </Button>
-                                </TooltipTrigger>
-                                <TooltipContent className="bg-white z-[100] border shadow-md">
-                                  <p>Đẩy lên đầu &amp; đặt Còn trống</p>
-                                </TooltipContent>
-                              </Tooltip>
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <Button variant="ghost" size="icon" asChild>
-                                    <Link
-                                      href={`/${ADMIN_PATH}/apartments/${apt.id}/edit`}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                    >
-                                      <Pencil className="h-4 w-4" />
-                                    </Link>
-                                  </Button>
-                                </TooltipTrigger>
-                                <TooltipContent className="bg-white z-[100] border shadow-md">
-                                  <p>Sửa</p>
-                                </TooltipContent>
-                              </Tooltip>
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    onClick={() => handleDeleteClick(apt.id)}
-                                    className="text-destructive hover:text-destructive hover:bg-red-50"
-                                  >
-                                    <Trash2 className="h-4 w-4" />
-                                  </Button>
-                                </TooltipTrigger>
-                                <TooltipContent className="bg-white z-[100] border shadow-md">
-                                  <p>Xóa</p>
-                                </TooltipContent>
-                              </Tooltip>
-                            </>
-                          )}
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </TooltipProvider>
-        </div>
 
-        {/* GIAO DIỆN MOBILE (CARD) */}
-        <div className="space-y-4 md:hidden">
-          {currentApartments.length === 0 ? (
-            <div className="text-center py-8 text-gray-500 border rounded-lg bg-gray-50">
-              {activeTab === "push_requests"
-                ? "Không có yêu cầu nào đang chờ."
-                : "Không tìm thấy căn hộ nào."}
-            </div>
-          ) : (
-            currentApartments.map((apt: any, index: number) => (
-              <Card
-                key={apt.id}
-                className="relative bg-white border border-gray-200 overflow-x-hidden"
-              >
-                <CardContent className="space-y-2 p-4">
-                  <div className="flex items-center gap-2 mb-1 pr-10">
-                    <Checkbox
-                      checked={selectedIds.has(apt.id)}
-                      onCheckedChange={() => toggleSelect(apt.id)}
-                      aria-label={`Chọn căn hộ ${apt.sourceCode || apt.address}`}
-                    />
-                    <span className="text-xs font-bold text-gray-400 tabular-nums">
-                      TT {startIndex + index + 1}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={isPending}
-                      onClick={() => void handleToggleStatus(apt)}
-                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
-                        apt.status === "rented"
-                          ? "border-gray-200 bg-gray-100 text-gray-600"
-                          : "border-emerald-200 bg-emerald-50 text-emerald-700"
-                      }`}
-                    >
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          apt.status === "rented" ? "bg-gray-400" : "bg-emerald-500"
-                        }`}
-                      />
-                      {apt.status === "rented" ? "Tạm hết" : "Còn trống"}
-                    </button>
-                  </div>
-                  {apt.isPushRequested && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-extrabold bg-amber-100 text-amber-800 animate-pulse border border-amber-300 mb-1">
-                      🔥 Chủ nhà xin đẩy top
-                    </span>
-                  )}
-                  <Link
-                    href={`/${ADMIN_PATH}/apartments/${apt.id}/edit`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="pr-10 font-bold text-primary hover:underline line-clamp-2 text-base block"
-                  >
-                    {apt.address}
-                  </Link>
-                  <div className="absolute right-2 top-2">
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button variant="ghost" className="h-8 w-8 p-0">
-                          <MoreHorizontal className="h-4 w-4" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent
-                        align="end"
-                        className="bg-white z-[100] shadow-xl border-gray-200"
-                      >
-                        {activeTab === "push_requests" ? (
-                          <DropdownMenuItem
-                            onClick={() => handleAcceptPush(apt.id)}
-                            disabled={isPending}
-                            className="text-green-600 font-bold"
-                          >
-                            <CheckCircle className="mr-2 h-4 w-4" /> Chấp nhận &
-                            Đẩy top
-                          </DropdownMenuItem>
-                        ) : (
-                          <>
-                            <DropdownMenuItem
-                              onClick={() => handlePushClick(apt.id)}
-                              disabled={isPending}
-                              className="text-blue-600"
-                            >
-                              <ArrowUpCircle className="mr-2 h-4 w-4" /> Đẩy lên
-                              đầu
-                            </DropdownMenuItem>
-                            <DropdownMenuItem asChild>
-                              <Link
-                                href={`/${ADMIN_PATH}/apartments/${apt.id}/edit`}
-                                target="_blank"
-                                rel="noopener noreferrer"
+                            {apt.landlordPhoneNumber && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleCopy(apt.landlordPhoneNumber)
+                                }
+                                title="Sao chép SĐT hiển thị"
+                                className="inline-flex items-center gap-1 rounded-full border border-stone-200 bg-stone-50 px-2 py-0.5 text-[11px] font-medium text-stone-700 transition-colors hover:border-stone-300 hover:bg-stone-100"
                               >
-                                <Pencil className="mr-2 h-4 w-4" /> Sửa
-                              </Link>
-                            </DropdownMenuItem>
-                          </>
-                        )}
-                        <DropdownMenuItem
-                          onClick={() => handleDeleteClick(apt.id)}
-                          className="text-destructive"
-                        >
-                          <Trash2 className="mr-2 h-4 w-4" /> Xóa
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </div>
-                  <div className="flex justify-between items-center text-sm border-b border-gray-50 pb-2 mb-2">
-                    <span>
-                      ID:{" "}
-                      <span className="font-mono font-bold">
-                        {apt.sourceCode}
-                      </span>
-                    </span>
-                    <span className="text-green-600 font-bold text-base">
-                      {apt.price} tr
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between text-sm">
-                    <span className="font-medium text-gray-500">Chủ nhà:</span>
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-gray-800">
-                        {apt.landlordPhoneNumber}
-                      </span>
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        className="h-7 w-7"
-                        onClick={() => handleCopy(apt.landlordPhoneNumber)}
-                      >
-                        <ClipboardCopy className="h-4 w-4 text-blue-500" />
-                      </Button>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            ))
+                                <span>{apt.landlordPhoneNumber}</span>
+                                <ClipboardCopy className="h-3 w-3 text-stone-400" />
+                              </button>
+                            )}
+
+                            {apt.isPushRequested && (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800 animate-pulse">
+                                🔥 Xin đẩy top
+                              </span>
+                            )}
+
+                            {needsLeaseTerms && (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-orange-200 bg-orange-50 px-2 py-0.5 text-[10px] font-semibold text-orange-700">
+                                Thiếu chi phí
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Hàng 4: Gán nhãn hạng mục nhanh 1-click + Nút hành động */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-stone-100 pt-2.5">
+                          <div className="flex flex-wrap items-center gap-1">
+                            {APARTMENT_CATEGORIES.map((cat) => {
+                              const active =
+                                isExplicitCategory && apt.category === cat.value;
+                              return (
+                                <button
+                                  key={cat.value}
+                                  type="button"
+                                  disabled={savingCategoryId === apt.id}
+                                  onClick={() =>
+                                    void handleQuickCategory(apt, cat.value)
+                                  }
+                                  className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-all disabled:opacity-50 ${
+                                    active
+                                      ? "border-[#cda533] bg-[#faf5e4] text-stone-900"
+                                      : "border-stone-200/80 bg-white text-stone-500 hover:border-stone-300 hover:text-stone-800"
+                                  }`}
+                                >
+                                  {cat.shortLabel}
+                                </button>
+                              );
+                            })}
+                            {!isExplicitCategory && (
+                              <span className="text-[10px] font-semibold text-amber-700 pl-0.5">
+                                (chưa gán)
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1">
+                            {activeTab === "push_requests" ? (
+                              <Button
+                                size="sm"
+                                onClick={() => handleAcceptPush(apt.id)}
+                                disabled={isPending}
+                                className="h-7 rounded-lg bg-green-600 px-2.5 text-[11px] font-bold text-white hover:bg-green-700"
+                              >
+                                <CheckCircle className="mr-1 h-3.5 w-3.5" />
+                                Duyệt &amp; Đẩy
+                              </Button>
+                            ) : (
+                              <>
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <Button
+                                      variant="ghost"
+                                      size="icon"
+                                      onClick={() => handlePushClick(apt.id)}
+                                      disabled={isPending}
+                                      className="h-7 w-7 text-blue-600 hover:bg-blue-50 hover:text-blue-700"
+                                    >
+                                      <ArrowUpCircle className="h-4 w-4" />
+                                    </Button>
+                                  </TooltipTrigger>
+                                  <TooltipContent className="bg-white z-[100] border shadow-md">
+                                    <p>Đẩy lên đầu &amp; đặt Đang trống</p>
+                                  </TooltipContent>
+                                </Tooltip>
+
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <Button
+                                      variant="ghost"
+                                      size="icon"
+                                      asChild
+                                      className="h-7 w-7 text-stone-600 hover:bg-stone-100"
+                                    >
+                                      <Link
+                                        href={`/apartments/${apt.id}`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                      >
+                                        <ExternalLink className="h-3.5 w-3.5" />
+                                      </Link>
+                                    </Button>
+                                  </TooltipTrigger>
+                                  <TooltipContent className="bg-white z-[100] border shadow-md">
+                                    <p>Xem trên web</p>
+                                  </TooltipContent>
+                                </Tooltip>
+
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <Button
+                                      variant="ghost"
+                                      size="icon"
+                                      asChild
+                                      className="h-7 w-7 text-stone-600 hover:bg-stone-100"
+                                    >
+                                      <Link
+                                        href={`/${ADMIN_PATH}/apartments/${apt.id}/edit`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                      >
+                                        <Pencil className="h-3.5 w-3.5" />
+                                      </Link>
+                                    </Button>
+                                  </TooltipTrigger>
+                                  <TooltipContent className="bg-white z-[100] border shadow-md">
+                                    <p>Chỉnh sửa</p>
+                                  </TooltipContent>
+                                </Tooltip>
+
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <Button
+                                      variant="ghost"
+                                      size="icon"
+                                      onClick={() => handleDeleteClick(apt.id)}
+                                      className="h-7 w-7 text-destructive hover:bg-red-50 hover:text-destructive"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </Button>
+                                  </TooltipTrigger>
+                                  <TooltipContent className="bg-white z-[100] border shadow-md">
+                                    <p>Xóa</p>
+                                  </TooltipContent>
+                                </Tooltip>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </CardContent>
+                  </Card>
+                );
+              })}
+            </div>
           )}
-        </div>
+        </TooltipProvider>
       </div>
 
       {totalPages > 1 && (
@@ -1261,6 +1741,164 @@ export default function ApartmentsPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <Dialog open={syncDialogOpen} onOpenChange={setSyncDialogOpen}>
+        <DialogContent className="sm:max-w-[540px] bg-white z-[100] shadow-2xl rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-lg font-bold text-stone-900">
+              <Hash className="h-5 w-5 text-[#cda533]" />
+              Công cụ đồng bộ dữ liệu căn hộ cũ
+            </DialogTitle>
+            <DialogDescription className="text-xs leading-relaxed text-stone-500">
+              Tự động nhận diện và xử lý các căn hộ cũ chưa có mã{" "}
+              <code className="font-semibold text-stone-700">HR-...</code>, chưa gán hạng mục{" "}
+              <strong>CHDV</strong>, hoặc chưa đủ chi phí/cột mạng riêng (tự tách Wifi sang cột{" "}
+              <em>Mạng / Wifi</em>; không ghi Nước/Dịch vụ/Wifi → <em>Đã bao gồm trong giá thuê</em>; có Dịch vụ nhưng không ghi Wifi → <em>Đã bao gồm trong phí dịch vụ</em>; mặc định cọc <em>1 tháng tiền nhà</em>, HĐ <em>1 năm</em>).
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 pt-1">
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 text-center">
+                <p className="text-[11px] font-medium text-stone-500">
+                  Thiếu mã HR
+                </p>
+                <p className="mt-1 text-xl font-bold text-amber-700">
+                  {syncStatsLoading
+                    ? "..."
+                    : (syncStats?.missingPublicNumber ?? "--")}
+                </p>
+              </div>
+              <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 text-center">
+                <p className="text-[11px] font-medium text-stone-500">
+                  Chưa gán nhãn
+                </p>
+                <p className="mt-1 text-xl font-bold text-blue-700">
+                  {syncStatsLoading
+                    ? "..."
+                    : (syncStats?.missingCategory ?? "--")}
+                </p>
+              </div>
+              <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 text-center">
+                <p className="text-[11px] font-medium text-stone-500">
+                  Thiếu chi phí
+                </p>
+                <p className="mt-1 text-xl font-bold text-emerald-700">
+                  {syncStatsLoading
+                    ? "..."
+                    : (syncStats?.missingLeaseTerms ?? "--")}
+                </p>
+              </div>
+              <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 text-center">
+                <p className="text-[11px] font-medium text-stone-500">
+                  Mã gần nhất
+                </p>
+                <p className="mt-1 text-xs font-bold text-stone-900 pt-1.5">
+                  {syncStatsLoading
+                    ? "..."
+                    : syncStats?.lastPublicNumber
+                      ? `HR-${String(syncStats.lastPublicNumber).padStart(6, "0")}`
+                      : "Chưa có"}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <Button
+                type="button"
+                onClick={() => handleRunLegacySync("publicNumber")}
+                disabled={
+                  !!syncRunningMode ||
+                  syncStatsLoading ||
+                  (syncStats?.missingPublicNumber ?? 0) === 0
+                }
+                className="w-full justify-between rounded-xl bg-stone-900 hover:bg-stone-800 text-white h-11"
+              >
+                <span className="flex items-center gap-2">
+                  {syncRunningMode === "publicNumber" ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Hash className="h-4 w-4 text-[#cda533]" />
+                  )}
+                  Cấp mã HR tự động cho căn thiếu mã
+                </span>
+                <span className="text-xs opacity-80">
+                  {syncStats?.missingPublicNumber ?? 0} căn
+                </span>
+              </Button>
+
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => handleRunLegacySync("category")}
+                disabled={
+                  !!syncRunningMode ||
+                  syncStatsLoading ||
+                  (syncStats?.missingCategory ?? 0) === 0
+                }
+                className="w-full justify-between rounded-xl border-stone-200 h-11"
+              >
+                <span className="flex items-center gap-2">
+                  {syncRunningMode === "category" ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Tags className="h-4 w-4 text-blue-600" />
+                  )}
+                  Gán nhãn Căn hộ dịch vụ (CHDV) cho căn cũ
+                </span>
+                <span className="text-xs text-stone-500">
+                  {syncStats?.missingCategory ?? 0} căn
+                </span>
+              </Button>
+
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => handleRunLegacySync("leaseTerms")}
+                disabled={
+                  !!syncRunningMode ||
+                  syncStatsLoading ||
+                  (syncStats?.missingLeaseTerms ?? 0) === 0
+                }
+                className="w-full justify-between rounded-xl border-emerald-200 bg-emerald-50/40 text-emerald-950 hover:bg-emerald-50 h-11"
+              >
+                <span className="flex items-center gap-2">
+                  {syncRunningMode === "leaseTerms" ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <ReceiptText className="h-4 w-4 text-emerald-700" />
+                  )}
+                  Tự đọc &amp; điền chi phí (tách Wifi, tự gán mặc định)
+                </span>
+                <span className="text-xs text-emerald-700 font-semibold">
+                  {syncStats?.missingLeaseTerms ?? 0} căn
+                </span>
+              </Button>
+
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => handleRunLegacySync("all")}
+                disabled={
+                  !!syncRunningMode ||
+                  syncStatsLoading ||
+                  ((syncStats?.missingPublicNumber ?? 0) === 0 &&
+                    (syncStats?.missingCategory ?? 0) === 0 &&
+                    (syncStats?.missingLeaseTerms ?? 0) === 0)
+                }
+                className="w-full rounded-xl border-[#cda533] bg-[#faf7f0] text-stone-900 hover:bg-[#f3ecd8] font-semibold h-11"
+              >
+                {syncRunningMode === "all" ? (
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                ) : (
+                  <RefreshCcw className="mr-2 h-4 w-4 text-[#9b8052]" />
+                )}
+                Đồng bộ tất cả (Mã HR + CHDV + Chi phí)
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <AlertDialog open={bulkDialogOpen} onOpenChange={setBulkDialogOpen}>
         <AlertDialogContent className="bg-white z-[100] shadow-2xl">

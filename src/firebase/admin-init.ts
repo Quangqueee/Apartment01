@@ -3,6 +3,7 @@ import path from "path";
 import { cert, getApps, initializeApp, type App, type ServiceAccount } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { getFirestore } from "firebase-admin/firestore";
+import { getStorage } from "firebase-admin/storage";
 import { firebaseConfig } from "./config";
 
 const LOCAL_SERVICE_ACCOUNT_FILES = [
@@ -48,28 +49,65 @@ function readServiceAccount(): ServiceAccount | null {
   return null;
 }
 
+function resolveAdminProjectId(serviceAccount: ServiceAccount | null): string {
+  const fromServiceAccount =
+    (serviceAccount as { projectId?: string; project_id?: string } | null)
+      ?.projectId ||
+    (serviceAccount as { projectId?: string; project_id?: string } | null)
+      ?.project_id ||
+    "";
+
+  return (
+    process.env.FIREBASE_PROJECT_ID?.trim() ||
+    fromServiceAccount.trim() ||
+    process.env.GOOGLE_CLOUD_PROJECT?.trim() ||
+    firebaseConfig.projectId
+  );
+}
+
+function resolveAdminStorageBucket(projectId: string): string {
+  const explicitBucket =
+    process.env.FIREBASE_STORAGE_BUCKET?.trim() ||
+    process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET?.trim();
+  if (explicitBucket) return explicitBucket;
+
+  if (projectId && projectId !== firebaseConfig.projectId) {
+    return `${projectId}.firebasestorage.app`;
+  }
+  return firebaseConfig.storageBucket;
+}
+
+const resolvedServiceAccount = readServiceAccount();
+export const adminProjectId = resolveAdminProjectId(resolvedServiceAccount);
+export const adminStorageBucketName = resolveAdminStorageBucket(adminProjectId);
+
 /**
  * Firebase Admin SDK — CHỈ dùng trong server actions / API routes.
  * - Local: serviceAccountKey.json hoặc FIREBASE_SERVICE_ACCOUNT_PATH
- * - App Hosting: Application Default Credentials
+ * - Vercel / VPS: FIREBASE_SERVICE_ACCOUNT_JSON
+ * - Firebase App Hosting / Cloud Run: Application Default Credentials (ADC)
  */
 function createAdminApp(): App {
   const existing = getApps();
   if (existing.length) return existing[0];
 
-  const serviceAccount = readServiceAccount();
-  if (serviceAccount) {
+  if (resolvedServiceAccount) {
     return initializeApp({
-      credential: cert(serviceAccount),
-      projectId: firebaseConfig.projectId,
+      credential: cert(resolvedServiceAccount),
+      projectId: adminProjectId,
+      storageBucket: adminStorageBucketName,
     });
   }
 
   // ADC (Firebase App Hosting / Cloud Run)
-  return initializeApp({ projectId: firebaseConfig.projectId });
+  return initializeApp({
+    projectId: adminProjectId,
+    storageBucket: adminStorageBucketName,
+  });
 }
 
 const adminApp = createAdminApp();
 
 export const adminAuth = getAuth(adminApp);
 export const adminDb = getFirestore(adminApp);
+export const adminStorage = getStorage(adminApp);
