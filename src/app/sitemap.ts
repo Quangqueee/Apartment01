@@ -90,6 +90,12 @@ function staticEntries(): MetadataRoute.Sitemap {
       priority: 0.9,
     },
     {
+      url: absoluteUrl(SITE_PATHS.shortTerm),
+      lastModified: now,
+      changeFrequency: "daily",
+      priority: 0.85,
+    },
+    {
       url: absoluteUrl(SITE_PATHS.about),
       lastModified: now,
       changeFrequency: "monthly",
@@ -127,6 +133,12 @@ function staticEntries(): MetadataRoute.Sitemap {
     },
     {
       url: absoluteUrl(SITE_PATHS.llms),
+      lastModified: now,
+      changeFrequency: "monthly",
+      priority: 0.5,
+    },
+    {
+      url: absoluteUrl(SITE_PATHS.llmsFull),
       lastModified: now,
       changeFrequency: "monthly",
       priority: 0.5,

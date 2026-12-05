@@ -17,6 +17,8 @@ env:
     value: "hanoiresidences"
   - variable: PARTNER_SYNC_TARGET_URL
     value: "https://hunganhland--hunganhland-94ddc.asia-southeast1.hosted.app/api/partner-sync/apartments"
+  - variable: PARTNER_SYNC_FALLBACK_URLS
+    value: "https://hunganhland.com/api/partner-sync/apartments,https://haland.com/api/partner-sync/apartments"
   - variable: PARTNER_SYNC_ALLOWED_SITES
     value: "hunganhland"
   - variable: PARTNER_SYNC_SECRET

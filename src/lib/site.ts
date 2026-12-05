@@ -4,8 +4,9 @@ const sitePhone =
   process.env.NEXT_PUBLIC_SITE_PHONE?.trim() || "+84812442111";
 const sitePhoneDisplay =
   process.env.NEXT_PUBLIC_SITE_PHONE_DISPLAY?.trim() || "081.2442.111";
-const siteBaseUrl =
-  process.env.NEXT_PUBLIC_BASE_URL?.trim() || "https://hanoiresidences.site";
+const siteBaseUrl = (
+  process.env.NEXT_PUBLIC_BASE_URL?.trim() || "https://hanoiresidences.site"
+).replace(/\/+$/, "");
 
 const hasCustomSiteBrand = Boolean(process.env.NEXT_PUBLIC_SITE_NAME?.trim());
 
@@ -58,10 +59,16 @@ export const SITE = {
   areaServed: [
     "Tây Hồ, Hà Nội",
     "Ba Đình, Hà Nội",
+    "Hoàn Kiếm, Hà Nội",
     "Cầu Giấy, Hà Nội",
     "Đống Đa, Hà Nội",
+    "Hai Bà Trưng, Hà Nội",
     "Thanh Xuân, Hà Nội",
+    "Hoàng Mai, Hà Nội",
+    "Long Biên, Hà Nội",
     "Nam Từ Liêm, Hà Nội",
+    "Bắc Từ Liêm, Hà Nội",
+    "Hà Đông, Hà Nội",
   ],
   sameAs: sameAsLinks,
   ogImage: "/images/hero-bg.webp",
@@ -70,12 +77,14 @@ export const SITE = {
 export const SITE_PATHS = {
   home: "/",
   search: "/tim-kiem",
+  shortTerm: "/can-ho-ngan-han",
   about: "/about",
   faq: "/faq",
   privacy: "/chinh-sach-bao-mat",
   terms: "/dieu-khoan-dich-vu",
   partnerRegister: "/partner-register",
   llms: "/llms.txt",
+  llmsFull: "/llms-full.txt",
 } as const;
 
 export function absoluteUrl(path = "/"): string {

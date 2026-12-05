@@ -14,7 +14,7 @@ import { PwaHead } from "@/components/pwa-head";
 import { PwaOrientationLock } from "@/components/pwa-orientation-lock";
 import { cn } from "@/lib/utils";
 import { GA_MEASUREMENT_ID, GTM_ID } from "@/lib/constants";
-import { SITE, SITE_PATHS } from "@/lib/site";
+import { SITE, SITE_PATHS, absoluteUrl } from "@/lib/site";
 import { buildOrganizationJsonLd } from "@/lib/structured-data";
 import {
   PWA_APPLE_TOUCH_ICON,
@@ -58,6 +58,9 @@ export const metadata: Metadata = {
     languages: {
       "vi-VN": SITE.url,
       "x-default": SITE.url,
+    },
+    types: {
+      "text/plain": absoluteUrl(SITE_PATHS.llms),
     },
   },
   robots: {

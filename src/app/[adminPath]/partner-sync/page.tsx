@@ -55,6 +55,7 @@ interface SyncConfigStatus {
   enabled: boolean;
   siteId: string;
   targetUrl: string;
+  targetUrls?: string[];
   targetConfigured: boolean;
   secretConfigured: boolean;
   allowedOriginSites: string[];
@@ -390,6 +391,21 @@ export default function AdminPartnerSyncPage() {
               )}
             </button>
           </div>
+
+          {configStatus.targetUrls && configStatus.targetUrls.length > 0 && (
+            <div className="text-[11px] opacity-90 flex flex-wrap items-center gap-1.5">
+              <span className="font-semibold">Đầu đích gửi sang đối tác (ưu tiên theo thứ tự):</span>
+              {configStatus.targetUrls.map((url, idx) => (
+                <code
+                  key={url}
+                  className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10px] break-all"
+                >
+                  {idx === 0 ? "Chính: " : `Dự phòng ${idx}: `}
+                  {url.replace(/^https?:\/\//i, "").replace(/\/api\/partner-sync\/apartments$/i, "")}
+                </code>
+              ))}
+            </div>
+          )}
 
           {(!configStatus.enabled ||
             !configStatus.targetConfigured ||

@@ -16,7 +16,7 @@ import {
 
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024; // 15MB — khớp storage.rules
 const IMAGE_FETCH_TIMEOUT_MS = 15_000;
-const OUTBOUND_FETCH_TIMEOUT_MS = 12_000;
+const OUTBOUND_FETCH_TIMEOUT_MS = 8_000;
 
 function extensionFromContentType(contentType: string): string {
   const lower = contentType.toLowerCase();
@@ -150,14 +150,33 @@ export function buildOutboundApartmentPayload(params: {
 
 export interface DispatchResult {
   status: "sent" | "failed" | "skipped";
+  targetUrl?: string;
+  triedUrls?: string[];
   httpStatus?: number;
   partnerInboxId?: string;
   duplicateOnPartner?: boolean;
   error?: string;
 }
 
+function shouldFallbackToNextTarget(
+  httpStatus: number,
+  bodyJson: Record<string, unknown>,
+): boolean {
+  // 400/401/403 kèm JSON error từ API đối tác nghĩa là đã chạm đúng endpoint nhận -> không cần thử miền khác
+  if (
+    (httpStatus === 400 || httpStatus === 401 || httpStatus === 403) &&
+    typeof bodyJson.error === "string" &&
+    bodyJson.error.trim().length > 0
+  ) {
+    return false;
+  }
+  // 404, 405, 5xx hoặc trang HTML lỗi của proxy/hosting -> chuyển sang miền dự phòng
+  return true;
+}
+
 /**
  * Chiều gửi đi: gửi căn hộ gốc mới tạo sang đầu nhận của website đối tác kèm HMAC-SHA256.
+ * Hỗ trợ thử tuần tự danh sách nhiều tên miền dự phòng (`config.targetUrls`).
  * Khóa chống lặp vô hạn: chỉ gửi nếu là căn tạo trực tiếp từ hệ thống hiện tại (`originType === "local"`).
  */
 export async function dispatchApartmentToPartner(params: {
@@ -182,7 +201,7 @@ export async function dispatchApartmentToPartner(params: {
     };
   }
 
-  if (!config.enabled || !config.targetUrl || !config.secret) {
+  if (!config.enabled || config.targetUrls.length === 0 || !config.secret) {
     if (forceRecordOnDisabled) {
       return {
         status: "skipped",
@@ -207,68 +226,114 @@ export async function dispatchApartmentToPartner(params: {
   });
 
   const rawBody = JSON.stringify(payload);
-  const timestamp = String(Date.now());
-  const signature = signPartnerSyncPayload(rawBody, timestamp, config.secret);
   const deliveryId = randomUUID();
 
-  let result: DispatchResult;
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(
-      () => controller.abort(),
-      OUTBOUND_FETCH_TIMEOUT_MS,
-    );
+  let result: DispatchResult | null = null;
+  let effectiveTargetUrl = config.targetUrl;
+  const triedUrls: string[] = [];
+  const attemptErrors: string[] = [];
+
+  for (const targetUrl of config.targetUrls) {
+    triedUrls.push(targetUrl);
+    const timestamp = String(Date.now());
+    const signature = signPartnerSyncPayload(rawBody, timestamp, config.secret);
 
     try {
-      const response = await fetch(config.targetUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          [PARTNER_SYNC_HEADERS.siteId]: config.siteId,
-          [PARTNER_SYNC_HEADERS.timestamp]: timestamp,
-          [PARTNER_SYNC_HEADERS.signature]: signature,
-          [PARTNER_SYNC_HEADERS.deliveryId]: deliveryId,
-        },
-        body: rawBody,
-        signal: controller.signal,
-      });
+      const controller = new AbortController();
+      const timeout = setTimeout(
+        () => controller.abort(),
+        OUTBOUND_FETCH_TIMEOUT_MS,
+      );
 
-      const bodyJson = (await response.json().catch(() => ({}))) as Record<
-        string,
-        unknown
-      >;
+      try {
+        const response = await fetch(targetUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            [PARTNER_SYNC_HEADERS.siteId]: config.siteId,
+            [PARTNER_SYNC_HEADERS.timestamp]: timestamp,
+            [PARTNER_SYNC_HEADERS.signature]: signature,
+            [PARTNER_SYNC_HEADERS.deliveryId]: deliveryId,
+          },
+          body: rawBody,
+          signal: controller.signal,
+        });
 
-      if (response.ok) {
-        result = {
-          status: "sent",
-          httpStatus: response.status,
-          partnerInboxId:
-            typeof bodyJson.inboxId === "string" ? bodyJson.inboxId : undefined,
-          duplicateOnPartner: Boolean(bodyJson.duplicate),
-        };
-      } else {
+        const bodyJson = (await response.json().catch(() => ({}))) as Record<
+          string,
+          unknown
+        >;
+
+        if (response.ok) {
+          effectiveTargetUrl = targetUrl;
+          result = {
+            status: "sent",
+            targetUrl,
+            triedUrls,
+            httpStatus: response.status,
+            partnerInboxId:
+              typeof bodyJson.inboxId === "string"
+                ? bodyJson.inboxId
+                : undefined,
+            duplicateOnPartner: Boolean(bodyJson.duplicate),
+          };
+          break;
+        }
+
+        const errText =
+          typeof bodyJson.error === "string"
+            ? bodyJson.error
+            : `HTTP ${response.status}`;
+
+        if (!shouldFallbackToNextTarget(response.status, bodyJson)) {
+          effectiveTargetUrl = targetUrl;
+          result = {
+            status: "failed",
+            targetUrl,
+            triedUrls,
+            httpStatus: response.status,
+            error: errText,
+          };
+          break;
+        }
+
+        attemptErrors.push(`${targetUrl} (${errText})`);
         result = {
           status: "failed",
+          targetUrl,
+          triedUrls,
           httpStatus: response.status,
-          error:
-            typeof bodyJson.error === "string"
-              ? bodyJson.error
-              : `Đối tác trả mã lỗi HTTP ${response.status}.`,
+          error: errText,
         };
+      } finally {
+        clearTimeout(timeout);
       }
-    } finally {
-      clearTimeout(timeout);
-    }
-  } catch (err) {
-    result = {
-      status: "failed",
-      error:
+    } catch (err) {
+      const errMsg =
         err instanceof Error
           ? err.name === "AbortError"
-            ? "Quá thời gian kết nối tới server đối tác (timeout)."
+            ? "timeout"
             : err.message
-          : "Lỗi kết nối mạng tới server đối tác.",
-    };
+          : "lỗi mạng";
+      attemptErrors.push(`${targetUrl} (${errMsg})`);
+      result = {
+        status: "failed",
+        targetUrl,
+        triedUrls,
+        error: errMsg,
+      };
+    }
+  }
+
+  const finalResult: DispatchResult = result || {
+    status: "failed",
+    targetUrl: effectiveTargetUrl,
+    triedUrls,
+    error: "Không có đầu nhận đối tác nào phản hồi.",
+  };
+
+  if (finalResult.status === "failed" && attemptErrors.length > 1) {
+    finalResult.error = `Đã thử ${attemptErrors.length} tên miền đối tác nhưng đều lỗi: ${attemptErrors.join(" | ")}`;
   }
 
   const outboxRecord: PartnerSyncOutboxItem = {
@@ -280,14 +345,19 @@ export async function dispatchApartmentToPartner(params: {
     sourceCode: payload.apartment.sourceCode,
     district: payload.apartment.district,
     price: payload.apartment.price,
-    targetUrl: config.targetUrl,
-    status: result.status,
-    ...(result.duplicateOnPartner !== undefined
-      ? { duplicateOnPartner: result.duplicateOnPartner }
+    targetUrl: effectiveTargetUrl,
+    triedUrls,
+    status: finalResult.status,
+    ...(finalResult.duplicateOnPartner !== undefined
+      ? { duplicateOnPartner: finalResult.duplicateOnPartner }
       : {}),
-    ...(result.partnerInboxId ? { partnerInboxId: result.partnerInboxId } : {}),
-    ...(result.httpStatus !== undefined ? { httpStatus: result.httpStatus } : {}),
-    ...(result.error ? { lastError: result.error } : { lastError: "" }),
+    ...(finalResult.partnerInboxId
+      ? { partnerInboxId: finalResult.partnerInboxId }
+      : {}),
+    ...(finalResult.httpStatus !== undefined
+      ? { httpStatus: finalResult.httpStatus }
+      : {}),
+    ...(finalResult.error ? { lastError: finalResult.error } : { lastError: "" }),
     attempts,
     createdAt: String(prevData.createdAt || nowIso),
     updatedAt: nowIso,
@@ -297,7 +367,7 @@ export async function dispatchApartmentToPartner(params: {
     console.error("Failed writing partner_sync_outbox:", err);
   });
 
-  return result;
+  return finalResult;
 }
 
 /**

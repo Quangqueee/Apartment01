@@ -14,8 +14,63 @@ export interface PartnerSyncConfig {
   enabled: boolean;
   siteId: string;
   targetUrl: string;
+  targetUrls: string[];
   secret: string;
   allowedOriginSites: string[];
+}
+
+export const PARTNER_SYNC_ENDPOINT_PATH = "/api/partner-sync/apartments";
+
+/**
+ * Tên miền dự phòng mặc định theo mã hệ thống để đồng bộ không bị gián đoạn
+ * khi một trong các tên miền chưa trỏ DNS, đang chuyển miền hoặc tạm lỗi.
+ */
+const DEFAULT_PARTNER_FALLBACK_TARGETS: Record<string, string[]> = {
+  // Website 1 (Hanoi Residences) -> gửi sang Website 2 (Hùng Anh Land)
+  hanoiresidences: [
+    "https://hunganhland--hunganhland-94ddc.asia-southeast1.hosted.app/api/partner-sync/apartments",
+    "https://hunganhland.com/api/partner-sync/apartments",
+    "https://haland.com/api/partner-sync/apartments",
+  ],
+  "hanoi-residences": [
+    "https://hunganhland--hunganhland-94ddc.asia-southeast1.hosted.app/api/partner-sync/apartments",
+    "https://hunganhland.com/api/partner-sync/apartments",
+    "https://haland.com/api/partner-sync/apartments",
+  ],
+  // Website 2 (Hùng Anh Land) -> gửi sang Website 1 (Hanoi Residences)
+  hunganhland: [
+    "https://hanoiresidences.site/api/partner-sync/apartments",
+    "https://hanoiresidences.com/api/partner-sync/apartments",
+  ],
+};
+
+export function normalizePartnerSyncTargetUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const withProtocol = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`;
+  try {
+    const parsed = new URL(withProtocol);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
+    const cleanPath = parsed.pathname.replace(/\/+$/, "");
+    if (!cleanPath || cleanPath === "/") {
+      parsed.pathname = PARTNER_SYNC_ENDPOINT_PATH;
+    } else {
+      parsed.pathname = cleanPath;
+    }
+    return parsed.toString();
+  } catch {
+    return "";
+  }
+}
+
+function parseTargetUrlList(raw?: string): string[] {
+  if (!raw) return [];
+  return raw
+    .split(/[\n,;]+/)
+    .map((entry) => normalizePartnerSyncTargetUrl(entry))
+    .filter(Boolean);
 }
 
 export function getPartnerSyncConfig(
@@ -26,7 +81,17 @@ export function getPartnerSyncConfig(
     env.NEXT_PUBLIC_SITE_ID ||
     "hanoi-residences"
   ).trim();
-  const targetUrl = (env.PARTNER_SYNC_TARGET_URL || "").trim();
+  const primaryList = parseTargetUrlList(env.PARTNER_SYNC_TARGET_URL);
+  const fallbackList = parseTargetUrlList(env.PARTNER_SYNC_FALLBACK_URLS);
+  const builtinFallbacks =
+    primaryList.length > 0 || fallbackList.length > 0
+      ? DEFAULT_PARTNER_FALLBACK_TARGETS[siteId.toLowerCase()] || []
+      : [];
+
+  const targetUrls = Array.from(
+    new Set([...primaryList, ...fallbackList, ...builtinFallbacks]),
+  );
+  const targetUrl = targetUrls[0] || "";
   const secret = (env.PARTNER_SYNC_SECRET || "").trim();
   const enabledFlag = (env.PARTNER_SYNC_ENABLED || "").trim().toLowerCase();
   const enabled = enabledFlag === "true" || enabledFlag === "1";
@@ -39,6 +104,7 @@ export function getPartnerSyncConfig(
     enabled,
     siteId,
     targetUrl,
+    targetUrls,
     secret,
     allowedOriginSites,
   };
@@ -130,6 +196,7 @@ export interface PartnerSyncOutboxItem {
   district?: string;
   price?: number;
   targetUrl: string;
+  triedUrls?: string[];
   status: "sent" | "failed" | "skipped";
   duplicateOnPartner?: boolean;
   partnerInboxId?: string;

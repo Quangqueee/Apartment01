@@ -12,6 +12,9 @@ export default function robots(): MetadataRoute.Robots {
     "/reset-password",
     "/profile",
     "/favorites",
+    "/gio-xem-nha",
+    "/so-sanh",
+    "/de-xuat/",
   ];
 
   const aiUserAgents = [
@@ -19,7 +22,9 @@ export default function robots(): MetadataRoute.Robots {
     "ChatGPT-User",
     "OAI-SearchBot",
     "PerplexityBot",
+    "Perplexity-User",
     "ClaudeBot",
+    "Claude-User",
     "anthropic-ai",
     "Claude-SearchBot",
     "Google-Extended",
@@ -29,18 +34,21 @@ export default function robots(): MetadataRoute.Robots {
     "CCBot",
     "meta-externalagent",
     "Bytespider",
+    "DuckAssistBot",
+    "MistralAI-User",
+    "YouBot",
   ];
 
   return {
     rules: [
       {
         userAgent: "*",
-        allow: ["/", SITE_PATHS.llms],
+        allow: ["/", SITE_PATHS.llms, SITE_PATHS.llmsFull],
         disallow: disallowRoutes,
       },
       {
         userAgent: aiUserAgents,
-        allow: ["/", SITE_PATHS.llms],
+        allow: ["/", SITE_PATHS.llms, SITE_PATHS.llmsFull],
         disallow: disallowRoutes,
       },
     ],

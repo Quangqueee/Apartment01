@@ -3,6 +3,7 @@ import { getApartmentById as getApartmentByIdServer } from "@/lib/data";
 import { use } from "react";
 import ApartmentDetailsPageClient from "@/components/apartment-details-page-client";
 import { notFound } from "next/navigation";
+import { SITE, absoluteUrl } from "@/lib/site";
 
 type PageProps = {
   params: Promise<{ id: string }>;
@@ -41,8 +42,8 @@ export async function generateMetadata({
     openGraph: {
       title: title,
       description: description,
-      url: `https://hanoiresidence.site/apartments/${id}`,
-      siteName: "Hanoi Residences",
+      url: absoluteUrl(`/apartments/${id}`),
+      siteName: SITE.name,
       images: [
         {
           url: primaryImage,

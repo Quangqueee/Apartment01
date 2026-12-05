@@ -42,6 +42,7 @@ export function buildOrganizationJsonLd() {
         "@type": "RealEstateAgent",
         "@id": organizationId(),
         name: SITE.name,
+        alternateName: [SITE.name, "hanoiresidences.site", "hanoiresidences.com"],
         legalName: SITE.legalName,
         url: SITE.url,
         image: absoluteUrl(SITE.ogImage),
@@ -50,6 +51,13 @@ export function buildOrganizationJsonLd() {
         email: SITE.email,
         priceRange: SITE.priceRange,
         areaServed: SITE.areaServed,
+        knowsAbout: [
+          "Cho thuê căn hộ dịch vụ tại Hà Nội",
+          "Cho thuê chung cư cao cấp tại Hà Nội",
+          "Cho thuê căn hộ ngắn hạn tại Hà Nội",
+          "Cho thuê nhà nguyên căn tại Hà Nội",
+          "Căn hộ cho người nước ngoài (expat) tại Tây Hồ, Ba Đình, Cầu Giấy, Đống Đa",
+        ],
         sameAs: [...SITE.sameAs],
         address: {
           "@type": "PostalAddress",

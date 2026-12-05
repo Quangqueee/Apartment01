@@ -28,6 +28,35 @@ test("getPartnerSyncConfig parses env values cleanly", () => {
   );
   assert.equal(cfg.secret, "super-secret-key-123");
   assert.deepEqual(cfg.allowedOriginSites, ["site-b", "site-c"]);
+  assert.deepEqual(cfg.targetUrls, [
+    "https://site-b.example.com/api/partner-sync/apartments",
+  ]);
+});
+
+test("getPartnerSyncConfig normalizes domains and wires multi-domain fallbacks", () => {
+  const site1Cfg = getPartnerSyncConfig({
+    PARTNER_SYNC_ENABLED: "true",
+    PARTNER_SYNC_SITE_ID: "hanoiresidences",
+    PARTNER_SYNC_TARGET_URL: "hunganhland.com",
+    PARTNER_SYNC_FALLBACK_URLS: "https://haland.com/",
+    PARTNER_SYNC_SECRET: "secret-1",
+  });
+  assert.deepEqual(site1Cfg.targetUrls, [
+    "https://hunganhland.com/api/partner-sync/apartments",
+    "https://haland.com/api/partner-sync/apartments",
+    "https://hunganhland--hunganhland-94ddc.asia-southeast1.hosted.app/api/partner-sync/apartments",
+  ]);
+
+  const site2Cfg = getPartnerSyncConfig({
+    PARTNER_SYNC_ENABLED: "true",
+    PARTNER_SYNC_SITE_ID: "hunganhland",
+    PARTNER_SYNC_TARGET_URL: "https://hanoiresidences.site/api/partner-sync/apartments",
+    PARTNER_SYNC_SECRET: "secret-1",
+  });
+  assert.deepEqual(site2Cfg.targetUrls, [
+    "https://hanoiresidences.site/api/partner-sync/apartments",
+    "https://hanoiresidences.com/api/partner-sync/apartments",
+  ]);
 });
 
 test("HMAC signing and verification succeed for valid request and reject tampering/replay/self-loop", () => {

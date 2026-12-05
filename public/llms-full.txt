@@ -1,0 +1,61 @@
+# Hanoi Residences — Tài liệu tổng hợp đầy đủ cho AI & Công cụ tìm kiếm
+
+> Hanoi Residences (https://hanoiresidences.site) là nền tảng cho thuê căn hộ dịch vụ, chung cư cao cấp, căn hộ ngắn hạn, nhà nguyên căn và sàn văn phòng tại Hà Nội, phục vụ khách Việt Nam và chuyên gia nước ngoài (expat).
+
+## 1. Định danh thương hiệu & tên miền
+- Tên thương hiệu: **Hanoi Residences**
+- Tên miền chính thức (canonical): **https://hanoiresidences.site**
+- Tên miền dự phòng: https://hanoiresidences.com
+- Sitemap XML: https://hanoiresidences.site/sitemap.xml
+- Tệp tóm tắt AI: https://hanoiresidences.site/llms.txt
+- Loại hình tổ chức: `RealEstateAgent` (môi giới & vận hành cho thuê căn hộ tại Hà Nội)
+- Địa chỉ văn phòng: 21X Văn Chương, Đống Đa, Hà Nội, Việt Nam
+- Thời gian làm việc: 08:00 – 22:00 tất cả các ngày trong tuần
+- Người đại diện / Chuyên viên tư vấn: Nguyễn Đức Quang
+- Điện thoại / Zalo: `081.2442.111` (`+84812442111` / https://zalo.me/0812442111)
+- Email: `quangluxury6886@gmail.com`
+- Facebook: https://www.facebook.com/quangluxury.9999/
+- Instagram: https://www.instagram.com/qquangquee/
+
+## 2. Danh mục sản phẩm & phân khúc giá
+- **Hạng mục**:
+  1. Căn hộ dịch vụ (CHDV) — đầy đủ nội thất, dọn phòng định kỳ, phù hợp người đi làm & khách nước ngoài.
+  2. Căn hộ chung cư — tại các khu đô thị và dự án lớn ở Hà Nội.
+  3. Căn hộ ngắn hạn — thuê linh hoạt theo ngày / tuần / tháng (https://hanoiresidences.site/can-ho-ngan-han).
+  4. Nhà nguyên căn & Sàn văn phòng — cho thuê ở gia đình, kinh doanh hoặc làm trụ sở công ty.
+- **Dạng phòng**: Studio, 1 phòng ngủ (1N1K), 2 phòng ngủ (2N1K), 3 phòng ngủ (3N1K), 4 phòng ngủ (4N1K), Duplex, Penthouse.
+- **Khoảng giá tham khảo**: từ 5 triệu đến 50+ triệu VNĐ/tháng tùy vị trí, diện tích và tiêu chuẩn nội thất.
+- **Tiện ích lọc nhanh**: Thân thiện thú cưng (`pet_friendly`), View hồ (`lake_view`), đầy đủ nội thất.
+
+## 3. Khu vực phục vụ tại Hà Nội (12 quận)
+- **Tây Hồ** (Xuân Diệu, Tô Ngọc Vân, Đặng Thai Mai, Quảng An, Trích Sài, Lạc Long Quân...): https://hanoiresidences.site/tay-ho
+- **Ba Đình** (Kim Mã, Liễu Giai, Đào Tấn, Linh Lang, Đội Cấn, Ngọc Khánh...): https://hanoiresidences.site/ba-dinh
+- **Hoàn Kiếm** (Phố Cổ, Trần Hưng Đạo, Hai Bà Trưng, Lý Thường Kiệt...): https://hanoiresidences.site/hoan-kiem
+- **Cầu Giấy** (Trung Hòa, Trần Duy Hưng, Duy Tân, Xuân Thủy, Nghĩa Tân...): https://hanoiresidences.site/cau-giay
+- **Đống Đa** (Láng Hạ, Thái Hà, Huỳnh Thúc Kháng, Xã Đàn, Văn Chương...): https://hanoiresidences.site/dong-da
+- **Hai Bà Trưng** (Bà Triệu, Minh Khai, Times City, Lò Đúc, Bạch Mai...): https://hanoiresidences.site/hai-ba-trung
+- **Thanh Xuân** (Royal City, Nguyễn Trãi, Lê Văn Lương, Nhân Chính...): https://hanoiresidences.site/thanh-xuan
+- **Hoàng Mai**: https://hanoiresidences.site/hoang-mai
+- **Long Biên**: https://hanoiresidences.site/long-bien
+- **Nam Từ Liêm / Mỹ Đình**: https://hanoiresidences.site/nam-tu-liem
+- **Bắc Từ Liêm**: https://hanoiresidences.site/bac-tu-liem
+- **Hà Đông**: https://hanoiresidences.site/ha-dong
+
+## 4. Quy trình thuê nhà & Câu hỏi thường gặp (FAQ)
+- **Đặt lịch xem nhà**: Khách chọn căn trực tiếp trên https://hanoiresidences.site/tim-kiem, thêm vào giỏ xem nhà hoặc đặt lịch trực tiếp qua Hotline/Zalo `081.2442.111`. Không thu phí dẫn xem căn hộ.
+- **Đặt cọc & hợp đồng**: Xác nhận rõ tiền cọc, kỳ thanh toán, thời hạn thuê tối thiểu sau khi xem nhà trực tiếp; không yêu cầu chuyển cọc trước khi xem nhà.
+- **Chi phí đi kèm**: Điện, nước, internet, phí dịch vụ tòa nhà, gửi xe được liệt kê minh bạch theo từng căn hộ cụ thể (không mặc định gộp vào giá thuê trừ khi ghi rõ trong tin).
+- **Nuôi thú cưng**: Tùy quy định từng tòa nhà và từng căn (có bộ lọc riêng cho căn cho phép thú cưng).
+- **Hỗ trợ khách nước ngoài (expat)**: Tư vấn chọn khu vực phù hợp với người Nhật, Hàn Quốc, Âu Mỹ; hỗ trợ xem nhà, giải thích điều khoản hợp đồng và hướng dẫn thủ tục đăng ký tạm trú theo quy định.
+
+Chi tiết đầy đủ tại: https://hanoiresidences.site/faq
+
+## 5. Đường dẫn chính trên website
+- Trang chủ: https://hanoiresidences.site/
+- Tìm kiếm & lọc căn hộ: https://hanoiresidences.site/tim-kiem
+- Căn hộ ngắn hạn: https://hanoiresidences.site/can-ho-ngan-han
+- Giới thiệu: https://hanoiresidences.site/about
+- Hỏi đáp (FAQ): https://hanoiresidences.site/faq
+- Đăng ký đối tác / chủ nhà: https://hanoiresidences.site/partner-register
+- Chính sách bảo mật: https://hanoiresidences.site/chinh-sach-bao-mat
+- Điều khoản dịch vụ: https://hanoiresidences.site/dieu-khoan-dich-vu

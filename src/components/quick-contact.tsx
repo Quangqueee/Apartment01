@@ -1,4 +1,5 @@
-import { Phone, Mail, MapPin, MessageCircle } from "lucide-react";
+import { Phone, Mail, MapPin } from "lucide-react";
+import { SITE } from "@/lib/site";
 
 export default function QuickContact() {
   return (
@@ -24,7 +25,7 @@ export default function QuickContact() {
                 <Phone size={24} className="text-primary group-hover:text-white" />
               </div>
               <span className="block text-[10px] font-black uppercase text-gray-400 tracking-widest mb-1">Hotline 24/7</span>
-              <a href="tel:+84812442111" className="text-lg font-black text-gray-900 hover:text-primary transition-colors">+84 81 2442 111</a>
+              <a href={`tel:${SITE.telephone}`} className="text-lg font-black text-gray-900 hover:text-primary transition-colors">{SITE.telephoneDisplay}</a>
             </div>
 
             <div className="bg-white p-8 rounded-[2.5rem] shadow-sm border border-gray-100 hover:shadow-xl transition-all group">
@@ -32,7 +33,7 @@ export default function QuickContact() {
                 <Mail size={24} className="text-primary group-hover:text-white" />
               </div>
               <span className="block text-[10px] font-black uppercase text-gray-400 tracking-widest mb-1">Email gửi báo giá</span>
-              <a href="mailto:contact@hanoiresidences.vn" className="text-lg font-black text-gray-900 hover:text-primary transition-colors break-all">contact@hanoiresidences.vn</a>
+              <a href={`mailto:${SITE.email}`} className="text-lg font-black text-gray-900 hover:text-primary transition-colors break-all">{SITE.email}</a>
             </div>
 
             <div className="md:col-span-2 bg-white p-8 rounded-[2.5rem] shadow-sm border border-gray-100 hover:shadow-xl transition-all group flex items-start gap-8">
@@ -41,7 +42,7 @@ export default function QuickContact() {
               </div>
               <div>
                 <span className="block text-[10px] font-black uppercase text-gray-400 tracking-widest mb-1">Trụ sở chính</span>
-                <p className="text-lg font-black text-gray-900 leading-tight italic">21X Van Chuong, Dong Da, Hanoi</p>
+                <p className="text-lg font-black text-gray-900 leading-tight italic">{SITE.streetAddress}, {SITE.addressLocality}, {SITE.addressRegion}</p>
               </div>
             </div>
           </div>

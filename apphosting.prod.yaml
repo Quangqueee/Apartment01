@@ -1,5 +1,7 @@
 # Settings for the "prod" environment
 env:
+  - variable: NEXT_PUBLIC_BASE_URL
+    value: 'https://hanoiresidences.site'
   - variable: NEXT_PUBLIC_ADMIN_SECRET_PATH
     value: 'dhnatncnegzrag'
   - variable: NEXT_PUBLIC_GTM_ID

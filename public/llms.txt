@@ -1,66 +1,55 @@
 # Hanoi Residences
 
-> Nền tảng cho thuê căn hộ cao cấp và căn hộ dịch vụ tại Hà Nội, phục vụ khách hàng Việt Nam và cộng đồng chuyên gia nước ngoài (Nhật Bản, Hàn Quốc, và các quốc tịch khác) đang sinh sống và làm việc tại Hà Nội.
+> Nền tảng cho thuê căn hộ cao cấp, căn hộ dịch vụ (CHDV), chung cư, căn hộ ngắn hạn, nhà nguyên căn và sàn văn phòng tại Hà Nội — phục vụ khách hàng Việt Nam và cộng đồng chuyên gia nước ngoài (Nhật Bản, Hàn Quốc, châu Âu, Mỹ...) đang sinh sống và làm việc tại Hà Nội.
 
-Hanoi Residences quản lý và cho thuê danh mục căn hộ chung cư cao cấp tại các khu vực trung tâm và khu đô thị quốc tế của Hà Nội, bao gồm Tây Hồ, Ba Đình, Cầu Giấy, Đống Đa, Thanh Xuân, Nam Từ Liêm (Mỹ Đình), và Trung Hòa - Nhân Chính. Nền tảng cung cấp thông tin minh bạch về giá, hình ảnh thực tế, tiện ích, và hỗ trợ toàn diện từ tìm kiếm đến ký hợp đồng.
+Website chính thức: https://hanoiresidences.site
+Tên miền dự phòng: https://hanoiresidences.com
+Sitemap XML: https://hanoiresidences.site/sitemap.xml
+Bản mô tả đầy đủ cho AI: https://hanoiresidences.site/llms-full.txt
+Ngôn ngữ chính: tiếng Việt (có hỗ trợ tư vấn tiếng Anh cho khách expat)
+Loại hình: RealEstateAgent / cho thuê căn hộ dài hạn & ngắn hạn tại Hà Nội
 
-Website: https://hanoiresidences.site
-Ngôn ngữ chính: tiếng Việt
-Loại hình: RealEstateAgent / cho thuê căn hộ (lease)
+## Hạng mục & Dịch vụ cốt lõi
 
-## Dịch vụ cốt lõi
+- **Căn hộ dịch vụ (CHDV) & Chung cư cao cấp**: Studio, 1–4 phòng ngủ, Duplex, Penthouse, đầy đủ nội thất tại 12 quận nội thành Hà Nội.
+- **Căn hộ ngắn hạn**: Thuê theo ngày / tuần / tháng linh hoạt tại khu vực trung tâm ([https://hanoiresidences.site/can-ho-ngan-han](https://hanoiresidences.site/can-ho-ngan-han)).
+- **Nhà nguyên căn & Sàn văn phòng**: Cho thuê nhà nguyên căn để ở / kinh doanh và mặt bằng văn phòng.
+- **Thông tin minh bạch**: Hình ảnh thực tế, giá niêm yết rõ ràng (khoảng 5–50 triệu đồng/tháng tùy căn), thông tin chi phí điện/nước/dịch vụ và điều kiện cọc/hợp đồng cụ thể.
+- **Hỗ trợ khách thuê nước ngoài**: Dẫn xem nhà trực tiếp, tư vấn khu vực phù hợp (gần hồ Tây, trường quốc tế, văn phòng, an ninh), hỗ trợ thủ tục hợp đồng và hướng dẫn tạm trú.
+- **Hợp tác chủ nhà & đối tác**: Đăng tin cho thuê, môi giới lấp phòng hoặc quản lý vận hành trọn gói.
 
-- Cho thuê căn hộ chung cư cao cấp: studio, 1-4 phòng ngủ, duplex, penthouse, tại các vị trí trung tâm và khu vực có đông cộng đồng người nước ngoài sinh sống.
-- Thông tin minh bạch: hình ảnh thực tế, giá niêm yết rõ ràng (khoảng 5–50 triệu đồng/tháng tùy căn), mô tả chi tiết tiện ích từng căn hộ.
-- Hỗ trợ khách thuê nước ngoài: xem nhà trực tiếp, tư vấn khu vực phù hợp theo nhu cầu (gần trường quốc tế, gần văn phòng, an ninh khu vực), hỗ trợ thủ tục hợp đồng thuê nhà.
-- Đội ngũ tư vấn hỗ trợ khách hàng trong quá trình tìm kiếm và ký kết hợp đồng thuê.
-- Hợp tác với chủ nhà: môi giới lấp phòng hoặc quản lý vận hành trọn gói.
+## Thông tin doanh nghiệp
 
-## Đối tượng khách hàng
-
-Hanoi Residences phục vụ:
-- Khách hàng Việt Nam có nhu cầu thuê căn hộ cao cấp hoặc căn hộ dịch vụ.
-- Chuyên gia, kỹ sư, quản lý người Nhật Bản và Hàn Quốc làm việc tại Hà Nội.
-- Cộng đồng người nước ngoài (expat) làm việc tại các khu công nghiệp, văn phòng đại diện, và doanh nghiệp FDI tại Hà Nội.
-
-## Sự kiện và số liệu (công bố trên website)
-
-- Thành lập / hoạt động từ: 2020
+- Hoạt động từ: 2020
 - Văn phòng: 21X Văn Chương, Đống Đa, Hà Nội
 - Giờ hỗ trợ: 08:00–22:00 hàng ngày
-- Liên hệ: Nguyễn Đức Quang — điện thoại 081.2442.111 — email quangluxury6886@gmail.com
+- Chuyên viên phụ trách: Nguyễn Đức Quang
+- Hotline / Zalo: 081.2442.111 (https://zalo.me/0812442111)
+- Email: quangluxury6886@gmail.com
+- Facebook: https://www.facebook.com/quangluxury.9999/
 
-## Câu hỏi thường gặp (tóm tắt)
+## Danh mục khu vực tại Hà Nội (12 quận)
 
-- Xem nhà: đặt lịch qua điện thoại, Facebook, Zalo hoặc trang chi tiết căn hộ.
-- Cọc và hợp đồng: tùy căn, xác nhận sau khi xem nhà; không chốt cọc qua điện thoại nếu chưa xem.
-- Thú cưng: tùy listing (pet friendly) và quy định tòa nhà.
-- Phí dịch vụ / gửi xe / internet: không mặc định gồm trong giá; đối chiếu tin đăng.
-- Khách nước ngoài: có hỗ trợ xem nhà, hợp đồng và hướng dẫn tạm trú khi nguồn cho phép.
-
-Chi tiết đầy đủ: https://hanoiresidences.site/faq
-
-## Liên kết và tài nguyên
-
-- [Trang chủ](https://hanoiresidences.site/)
-- [Tìm kiếm căn hộ đang cho thuê](https://hanoiresidences.site/tim-kiem)
 - [Thuê căn hộ Tây Hồ](https://hanoiresidences.site/tay-ho)
 - [Thuê căn hộ Ba Đình](https://hanoiresidences.site/ba-dinh)
+- [Thuê căn hộ Hoàn Kiếm](https://hanoiresidences.site/hoan-kiem)
 - [Thuê căn hộ Cầu Giấy](https://hanoiresidences.site/cau-giay)
 - [Thuê căn hộ Đống Đa](https://hanoiresidences.site/dong-da)
+- [Thuê căn hộ Hai Bà Trưng](https://hanoiresidences.site/hai-ba-trung)
 - [Thuê căn hộ Thanh Xuân](https://hanoiresidences.site/thanh-xuan)
+- [Thuê căn hộ Hoàng Mai](https://hanoiresidences.site/hoang-mai)
+- [Thuê căn hộ Long Biên](https://hanoiresidences.site/long-bien)
 - [Thuê căn hộ Nam Từ Liêm / Mỹ Đình](https://hanoiresidences.site/nam-tu-liem)
+- [Thuê căn hộ Bắc Từ Liêm](https://hanoiresidences.site/bac-tu-liem)
+- [Thuê căn hộ Hà Đông](https://hanoiresidences.site/ha-dong)
+
+## Liên kết chính
+
+- [Trang chủ Hanoi Residences](https://hanoiresidences.site/)
+- [Tìm kiếm căn hộ đang cho thuê](https://hanoiresidences.site/tim-kiem)
+- [Căn hộ cho thuê ngắn hạn](https://hanoiresidences.site/can-ho-ngan-han)
 - [Về chúng tôi](https://hanoiresidences.site/about)
-- [Câu hỏi thường gặp](https://hanoiresidences.site/faq)
+- [Câu hỏi thường gặp (FAQ)](https://hanoiresidences.site/faq)
+- [Đăng ký trở thành đối tác / chủ nhà](https://hanoiresidences.site/partner-register)
 - [Chính sách bảo mật](https://hanoiresidences.site/chinh-sach-bao-mat)
 - [Điều khoản dịch vụ](https://hanoiresidences.site/dieu-khoan-dich-vu)
-- [Đăng ký trở thành đối tác / chủ nhà](https://hanoiresidences.site/partner-register)
-- [Liên hệ tư vấn Facebook](https://www.facebook.com/quangluxury.9999/)
-
-## Liên hệ
-
-Chuyên viên tư vấn: Nguyễn Đức Quang
-Điện thoại: 081.2442.111
-Email: quangluxury6886@gmail.com
-Địa chỉ: 21X Văn Chương, Đống Đa, Hà Nội
-Kênh liên hệ: Facebook Quang Luxury, Zalo 0812442111, hoặc qua trang chủ website.
