@@ -9,3 +9,15 @@ env:
     value: "GTM-WBW36JRV"
   - variable: NEXT_PUBLIC_GA_ID
     value: "G-4LXVB7FZW8"
+  - variable: PARTNER_SYNC_ENABLED
+    value: "true"
+  - variable: PARTNER_SYNC_SITE_ID
+    value: "hanoiresidences"
+  - variable: PARTNER_SYNC_TARGET_URL
+    value: "https://hunganhland--hunganhland-94ddc.asia-southeast1.hosted.app/api/partner-sync/apartments"
+  - variable: PARTNER_SYNC_ALLOWED_SITES
+    value: "hunganhland"
+  - variable: PARTNER_SYNC_SECRET
+    secret: PARTNER_SYNC_SECRET
+    availability:
+      - RUNTIME
