@@ -1737,10 +1737,10 @@ export default function SOPDocsPage() {
                     <p className="mb-4 text-red-600 font-medium">
                       ❌❌ Xem thêm căn hộ cao cấp tại Website:{" "}
                       <a
-                        href="https://hanoiresidence.site"
+                        href="https://hanoiresidences.site"
                         className="text-blue-600 hover:underline font-medium"
                       >
-                        https://hanoiresidence.site
+                        https://hanoiresidences.site
                       </a>{" "}
                       (Update hàng ngày)
                     </p>

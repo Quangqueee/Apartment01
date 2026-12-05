@@ -147,6 +147,7 @@ export default function RootLayout({
       <PwaHead />
       {GTM_ID ? <GoogleTagManager gtmId={GTM_ID} /> : null}
       <body
+        suppressHydrationWarning
         className={cn(
           "min-h-dvh bg-background font-body text-foreground antialiased overflow-x-clip",
           beVietnamPro.variable,

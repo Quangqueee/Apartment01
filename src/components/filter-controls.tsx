@@ -136,10 +136,7 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
       router.push(
         buildSearchHref({
           query: filters.query.trim(),
-          category:
-            categoryTouched || filters.category !== "serviced_apartment"
-              ? filters.category
-              : undefined,
+          category: filters.category,
           districts: filters.district,
           price:
             isNoPriceInput || isDefaultPrice ? undefined : serializedPrice,

@@ -99,47 +99,60 @@ function sortAdminApartments(
   return copy;
 }
 
-async function firstWhereEqual(
+async function allWhereEqual(
   field: "sourceCode" | "landlordPhoneNumber" | "publicNumber",
   value: string | number,
-): Promise<Apartment | null> {
+): Promise<Apartment[]> {
   const snap = await getDocs(
-    query(apartmentsCol(), where(field, "==", value), limit(1)),
+    query(apartmentsCol(), where(field, "==", value), limit(200)),
   );
-  if (snap.empty) return null;
-  return mapApartment(snap.docs[0]);
+  return snap.docs.map(mapApartment);
 }
 
-async function findExactAdminApartment(
-  raw: string,
-): Promise<Apartment | null> {
+async function findExactAdminApartments(raw: string): Promise<Apartment[]> {
   const trimmed = raw.trim();
-  if (!trimmed) return null;
+  if (!trimmed) return [];
 
-  if (/^[A-Za-z0-9]{16,}$/.test(trimmed)) {
-    const snap = await getDoc(doc(db, COLLECTION, trimmed));
-    if (snap.exists()) return mapApartment(snap);
+  const lookups: Array<Promise<Apartment[]>> = [
+    allWhereEqual("sourceCode", trimmed),
+  ];
+
+  const upper = trimmed.toUpperCase();
+  if (upper !== trimmed) {
+    lookups.push(allWhereEqual("sourceCode", upper));
   }
 
-  const lookups: Array<Promise<Apartment | null>> = [
-    firstWhereEqual("sourceCode", trimmed),
-  ];
+  if (/^[A-Za-z0-9_-]{16,}$/.test(trimmed)) {
+    lookups.push(
+      getDoc(doc(db, COLLECTION, trimmed)).then((snap) =>
+        snap.exists() ? [mapApartment(snap)] : [],
+      ),
+    );
+  }
 
   const hrMatch = /^(?:HR[- ]?|#)0*(\d{1,12})$/i.exec(trimmed);
   if (hrMatch) {
-    lookups.push(firstWhereEqual("publicNumber", Number(hrMatch[1])));
+    lookups.push(allWhereEqual("publicNumber", Number(hrMatch[1])));
+  } else if (/^\d{1,6}$/.test(trimmed)) {
+    lookups.push(allWhereEqual("publicNumber", Number(trimmed)));
   }
 
   const digits = trimmed.replace(/\D/g, "");
   if (digits.length >= 8) {
-    lookups.push(firstWhereEqual("landlordPhoneNumber", trimmed));
+    lookups.push(allWhereEqual("landlordPhoneNumber", trimmed));
     if (digits !== trimmed) {
-      lookups.push(firstWhereEqual("landlordPhoneNumber", digits));
+      lookups.push(allWhereEqual("landlordPhoneNumber", digits));
     }
   }
 
-  const found = await Promise.all(lookups);
-  return found.find((item): item is Apartment => item !== null) ?? null;
+  const groups = await Promise.all(lookups);
+  const byId = new Map<string, Apartment>();
+  for (const list of groups) {
+    for (const apt of list) {
+      if (!byId.has(apt.id)) byId.set(apt.id, apt);
+    }
+  }
+  return [...byId.values()];
 }
 
 export async function getAdminApartmentCounts(): Promise<{
@@ -194,18 +207,6 @@ export async function listAdminApartmentsPage(options: {
   const cursorId = options.cursorId ?? null;
 
   try {
-    if (
-      searchQuery &&
-      !cursorId &&
-      !pushRequestedOnly &&
-      categoryFilter === "all"
-    ) {
-      const exact = await findExactAdminApartment(searchQuery);
-      if (exact) {
-        return { apartments: [exact], nextCursorId: null, total: 1 };
-      }
-    }
-
     const col = apartmentsCol();
     const plan = searchQuery ? planApartmentTextSearch(searchQuery) : null;
 
@@ -289,38 +290,76 @@ export async function listAdminApartmentsPage(options: {
     }
 
     // Nhánh 3: tìm từ khóa, lọc thiếu mã / chưa gán nhãn / thiếu chi phí, hoặc sắp xếp theo mã ID / trạng thái
-    const baseQuery = plan
-      ? query(
-          col,
-          where("searchKeywords", "array-contains", plan.firestoreValue),
-          orderBy("createdAt", "desc"),
-          limit(500),
-        )
-      : query(col, orderBy("createdAt", "desc"), limit(500));
+    const byId = new Map<string, Apartment>();
+    const exactMatchedIds = new Set<string>();
 
-    const snap = await getDocs(baseQuery);
-    let items = snap.docs.map(mapApartment);
+    if (searchQuery) {
+      const [exactItems, ...keywordSnaps] = await Promise.all([
+        findExactAdminApartments(searchQuery),
+        ...(plan
+          ? plan.firestoreValues.map((value) =>
+              getDocs(
+                query(
+                  col,
+                  where("searchKeywords", "array-contains", value),
+                  orderBy("createdAt", "desc"),
+                  limit(1000),
+                ),
+              ),
+            )
+          : []),
+      ]);
 
-    // Nếu tìm bằng anchor token ít kết quả (vd gõ số nhà, prefix, mã HR), quét rộng thêm
-    if (plan && items.length < 3) {
-      const broadSnap = await getDocs(
-        query(col, orderBy("createdAt", "desc"), limit(500)),
+      for (const apt of exactItems) {
+        exactMatchedIds.add(apt.id);
+        byId.set(apt.id, apt);
+      }
+      for (const kwSnap of keywordSnaps) {
+        for (const d of kwSnap.docs) {
+          if (!byId.has(d.id)) byId.set(d.id, mapApartment(d));
+        }
+      }
+    } else {
+      const baseSnap = await getDocs(
+        query(col, orderBy("createdAt", "desc"), limit(2500)),
       );
-      const byId = new Map<string, Apartment>();
-      for (const apt of items) byId.set(apt.id, apt);
+      for (const d of baseSnap.docs) {
+        byId.set(d.id, mapApartment(d));
+      }
+    }
+
+    let items = [...byId.values()];
+    if (plan) {
+      items = items.filter(
+        (apt) =>
+          exactMatchedIds.has(apt.id) ||
+          matchesAllSearchTokens(apt, plan.meaningfulTokens, [
+            apt.landlordPhoneNumber,
+          ]),
+      );
+    }
+
+    // Nếu truy vấn theo mã/keyword ra ít kết quả (vd gõ 1 phần mã nguồn như "0249", số nhà, đuôi SĐT,
+    // hoặc doc cũ thiếu keyword token), quét toàn bộ kho (tối đa 2500 căn) để không bao giờ bỏ sót.
+    if (searchQuery && items.length < 20) {
+      const broadSnap = await getDocs(
+        query(col, orderBy("createdAt", "desc"), limit(2500)),
+      );
       for (const d of broadSnap.docs) {
         if (!byId.has(d.id)) byId.set(d.id, mapApartment(d));
       }
       items = [...byId.values()];
+      if (plan) {
+        items = items.filter(
+          (apt) =>
+            exactMatchedIds.has(apt.id) ||
+            matchesAllSearchTokens(apt, plan.meaningfulTokens, [
+              apt.landlordPhoneNumber,
+            ]),
+        );
+      }
     }
 
-    if (plan) {
-      items = items.filter((apt) =>
-        matchesAllSearchTokens(apt, plan.meaningfulTokens, [
-          apt.landlordPhoneNumber,
-        ]),
-      );
-    }
     items = items.filter((apt) =>
       matchesAdminCategoryFilter(apt, categoryFilter),
     );

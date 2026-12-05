@@ -4,7 +4,7 @@
 
 Hanoi Residences quản lý và cho thuê danh mục căn hộ chung cư cao cấp tại các khu vực trung tâm và khu đô thị quốc tế của Hà Nội, bao gồm Tây Hồ, Ba Đình, Cầu Giấy, Đống Đa, Thanh Xuân, Nam Từ Liêm (Mỹ Đình), và Trung Hòa - Nhân Chính. Nền tảng cung cấp thông tin minh bạch về giá, hình ảnh thực tế, tiện ích, và hỗ trợ toàn diện từ tìm kiếm đến ký hợp đồng.
 
-Website: https://hanoiresidence.site
+Website: https://hanoiresidences.site
 Ngôn ngữ chính: tiếng Việt
 Loại hình: RealEstateAgent / cho thuê căn hộ (lease)
 
@@ -38,23 +38,23 @@ Hanoi Residences phục vụ:
 - Phí dịch vụ / gửi xe / internet: không mặc định gồm trong giá; đối chiếu tin đăng.
 - Khách nước ngoài: có hỗ trợ xem nhà, hợp đồng và hướng dẫn tạm trú khi nguồn cho phép.
 
-Chi tiết đầy đủ: https://hanoiresidence.site/faq
+Chi tiết đầy đủ: https://hanoiresidences.site/faq
 
 ## Liên kết và tài nguyên
 
-- [Trang chủ](https://hanoiresidence.site/)
-- [Tìm kiếm căn hộ đang cho thuê](https://hanoiresidence.site/tim-kiem)
-- [Thuê căn hộ Tây Hồ](https://hanoiresidence.site/tay-ho)
-- [Thuê căn hộ Ba Đình](https://hanoiresidence.site/ba-dinh)
-- [Thuê căn hộ Cầu Giấy](https://hanoiresidence.site/cau-giay)
-- [Thuê căn hộ Đống Đa](https://hanoiresidence.site/dong-da)
-- [Thuê căn hộ Thanh Xuân](https://hanoiresidence.site/thanh-xuan)
-- [Thuê căn hộ Nam Từ Liêm / Mỹ Đình](https://hanoiresidence.site/nam-tu-liem)
-- [Về chúng tôi](https://hanoiresidence.site/about)
-- [Câu hỏi thường gặp](https://hanoiresidence.site/faq)
-- [Chính sách bảo mật](https://hanoiresidence.site/chinh-sach-bao-mat)
-- [Điều khoản dịch vụ](https://hanoiresidence.site/dieu-khoan-dich-vu)
-- [Đăng ký trở thành đối tác / chủ nhà](https://hanoiresidence.site/partner-register)
+- [Trang chủ](https://hanoiresidences.site/)
+- [Tìm kiếm căn hộ đang cho thuê](https://hanoiresidences.site/tim-kiem)
+- [Thuê căn hộ Tây Hồ](https://hanoiresidences.site/tay-ho)
+- [Thuê căn hộ Ba Đình](https://hanoiresidences.site/ba-dinh)
+- [Thuê căn hộ Cầu Giấy](https://hanoiresidences.site/cau-giay)
+- [Thuê căn hộ Đống Đa](https://hanoiresidences.site/dong-da)
+- [Thuê căn hộ Thanh Xuân](https://hanoiresidences.site/thanh-xuan)
+- [Thuê căn hộ Nam Từ Liêm / Mỹ Đình](https://hanoiresidences.site/nam-tu-liem)
+- [Về chúng tôi](https://hanoiresidences.site/about)
+- [Câu hỏi thường gặp](https://hanoiresidences.site/faq)
+- [Chính sách bảo mật](https://hanoiresidences.site/chinh-sach-bao-mat)
+- [Điều khoản dịch vụ](https://hanoiresidences.site/dieu-khoan-dich-vu)
+- [Đăng ký trở thành đối tác / chủ nhà](https://hanoiresidences.site/partner-register)
 - [Liên hệ tư vấn Facebook](https://www.facebook.com/quangluxury.9999/)
 
 ## Liên hệ

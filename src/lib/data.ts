@@ -261,6 +261,62 @@ export async function getApartments(
     };
   };
 
+  const parsedPriceRange =
+    priceRange && priceRange !== "all" ? parsePriceRange(priceRange) : null;
+
+  const matchesAllFiltersInMemory = (apt: Apartment) => {
+    if (districtArray.length > 0 && !districtArray.includes(apt.district)) {
+      return false;
+    }
+    if (roomTypeArray.length > 0 && !roomTypeArray.includes(apt.roomType)) {
+      return false;
+    }
+    if (!matchesCategory(apt)) {
+      return false;
+    }
+    if (parsedPriceRange && !isPriceInRange(apt.price, parsedPriceRange)) {
+      return false;
+    }
+    return true;
+  };
+
+  const fallbackQueryAndFilter = async (): Promise<{
+    apartments: Apartment[];
+    totalResults: number;
+    nextCursor: string | null;
+  }> => {
+    const simpleBase = applySort(
+      query(apartmentsCollection, where("submissionStatus", "==", "published")),
+    );
+    const snap = await getDocs(simpleBase);
+    let matched = snap.docs.map(toApartment).filter(matchesAllFiltersInMemory);
+    if (searchPlan) {
+      const scored = matched
+        .map((apt) => ({
+          apt,
+          score: scoreApartmentSearchMatch(
+            apt,
+            searchPlan.meaningfulTokens,
+            [],
+            searchPlan.normalizedPhrase,
+          ),
+        }))
+        .filter((entry) => entry.score > 0);
+      scored.sort((a, b) => {
+        if (sortBy === "price-asc") {
+          return (a.apt.price || 0) - (b.apt.price || 0) || b.score - a.score;
+        }
+        if (sortBy === "price-desc") {
+          return (b.apt.price || 0) - (a.apt.price || 0) || b.score - a.score;
+        }
+        if (b.score !== a.score) return b.score - a.score;
+        return (b.apt.createdAt?.seconds || 0) - (a.apt.createdAt?.seconds || 0);
+      });
+      matched = scored.map((entry) => entry.apt);
+    }
+    return paginateSlice(matched, matched.length);
+  };
+
   // Tìm kiếm từ khóa thông minh:
   // 1) Dùng anchor token để truy vấn nhanh trên searchKeywords.
   // 2) Nếu ít kết quả (do gõ prefix, tìm theo hạng mục/loại phòng/tiện ích/mô tả), quét fallback
@@ -325,8 +381,13 @@ export async function getApartments(
       const matched = scored.map((entry) => entry.apt);
       return paginateSlice(matched, matched.length);
     } catch (error) {
-      console.error("Smart apartment search failed:", error);
-      return { apartments: [], totalResults: 0, nextCursor: null };
+      console.error("Smart apartment search failed, using fallback:", error);
+      try {
+        return await fallbackQueryAndFilter();
+      } catch (fallbackError) {
+        console.error("Smart apartment search fallback failed:", fallbackError);
+        return { apartments: [], totalResults: 0, nextCursor: null };
+      }
     }
   }
 
@@ -337,8 +398,12 @@ export async function getApartments(
       const matched = snapshot.docs.map(toApartment).filter(matchesCategory);
       return paginateSlice(matched, matched.length);
     } catch (error) {
-      console.error("Category-filtered apartment query failed:", error);
-      return { apartments: [], totalResults: 0, nextCursor: null };
+      console.error("Category-filtered apartment query failed, using fallback:", error);
+      try {
+        return await fallbackQueryAndFilter();
+      } catch {
+        return { apartments: [], totalResults: 0, nextCursor: null };
+      }
     }
   }
 
@@ -348,26 +413,36 @@ export async function getApartments(
 
   // Trang 1: chạy count + docs song song để bớt 1 round-trip Firestore.
   if (isSimpleFirstPage) {
-    const listingQuery = query(baseQuery, limit(pageSize));
-    const [countSnapshot, firstPageSnapshot] = await Promise.all([
-      skipCount ? Promise.resolve(null) : getCountFromServer(baseQuery),
-      getDocs(listingQuery),
-    ]);
-    if (!skipCount && countSnapshot) {
-      totalResults = countSnapshot.data().count;
+    try {
+      const listingQuery = query(baseQuery, limit(pageSize));
+      const [countSnapshot, firstPageSnapshot] = await Promise.all([
+        skipCount ? Promise.resolve(null) : getCountFromServer(baseQuery),
+        getDocs(listingQuery),
+      ]);
+      if (!skipCount && countSnapshot) {
+        totalResults = countSnapshot.data().count;
+      }
+      const firstPageApartments = firstPageSnapshot.docs.map(toApartment);
+      const lastOnPage = firstPageApartments[firstPageApartments.length - 1];
+      return {
+        apartments: firstPageApartments,
+        totalResults,
+        nextCursor: lastOnPage?.id ?? null,
+      };
+    } catch (error) {
+      console.error("First-page apartment query failed, using fallback:", error);
+      return await fallbackQueryAndFilter();
     }
-    const firstPageApartments = firstPageSnapshot.docs.map(toApartment);
-    const lastOnPage = firstPageApartments[firstPageApartments.length - 1];
-    return {
-      apartments: firstPageApartments,
-      totalResults,
-      nextCursor: lastOnPage?.id ?? null,
-    };
   }
 
   if (!skipCount) {
-    const countSnapshot = await getCountFromServer(baseQuery);
-    totalResults = countSnapshot.data().count;
+    try {
+      const countSnapshot = await getCountFromServer(baseQuery);
+      totalResults = countSnapshot.data().count;
+    } catch (error) {
+      console.error("Count apartment query failed, using fallback:", error);
+      return await fallbackQueryAndFilter();
+    }
   }
 
   if (!skipCount && totalResults === 0) {

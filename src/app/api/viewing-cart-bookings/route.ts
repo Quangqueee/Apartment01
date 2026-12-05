@@ -19,7 +19,7 @@ import { ADMIN_PATH } from "@/lib/constants";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export const MAX_VIEWING_CART_ITEMS = 4;
+const MAX_VIEWING_CART_ITEMS = 4;
 
 const schema = z.object({
   requestId: z.string().uuid(),

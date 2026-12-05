@@ -352,10 +352,22 @@ export function scoreApartmentSearchMatch(
     }
   }
 
+  const normalizedCode = normalizeSearchText(apt.sourceCode || "");
+  const normalizedPhone = normalizeSearchText(apt.landlordPhoneNumber || "");
+
   for (const token of tokens) {
     const primaryHit = tokenMatchesBucket(token, primarySet, primaryList, true);
     if (primaryHit) {
       score += primaryHit === "exact" ? 18 : 10;
+      continue;
+    }
+
+    if (
+      token.length >= 3 &&
+      ((normalizedCode && normalizedCode.includes(token)) ||
+        (normalizedPhone && normalizedPhone.includes(token)))
+    ) {
+      score += 14;
       continue;
     }
 

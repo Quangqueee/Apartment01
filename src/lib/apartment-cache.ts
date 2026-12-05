@@ -52,7 +52,7 @@ async function pingProductionRevalidate(apartmentIds?: string | string[]) {
   const base = (
     process.env.PRODUCTION_REVALIDATE_URL ||
     process.env.NEXT_PUBLIC_BASE_URL ||
-    "https://hanoiresidence.site"
+    "https://hanoiresidences.site"
   ).replace(/\/$/, "");
 
   const ids = normalizeApartmentIds(apartmentIds);

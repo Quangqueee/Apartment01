@@ -5,7 +5,7 @@ const sitePhone =
 const sitePhoneDisplay =
   process.env.NEXT_PUBLIC_SITE_PHONE_DISPLAY?.trim() || "081.2442.111";
 const siteBaseUrl =
-  process.env.NEXT_PUBLIC_BASE_URL?.trim() || "https://hanoiresidence.site";
+  process.env.NEXT_PUBLIC_BASE_URL?.trim() || "https://hanoiresidences.site";
 
 const hasCustomSiteBrand = Boolean(process.env.NEXT_PUBLIC_SITE_NAME?.trim());
 

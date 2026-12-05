@@ -5,6 +5,8 @@ runConfig:
   maxInstances: 1
 
 env:
+  - variable: NEXT_PUBLIC_BASE_URL
+    value: "https://hanoiresidences.site"
   - variable: NEXT_PUBLIC_GTM_ID
     value: "GTM-WBW36JRV"
   - variable: NEXT_PUBLIC_GA_ID

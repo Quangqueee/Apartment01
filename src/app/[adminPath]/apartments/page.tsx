@@ -1422,7 +1422,7 @@ export default function ApartmentsPage() {
                               alt={apt.address || apt.title || "Căn hộ"}
                               fill
                               sizes="(max-width: 640px) 100vw, 192px"
-                              quality={45}
+                              quality={50}
                               loading={index < 4 ? "eager" : "lazy"}
                               className="object-cover transition-transform duration-300 group-hover:scale-105"
                             />
