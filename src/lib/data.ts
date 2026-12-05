@@ -11,58 +11,38 @@ import {
   where,
   orderBy,
   limit,
+  startAfter,
+  endBefore,
+  limitToLast,
   Query,
   DocumentData,
   Timestamp,
   getCountFromServer,
+  arrayUnion,
+  arrayRemove,
 } from "firebase/firestore";
+import { unstable_cache } from "next/cache";
 import { firestore } from "@/firebase/server-init";
+import { adminDb } from "@/firebase/admin-init";
 import { Apartment, Favorite, UserProfile } from "./types";
-import { removeVietnameseTones } from "./utils";
+import {
+  planApartmentTextSearch,
+  matchesAllSearchTokens,
+  scoreApartmentSearchMatch,
+} from "./utils";
 import { isPriceInRange, parsePriceRange } from "./price-range";
+import { APARTMENTS_CACHE_TAG } from "./apartment-cache-tag";
+import { LISTING_REVALIDATE } from "./cache-policy";
+import { mergeFavoriteIds, normalizeFavoriteIds } from "./favorites";
+import { toApartment } from "./apartment-mapper";
+import { normalizeApartmentCategory } from "./constants";
+
+export { toApartment } from "./apartment-mapper";
+
+const FEATURED_DISTRICTS = ["Tây Hồ", "Ba Đình", "Đống Đa", "Cầu Giấy"] as const;
 
 const apartmentsCollection = collection(firestore, "apartments");
 const usersCollection = collection(firestore, "users");
-
-// DÁN ĐOẠN MỚI NÀY VÀO
-export const toApartment = (docSnap: DocumentData): Apartment => {
-  const data = docSnap.data();
-
-  // 1. Helper bóc tách Timestamp an toàn (chống lỗi cache)
-  const toPlainTimestamp = (ts: any) => {
-    if (!ts) return { seconds: 0, nanoseconds: 0 };
-    if (typeof ts.toDate === "function") {
-      return { seconds: ts.seconds, nanoseconds: ts.nanoseconds };
-    }
-    if (typeof ts.seconds === "number") {
-      return { seconds: ts.seconds, nanoseconds: ts.nanoseconds || 0 };
-    }
-    return { seconds: 0, nanoseconds: 0 };
-  };
-
-  const createdAt = toPlainTimestamp(data.createdAt);
-  const updatedAt = toPlainTimestamp(data.updatedAt);
-
-  // 2. Xử lý triệt để kẻ gây lỗi ẩn nấp bên trong aiContent
-  const aiContent = data.aiContent
-    ? {
-      ...data.aiContent,
-      updatedAt: data.aiContent.updatedAt?.toDate
-        ? data.aiContent.updatedAt.toDate().toISOString() // Dữ liệu thật từ Firebase
-        : data.aiContent.updatedAt?.seconds
-          ? new Date(data.aiContent.updatedAt.seconds * 1000).toISOString() // Dữ liệu bị Cache
-          : data.aiContent.updatedAt ?? null,
-    }
-    : null;
-
-  return {
-    id: docSnap.id,
-    ...data,
-    createdAt,
-    updatedAt,
-    aiContent
-  } as Apartment;
-};
 
 export const toFavorite = (docSnap: DocumentData): Favorite => {
   const data = docSnap.data();
@@ -73,26 +53,41 @@ export async function getApartments(
   options: {
     query?: string;
     district?: string;
+    category?: string;
     priceRange?: string;
     roomType?: string;
     page?: number;
     limit?: number;
     sortBy?: string;
+    cursor?: string;
+    before?: string;
+    skipCount?: boolean;
+    totalHint?: number;
     searchBy?: "title" | "sourceCode" | "sourceCodeOrAddress" | "titleOrSourceCode";
   } = {}
 ) {
   const {
     query: searchQuery,
     district,
+    category,
     priceRange,
     roomType,
     page = 1,
     limit: pageSize = 9,
     sortBy = "newest",
+    cursor,
+    before,
+    skipCount = false,
+    totalHint,
   } = options;
 
-  let baseQuery: Query = apartmentsCollection;
   let whereClauses: any[] = [];
+
+  // Chỉ hiển thị công khai các tin đã published. Yêu cầu chạy
+  // backfillSubmissionStatusAction() một lần trước khi filter này lên production,
+  // vì Firestore loại bỏ hẳn các document không có field submissionStatus khi
+  // dùng toán tử so sánh (==) trên field đó.
+  whereClauses.push(where("submissionStatus", "==", "published"));
 
   // Multi-select filter: "district"/"roomType" trên URL có thể là chuỗi nhiều giá trị
   // phân tách bằng dấu phẩy (vd: "Ba Đình,Tây Hồ") -> parse thành mảng, trim khoảng
@@ -105,6 +100,13 @@ export async function getApartments(
     roomType && roomType !== "all"
       ? roomType.split(",").map((r) => r.trim()).filter(Boolean)
       : [];
+  const categoryArray =
+    category && category !== "all"
+      ? category.split(",").map((c) => c.trim()).filter(Boolean)
+      : [];
+  const matchesCategory = (apt: Apartment) =>
+    categoryArray.length === 0 ||
+    categoryArray.includes(normalizeApartmentCategory(apt.category));
 
   // Firestore giới hạn toán tử 'in' tối đa 30 giá trị/query — chặn sớm thay vì
   // tự ý chia nhỏ thành nhiều query (cần bàn thêm nếu gặp trường hợp này).
@@ -124,12 +126,66 @@ export async function getApartments(
     whereClauses.push(where("roomType", "in", roomTypeArray));
   }
 
-  if (searchQuery && searchQuery.trim() !== "") {
-    const searchWords = removeVietnameseTones(searchQuery.trim()).toLowerCase().split(/\s+/);
-    if (searchWords.length > 0) {
-      whereClauses.push(where("searchKeywords", "array-contains", searchWords[0]));
+  // Dùng composite index Firestore trực tiếp cho `category` để chỉ đọc đúng `pageSize` doc/trang
+  // kể cả khi dữ liệu tăng lên hàng chục nghìn căn. Nếu tổ hợp disjunction vượt giới hạn 30 của
+  // Firestore (nhiều quận × nhiều loại phòng × nhiều hạng mục), tự động chuyển sang lọc trên ứng dụng.
+  const disjunctionCount =
+    Math.max(1, districtArray.length) *
+    Math.max(1, roomTypeArray.length) *
+    (categoryArray.length > 1 ? categoryArray.length : 1);
+  const pushCategoryToFirestore =
+    categoryArray.length === 1 ||
+    (categoryArray.length > 1 && disjunctionCount <= 30);
+
+  if (pushCategoryToFirestore) {
+    if (categoryArray.length === 1) {
+      whereClauses.push(where("category", "==", categoryArray[0]));
+    } else {
+      whereClauses.push(where("category", "in", categoryArray));
     }
   }
+
+  const numericCode = /^(?:HR[- ]?|#)?0*(\d{1,12})$/i.exec(searchQuery?.trim() || "")?.[1];
+  const isExplicitPublicCode = /^(?:HR[- ]?|#)\d{1,12}$/i.test(searchQuery?.trim() || "");
+  if (numericCode && isExplicitPublicCode) {
+    try {
+      const matches = await adminDb.collection("apartments").where("publicNumber", "==", Number(numericCode)).limit(2).get();
+      if (matches.size === 1 && matches.docs[0].data().submissionStatus === "published") {
+        const found = await getDoc(doc(firestore, "apartments", matches.docs[0].id));
+        if (found.exists()) {
+          const apartment = toApartment(found);
+          const price = priceRange && priceRange !== "all" ? parsePriceRange(priceRange) : null;
+          const match = (!districtArray.length || districtArray.includes(apartment.district))
+            && (!roomTypeArray.length || roomTypeArray.includes(apartment.roomType))
+            && matchesCategory(apartment)
+            && (!price || isPriceInRange(apartment.price, price));
+          return { apartments: match && page <= 1 ? [apartment] : [], totalResults: match ? 1 : 0, nextCursor: null };
+        }
+      }
+    } catch (error) { console.error("Public apartment number lookup failed:", error); }
+    return { apartments: [], totalResults: 0, nextCursor: null };
+  }
+
+  const publicCodeId = /^HR-([A-Za-z0-9_-]{1,128})$/i.exec(searchQuery?.trim() || "")?.[1];
+  if (publicCodeId) {
+    try {
+      const found = await getDoc(doc(firestore, "apartments", publicCodeId));
+      if (found.exists() && found.data().submissionStatus === "published") {
+        const apartment = toApartment(found);
+        const price = priceRange && priceRange !== "all" ? parsePriceRange(priceRange) : null;
+        const matches = (!districtArray.length || districtArray.includes(apartment.district))
+          && (!roomTypeArray.length || roomTypeArray.includes(apartment.roomType))
+          && matchesCategory(apartment)
+          && (!price || isPriceInRange(apartment.price, price));
+        return { apartments: matches && page <= 1 ? [apartment] : [], totalResults: matches ? 1 : 0, nextCursor: null };
+      }
+    } catch (error) { console.error("Public listing code lookup failed:", error); }
+    return { apartments: [], totalResults: 0, nextCursor: null };
+  }
+
+  const searchPlan = searchQuery?.trim()
+    ? planApartmentTextSearch(searchQuery)
+    : null;
 
   let isFilteringPrice = false;
   if (priceRange && priceRange !== "all") {
@@ -143,43 +199,376 @@ export async function getApartments(
     }
   }
 
-  if (whereClauses.length > 0) {
-    baseQuery = query(baseQuery, ...whereClauses);
-  }
+  const applySort = (inputQuery: Query, reversed = false) => {
+    const dir = (value: "asc" | "desc"): "asc" | "desc" =>
+      reversed ? (value === "asc" ? "desc" : "asc") : value;
 
-  const countSnapshot = await getCountFromServer(baseQuery);
-  const totalResults = countSnapshot.data().count;
+    if (isFilteringPrice) {
+      return query(
+        inputQuery,
+        orderBy("price", dir(sortBy === "price-desc" ? "desc" : "asc")),
+      );
+    }
+    if (sortBy === "price-asc") return query(inputQuery, orderBy("price", dir("asc")));
+    if (sortBy === "price-desc") return query(inputQuery, orderBy("price", dir("desc")));
+    // "Mới nhất" / đẩy top: rank theo createdAt. Push ghi createdAt + updatedAt = now.
+    // Không orderBy updatedAt — sửa tin cũng cập nhật updatedAt, sẽ đẩy nhầm lên đầu.
+    return query(inputQuery, orderBy("createdAt", dir("desc")));
+  };
 
-  if (totalResults === 0) {
-    return { apartments: [], totalResults: 0 };
-  }
+  const buildSortedQuery = (searchValue?: string, reversed = false) => {
+    const clauses = [...whereClauses];
+    if (searchValue) {
+      clauses.push(where("searchKeywords", "array-contains", searchValue));
+    }
+    const filteredQuery =
+      clauses.length > 0 ? query(apartmentsCollection, ...clauses) : apartmentsCollection;
+    return applySort(filteredQuery, reversed);
+  };
 
-  if (isFilteringPrice) {
-    baseQuery = query(baseQuery, orderBy("price", sortBy === "price-desc" ? "desc" : "asc"));
-  } else {
-    if (sortBy === 'price-asc') {
-      baseQuery = query(baseQuery, orderBy("price", "asc"));
-    } else if (sortBy === 'price-desc') {
-      baseQuery = query(baseQuery, orderBy("price", "desc"));
+  const paginateSlice = (
+    matched: Apartment[],
+    totalResults: number,
+  ): {
+    apartments: Apartment[];
+    totalResults: number;
+    nextCursor: string | null;
+  } => {
+    if (totalResults === 0) {
+      return { apartments: [], totalResults: 0, nextCursor: null };
+    }
+    const maxPage = Math.max(1, Math.ceil(totalResults / pageSize));
+    const safePage = Math.min(Math.max(1, page), maxPage);
+    let paginatedApartments: Apartment[] = [];
+    if (cursor) {
+      const cursorIndex = matched.findIndex((apt) => apt.id === cursor);
+      const start = cursorIndex >= 0 ? cursorIndex + 1 : 0;
+      paginatedApartments = matched.slice(start, start + pageSize);
+    } else if (before) {
+      const beforeIndex = matched.findIndex((apt) => apt.id === before);
+      const end = beforeIndex >= 0 ? beforeIndex : matched.length;
+      const start = Math.max(0, end - pageSize);
+      paginatedApartments = matched.slice(start, end);
     } else {
-      baseQuery = query(baseQuery, orderBy("createdAt", "desc"));
+      const startIndex = (safePage - 1) * pageSize;
+      paginatedApartments = matched.slice(startIndex, startIndex + pageSize);
+    }
+    const lastApartment = paginatedApartments[paginatedApartments.length - 1];
+    return {
+      apartments: paginatedApartments,
+      totalResults,
+      nextCursor: lastApartment?.id ?? null,
+    };
+  };
+
+  // Tìm kiếm từ khóa thông minh:
+  // 1) Dùng anchor token để truy vấn nhanh trên searchKeywords.
+  // 2) Nếu ít kết quả (do gõ prefix, tìm theo hạng mục/loại phòng/tiện ích/mô tả), quét fallback
+  //    có giới hạn và xếp hạng theo độ liên quan (relevance score).
+  if (searchPlan) {
+    const SEARCH_CANDIDATE_CAP = 500;
+    try {
+      const anchorSnapshots = await Promise.all(
+        searchPlan.firestoreValues.map((value) =>
+          getDocs(query(buildSortedQuery(value), limit(SEARCH_CANDIDATE_CAP))),
+        ),
+      );
+      const byId = new Map<string, Apartment>();
+      for (const snapshot of anchorSnapshots) {
+        for (const docSnap of snapshot.docs) {
+          if (!byId.has(docSnap.id)) {
+            byId.set(docSnap.id, toApartment(docSnap));
+          }
+        }
+      }
+
+      const rankCandidates = (pool: Apartment[]) =>
+        pool
+          .filter(matchesCategory)
+          .map((apt) => ({
+            apt,
+            score: scoreApartmentSearchMatch(
+              apt,
+              searchPlan.meaningfulTokens,
+              [],
+              searchPlan.normalizedPhrase,
+            ),
+          }))
+          .filter((entry) => entry.score > 0);
+
+      let scored = rankCandidates([...byId.values()]);
+
+      // Fallback thông minh khi từ khóa là prefix, tiện ích (pet/view hồ), hạng mục hoặc nằm trong mô tả
+      if (scored.length < 3) {
+        const broadSnap = await getDocs(
+          query(buildSortedQuery(undefined), limit(SEARCH_CANDIDATE_CAP)),
+        );
+        for (const docSnap of broadSnap.docs) {
+          if (!byId.has(docSnap.id)) {
+            byId.set(docSnap.id, toApartment(docSnap));
+          }
+        }
+        scored = rankCandidates([...byId.values()]);
+      }
+
+      scored.sort((a, b) => {
+        if (sortBy === "price-asc") {
+          return (a.apt.price || 0) - (b.apt.price || 0) || b.score - a.score;
+        }
+        if (sortBy === "price-desc") {
+          return (b.apt.price || 0) - (a.apt.price || 0) || b.score - a.score;
+        }
+        if (b.score !== a.score) return b.score - a.score;
+        return (b.apt.createdAt?.seconds || 0) - (a.apt.createdAt?.seconds || 0);
+      });
+
+      const matched = scored.map((entry) => entry.apt);
+      return paginateSlice(matched, matched.length);
+    } catch (error) {
+      console.error("Smart apartment search failed:", error);
+      return { apartments: [], totalResults: 0, nextCursor: null };
     }
   }
 
-  const fetchLimit = page * pageSize;
-  baseQuery = query(baseQuery, limit(fetchLimit));
+  // Fallback lọc hạng mục trên ứng dụng chỉ khi chọn nhiều hạng mục kết hợp quá giới hạn 30 disjunction của Firestore
+  if (categoryArray.length > 0 && !pushCategoryToFirestore) {
+    try {
+      const snapshot = await getDocs(buildSortedQuery());
+      const matched = snapshot.docs.map(toApartment).filter(matchesCategory);
+      return paginateSlice(matched, matched.length);
+    } catch (error) {
+      console.error("Category-filtered apartment query failed:", error);
+      return { apartments: [], totalResults: 0, nextCursor: null };
+    }
+  }
 
-  const querySnapshot = await getDocs(baseQuery);
-  const allFetchedApartments = querySnapshot.docs.map(toApartment);
+  const baseQuery = buildSortedQuery();
+  let totalResults = skipCount ? (totalHint ?? 0) : 0;
+  const isSimpleFirstPage = !cursor && !before && page <= 1;
 
-  const startIndex = (page - 1) * pageSize;
-  const paginatedApartments = allFetchedApartments.slice(startIndex, startIndex + pageSize);
+  // Trang 1: chạy count + docs song song để bớt 1 round-trip Firestore.
+  if (isSimpleFirstPage) {
+    const listingQuery = query(baseQuery, limit(pageSize));
+    const [countSnapshot, firstPageSnapshot] = await Promise.all([
+      skipCount ? Promise.resolve(null) : getCountFromServer(baseQuery),
+      getDocs(listingQuery),
+    ]);
+    if (!skipCount && countSnapshot) {
+      totalResults = countSnapshot.data().count;
+    }
+    const firstPageApartments = firstPageSnapshot.docs.map(toApartment);
+    const lastOnPage = firstPageApartments[firstPageApartments.length - 1];
+    return {
+      apartments: firstPageApartments,
+      totalResults,
+      nextCursor: lastOnPage?.id ?? null,
+    };
+  }
+
+  if (!skipCount) {
+    const countSnapshot = await getCountFromServer(baseQuery);
+    totalResults = countSnapshot.data().count;
+  }
+
+  if (!skipCount && totalResults === 0) {
+    return { apartments: [], totalResults: 0, nextCursor: null as string | null };
+  }
+
+  const requestedPage = Math.max(1, page);
+  // skipCount + missing totalHint used to yield totalResults=0 → maxPage=1 →
+  // every "page 2+" request was clamped back to page 1.
+  const maxPage =
+    totalResults > 0
+      ? Math.max(1, Math.ceil(totalResults / pageSize))
+      : requestedPage;
+  const safePage = Math.min(requestedPage, maxPage);
+  let paginatedApartments: Apartment[] = [];
+
+  if (before) {
+    try {
+      const beforeRef = doc(firestore, "apartments", before);
+      const beforeSnap = await getDoc(beforeRef);
+      if (beforeSnap.exists()) {
+        const prevQuery = query(
+          baseQuery,
+          endBefore(beforeSnap),
+          limitToLast(pageSize),
+        );
+        const prevSnapshot = await getDocs(prevQuery);
+        paginatedApartments = prevSnapshot.docs.map(toApartment);
+      } else {
+        const firstPageSnapshot = await getDocs(query(baseQuery, limit(pageSize)));
+        paginatedApartments = firstPageSnapshot.docs.map(toApartment);
+      }
+    } catch (error) {
+      console.error("Previous-page pagination failed:", error);
+      const firstPageSnapshot = await getDocs(query(baseQuery, limit(pageSize)));
+      paginatedApartments = firstPageSnapshot.docs.map(toApartment);
+    }
+  } else if (cursor) {
+    try {
+      const cursorRef = doc(firestore, "apartments", cursor);
+      const cursorSnap = await getDoc(cursorRef);
+      if (cursorSnap.exists()) {
+        const cursorQuery = query(baseQuery, startAfter(cursorSnap), limit(pageSize));
+        const cursorSnapshot = await getDocs(cursorQuery);
+        paginatedApartments = cursorSnapshot.docs.map(toApartment);
+      } else {
+        const firstPageSnapshot = await getDocs(query(baseQuery, limit(pageSize)));
+        paginatedApartments = firstPageSnapshot.docs.map(toApartment);
+      }
+    } catch (error) {
+      console.error("Cursor pagination failed:", error);
+      const firstPageSnapshot = await getDocs(query(baseQuery, limit(pageSize)));
+      paginatedApartments = firstPageSnapshot.docs.map(toApartment);
+    }
+  } else if (safePage > 1) {
+    const fetchForwardOffset = async () => {
+      const fetchLimit = safePage * pageSize;
+      const offsetSnapshot = await getDocs(query(baseQuery, limit(fetchLimit)));
+      const allFetchedApartments = offsetSnapshot.docs.map(toApartment);
+      const startIndex = (safePage - 1) * pageSize;
+      return allFetchedApartments.slice(startIndex, startIndex + pageSize);
+    };
+
+    const forwardReads = safePage * pageSize;
+    const reverseReads = totalResults - (safePage - 1) * pageSize;
+    const useReverse =
+      totalResults > 0 && reverseReads > 0 && reverseReads < forwardReads;
+
+    if (useReverse) {
+      try {
+        const reverseQuery = query(
+          buildSortedQuery(undefined, true),
+          limit(reverseReads),
+        );
+        const reverseSnapshot = await getDocs(reverseQuery);
+        paginatedApartments = reverseSnapshot.docs
+          .map(toApartment)
+          .reverse()
+          .slice(0, pageSize);
+      } catch (error) {
+        console.error("Reverse pagination failed, using forward offset:", error);
+        paginatedApartments = await fetchForwardOffset();
+      }
+    } else {
+      paginatedApartments = await fetchForwardOffset();
+    }
+  } else {
+    const firstPageSnapshot = await getDocs(query(baseQuery, limit(pageSize)));
+    paginatedApartments = firstPageSnapshot.docs.map(toApartment);
+  }
+
+  const lastApartment = paginatedApartments[paginatedApartments.length - 1];
 
   return {
     apartments: paginatedApartments,
     totalResults,
+    nextCursor: lastApartment?.id ?? null,
   };
 }
+
+/** Count-only query — avoids fetching apartment docs for district stats. */
+export async function getPublishedCountByDistrict(
+  district: string,
+): Promise<number> {
+  const countQuery = query(
+    apartmentsCollection,
+    where("submissionStatus", "==", "published"),
+    where("district", "==", district),
+  );
+  const snapshot = await getCountFromServer(countQuery);
+  return snapshot.data().count;
+}
+
+type HomeApartmentsPage = {
+  apartments: Apartment[];
+  totalResults: number;
+  nextCursor: string | null;
+};
+
+function cloneListingPage(result: HomeApartmentsPage): HomeApartmentsPage {
+  return JSON.parse(JSON.stringify(result)) as HomeApartmentsPage;
+}
+
+export const getCachedHomeApartments = unstable_cache(
+  async () => {
+    const result = await getApartments({
+      page: 1,
+      limit: 12,
+      sortBy: "newest",
+    });
+    return cloneListingPage(result);
+  },
+  ["home-apartments-v4"],
+  { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
+);
+
+/** Cache từng trang chủ (lọc mặc định). Count lấy từ getCachedHomeApartments — không đưa vào cache key. */
+export const getCachedHomeApartmentsPage = unstable_cache(
+  async (page: number, pageSize: number) => {
+    const home = await getCachedHomeApartments();
+    const result = await getApartments({
+      page,
+      limit: pageSize,
+      sortBy: "newest",
+      skipCount: true,
+      totalHint: home.totalResults,
+    });
+    return cloneListingPage({
+      ...result,
+      totalResults: home.totalResults,
+    });
+  },
+  ["home-apartments-page-v5"],
+  { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
+);
+
+/** Cache listing công khai (tìm kiếm / landing quận). Key = args, không gồm totalHint. */
+export const getCachedPublishedApartments = unstable_cache(
+  async (
+    queryText: string,
+    district: string,
+    priceRange: string,
+    roomType: string,
+    page: number,
+    pageSize: number,
+    sortBy: string,
+    cursor: string,
+    before: string,
+    category = "",
+  ) => {
+    const result = await getApartments({
+      query: queryText || undefined,
+      district: district || undefined,
+      category: category || undefined,
+      priceRange: priceRange || undefined,
+      roomType: roomType || undefined,
+      page,
+      limit: pageSize,
+      sortBy: sortBy || undefined,
+      cursor: cursor || undefined,
+      before: before || undefined,
+    });
+    return cloneListingPage(result);
+  },
+  ["published-apartments-v3"],
+  { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
+);
+
+export const getCachedFeaturedDistrictStats = unstable_cache(
+  async () => {
+    const stats = await Promise.all(
+      FEATURED_DISTRICTS.map(async (name) => ({
+        name,
+        count: await getPublishedCountByDistrict(name),
+      })),
+    );
+    return stats;
+  },
+  ["featured-district-stats-v3"],
+  { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
+);
 
 export async function getApartmentById(id: string): Promise<Apartment | null> {
   if (!id || typeof id !== 'string') return null;
@@ -212,27 +601,63 @@ export async function deleteApartment(id: string): Promise<void> {
 }
 
 export async function addFavorite(userId: string, apartmentId: string) {
-  const favoriteRef = doc(usersCollection, userId, "favorites", apartmentId);
-  return await setDoc(favoriteRef, { addedAt: Timestamp.now() });
+  try {
+    const favoriteRef = doc(usersCollection, userId, "favorites", apartmentId);
+    const userRef = doc(firestore, "users", userId);
+    await setDoc(favoriteRef, { addedAt: Timestamp.now() });
+    await setDoc(userRef, { favorites: arrayUnion(apartmentId) }, { merge: true });
+  } catch (error) {
+    console.error("addFavorite:", error);
+    throw error;
+  }
 }
 
 export async function removeFavorite(userId: string, apartmentId: string) {
-  const favoriteRef = doc(usersCollection, userId, "favorites", apartmentId);
-  return await deleteDoc(favoriteRef);
+  try {
+    const favoriteRef = doc(usersCollection, userId, "favorites", apartmentId);
+    const userRef = doc(firestore, "users", userId);
+    await deleteDoc(favoriteRef);
+    await setDoc(userRef, { favorites: arrayRemove(apartmentId) }, { merge: true });
+  } catch (error) {
+    console.error("removeFavorite:", error);
+    throw error;
+  }
 }
 
 export async function isApartmentFavorited(userId: string, apartmentId: string): Promise<boolean> {
-  const favoriteRef = doc(usersCollection, userId, "favorites", apartmentId);
-  const docSnap = await getDoc(favoriteRef);
-  return docSnap.exists();
+  try {
+    const favoriteRef = doc(usersCollection, userId, "favorites", apartmentId);
+    const docSnap = await getDoc(favoriteRef);
+    if (docSnap.exists()) return true;
+    const userSnap = await getDoc(doc(firestore, "users", userId));
+    return normalizeFavoriteIds(userSnap.data()?.favorites).includes(apartmentId);
+  } catch (error) {
+    console.error("isApartmentFavorited:", error);
+    return false;
+  }
 }
 
 export async function getFavoriteApartments(userId: string): Promise<Favorite[]> {
   if (!userId) return [];
-  const favoritesCol = collection(usersCollection, userId, "favorites");
-  const q = query(favoritesCol, orderBy("addedAt", "desc"));
-  const snapshot = await getDocs(q);
-  return snapshot.docs.map(toFavorite);
+  try {
+    const favoritesCol = collection(usersCollection, userId, "favorites");
+    const q = query(favoritesCol, orderBy("addedAt", "desc"));
+    const snapshot = await getDocs(q);
+    const fromSub = snapshot.docs.map(toFavorite);
+    const userSnap = await getDoc(doc(firestore, "users", userId));
+    const mergedIds = mergeFavoriteIds(
+      userSnap.data()?.favorites,
+      fromSub.map((fav) => fav.id),
+    );
+    const addedAtById = new Map(fromSub.map((fav) => [fav.id, fav.addedAt]));
+    return mergedIds.map((id) => ({
+      id,
+      addedAt: addedAtById.get(id) ?? { seconds: 0, nanoseconds: 0 },
+    }));
+  } catch (error) {
+    console.error("getFavoriteApartments:", error);
+    return [];
+  }
 }
 
 export async function getFullFavoriteApartments(userId: string): Promise<Apartment[]> {
@@ -271,19 +696,23 @@ export async function getRelatedApartments(currentApartment: Apartment): Promise
   if (!currentApartment || !currentApartment.district) return [];
 
   try {
+    // Query public phải ràng buộc submissionStatus == published.
+    // Nếu không, rules list từ chối cả query (trong quận còn tin pending).
     const q = query(
       apartmentsCollection,
+      where("submissionStatus", "==", "published"),
       where("district", "==", currentApartment.district),
-      limit(30)
+      limit(24),
     );
 
     const snapshot = await getDocs(q);
     const fetched: Apartment[] = [];
 
     snapshot.forEach((docSnap) => {
-      if (docSnap.id !== currentApartment.id) {
-        fetched.push(toApartment(docSnap));
-      }
+      if (docSnap.id === currentApartment.id) return;
+      const apt = toApartment(docSnap);
+      if (apt.submissionStatus && apt.submissionStatus !== "published") return;
+      fetched.push(apt);
     });
 
     const currentPrice = currentApartment.price;

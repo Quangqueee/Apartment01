@@ -1,22 +1,21 @@
 "use client";
+import { customerAccessApi } from "@/lib/access-client";
+import { watchDoc } from "@/lib/firestore-listener";
 
 import { useEffect, useState, useMemo } from "react";
 import { useAuth } from "@/context/auth-context";
 import { db } from "@/firebase";
 import {
-  collection,
   doc,
-  updateDoc,
   deleteDoc,
-  serverTimestamp,
-  onSnapshot,
-  query,
-  orderBy,
-  limit,
 } from "firebase/firestore";
 import { useToast } from "@/hooks/use-toast";
-import { createNotification } from "@/lib/notifications";
+import { formatViewingPhone, localViewingNow, validateViewingSlots, viewingPreferencesLabel, type ViewingPreferences } from "@/lib/viewing-booking";
+import { ListingReference } from "@/components/listing-reference";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
+  AlertTriangle,
+  BellRing,
   Loader2,
   ExternalLink,
   CalendarDays,
@@ -32,6 +31,8 @@ import {
   FileText,
   Filter,
   Trash2,
+  UserCheck,
+  X,
 } from "lucide-react";
 
 // ĐÃ IMPORT CÁC COMPONENT ĐƯỢC TÁCH RA TỪ THƯ MỤC CHỨA MODAL
@@ -55,10 +56,23 @@ const removeVietnameseTones = (str?: string) => {
     .trim();
 };
 
+interface AssigneeOption {
+  uid: string;
+  displayName: string;
+  email: string;
+  role?: string;
+}
+
+const assigneeRoleTag = (role?: string) =>
+  role === "agent" ? "CTV dẫn khách" : role === "director" ? "Giám đốc" : "Admin";
+
 interface AdminBooking {
   id: string;
+  collection?: string;
   type: "ctv" | "user" | "external" | "guest";
+  apartmentId?: string;
   apartmentCode?: string;
+  apartmentPublicNumber?: number;
   apartmentLink?: string;
   clientName?: string;
   clientPhone?: string;
@@ -71,23 +85,54 @@ interface AdminBooking {
   userId?: string;
   budget?: string;
   dateTime?: string;
+  confirmedDateTime?: string;
+  confirmedMode?: "in_person" | "video";
+  viewingPreferences?: ViewingPreferences;
+  commissionSnapshot?: string;
   notes?: string;
   adminNotes?: string;
   status: string;
   isExternal?: boolean;
   createdByAdminId?: string;
+  ownerAdminId?: string;
+  canManage?: boolean;
+  canDelete?: boolean;
+  assignedAdminId?: string | null;
+  assignedAdminName?: string;
+  assignmentVersion?: string;
+  confirmedByName?: string;
+  isAssignedToMe?: boolean;
+  reminderCount?: number;
+  lastRemindedAt?: any;
+  lastRemindedByName?: string;
+  lastReminderNote?: string;
   createdAt?: any;
   updatedAt?: any;
 }
 
+const REMINDER_PRESETS = [
+  "Vui lòng liên hệ khách và xác nhận giờ xem nhà ngay hôm nay.",
+  "Lịch hẹn đã đến/quá giờ, vui lòng cập nhật kết quả dẫn khách.",
+  "Khách đang chờ phản hồi gấp, vui lòng gọi lại và báo tiến độ.",
+];
+
 export default function AdminBookingsPage() {
-  const { user, loading: authLoading } = useAuth();
+  const { user, userData, loading: authLoading } = useAuth();
   const { toast } = useToast();
 
   const [ctvBookings, setCtvBookings] = useState<AdminBooking[]>([]);
   const [userBookings, setUserBookings] = useState<AdminBooking[]>([]);
   const [guestBookings, setGuestBookings] = useState<AdminBooking[]>([]);
+  const [assignees, setAssignees] = useState<AssigneeOption[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [assignmentFilter, setAssignmentFilter] = useState('all');
+  const [assigneeFilterUid, setAssigneeFilterUid] = useState('');
+  const [alsoAssignCustomer, setAlsoAssignCustomer] = useState(true);
+  const [assigningKey, setAssigningKey] = useState<string | null>(null);
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const [bulkTargetUid, setBulkTargetUid] = useState('');
+  const [isBulkAssigning, setIsBulkAssigning] = useState(false);
 
   const [activeTab, setActiveTab] = useState<
     "all" | "ctv" | "user" | "external" | "guest"
@@ -98,7 +143,7 @@ export default function AdminBookingsPage() {
     "all" | "today" | "week" | "month" | "custom"
   >("all");
   const [statusFilter, setStatusFilter] = useState<
-    "all" | "pending" | "approved" | "contacted" | "failed"
+    "all" | "pending" | "approved" | "confirmed" | "contacted" | "failed"
   >("all");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
@@ -113,6 +158,30 @@ export default function AdminBookingsPage() {
   const [isNoteModalOpen, setIsNoteModalOpen] = useState(false);
   const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false);
   const [isSavingNote, setIsSavingNote] = useState(false);
+  const [confirmBooking, setConfirmBooking] = useState<AdminBooking | null>(null);
+  const [confirmDate, setConfirmDate] = useState("");
+  const [confirmTime, setConfirmTime] = useState("");
+  const [confirmMode, setConfirmMode] = useState<"in_person" | "video">("in_person");
+  const [isConfirming, setIsConfirming] = useState(false);
+  const [remindBooking, setRemindBooking] = useState<AdminBooking | null>(null);
+  const [remindMessage, setRemindMessage] = useState("");
+  const [remindUrgent, setRemindUrgent] = useState(false);
+  const [isReminding, setIsReminding] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const assigneeParam = params.get("assignee");
+    const filterParam = params.get("filter");
+    if (assigneeParam) {
+      setAssigneeFilterUid(assigneeParam);
+      setAssignmentFilter("all");
+    } else if (filterParam === "followup") {
+      setAssignmentFilter("followup");
+    } else if (filterParam === "unassigned") {
+      setAssignmentFilter("unassigned");
+    }
+  }, []);
   const [cancelConfirm, setCancelConfirm] = useState<{
     isOpen: boolean;
     booking: AdminBooking | null;
@@ -128,78 +197,31 @@ export default function AdminBookingsPage() {
   }, [searchTerm]);
 
   useEffect(() => {
-    setLoading(true);
-    let isCtvLoaded = false;
-    let isUserLoaded = false;
-    let isGuestLoaded = false;
-    const checkLoading = () => {
-      if (isCtvLoaded && isUserLoaded && isGuestLoaded) setLoading(false);
+    if (authLoading || !user || !userData) return;
+    let cancelled = false, running = false, queued = false, revision = 0;
+    setCtvBookings([]); setUserBookings([]); setGuestBookings([]); setLoading(true);
+    const refresh = async (invalidate = false) => {
+      if (invalidate) { revision++; setCtvBookings([]); setUserBookings([]); setGuestBookings([]); setSelectedBooking(null); }
+      if (running) { queued = true; return; }
+      running = true; const current = revision;
+      try {
+        const result = await customerAccessApi('bookings');
+        if (cancelled || current !== revision) return;
+        const rows = result.rows as AdminBooking[];
+        setCtvBookings(rows.filter(b => b.type === 'ctv'));
+        setUserBookings(rows.filter(b => b.type === 'user' || b.type === 'external'));
+        setGuestBookings(rows.filter(b => b.type === 'guest'));
+        if (Array.isArray(result.admins)) setAssignees(result.admins as AssigneeOption[]);
+        setSelectedBooking(previous => previous ? rows.find(b => b.id === previous.id && b.type === previous.type) || null : null);
+      } catch { if (!cancelled) { setCtvBookings([]); setUserBookings([]); setGuestBookings([]); setSelectedBooking(null); toast({ variant: 'destructive', title: 'Không thể tải lịch hẹn' }); } }
+      finally { running = false; if (!cancelled) { setLoading(false); if (queued) { queued = false; void refresh(); } } }
     };
-
-    const unsubCTV = onSnapshot(
-      query(
-        collection(db, "ctv_bookings"),
-        orderBy("createdAt", "desc"),
-        limit(500),
-      ),
-      (snap) => {
-        setCtvBookings(
-          snap.docs.map(
-            (doc) =>
-              ({ id: doc.id, type: "ctv", ...doc.data() }) as AdminBooking,
-          ),
-        );
-        isCtvLoaded = true;
-        checkLoading();
-      },
-    );
-
-    const unsubUser = onSnapshot(
-      query(
-        collection(db, "user_bookings"),
-        orderBy("createdAt", "desc"),
-        limit(500),
-      ),
-      (snap) => {
-        setUserBookings(
-          snap.docs.map((doc) => {
-            const d = doc.data();
-            return {
-              id: doc.id,
-              type: d.isExternal ? "external" : "user",
-              ...d,
-            } as AdminBooking;
-          }),
-        );
-        isUserLoaded = true;
-        checkLoading();
-      },
-    );
-
-    const unsubGuest = onSnapshot(
-      query(
-        collection(db, "guest_consultations"),
-        orderBy("createdAt", "desc"),
-        limit(500),
-      ),
-      (snap) => {
-        setGuestBookings(
-          snap.docs.map(
-            (doc) =>
-              ({ id: doc.id, type: "guest", ...doc.data() }) as AdminBooking,
-          ),
-        );
-        isGuestLoaded = true;
-        checkLoading();
-      },
-    );
-
-    return () => {
-      unsubCTV();
-      unsubUser();
-      unsubGuest();
-    };
-  }, []);
+    void refresh();
+    const unsubscribe = watchDoc(doc(db, 'customerAccessState', 'records'), () => { void refresh(true); }, () => { revision++; setCtvBookings([]); setUserBookings([]); setGuestBookings([]); setSelectedBooking(null); });
+    const interval = setInterval(() => { if (document.visibilityState === 'visible') void refresh(); }, 60000);
+    const onFocus = () => { void refresh(); }; window.addEventListener('focus', onFocus);
+    return () => { cancelled = true; unsubscribe(); clearInterval(interval); window.removeEventListener('focus', onFocus); };
+  }, [user?.uid, userData?.role, authLoading, toast, refreshTick]);
 
   useEffect(() => {
     setCurrentPage(1);
@@ -210,26 +232,87 @@ export default function AdminBookingsPage() {
     startDate,
     endDate,
     statusFilter,
+    assignmentFilter,
+    assigneeFilterUid,
   ]);
 
+  const allBookings = useMemo(
+    () => [...ctvBookings, ...userBookings, ...guestBookings],
+    [ctvBookings, userBookings, guestBookings],
+  );
+
+  const isBookingClosed = (b: AdminBooking) =>
+    b.status === "contacted" || b.status === "failed";
+
+  const bookingRowKey = (b: AdminBooking) =>
+    `${b.collection || getCollectionNameByType(b.type)}/${b.id}`;
+
+  const sortedAssignees = useMemo(() => {
+    const activeCount = new Map<string, number>();
+    for (const b of allBookings) {
+      if (b.assignedAdminId && !isBookingClosed(b)) {
+        activeCount.set(b.assignedAdminId, (activeCount.get(b.assignedAdminId) || 0) + 1);
+      }
+    }
+    return [...assignees]
+      .map((a) => ({ ...a, activeCount: activeCount.get(a.uid) || 0 }))
+      .sort(
+        (a, b) =>
+          (a.role === "agent" ? 0 : 1) - (b.role === "agent" ? 0 : 1) ||
+          a.activeCount - b.activeCount ||
+          a.displayName.localeCompare(b.displayName, "vi"),
+      );
+  }, [assignees, allBookings]);
+
+  const todayIso = useMemo(() => localViewingNow().slice(0, 10), []);
+
+  const isBookingOverdue = (b: AdminBooking) => {
+    if (isBookingClosed(b)) return false;
+    const raw = (b.confirmedDateTime || b.dateTime || "").slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(raw) && raw < todayIso;
+  };
+
+  const needsFollowUp = (b: AdminBooking) =>
+    !isBookingClosed(b) &&
+    !!b.assignedAdminId &&
+    (["pending", "approved"].includes(b.status) || isBookingOverdue(b));
+
+  const openUnassignedCount = useMemo(
+    () => allBookings.filter((b) => !b.assignedAdminId && !isBookingClosed(b)).length,
+    [allBookings],
+  );
+  const openCtvUnassignedCount = useMemo(
+    () =>
+      allBookings.filter(
+        (b) => b.type === "ctv" && !b.assignedAdminId && !isBookingClosed(b),
+      ).length,
+    [allBookings],
+  );
+  const followUpCount = useMemo(
+    () => allBookings.filter((b) => needsFollowUp(b)).length,
+    [allBookings, todayIso],
+  );
+  const myAssignedCount = useMemo(
+    () => allBookings.filter((b) => b.isAssignedToMe && !isBookingClosed(b)).length,
+    [allBookings],
+  );
+
   const searchFilteredBookings = useMemo(() => {
-    const combined = [...ctvBookings, ...userBookings, ...guestBookings].sort(
+    const combined = [...allBookings].sort(
       (a, b) => {
         return (
-          (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0)
+          (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0)
         );
       },
     );
 
     return combined.filter((b) => {
-      if (
-        b.type === "external" &&
-        b.createdByAdminId &&
-        b.createdByAdminId !== user?.uid
-      )
-        return false;
       if (activeTab !== "all" && b.type !== activeTab) return false;
       if (statusFilter !== "all" && b.status !== statusFilter) return false;
+      if (assignmentFilter === 'mine' && !b.isAssignedToMe) return false;
+      if (assignmentFilter === 'unassigned' && (b.assignedAdminId || isBookingClosed(b))) return false;
+      if (assignmentFilter === 'followup' && !needsFollowUp(b)) return false;
+      if (assigneeFilterUid && b.assignedAdminId !== assigneeFilterUid) return false;
 
       if (dateFilterType !== "all") {
         if (!b.dateTime) return false;
@@ -276,9 +359,7 @@ export default function AdminBookingsPage() {
       return matchName || matchPhone || matchCode;
     });
   }, [
-    ctvBookings,
-    userBookings,
-    guestBookings,
+    allBookings,
     activeTab,
     debouncedSearchTerm,
     dateFilterType,
@@ -286,6 +367,8 @@ export default function AdminBookingsPage() {
     endDate,
     statusFilter,
     user?.uid,
+    assignmentFilter,
+    assigneeFilterUid,
   ]);
 
   const totalPages = Math.ceil(searchFilteredBookings.length / itemsPerPage);
@@ -295,6 +378,13 @@ export default function AdminBookingsPage() {
     startIndex + itemsPerPage,
   );
 
+  const patchBooking = (booking: AdminBooking, patch: Partial<AdminBooking> | null) => {
+    const update = (previous: AdminBooking[]) => patch ? previous.map(row => row.id === booking.id ? { ...row, ...patch } : row)
+      : previous.filter(row => row.id !== booking.id);
+    if (booking.type === 'ctv') setCtvBookings(update);
+    else if (booking.type === 'guest') setGuestBookings(update);
+    else setUserBookings(update);
+  };
   const getCollectionNameByType = (type: string) => {
     if (type === "ctv") return "ctv_bookings";
     if (type === "guest") return "guest_consultations";
@@ -304,9 +394,11 @@ export default function AdminBookingsPage() {
   const getStatusLabel = (status: string) => {
     switch (status) {
       case "pending":
-        return "Chờ duyệt";
+        return "Chờ xác nhận";
       case "approved":
-        return "Đã duyệt";
+        return "Đã tiếp nhận";
+      case "confirmed":
+        return "Đã xác nhận";
       case "contacted":
         return "Đã dẫn khách";
       case "failed":
@@ -319,66 +411,269 @@ export default function AdminBookingsPage() {
   const getBookingRecipientId = (booking: AdminBooking) =>
     booking.type === "ctv" ? booking.ctvId : booking.userId;
 
-  const notifyStatusChange = async (booking: AdminBooking, newStatus: string) => {
-    const recipientId = getBookingRecipientId(booking);
-    if (!recipientId) return;
-    await createNotification({
-      recipientId,
-      title: "Cập nhật trạng thái lịch hẹn",
-      message: `Lịch hẹn của bạn cho căn ${booking.apartmentCode || "N/A"} đã được chuyển sang trạng thái ${getStatusLabel(newStatus)}.`,
-      type: "status_update",
-      link: "/profile/bookings",
-    });
+  const isAgent = userData?.role === "agent";
+  const canAssignBookings = !isAgent && (userData?.role === "admin" || userData?.role === "director");
+
+  const selectableCurrentBookings = useMemo(
+    () => currentBookings.filter((b) => !isBookingClosed(b)),
+    [currentBookings],
+  );
+  const allCurrentPageSelected =
+    selectableCurrentBookings.length > 0 &&
+    selectableCurrentBookings.every((b) => selectedKeys.includes(bookingRowKey(b)));
+
+  const toggleSelectBooking = (booking: AdminBooking) => {
+    const key = bookingRowKey(booking);
+    setSelectedKeys((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
+    );
+  };
+
+  const toggleSelectAllOnPage = () => {
+    const keys = selectableCurrentBookings.map(bookingRowKey);
+    if (allCurrentPageSelected) {
+      setSelectedKeys((prev) => prev.filter((k) => !keys.includes(k)));
+    } else {
+      setSelectedKeys((prev) => [...new Set([...prev, ...keys])]);
+    }
+  };
+
+  const handleInlineAssign = async (booking: AdminBooking, nextAdminUid: string) => {
+    if (!canAssignBookings || isBookingClosed(booking)) return;
+    const targetUid = nextAdminUid || null;
+    if ((booking.assignedAdminId || null) === targetUid) return;
+    const key = bookingRowKey(booking);
+    const collection = booking.collection || getCollectionNameByType(booking.type);
+    setAssigningKey(key);
+    try {
+      await customerAccessApi("assign-bookings", {
+        adminUid: targetUid,
+        bookings: [
+          {
+            collection,
+            id: booking.id,
+            expectedAdminUid: booking.assignedAdminId || null,
+            expectedVersion: booking.assignmentVersion,
+          },
+        ],
+        ...(targetUid ? { alsoAssignCustomer } : {}),
+      });
+      const assignee = targetUid ? assignees.find((a) => a.uid === targetUid) : null;
+      patchBooking(booking, {
+        assignedAdminId: targetUid,
+        assignedAdminName: assignee?.displayName || "",
+        isAssignedToMe: targetUid === user?.uid,
+      });
+      toast({
+        title: targetUid ? "Đã phân công dẫn khách" : "Đã bỏ phân công lịch hẹn",
+        description: targetUid
+          ? `${assignee ? `[${assigneeRoleTag(assignee.role)}] ${assignee.displayName}` : "Nhân sự"} phụ trách lịch này${alsoAssignCustomer ? " (đồng bộ hồ sơ khách hàng)" : ""}.`
+          : "Lịch đã chuyển về trạng thái chưa phân công.",
+        className: "bg-green-50 text-green-900 border-green-200",
+      });
+      setRefreshTick((t) => t + 1);
+    } catch (error) {
+      toast({
+        variant: "destructive",
+        title: "Không thể phân công lịch hẹn",
+        description: error instanceof Error ? error.message : "Vui lòng thử lại.",
+      });
+      setRefreshTick((t) => t + 1);
+    } finally {
+      setAssigningKey(null);
+    }
+  };
+
+  const handleBulkAssign = async (targetUid: string | null) => {
+    if (!canAssignBookings || selectedKeys.length === 0 || isBulkAssigning) return;
+    const selectedBookings = allBookings.filter(
+      (b) => selectedKeys.includes(bookingRowKey(b)) && !isBookingClosed(b),
+    );
+    if (selectedBookings.length === 0) {
+      setSelectedKeys([]);
+      return;
+    }
+    setIsBulkAssigning(true);
+    try {
+      let updated = 0;
+      for (let i = 0; i < selectedBookings.length; i += 100) {
+        const chunk = selectedBookings.slice(i, i + 100).map((b) => ({
+          collection: b.collection || getCollectionNameByType(b.type),
+          id: b.id,
+          expectedAdminUid: b.assignedAdminId || null,
+          expectedVersion: b.assignmentVersion,
+        }));
+        const res = await customerAccessApi("assign-bookings", {
+          adminUid: targetUid,
+          bookings: chunk,
+          ...(targetUid ? { alsoAssignCustomer } : {}),
+        });
+        updated += Number(res.updatedCount || 0);
+      }
+      const assignee = targetUid ? assignees.find((a) => a.uid === targetUid) : null;
+      toast({
+        title: targetUid ? `Đã phân công ${updated} lịch dẫn khách` : `Đã bỏ phân công ${updated} lịch`,
+        description: targetUid && assignee
+          ? `Người phụ trách: [${assigneeRoleTag(assignee.role)}] ${assignee.displayName}${alsoAssignCustomer ? " · Đã đồng bộ hồ sơ khách" : ""}.`
+          : undefined,
+        className: "bg-green-50 text-green-900 border-green-200",
+      });
+      setSelectedKeys([]);
+      setBulkTargetUid("");
+      setRefreshTick((t) => t + 1);
+    } catch (error) {
+      toast({
+        variant: "destructive",
+        title: "Phân công hàng loạt chưa hoàn tất",
+        description: error instanceof Error ? error.message : "Vui lòng tải lại và thử lại.",
+      });
+      setRefreshTick((t) => t + 1);
+    } finally {
+      setIsBulkAssigning(false);
+    }
+  };
+
+  const openRemindModal = (booking: AdminBooking) => {
+    setRemindBooking(booking);
+    setRemindUrgent(isBookingOverdue(booking));
+    setRemindMessage(
+      isBookingOverdue(booking)
+        ? REMINDER_PRESETS[1]
+        : ["pending", "approved"].includes(booking.status)
+          ? REMINDER_PRESETS[0]
+          : "",
+    );
+  };
+
+  const submitReminder = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!remindBooking || !canAssignBookings || isReminding) return;
+    setIsReminding(true);
+    try {
+      const collection = remindBooking.collection || getCollectionNameByType(remindBooking.type);
+      const result = await customerAccessApi("remind-booking", {
+        collection,
+        id: remindBooking.id,
+        message: remindMessage.trim() || undefined,
+        urgent: remindUrgent,
+      });
+      patchBooking(remindBooking, {
+        reminderCount: Number(result.reminderCount || (remindBooking.reminderCount || 0) + 1),
+        lastRemindedByName: userData?.displayName || "Quản lý",
+        lastReminderNote: remindMessage.trim(),
+      });
+      toast({
+        title: remindUrgent ? "Đã gửi thúc giục khẩn" : "Đã gửi thông báo nhắc nhở",
+        description: `Đã nhắc ${remindBooking.assignedAdminName || "người phụ trách"} xử lý lịch này.`,
+        className: "bg-amber-50 text-amber-900 border-amber-200",
+      });
+      setRemindBooking(null);
+      setRemindMessage("");
+      setRemindUrgent(false);
+    } catch (error) {
+      toast({
+        variant: "destructive",
+        title: "Không thể gửi nhắc nhở",
+        description: error instanceof Error ? error.message : "Vui lòng thử lại.",
+      });
+    } finally {
+      setIsReminding(false);
+    }
   };
 
   const handleStatusChange = async (
     booking: AdminBooking,
     newStatus: string,
   ) => {
+    if (!booking.canManage) return;
+    if ((booking.status === "confirmed" && ["pending", "approved"].includes(newStatus)) ||
+      (["contacted", "failed"].includes(booking.status) && ["pending", "approved", "confirmed"].includes(newStatus))) {
+      toast({ variant: "destructive", title: "Lịch đã chốt hoặc đã đóng. Vui lòng xử lý qua quy trình điều chỉnh riêng." });
+      return;
+    }
     if (newStatus === "failed") {
       setCancelConfirm({ isOpen: true, booking });
       return;
     }
+    if (newStatus === "confirmed") {
+      const [date, time] = (booking.confirmedDateTime || booking.dateTime || "").split("T");
+      setConfirmDate(date || "");
+      setConfirmTime(time || "");
+      setConfirmMode(booking.confirmedMode || booking.viewingPreferences?.mode || "in_person");
+      setConfirmBooking(booking);
+      return;
+    }
     try {
-      await updateDoc(
-        doc(db, getCollectionNameByType(booking.type), booking.id),
-        { status: newStatus, updatedAt: serverTimestamp() },
-      );
-      await notifyStatusChange(booking, newStatus);
+      await customerAccessApi("update-booking", {
+        collection: booking.collection || getCollectionNameByType(booking.type),
+        id: booking.id,
+        status: newStatus,
+      });
+      patchBooking(booking, { status: newStatus });
       toast({
         title: "Đã cập nhật trạng thái",
         className: "bg-green-50 text-green-900 border-green-200",
       });
     } catch (error) {
-      toast({ variant: "destructive", title: "Lỗi cập nhật trạng thái" });
+      toast({
+        variant: "destructive",
+        title: error instanceof Error ? error.message : "Lỗi cập nhật trạng thái",
+      });
     }
   };
 
-  const executeCancelBooking = async () => {
-    if (!cancelConfirm.booking) return;
+  const submitConfirmation = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!confirmBooking?.canManage || isConfirming) return;
+    const problem = validateViewingSlots([{ date: confirmDate, time: confirmTime }]);
+    if (!confirmTime || problem) {
+      toast({ variant: "destructive", title: problem || "Cần chọn giờ cụ thể để xác nhận." });
+      return;
+    }
+    setIsConfirming(true);
     try {
-      await updateDoc(
-        doc(
-          db,
-          getCollectionNameByType(cancelConfirm.booking.type),
-          cancelConfirm.booking.id,
-        ),
-        { status: "failed", updatedAt: serverTimestamp() },
-      );
-      await notifyStatusChange(cancelConfirm.booking, "failed");
+      const confirmedDateTime = `${confirmDate}T${confirmTime}`;
+      const response = await fetch("/api/viewing-bookings/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${await user!.getIdToken()}` },
+        body: JSON.stringify({ collection: getCollectionNameByType(confirmBooking.type), bookingId: confirmBooking.id, date: confirmDate, time: confirmTime, mode: confirmMode }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Không thể xác nhận lịch.");
+      const updated = { ...confirmBooking, status: "confirmed", dateTime: confirmedDateTime, confirmedDateTime, confirmedMode: confirmMode, confirmedByName: userData?.displayName || user?.displayName || "Hanoi Residences" };
+      patchBooking(confirmBooking, updated);
+      toast({ title: "Đã xác nhận lịch xem nhà" });
+      setConfirmBooking(null);
+    } catch (error) {
+      toast({ variant: "destructive", title: error instanceof Error ? error.message : "Không thể xác nhận lịch" });
+    } finally { setIsConfirming(false); }
+  };
+
+  const executeCancelBooking = async () => {
+    if (!cancelConfirm.booking?.canManage) return;
+    try {
+      await customerAccessApi("update-booking", {
+        collection: cancelConfirm.booking.collection || getCollectionNameByType(cancelConfirm.booking.type),
+        id: cancelConfirm.booking.id,
+        status: "failed",
+      });
+      patchBooking(cancelConfirm.booking, { status: "failed" });
       toast({
         title: "Đã đổi trạng thái Hủy",
         className: "bg-red-50 text-red-900 border-red-200",
       });
     } catch (error) {
-      toast({ variant: "destructive", title: "Lỗi hủy lịch hẹn" });
+      toast({
+        variant: "destructive",
+        title: error instanceof Error ? error.message : "Lỗi hủy lịch hẹn",
+      });
     } finally {
       setCancelConfirm({ isOpen: false, booking: null });
     }
   };
 
   const executeDeleteBooking = async () => {
-    if (!deleteConfirm.booking) return;
+    if (!deleteConfirm.booking?.canDelete) return;
     try {
       await deleteDoc(
         doc(
@@ -387,6 +682,7 @@ export default function AdminBookingsPage() {
           deleteConfirm.booking.id,
         ),
       );
+      patchBooking(deleteConfirm.booking, null);
       toast({
         title: "Đã xóa vĩnh viễn lịch hẹn",
         className: "bg-green-50 text-green-900 border-green-200",
@@ -399,27 +695,16 @@ export default function AdminBookingsPage() {
   };
 
   const handleSaveNote = async (newNoteContent: string) => {
-    if (!selectedBooking) return;
+    if (!selectedBooking?.canManage) return;
+    if (!selectedBooking.canDelete && newNoteContent.length > 4000) { toast({ variant: 'destructive', title: 'Ghi chú xử lý tối đa 4000 ký tự' }); return; }
     setIsSavingNote(true);
     try {
-      await updateDoc(
-        doc(
-          db,
-          getCollectionNameByType(selectedBooking.type),
-          selectedBooking.id,
-        ),
-        { adminNotes: newNoteContent, updatedAt: serverTimestamp() },
-      );
-      const recipientId = getBookingRecipientId(selectedBooking);
-      if (recipientId && newNoteContent.trim()) {
-        await createNotification({
-          recipientId,
-          title: "Ghi chú lịch hẹn được cập nhật",
-          message: `Admin đã cập nhật ghi chú cho lịch hẹn căn ${selectedBooking.apartmentCode || "N/A"}: ${newNoteContent}`,
-          type: "status_update",
-          link: "/profile/bookings",
-        });
-      }
+      await customerAccessApi("update-booking", {
+        collection: selectedBooking.collection || getCollectionNameByType(selectedBooking.type),
+        id: selectedBooking.id,
+        adminNotes: newNoteContent,
+      });
+      patchBooking(selectedBooking, { adminNotes: newNoteContent });
       toast({
         title: "Đã lưu ghi chú",
         className: "bg-green-50 text-green-900 border-green-200",
@@ -427,7 +712,10 @@ export default function AdminBookingsPage() {
       setIsNoteModalOpen(false);
       setIsDetailsModalOpen(false);
     } catch (error) {
-      toast({ variant: "destructive", title: "Lỗi lưu ghi chú" });
+      toast({
+        variant: "destructive",
+        title: error instanceof Error ? error.message : "Lỗi lưu ghi chú",
+      });
     } finally {
       setIsSavingNote(false);
     }
@@ -439,6 +727,8 @@ export default function AdminBookingsPage() {
         return "bg-amber-100 text-amber-800 focus:ring-amber-200 hover:bg-amber-200/80";
       case "approved":
         return "bg-blue-100 text-blue-800 focus:ring-blue-200 hover:bg-blue-200/80";
+      case "confirmed":
+        return "bg-indigo-100 text-indigo-800 focus:ring-indigo-200 hover:bg-indigo-200/80";
       case "contacted":
         return "bg-green-100 text-green-800 focus:ring-green-200 hover:bg-green-200/80";
       case "failed":
@@ -450,14 +740,8 @@ export default function AdminBookingsPage() {
 
   const formatCreationDate = (timestamp: any) => {
     if (!timestamp) return "N/A";
-    const date = timestamp.toDate ? timestamp.toDate() : new Date(timestamp);
-    return date.toLocaleString("vi-VN", {
-      day: "2-digit",
-      month: "2-digit",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
+    const date = timestamp.toDate ? timestamp.toDate() : new Date(typeof timestamp.seconds === 'number' ? timestamp.seconds * 1000 : timestamp);
+    return `${date.toLocaleDateString("vi-VN", { timeZone: "Asia/Bangkok", day: "2-digit", month: "2-digit", year: "numeric" })} · ${date.toLocaleTimeString("vi-VN", { timeZone: "Asia/Bangkok", hour: "2-digit", minute: "2-digit", hour12: false })}`;
   };
 
   const formatBookingTime = (dtStr?: string) => {
@@ -466,7 +750,7 @@ export default function AdminBookingsPage() {
       if (dtStr.includes("T")) {
         const [datePart, timePart] = dtStr.split("T");
         const [y, m, d] = datePart.split("-");
-        return `${timePart} ${d}/${m}/${y}`;
+        return `${d}/${m}/${y} · ${timePart}`;
       } else {
         const [y, m, d] = dtStr.split("-");
         return `${d}/${m}/${y}`;
@@ -480,7 +764,7 @@ export default function AdminBookingsPage() {
     if (type === "ctv")
       return (
         <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-50 text-blue-700 font-bold text-[10px] uppercase tracking-wider whitespace-nowrap">
-          <ShieldCheck className="h-3.5 w-3.5" /> CTV
+          <ShieldCheck className="h-3.5 w-3.5" /> CTV gửi khách
         </div>
       );
     if (type === "user")
@@ -511,15 +795,194 @@ export default function AdminBookingsPage() {
   }
 
   return (
-    <div className="space-y-6 animate-in fade-in duration-500 pb-20 md:pb-0 max-w-[1440px] mx-auto">
-      <div>
-        <h2 className="text-2xl md:text-3xl font-bold tracking-tight text-gray-900 flex items-center gap-2">
-          <CalendarDays className="h-7 w-7 md:h-8 md:w-8 text-[#cda533]" /> Quản
-          lý lịch hẹn
-        </h2>
+    <div className="space-y-6 animate-in fade-in duration-500 pb-20 md:pb-0 w-full">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-2xl md:text-3xl font-bold tracking-tight text-gray-900 flex items-center gap-2">
+            <CalendarDays className="h-7 w-7 md:h-8 md:w-8 text-[#cda533]" />{" "}
+            {isAgent ? "Lịch dẫn khách của tôi" : "Quản lý lịch hẹn"}
+          </h2>
+          {isAgent && (
+            <p className="mt-1 text-sm text-gray-500">
+              Hiển thị các lịch hẹn được phân công cho bạn · Xác nhận giờ hẹn, cập nhật kết quả dẫn khách và ghi chú chăm sóc.
+            </p>
+          )}
+        </div>
+        {isAgent && (
+          <div className="flex flex-wrap gap-2 text-xs font-semibold">
+            <span className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-amber-800">
+              Chưa dẫn: {[...ctvBookings, ...userBookings, ...guestBookings].filter(b => !["contacted", "failed"].includes(b.status)).length}
+            </span>
+            <span className="rounded-lg border border-green-200 bg-green-50 px-3 py-1.5 text-green-800">
+              Đã dẫn: {[...ctvBookings, ...userBookings, ...guestBookings].filter(b => b.status === "contacted").length}
+            </span>
+          </div>
+        )}
       </div>
 
       <div className="flex flex-col gap-5">
+        {canAssignBookings && (
+          <div className="flex flex-col gap-3 rounded-2xl border border-gray-200 bg-white p-4 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-gray-500 mr-1">
+                  <UserCheck className="h-4 w-4 text-[#cda533]" /> Phân công dẫn khách:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAssignmentFilter("all");
+                    setAssigneeFilterUid("");
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                    assignmentFilter === "all" && !assigneeFilterUid
+                      ? "bg-gray-900 text-white"
+                      : "bg-gray-100 text-gray-600 hover:bg-gray-200"
+                  }`}
+                >
+                  Tất cả ({allBookings.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAssignmentFilter("unassigned");
+                    setActiveTab("ctv");
+                    setAssigneeFilterUid("");
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                    assignmentFilter === "unassigned" && activeTab === "ctv"
+                      ? "bg-amber-600 text-white"
+                      : "bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100"
+                  }`}
+                >
+                  Lịch CTV chưa giao ({openCtvUnassignedCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAssignmentFilter("unassigned");
+                    setActiveTab("all");
+                    setAssigneeFilterUid("");
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                    assignmentFilter === "unassigned" && activeTab === "all"
+                      ? "bg-gray-900 text-white"
+                      : "bg-gray-100 text-gray-700 hover:bg-gray-200"
+                  }`}
+                >
+                  Chưa giao ({openUnassignedCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAssignmentFilter("followup");
+                    setActiveTab("all");
+                    setAssigneeFilterUid("");
+                  }}
+                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                    assignmentFilter === "followup"
+                      ? "bg-red-600 text-white"
+                      : "bg-red-50 text-red-700 border border-red-200 hover:bg-red-100"
+                  }`}
+                >
+                  <BellRing className="h-3.5 w-3.5" /> Cần thúc giục ({followUpCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAssignmentFilter("mine");
+                    setAssigneeFilterUid("");
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                    assignmentFilter === "mine"
+                      ? "bg-gray-900 text-white"
+                      : "bg-gray-100 text-gray-600 hover:bg-gray-200"
+                  }`}
+                >
+                  Tôi dẫn ({myAssignedCount})
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <select
+                  aria-label="Lọc theo người dẫn khách"
+                  className="h-9 rounded-lg border border-gray-200 bg-white px-3 text-xs font-semibold text-gray-700 outline-none focus:border-[#cda533]"
+                  value={assigneeFilterUid}
+                  onChange={(e) => {
+                    setAssigneeFilterUid(e.target.value);
+                    if (e.target.value) setAssignmentFilter("all");
+                  }}
+                >
+                  <option value="">Mọi người dẫn khách</option>
+                  {sortedAssignees.map((a) => (
+                    <option key={a.uid} value={a.uid}>
+                      [{assigneeRoleTag(a.role)}] {a.displayName} ({a.activeCount} lịch mở)
+                    </option>
+                  ))}
+                </select>
+
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-gray-600 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={alsoAssignCustomer}
+                    onChange={(e) => setAlsoAssignCustomer(e.target.checked)}
+                    className="h-4 w-4 rounded border-gray-300 accent-[#cda533]"
+                  />
+                  Giao kèm hồ sơ khách hàng
+                </label>
+              </div>
+            </div>
+
+            {selectedKeys.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5">
+                <span className="text-xs font-bold text-amber-900">
+                  Đã chọn {selectedKeys.length} lịch hẹn đang mở
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Chọn người dẫn khách hàng loạt"
+                    value={bulkTargetUid}
+                    disabled={isBulkAssigning}
+                    onChange={(e) => setBulkTargetUid(e.target.value)}
+                    className="h-9 rounded-lg border border-amber-300 bg-white px-3 text-xs font-semibold text-gray-800 outline-none focus:border-[#cda533]"
+                  >
+                    <option value="">Chọn CTV dẫn khách / Admin...</option>
+                    {sortedAssignees.map((a) => (
+                      <option key={a.uid} value={a.uid}>
+                        [{assigneeRoleTag(a.role)}] {a.displayName} · {a.activeCount} lịch mở
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!bulkTargetUid || isBulkAssigning}
+                    onClick={() => void handleBulkAssign(bulkTargetUid)}
+                    className="h-9 rounded-lg bg-[#cda533] px-3.5 text-xs font-bold text-white hover:bg-[#b88e22] disabled:opacity-50"
+                  >
+                    {isBulkAssigning ? "Đang giao..." : "Phân công ngay"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBulkAssigning}
+                    onClick={() => void handleBulkAssign(null)}
+                    className="h-9 rounded-lg border border-gray-300 bg-white px-3 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                  >
+                    Bỏ phân công
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBulkAssigning}
+                    onClick={() => setSelectedKeys([])}
+                    className="p-1.5 text-gray-500 hover:text-gray-800"
+                    title="Bỏ chọn"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
         <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
           <div className="relative w-full lg:w-[400px]">
             <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
@@ -566,12 +1029,14 @@ export default function AdminBookingsPage() {
               </button>
             </div>
 
-            <button
-              onClick={() => setIsAddModalOpen(true)}
-              className="whitespace-nowrap flex items-center justify-center gap-2 bg-[#cda533] text-white px-6 py-2.5 h-[42px] rounded-xl text-sm font-bold shadow-sm hover:bg-[#b88e22] transition-colors"
-            >
-              <PlusCircle className="h-4 w-4" /> Thêm lịch thủ công
-            </button>
+            {!isAgent && (
+              <button
+                onClick={() => setIsAddModalOpen(true)}
+                className="whitespace-nowrap flex items-center justify-center gap-2 bg-[#cda533] text-white px-6 py-2.5 h-[42px] rounded-xl text-sm font-bold shadow-sm hover:bg-[#b88e22] transition-colors"
+              >
+                <PlusCircle className="h-4 w-4" /> Thêm lịch thủ công
+              </button>
+            )}
           </div>
         </div>
 
@@ -586,8 +1051,9 @@ export default function AdminBookingsPage() {
               className="w-full md:w-auto h-[38px] pl-4 pr-9 rounded-xl text-xs font-bold border border-gray-200 bg-white text-gray-600 shadow-sm outline-none cursor-pointer appearance-none hover:bg-gray-50 focus:border-[#cda533] focus:ring-1 focus:ring-[#cda533] transition-all"
             >
               <option value="all">Tất cả trạng thái</option>
-              <option value="pending">Chờ duyệt</option>
-              <option value="approved">Đã duyệt</option>
+              <option value="pending">Chờ xác nhận</option>
+              <option value="approved">Đã tiếp nhận</option>
+              <option value="confirmed">Đã xác nhận</option>
               <option value="contacted">Đã liên hệ/dẫn</option>
               <option value="failed">Đã hủy/thất bại</option>
             </select>
@@ -643,28 +1109,36 @@ export default function AdminBookingsPage() {
       <div className="bg-transparent md:bg-white md:rounded-2xl md:shadow-sm md:border md:border-gray-200 flex flex-col overflow-hidden">
         {/* VIEW DESKTOP */}
         <div className="hidden md:block overflow-x-auto min-h-[400px]">
-          <table className="w-full text-sm text-left min-w-[1400px]">
-            <thead className="sticky top-0 z-10 text-xs text-gray-500 uppercase bg-gray-50/95 backdrop-blur-md border-b border-gray-100 shadow-sm">
+          <table className="w-full text-sm text-left min-w-[1040px]">
+            <thead className="sticky top-0 z-10 text-[11px] text-gray-500 uppercase bg-gray-50/95 backdrop-blur-md border-b border-gray-100 shadow-sm">
               <tr>
-                <th className="px-5 py-4 font-bold w-[120px]">Phân loại</th>
-                <th className="px-5 py-4 font-bold w-[150px]">Mã Căn</th>
-                <th className="px-5 py-4 font-bold w-[250px]">
-                  Thông tin Khách
+                {canAssignBookings && (
+                  <th className="pl-3.5 pr-1.5 py-3.5 w-[38px]">
+                    <input
+                      type="checkbox"
+                      aria-label="Chọn tất cả lịch đang mở trên trang"
+                      checked={allCurrentPageSelected}
+                      disabled={selectableCurrentBookings.length === 0}
+                      onChange={toggleSelectAllOnPage}
+                      className="h-4 w-4 rounded border-gray-300 accent-[#cda533] cursor-pointer"
+                    />
+                  </th>
+                )}
+                <th className="px-3.5 py-3.5 font-bold w-[155px]">Nguồn &amp; Mã căn</th>
+                <th className="px-3.5 py-3.5 font-bold w-[195px]">
+                  Khách hàng
                 </th>
-                <th className="px-5 py-4 font-bold w-[180px]">
-                  Ngày tạo yêu cầu
+                <th className="px-3.5 py-3.5 font-bold w-[200px]">
+                  Người dẫn khách
                 </th>
-                <th className="px-5 py-4 font-bold w-[280px]">
-                  Lịch hẹn & Yêu cầu
+                <th className="px-3.5 py-3.5 font-bold min-w-[220px]">
+                  Lịch hẹn &amp; Yêu cầu
                 </th>
-                <th className="px-5 py-4 font-bold text-center w-[160px]">
+                <th className="px-3.5 py-3.5 font-bold text-center w-[145px]">
                   Trạng thái
                 </th>
-                <th className="px-5 py-4 font-bold text-center w-[150px]">
-                  Ghi chú Admin
-                </th>
-                <th className="px-5 py-4 font-bold text-right w-[150px]">
-                  Thao tác
+                <th className="px-3.5 py-3.5 font-bold text-right w-[225px]">
+                  Ghi chú &amp; Thao tác
                 </th>
               </tr>
             </thead>
@@ -672,7 +1146,7 @@ export default function AdminBookingsPage() {
               {currentBookings.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={8}
+                    colSpan={canAssignBookings ? 7 : 6}
                     className="px-6 py-20 text-center text-gray-400 font-medium text-base"
                   >
                     {debouncedSearchTerm || dateFilterType !== "all" || statusFilter !== "all"
@@ -681,46 +1155,60 @@ export default function AdminBookingsPage() {
                   </td>
                 </tr>
               ) : (
-                currentBookings.map((booking) => (
+                currentBookings.map((booking) => {
+                  const rowKey = bookingRowKey(booking);
+                  const closed = isBookingClosed(booking);
+                  const isRowAssigning = assigningKey === rowKey;
+                  return (
                   <tr
-                    key={booking.id}
+                    key={rowKey}
                     className="hover:bg-gray-50/60 transition-colors"
                   >
-                    <td className="px-5 py-4 align-middle">
-                      {renderSourceBadge(booking.type)}
-                    </td>
-                    <td className="px-5 py-4 align-middle">
-                      <div className="font-bold text-gray-900 text-base">
-                        {booking.apartmentCode || "N/A"}
+                    {canAssignBookings && (
+                      <td className="pl-3.5 pr-1.5 py-3.5 align-top">
+                        <input
+                          type="checkbox"
+                          aria-label={`Chọn lịch ${booking.clientName || booking.name || booking.id}`}
+                          disabled={closed || isBulkAssigning}
+                          checked={selectedKeys.includes(rowKey)}
+                          onChange={() => toggleSelectBooking(booking)}
+                          className="mt-1 h-4 w-4 rounded border-gray-300 accent-[#cda533] cursor-pointer disabled:opacity-30"
+                        />
+                      </td>
+                    )}
+                    <td className="px-3.5 py-3.5 align-top">
+                      <div className="flex flex-col gap-1.5">
+                        <div className="w-fit">{renderSourceBadge(booking.type)}</div>
+                        <div className="font-bold text-gray-900 text-sm leading-snug break-words">
+                          <ListingReference code={booking.apartmentCode} compactLegacy={false} />
+                        </div>
+                        {booking.apartmentLink && (
+                          <a
+                            href={booking.apartmentLink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-blue-600 hover:underline text-[11px] flex items-center gap-1 font-semibold whitespace-nowrap"
+                          >
+                            Xem chi tiết <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
                       </div>
-                      {booking.apartmentLink && (
-                        <a
-                          href={booking.apartmentLink}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-blue-600 hover:underline text-[11px] flex items-center gap-1 mt-1 font-semibold whitespace-nowrap"
-                        >
-                          Xem chi tiết <ExternalLink className="h-3 w-3" />
-                        </a>
-                      )}
                     </td>
-                    <td className="px-5 py-4 align-middle">
+                    <td className="px-3.5 py-3.5 align-top">
                       <div className="flex flex-col gap-1">
-                        <div className="font-bold text-gray-900 text-sm">
+                        <div className="font-bold text-gray-900 text-sm leading-snug break-words">
                           {booking.type === "ctv"
                             ? booking.clientName || "Khách của CTV"
                             : booking.name || "Khách"}
                         </div>
-                        <div className="text-gray-500 text-xs font-semibold tracking-wide">
-                          {booking.type === "ctv"
-                            ? booking.clientPhone
-                            : booking.phone}
+                        <div className="text-gray-500 text-xs font-semibold tracking-wide whitespace-nowrap">
+                          {formatViewingPhone(booking.type === "ctv" ? booking.clientPhone : booking.phone)}
                         </div>
                         {booking.type === "ctv" && (
-                          <div className="mt-1.5 flex items-center">
-                            <div className="px-2 py-1 bg-gray-100 rounded-md border border-gray-200/60 flex items-center gap-1.5 w-max">
-                              <UserIcon className="h-3 w-3 text-gray-500" />
-                              <span className="text-[11px] font-bold text-gray-700">
+                          <div className="mt-0.5 flex items-center">
+                            <div className="px-2 py-0.5 bg-gray-100 rounded-md border border-gray-200/60 flex items-center gap-1 max-w-full">
+                              <UserIcon className="h-3 w-3 shrink-0 text-gray-500" />
+                              <span className="text-[11px] font-bold text-gray-700 truncate">
                                 CTV: {booking.ctvName || "Không rõ"}
                               </span>
                             </div>
@@ -728,17 +1216,81 @@ export default function AdminBookingsPage() {
                         )}
                       </div>
                     </td>
-                    <td className="px-5 py-4 align-middle">
-                      <div className="text-xs font-medium text-gray-500 whitespace-nowrap">
-                        {formatCreationDate(booking.createdAt)}
-                      </div>
+                    <td className="px-3.5 py-3.5 align-top">
+                      {canAssignBookings && !closed ? (
+                        <div className="flex items-center gap-1.5 min-w-[172px]">
+                          <select
+                            aria-label={`Phân công người dẫn khách cho ${booking.clientName || booking.name || booking.id}`}
+                            value={booking.assignedAdminId || ""}
+                            disabled={isRowAssigning || isBulkAssigning}
+                            onChange={(e) => void handleInlineAssign(booking, e.target.value)}
+                            className={`w-full min-w-[164px] h-9 rounded-lg border px-2.5 text-xs font-semibold outline-none transition-colors cursor-pointer disabled:opacity-50 ${
+                              booking.assignedAdminId
+                                ? "border-teal-200 bg-teal-50/70 text-teal-900 focus:border-teal-400"
+                                : "border-amber-200 bg-amber-50/60 text-amber-900 focus:border-[#cda533]"
+                            }`}
+                          >
+                            <option value="">Chưa phân công</option>
+                            {sortedAssignees.map((a) => (
+                              <option key={a.uid} value={a.uid}>
+                                [{assigneeRoleTag(a.role)}] {a.displayName}
+                              </option>
+                            ))}
+                          </select>
+                          {isRowAssigning && (
+                            <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#cda533]" />
+                          )}
+                        </div>
+                      ) : (
+                        <span
+                          className={`inline-flex items-center rounded-lg px-2.5 py-1 text-xs font-semibold ${
+                            booking.assignedAdminId
+                              ? "bg-gray-100 text-gray-800"
+                              : "bg-gray-50 text-gray-400"
+                          }`}
+                        >
+                          {booking.assignedAdminName || "Chưa phân công"}
+                        </span>
+                      )}
                     </td>
-                    <td className="px-5 py-4 align-middle">
-                      <div className="font-bold text-gray-900 mb-1.5 whitespace-nowrap text-sm">
-                        {formatBookingTime(booking.dateTime)}
+                    <td className="px-3.5 py-3.5 align-top">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-1">
+                        <span className="font-bold text-gray-900 whitespace-nowrap text-sm">
+                          {formatBookingTime(booking.confirmedDateTime || booking.dateTime)}
+                        </span>
+                        <span className="text-[11px] font-medium text-gray-400 whitespace-nowrap">
+                          Tạo: {formatCreationDate(booking.createdAt)}
+                        </span>
+                        {isBookingOverdue(booking) && (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700">
+                            <AlertTriangle className="h-3 w-3" /> Quá hạn
+                          </span>
+                        )}
+                        {!closed && !!booking.reminderCount && booking.reminderCount > 0 && (
+                          <span
+                            title={
+                              booking.lastReminderNote
+                                ? `Đã nhắc ${booking.reminderCount} lần${booking.lastRemindedByName ? ` bởi ${booking.lastRemindedByName}` : ""}: "${booking.lastReminderNote}"`
+                                : `Đã nhắc ${booking.reminderCount} lần`
+                            }
+                            className="inline-flex items-center gap-0.5 rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-orange-800"
+                          >
+                            <BellRing className="h-3 w-3" /> Đã nhắc {booking.reminderCount} lần
+                          </span>
+                        )}
                       </div>
+                      {isAgent && !closed && booking.lastReminderNote && (
+                        <p className="mb-1 rounded-md border border-orange-200 bg-orange-50 px-2 py-1 text-[11px] font-medium text-orange-900">
+                          Nhắc nhở từ quản lý: {booking.lastReminderNote}
+                        </p>
+                      )}
+                      {booking.viewingPreferences && (
+                        <p className="mb-1 text-xs font-normal text-gray-600 leading-snug">
+                          Đề xuất: {viewingPreferencesLabel(booking.viewingPreferences)}
+                        </p>
+                      )}
                       <div
-                        className="text-xs text-gray-600 leading-relaxed line-clamp-2"
+                        className="text-xs text-gray-600 leading-relaxed line-clamp-2 break-words"
                         title={booking.notes}
                       >
                         {booking.notes || (
@@ -748,27 +1300,28 @@ export default function AdminBookingsPage() {
                         )}
                       </div>
                     </td>
-                    <td className="px-5 py-4 align-middle text-center">
-                      <div className="relative inline-block w-[130px]">
+                    <td className="px-3.5 py-3.5 align-top text-center">
+                      <div className="relative inline-block w-[132px]">
                         <select
-                          value={booking.status}
+                          disabled={!booking.canManage} value={booking.status}
                           onChange={(e) =>
                             handleStatusChange(booking, e.target.value)
                           }
-                          className={`w-full h-9 px-3 text-[11px] text-center font-bold uppercase rounded-xl border border-transparent outline-none cursor-pointer appearance-none transition-all shadow-sm focus:ring-2 focus:ring-offset-1 ${getStatusClasses(booking.status)}`}
+                          className={`w-full h-9 pl-2.5 pr-7 text-[11px] text-center font-bold uppercase rounded-xl border border-transparent outline-none cursor-pointer appearance-none transition-all shadow-sm focus:ring-2 focus:ring-offset-1 ${getStatusClasses(booking.status)}`}
                         >
                           <option
                             value="pending"
                             className="bg-white text-gray-900 font-semibold"
                           >
-                            Chờ duyệt
+                             Chờ xác nhận
                           </option>
                           <option
                             value="approved"
                             className="bg-white text-gray-900 font-semibold"
                           >
-                            Đã duyệt
+                             Đã tiếp nhận
                           </option>
+                          <option value="confirmed" className="bg-white text-gray-900 font-semibold">Xác nhận lịch…</option>
                           <option
                             value="contacted"
                             className="bg-white text-gray-900 font-semibold"
@@ -782,9 +1335,9 @@ export default function AdminBookingsPage() {
                             Hủy / Từ chối
                           </option>
                         </select>
-                        <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-2.5 opacity-60">
+                        <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-2 opacity-60">
                           <svg
-                            className="h-4 w-4 fill-current"
+                            className="h-3.5 w-3.5 fill-current"
                             viewBox="0 0 20 20"
                           >
                             <path
@@ -796,59 +1349,74 @@ export default function AdminBookingsPage() {
                         </div>
                       </div>
                     </td>
-                    <td className="px-5 py-4 align-middle text-center">
-                      {booking.adminNotes ? (
-                        <div
-                          onClick={() => {
-                            setSelectedBooking(booking);
-                            setIsNoteModalOpen(true);
-                          }}
-                          className="group flex flex-col items-center justify-center min-h-[36px] p-2 rounded-xl bg-blue-50/50 hover:bg-blue-50 border border-transparent hover:border-blue-100 cursor-pointer w-[120px] mx-auto transition-colors"
-                        >
-                          <div className="flex items-center gap-1.5">
-                            <MessageSquareText className="h-4 w-4 text-blue-500" />
-                            <span className="text-[11px] font-bold text-blue-700">
-                              Đã Note
-                            </span>
-                          </div>
-                        </div>
-                      ) : (
+                    <td className="px-3.5 py-3.5 align-top text-right">
+                      <div className="flex items-center justify-end gap-1.5">
+                        {canAssignBookings && !closed && booking.assignedAdminId && (
+                          <button
+                            type="button"
+                            onClick={() => openRemindModal(booking)}
+                            className={`h-8 w-8 inline-flex items-center justify-center rounded-lg border transition-colors shadow-sm shrink-0 ${
+                              isBookingOverdue(booking)
+                                ? "bg-red-50 text-red-600 border-red-200 hover:bg-red-100"
+                                : "bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100"
+                            }`}
+                            title={`Nhắc nhở / thúc giục ${booking.assignedAdminName || "người phụ trách"}`}
+                          >
+                            <BellRing className="h-4 w-4" />
+                          </button>
+                        )}
                         <button
+                          type="button"
+                          disabled={!booking.canManage}
                           onClick={() => {
                             setSelectedBooking(booking);
-                            setIsNoteModalOpen(true);
+                            if (booking.canManage) setIsNoteModalOpen(true);
                           }}
-                          className="inline-flex items-center justify-center gap-1.5 w-[120px] h-9 text-[11px] font-bold text-gray-600 bg-gray-100 rounded-xl hover:bg-gray-200 transition-colors shadow-sm mx-auto"
+                          className={`inline-flex items-center justify-center gap-1 h-8 px-2.5 text-[11px] font-bold rounded-lg transition-colors whitespace-nowrap disabled:opacity-40 ${
+                            booking.adminNotes
+                              ? "bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100"
+                              : "bg-gray-100 text-gray-700 hover:bg-gray-200"
+                          }`}
+                          title={booking.adminNotes ? "Xem / Sửa ghi chú" : "Viết ghi chú"}
                         >
-                          <Edit3 className="h-3.5 w-3.5" /> Viết ghi chú
+                          {booking.adminNotes ? (
+                            <>
+                              <MessageSquareText className="h-3.5 w-3.5" /> Đã Note
+                            </>
+                          ) : (
+                            <>
+                              <Edit3 className="h-3.5 w-3.5" /> Ghi chú
+                            </>
+                          )}
                         </button>
-                      )}
-                    </td>
-                    <td className="px-5 py-4 align-middle text-right">
-                      <div className="flex items-center justify-end gap-2">
                         <button
+                          type="button"
                           onClick={() => {
                             setSelectedBooking(booking);
                             setIsDetailsModalOpen(true);
                           }}
-                          className="p-2 text-gray-600 bg-white border border-gray-200 rounded-lg hover:bg-gray-50 transition-colors shadow-sm"
-                          title="Xem / Sửa Form"
+                          className="h-8 w-8 inline-flex items-center justify-center text-gray-600 bg-white border border-gray-200 rounded-lg hover:bg-gray-50 transition-colors shadow-sm shrink-0"
+                          title="Xem / Sửa chi tiết"
                         >
                           <FileText className="h-4 w-4" />
                         </button>
-                        <button
-                          onClick={() =>
-                            setDeleteConfirm({ isOpen: true, booking })
-                          }
-                          className="p-2 text-red-600 bg-red-50 hover:bg-red-100 border border-red-100 rounded-lg transition-colors shadow-sm"
-                          title="Xóa vĩnh viễn"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                        {booking.canDelete && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDeleteConfirm({ isOpen: true, booking })
+                            }
+                            className="h-8 w-8 inline-flex items-center justify-center text-red-600 bg-red-50 hover:bg-red-100 border border-red-100 rounded-lg transition-colors shadow-sm shrink-0"
+                            title="Xóa vĩnh viễn"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
-                ))
+                );
+                })
               )}
             </tbody>
           </table>
@@ -876,7 +1444,8 @@ export default function AdminBookingsPage() {
                     </span>
                   </div>
                   <button
-                    onClick={() => setDeleteConfirm({ isOpen: true, booking })}
+                    disabled={!booking.canDelete}
+                    onClick={() => booking.canDelete && setDeleteConfirm({ isOpen: true, booking })}
                     className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg transition-colors"
                   >
                     <Trash2 className="h-4 w-4" />
@@ -891,10 +1460,10 @@ export default function AdminBookingsPage() {
                         : booking.name}
                     </div>
                     <div className="font-medium text-gray-500 text-sm">
-                      {booking.type === "ctv"
-                        ? booking.clientPhone
-                        : booking.phone}
+                      {formatViewingPhone(booking.type === "ctv" ? booking.clientPhone : booking.phone)}
                     </div>
+                    <p className="mt-1 text-xs text-gray-600 break-words">Người dẫn khách: {booking.assignedAdminName || 'Chưa phân công'}</p>
+                    {userData?.role === "director" && <p className="text-xs text-gray-500 break-all">QL dữ liệu: {booking.ownerAdminId || "Chưa xác định"}</p>}
                     {booking.type === "ctv" && (
                       <div className="mt-1.5 w-max text-[10px] font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-md border border-blue-100">
                         CTV: {booking.ctvName || "Không rõ"}
@@ -905,8 +1474,8 @@ export default function AdminBookingsPage() {
                     <span className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-0.5">
                       Mã Căn
                     </span>
-                    <div className="font-black text-[#cda533] text-lg leading-none">
-                      {booking.apartmentCode || "N/A"}
+                    <div className="font-black text-[#cda533] text-base leading-none">
+                      <ListingReference code={booking.apartmentCode} compactLegacy={false} />
                     </div>
                     {booking.apartmentLink && (
                       <a
@@ -925,7 +1494,7 @@ export default function AdminBookingsPage() {
                   <div className="flex justify-between items-center">
                     <div className="text-sm font-bold text-gray-900 flex items-center gap-1.5">
                       <CalendarDays className="h-4 w-4 text-gray-400" />
-                      {formatBookingTime(booking.dateTime)}
+                      {formatBookingTime(booking.confirmedDateTime || booking.dateTime)}
                     </div>
                     <button
                       onClick={() => {
@@ -938,12 +1507,55 @@ export default function AdminBookingsPage() {
                       Form
                     </button>
                   </div>
+                  {booking.viewingPreferences && <p className="text-xs text-gray-600">Đề xuất: {viewingPreferencesLabel(booking.viewingPreferences)}</p>}
                 </div>
+
+                {canAssignBookings && !isBookingClosed(booking) && (
+                  <div className="flex items-center gap-2 pt-1">
+                    <span className="text-[11px] font-bold text-gray-500 whitespace-nowrap">
+                      Giao dẫn:
+                    </span>
+                    <select
+                      aria-label={`Phân công người dẫn khách cho ${booking.clientName || booking.name || booking.id}`}
+                      value={booking.assignedAdminId || ""}
+                      disabled={assigningKey === bookingRowKey(booking) || isBulkAssigning}
+                      onChange={(e) => void handleInlineAssign(booking, e.target.value)}
+                      className={`flex-1 h-9 rounded-lg border px-2.5 text-xs font-semibold outline-none ${
+                        booking.assignedAdminId
+                          ? "border-teal-200 bg-teal-50/70 text-teal-900"
+                          : "border-amber-200 bg-amber-50/60 text-amber-900"
+                      }`}
+                    >
+                      <option value="">Chưa phân công</option>
+                      {sortedAssignees.map((a) => (
+                        <option key={a.uid} value={a.uid}>
+                          [{assigneeRoleTag(a.role)}] {a.displayName}
+                        </option>
+                      ))}
+                    </select>
+                    {assigningKey === bookingRowKey(booking) && (
+                      <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#cda533]" />
+                    )}
+                    {booking.assignedAdminId && (
+                      <button
+                        type="button"
+                        onClick={() => openRemindModal(booking)}
+                        className={`h-9 px-2.5 inline-flex items-center gap-1 rounded-lg border text-xs font-bold shrink-0 ${
+                          isBookingOverdue(booking)
+                            ? "bg-red-50 text-red-700 border-red-200"
+                            : "bg-amber-50 text-amber-800 border-amber-200"
+                        }`}
+                      >
+                        <BellRing className="h-3.5 w-3.5" /> Nhắc
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 <div className="grid grid-cols-2 gap-2 pt-1 border-t border-gray-50">
                   <div className="relative w-full">
                     <select
-                      value={booking.status}
+                      disabled={!booking.canManage} value={booking.status}
                       onChange={(e) =>
                         handleStatusChange(booking, e.target.value)
                       }
@@ -953,14 +1565,15 @@ export default function AdminBookingsPage() {
                         value="pending"
                         className="bg-white text-gray-900 font-semibold"
                       >
-                        Chờ duyệt
+                        Chờ xác nhận
                       </option>
                       <option
                         value="approved"
                         className="bg-white text-gray-900 font-semibold"
                       >
-                        Đã duyệt
+                        Đã tiếp nhận
                       </option>
+                      <option value="confirmed" className="bg-white text-gray-900 font-semibold">Xác nhận lịch…</option>
                       <option
                         value="contacted"
                         className="bg-white text-gray-900 font-semibold"
@@ -976,9 +1589,10 @@ export default function AdminBookingsPage() {
                     </select>
                   </div>
                   <button
+                    disabled={!booking.canManage}
                     onClick={() => {
                       setSelectedBooking(booking);
-                      setIsNoteModalOpen(true);
+                      if (booking.canManage) setIsNoteModalOpen(true);
                     }}
                     className="w-full h-10 px-2 text-[12px] font-bold text-gray-700 bg-gray-100 rounded-xl hover:bg-gray-200 transition-colors shadow-sm flex items-center justify-center gap-1.5 whitespace-nowrap"
                   >
@@ -1044,8 +1658,121 @@ export default function AdminBookingsPage() {
       {/* CÁC COMPONENT ĐƯỢC TÁCH RA */}
       <AddBookingModal
         isOpen={isAddModalOpen}
-        onClose={() => setIsAddModalOpen(false)}
+        onClose={() => { setIsAddModalOpen(false); setRefreshTick(previous => previous + 1); }}
       />
+
+      <Dialog open={!!confirmBooking} onOpenChange={open => !open && setConfirmBooking(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader><DialogTitle>Xác nhận lịch xem nhà</DialogTitle><DialogDescription>Chọn một ngày giờ cụ thể đã thống nhất với khách hoặc CTV. Thông báo sẽ được gửi sau khi lưu.</DialogDescription></DialogHeader>
+          {confirmBooking && <form onSubmit={submitConfirmation} className="space-y-4">
+            {confirmBooking.viewingPreferences && <p className="text-sm text-gray-600">Khách đề xuất: {viewingPreferencesLabel(confirmBooking.viewingPreferences)}</p>}
+            <label className="block text-sm font-medium">Ngày xem<input required type="date" min={localViewingNow().slice(0, 10)} value={confirmDate} onChange={e => setConfirmDate(e.target.value)} className="mt-1 w-full rounded-md border p-2" /></label>
+            <label className="block text-sm font-medium">Giờ xem (08:00–22:00)<input required type="time" min="08:00" max="22:00" value={confirmTime} onChange={e => setConfirmTime(e.target.value)} className="mt-1 w-full rounded-md border p-2" /></label>
+            <label className="block text-sm font-medium">Hình thức<select value={confirmMode} onChange={e => setConfirmMode(e.target.value as "in_person" | "video")} className="mt-1 w-full rounded-md border p-2"><option value="in_person">Trực tiếp</option><option value="video">Qua video</option></select></label>
+            <button type="submit" disabled={isConfirming} className="w-full rounded-md bg-[#cda533] p-3 font-semibold text-white disabled:opacity-50">{isConfirming ? "Đang lưu…" : "Xác nhận và thông báo"}</button>
+          </form>}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!remindBooking} onOpenChange={open => !open && setRemindBooking(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <BellRing className="h-5 w-5 text-amber-600" />
+              Nhắc nhở / Thúc giục lịch hẹn
+            </DialogTitle>
+            <DialogDescription>
+              Gửi thông báo trực tiếp đến người phụ trách lịch hẹn và lưu lại lịch sử nhắc nhở để kiểm soát tiến độ.
+            </DialogDescription>
+          </DialogHeader>
+          {remindBooking && (
+            <form onSubmit={submitReminder} className="space-y-4">
+              <div className="rounded-xl border border-gray-200 bg-gray-50 p-3 text-xs space-y-1">
+                <p>
+                  <span className="text-gray-500">Người phụ trách:</span>{" "}
+                  <strong className="text-gray-900">{remindBooking.assignedAdminName || "Nhân sự"}</strong>
+                </p>
+                <p>
+                  <span className="text-gray-500">Khách &amp; căn hộ:</span>{" "}
+                  <strong className="text-gray-900">
+                    {remindBooking.type === "ctv" ? remindBooking.clientName : remindBooking.name} · {remindBooking.apartmentCode || "N/A"}
+                  </strong>
+                </p>
+                <p>
+                  <span className="text-gray-500">Lịch hẹn / Trạng thái:</span>{" "}
+                  <strong className="text-gray-900">
+                    {formatBookingTime(remindBooking.confirmedDateTime || remindBooking.dateTime)} · {getStatusLabel(remindBooking.status)}
+                  </strong>
+                </p>
+                {!!remindBooking.reminderCount && remindBooking.reminderCount > 0 && (
+                  <p className="text-orange-700 font-semibold pt-1">
+                    Đã nhắc {remindBooking.reminderCount} lần
+                    {remindBooking.lastRemindedByName ? ` (gần nhất: ${remindBooking.lastRemindedByName})` : ""}
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="text-xs font-semibold text-gray-600">Chọn nhanh nội dung nhắc:</span>
+                <div className="flex flex-col gap-1.5">
+                  {REMINDER_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setRemindMessage(preset)}
+                      className={`text-left text-xs rounded-lg border px-2.5 py-2 transition-colors ${
+                        remindMessage === preset
+                          ? "border-amber-400 bg-amber-50 text-amber-950 font-semibold"
+                          : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50"
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label className="block text-sm font-medium">
+                Lời nhắn cụ thể (không bắt buộc)
+                <textarea
+                  rows={3}
+                  maxLength={500}
+                  value={remindMessage}
+                  onChange={(e) => setRemindMessage(e.target.value)}
+                  placeholder="Nhập yêu cầu cụ thể cho nhân sự phụ trách..."
+                  className="mt-1 w-full rounded-lg border border-gray-200 p-2.5 text-sm outline-none focus:border-[#cda533]"
+                />
+              </label>
+
+              <label className="flex items-center gap-2 text-xs font-semibold text-red-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={remindUrgent}
+                  onChange={(e) => setRemindUrgent(e.target.checked)}
+                  className="h-4 w-4 rounded border-red-300 accent-red-600"
+                />
+                Đánh dấu thúc giục khẩn (hiện cảnh báo đỏ trên chuông thông báo)
+              </label>
+
+              <button
+                type="submit"
+                disabled={isReminding}
+                className={`w-full rounded-xl p-3 text-sm font-bold text-white transition-colors disabled:opacity-50 ${
+                  remindUrgent
+                    ? "bg-red-600 hover:bg-red-700"
+                    : "bg-[#cda533] hover:bg-[#b88e22]"
+                }`}
+              >
+                {isReminding
+                  ? "Đang gửi thông báo…"
+                  : remindUrgent
+                    ? "Gửi thúc giục khẩn ngay"
+                    : "Gửi thông báo nhắc nhở"}
+              </button>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
 
       <CancelConfirmModal
         isOpen={cancelConfirm.isOpen}
@@ -1075,6 +1802,7 @@ export default function AdminBookingsPage() {
         onClose={() => setIsDetailsModalOpen(false)}
         onSave={handleSaveNote}
         isSaving={isSavingNote}
+        canEdit={selectedBooking?.canManage === true}
       />
     </div>
   );

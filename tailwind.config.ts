@@ -8,11 +8,20 @@ const config: Config = {
     "./src/app/**/*.{js,ts,jsx,tsx,mdx}",
   ],
   theme: {
+    container: {
+      center: true,
+      screens: {
+        sm: "640px",
+        md: "768px",
+        lg: "1024px",
+        xl: "1280px",
+        "2xl": "1920px",
+      },
+    },
     extend: {
       fontFamily: {
-        body: [
+        sans: [
           "var(--font-body)",
-          "Inter",
           "system-ui",
           "-apple-system",
           "BlinkMacSystemFont",
@@ -20,8 +29,34 @@ const config: Config = {
           "Roboto",
           "sans-serif",
         ],
-        airbnb: ["Inter", "Helvetica Neue", "Helvetica", "Arial", "sans-serif"],
-        headline: ["var(--font-headline)", "serif"],
+        body: [
+          "var(--font-body)",
+          "system-ui",
+          "-apple-system",
+          "BlinkMacSystemFont",
+          '"Segoe UI"',
+          "Roboto",
+          "sans-serif",
+        ],
+        airbnb: [
+          "var(--font-body)",
+          "system-ui",
+          "-apple-system",
+          "BlinkMacSystemFont",
+          '"Segoe UI"',
+          "Roboto",
+          "sans-serif",
+        ],
+        headline: [
+          "var(--font-body)",
+          "system-ui",
+          "-apple-system",
+          "BlinkMacSystemFont",
+          '"Segoe UI"',
+          "Roboto",
+          "sans-serif",
+        ],
+        serif: ["var(--font-headline)", "Georgia", "serif"],
       },
       colors: {
         background: "hsl(var(--background))",
@@ -50,7 +85,16 @@ const config: Config = {
         sm: "calc(var(--radius) - 4px)",
       },
       transitionTimingFunction: {
-        'ios-out': 'cubic-bezier(0.32, 0.72, 0, 1)',
+        "ios-out": "cubic-bezier(0.32, 0.72, 0, 1)",
+      },
+      keyframes: {
+        marquee: {
+          "0%": { transform: "translateX(0)" },
+          "100%": { transform: "translateX(-50%)" },
+        },
+      },
+      animation: {
+        marquee: "marquee 22s linear infinite",
       },
     },
   },

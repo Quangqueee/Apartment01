@@ -1,19 +1,15 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useAuth } from "@/context/auth-context";
 import { db } from "@/firebase";
 import {
   collection,
-  addDoc,
-  serverTimestamp,
   getDocs,
   query,
   where,
 } from "firebase/firestore";
 import { useToast } from "@/hooks/use-toast";
-import { createNotification, notifyAdmins } from "@/lib/notifications";
-import { ADMIN_PATH } from "@/lib/constants";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -21,9 +17,37 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Heart, Phone, Loader2, UserPlus, Users, Search } from "lucide-react";
-import { cn } from "@/lib/utils";
-import { Apartment } from "@/lib/types"; // ĐÃ GỘP IMPORT TỪ TYPES.TS
+import {
+  Heart,
+  Phone,
+  Loader2,
+  UserPlus,
+  Users,
+  Search,
+  Home,
+  Video,
+  CalendarCheck,
+  CalendarDays,
+  Clock,
+  ChevronDown,
+  Plus,
+  X,
+  ShieldCheck,
+} from "lucide-react";
+import { cn, formatPrice } from "@/lib/utils";
+import { Apartment } from "@/lib/types";
+import type { ApartmentAvailabilityInfo } from "@/lib/apartment-availability";
+import {
+  canViewInternalSourceCode,
+  getDisplaySourceCode,
+  getReadableListingCode,
+} from "@/lib/source-code";
+import {
+  localViewingNow,
+  validViewingPhone,
+  validateViewingSlots,
+  type ViewingSlot,
+} from "@/lib/viewing-booking";
 
 // Helper function to remove Vietnamese tone marks
 const removeVietnameseTones = (str: string = "") => {
@@ -32,8 +56,8 @@ const removeVietnameseTones = (str: string = "") => {
     .toString()
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
-    .replace(/đ/g, "d")      // Bổ sung xử lý chữ đ
-    .replace(/Đ/g, "D")      // Bổ sung xử lý chữ Đ
+    .replace(/đ/g, "d") // Bổ sung xử lý chữ đ
+    .replace(/Đ/g, "D") // Bổ sung xử lý chữ Đ
     .toLowerCase()
     .trim();
 };
@@ -43,10 +67,12 @@ interface BookingWidgetProps {
   isFavorited: boolean;
   onFavoriteToggle: (e?: React.MouseEvent) => void;
   isFavLoading: boolean;
+  availability?: ApartmentAvailabilityInfo;
   statusHeader: string;
   statusLabel: string;
   statusTextColor: string;
   statusDotColor: string;
+  hideMobileBar?: boolean;
 }
 
 export default function BookingWidget({
@@ -54,16 +80,19 @@ export default function BookingWidget({
   isFavorited,
   onFavoriteToggle,
   isFavLoading,
+  availability,
   statusHeader,
   statusLabel,
   statusTextColor,
   statusDotColor,
+  hideMobileBar = false,
 }: BookingWidgetProps) {
   const { user, userData } = useAuth();
   const { toast } = useToast();
 
   const [isOpen, setIsOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const requestIdRef = useRef<string | null>(null);
 
   const [ctvList, setCtvList] = useState<any[]>([]);
   const [ctvSearchTerm, setCtvSearchTerm] = useState("");
@@ -83,30 +112,51 @@ export default function BookingWidget({
     ctvId: "",
     ctvName: "",
     ctvPhone: "",
+    viewingMode: "in_person" as "in_person" | "video",
+    contactChannel: "zalo" as "zalo" | "phone" | "whatsapp" | "email",
+    contactEmail: "",
+    moveInDate: "",
+    extraSlots: [] as ViewingSlot[],
+    clientConsent: false,
   });
 
   const role = userData?.role;
-  const isCollaborator = role === "collaborator" || role === "admin";
-  const isGuest = !user;
+  const isCtvRole = role === "collaborator" || role === "agent";
+  const isCollaborator = isCtvRole || role === "admin" || role === "director";
 
   const isCtvSelectedFromList = !!(
     formData.ctvId && formData.ctvId !== "manual_entry"
   );
 
   useEffect(() => {
-    if (role === "admin") {
+    let cancelled = false;
+    setCtvList([]);
+    if (role === "admin" || role === "director") {
       const fetchCTVs = async () => {
-        const q = query(
-          collection(db, "users"),
-          where("role", "==", "collaborator"),
-        );
-        const snap = await getDocs(q);
-        const ctvs = snap.docs.map((doc) => ({ uid: doc.id, ...doc.data() }));
-        setCtvList(ctvs);
+        try {
+          const q = query(
+            collection(db, "users"),
+            where("role", "in", ["collaborator", "agent"]),
+          );
+          const snap = await getDocs(q);
+          const ctvs = snap.docs.map((doc) => ({ uid: doc.id, ...doc.data() }));
+          if (!cancelled) setCtvList(ctvs);
+        } catch {
+          if (!cancelled) {
+            setCtvList([]);
+            toast({
+              variant: "destructive",
+              title: "Không thể tải danh sách CTV trong phạm vi của bạn",
+            });
+          }
+        }
       };
       fetchCTVs();
     }
-  }, [role]);
+    return () => {
+      cancelled = true;
+    };
+  }, [role, user?.uid]);
 
   const normalizedCtvSearchTerm = removeVietnameseTones(ctvSearchTerm);
   const filteredCtvs = ctvList.filter(
@@ -152,136 +202,73 @@ export default function BookingWidget({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
+    const slots = [
+      { date: formData.bookingDate, time: formData.bookingTime },
+      ...formData.extraSlots,
+    ];
+    const slotError = validateViewingSlots(slots);
+    const phone = useCtvFields ? formData.clientPhone : formData.phone;
+    if (
+      slotError ||
+      !validViewingPhone(phone) ||
+      (formData.contactChannel === "email" && !formData.contactEmail) ||
+      (isCtvRole && !formData.clientConsent)
+    ) {
+      toast({
+        variant: "destructive",
+        title:
+          slotError || "Kiểm tra lại thông tin liên hệ và xác nhận của khách.",
+      });
+      return;
+    }
     setIsSubmitting(true);
 
     try {
-      let collectionName = "guest_consultations";
-
-      let finalDateTime = formData.bookingTime
-        ? `${formData.bookingDate}T${formData.bookingTime}`
-        : formData.bookingDate;
-
-      let payload: any = {
-        apartmentId: apartment.id,
-        apartmentCode: apartment.sourceCode,
-        apartmentLink: window.location.href,
-        notes: formData.notes,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-        status: role === "admin" ? "approved" : "pending",
-      };
-
-      if (role === "admin") {
-        if (formData.adminBookingType === "ctv") {
-          collectionName = "ctv_bookings";
-          payload = {
-            ...payload,
-            ctvId: formData.ctvId || "manual_entry",
-            ctvName: formData.ctvName || "Chưa rõ",
-            ctvPhone: formData.ctvPhone || "N/A",
-            address: apartment.title,
-            consultationPrice: formData.consultationPrice,
-            clientName: formData.clientName,
-            clientPhone: formData.clientPhone,
-            budget: formData.budget,
-            dateTime: finalDateTime,
-            createdByAdminId: user?.uid,
-          };
-        } else {
-          collectionName = "user_bookings";
-          payload = {
-            ...payload,
-            name: formData.clientName,
-            phone: formData.clientPhone,
-            budget: formData.budget,
-            consultationPrice: formData.consultationPrice,
-            dateTime: finalDateTime,
-            isExternal: true,
-            createdByAdminId: user?.uid,
-          };
-        }
-      } else if (role === "collaborator") {
-        collectionName = "ctv_bookings";
-        payload = {
-          ...payload,
-          ctvId: user?.uid,
-          ctvName:
-            userData?.displayName || user?.displayName || "Cộng tác viên",
-          ctvPhone: userData?.phoneNumber || user?.phoneNumber || "N/A",
-          address: apartment.title,
-          consultationPrice: formData.consultationPrice,
-          clientName: formData.clientName,
-          clientPhone: formData.clientPhone,
+      const requestId = requestIdRef.current || crypto.randomUUID();
+      requestIdRef.current = requestId;
+      const response = await fetch("/api/viewing-bookings", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(user
+            ? { Authorization: `Bearer ${await user.getIdToken()}` }
+            : {}),
+        },
+        body: JSON.stringify({
+          requestId,
+          apartmentId: apartment.id,
+          name: useCtvFields ? formData.clientName : formData.name,
+          phone,
           budget: formData.budget,
-          dateTime: finalDateTime,
-        };
-      } else if (role === "user") {
-        collectionName = "user_bookings";
-        payload = {
-          ...payload,
-          userId: user?.uid,
-          name: formData.name,
-          phone: formData.phone,
-          budget: formData.budget,
-          dateTime: finalDateTime,
-        };
-      } else {
-        payload = {
-          ...payload,
-          name: formData.name,
-          phone: formData.phone,
-          budget: formData.budget,
-          dateTime: finalDateTime,
-        };
-      }
-
-      await addDoc(collection(db, collectionName), payload);
-
-      const successMessage = `Bạn đã đặt lịch hẹn thành công cho căn ${apartment.sourceCode || "N/A"}.`;
-
-      if (role === "collaborator") {
-        await notifyAdmins({
-          title: "Lịch hẹn CTV mới",
-          message: `CTV ${userData?.displayName || user?.displayName || "Cộng tác viên"} đã đặt lịch dẫn khách ${formData.clientName || "khách hàng"} xem mã căn ${apartment.sourceCode || "N/A"}.`,
-          type: "new_booking",
-          link: `/${ADMIN_PATH}/bookings`,
-        });
-        if (user?.uid) {
-          await createNotification({
-            recipientId: user.uid,
-            title: "Đặt lịch thành công",
-            message: successMessage,
-            type: "new_booking",
-            link: "/profile/bookings",
-          });
-        }
-      } else if (role === "user" && user) {
-        await notifyAdmins({
-          title: "Lịch hẹn mới từ khách hàng",
-          message: `Khách ${formData.name || userData?.displayName || "Người dùng"} đã đặt lịch mới xem mã căn ${apartment.sourceCode || "N/A"}.`,
-          type: "new_booking",
-          link: `/${ADMIN_PATH}/bookings`,
-        });
-        await createNotification({
-          recipientId: user.uid,
-          title: "Đặt lịch thành công",
-          message: successMessage,
-          type: "new_booking",
-          link: "/profile/bookings",
-        });
-      } else if (isGuest) {
-        await notifyAdmins({
-          title: "Khách vãng lai đặt lịch tư vấn",
-          message: `Khách ${formData.name || "vãng lai"} (SĐT: ${formData.phone || "N/A"}) đã đặt lịch mới xem mã căn ${apartment.sourceCode || "N/A"}.`,
-          type: "new_booking",
-          link: `/${ADMIN_PATH}/bookings`,
-        });
-      }
+          notes: formData.notes,
+          quotedPrice: formData.consultationPrice,
+          viewingMode: formData.viewingMode,
+          contactChannel: formData.contactChannel,
+          contactEmail: formData.contactEmail,
+          moveInDate: formData.moveInDate,
+          slots,
+          adminBookingType: formData.adminBookingType,
+          ctvId: formData.ctvId,
+          ctvName: formData.ctvName,
+          ctvPhone: formData.ctvPhone,
+          clientConsent: formData.clientConsent,
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok)
+        throw new Error(result.error || "Không thể gửi yêu cầu.");
 
       toast({
-        title: "Gửi yêu cầu thành công!",
+        title: isAdminRole
+          ? "Đã tạo lịch trong hệ thống"
+          : "Đã nhận yêu cầu xem nhà",
+        description: isAdminRole
+          ? "Yêu cầu đã được lưu. Bạn có thể xem và chốt lịch trong mục Lịch hẹn."
+          : "Yêu cầu đã được ghi nhận. Nhân viên sẽ liên hệ xác nhận ngày giờ.",
         className: "bg-green-50 text-green-900 border-green-200",
       });
+      requestIdRef.current = null;
       setIsOpen(false);
       setCtvSearchTerm("");
       setFormData({
@@ -296,12 +283,19 @@ export default function BookingWidget({
         ctvId: "",
         ctvName: "",
         ctvPhone: "",
+        contactEmail: "",
+        moveInDate: "",
+        extraSlots: [],
+        clientConsent: false,
       });
     } catch (error) {
       toast({
         variant: "destructive",
-        title: "Lỗi",
-        description: "Vui lòng thử lại.",
+        title: "Chưa xác nhận được yêu cầu",
+        description:
+          error instanceof Error
+            ? error.message
+            : "Vui lòng thử lại. Hệ thống sẽ tránh tạo yêu cầu trùng.",
       });
     } finally {
       setIsSubmitting(false);
@@ -309,76 +303,643 @@ export default function BookingWidget({
   };
 
   const getButtonText = () => {
-    if (role === "admin") return "Thêm lịch cho căn này";
-    if (isCollaborator) return "Đặt lịch dẫn khách";
-    if (role === "user") return "Đặt lịch xem phòng";
-    return "Nhận tư vấn";
+    if (role === "admin" || role === "director") return "Thêm lịch cho căn này";
+    if (isCollaborator) return "Gửi yêu cầu dẫn khách";
+    return "Đặt lịch xem nhà";
   };
 
-  return (
+  const getMobileButtonText = () => {
+    if (role === "admin" || role === "director") return "Thêm lịch";
+    if (isCollaborator) return "Yêu cầu dẫn khách";
+    return "Đặt lịch xem nhà";
+  };
+
+  const formattedPrice =
+    typeof apartment.price === "number"
+      ? `₫${(apartment.price * 1000000).toLocaleString("vi-VN")}`
+      : formatPrice(apartment.price);
+
+  const isAdminRole = role === "admin" || role === "director";
+  const useCtvFields = isCtvRole || isAdminRole;
+  const showCommission =
+    isCtvRole || (isAdminRole && formData.adminBookingType === "ctv");
+
+  const statusPillClass =
+    availability?.state === "rented"
+      ? "border-stone-200 bg-stone-100 text-stone-600"
+      : availability?.state === "available"
+        ? "border-emerald-200/80 bg-emerald-50 text-emerald-700"
+        : "border-amber-200/80 bg-amber-50 text-amber-800";
+
+  const inputClass =
+    "w-full min-w-0 max-w-full h-11 rounded-xl border border-stone-200/90 bg-stone-50/60 px-3 py-2 text-sm text-stone-900 placeholder:text-stone-400 outline-none transition-all focus:border-[#b8922a] focus:bg-white focus:ring-2 focus:ring-[#cda533]/20";
+  const dateTimeInputClass =
+    "w-full min-w-0 max-w-full h-11 rounded-xl border border-stone-200/90 bg-white px-3 py-2 text-sm text-stone-900 outline-none transition-all appearance-none focus:border-[#b8922a] focus:ring-2 focus:ring-[#cda533]/20";
+  const labelClass = "text-xs font-semibold text-stone-700";
+
+  const renderLeadFields = () => (
     <>
-      <div className="sticky top-28">
-        <div className="rounded-[2.5rem] bg-white p-8 shadow-[0_20px_50px_rgba(0,0,0,0.08)] border border-gray-100 relative overflow-hidden">
-          <div className="absolute top-0 right-0 w-40 h-40 bg-primary/5 rounded-full blur-3xl -translate-y-1/2 translate-x-1/3 pointer-events-none"></div>
-          <div className="relative z-10 space-y-6">
-            <div className="bg-gray-50 rounded-2xl p-5 border border-gray-100/50">
-              <div className="flex items-center justify-between border-b border-gray-200 pb-4 mb-4">
-                <span className="text-[10px] font-black uppercase tracking-[0.2em] text-gray-500">
-                  {statusHeader}
-                </span>
-                <span
-                  className={`flex items-center gap-2 ${statusTextColor} text-xs font-bold uppercase tracking-wide`}
-                >
-                  <span className="relative flex h-2.5 w-2.5">
-                    <span
-                      className={`animate-ping absolute inline-flex h-full w-full rounded-full ${statusDotColor} opacity-40`}
-                    ></span>
-                    <span
-                      className={`relative inline-flex rounded-full h-2.5 w-2.5 ${statusDotColor}`}
-                    ></span>
-                  </span>
-                  {statusLabel}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-black uppercase tracking-[0.2em] text-gray-500">
-                  Hotline 24/7
-                </span>
-                <span className="font-mono text-xl font-bold text-gray-900 tracking-wide">
-                  0355.885.851
-                </span>
-              </div>
-            </div>
-            <div className="space-y-3 pt-2">
-              <button
-                onClick={() => setIsOpen(true)}
-                className="flex items-center justify-center w-full py-4 rounded-2xl bg-gradient-to-r from-primary to-[#b88e22] text-white font-bold uppercase tracking-widest hover:shadow-[0_10px_25px_rgba(205,165,51,0.3)] hover:scale-[1.01] transition-all duration-300 gap-2 shadow-lg"
-              >
-                <Phone className="h-5 w-5 fill-current" /> {getButtonText()}
-              </button>
-              <button
-                onClick={onFavoriteToggle}
-                disabled={isFavLoading}
-                className={cn(
-                  "hidden lg:flex items-center justify-center w-full py-4 rounded-2xl border-2 font-bold uppercase tracking-widest transition-all group gap-2 text-xs",
-                  isFavorited
-                    ? "border-red-200 bg-red-50 text-red-500 hover:bg-red-100 hover:border-red-300"
-                    : "border-gray-200 text-gray-600 hover:bg-gray-50 hover:border-primary hover:text-primary",
-                )}
-              >
-                <Heart
-                  className={cn(
-                    "h-5 w-5 transition-transform group-hover:scale-110",
-                    isFavorited && "fill-current",
-                  )}
-                />
-                {isFavorited ? "Đã lưu tin" : "Lưu tin này"}
-              </button>
-            </div>
-          </div>
+      {/* Hình thức xem nhà dạng segmented pill hiện đại */}
+      <div className="space-y-1.5">
+        <p className={labelClass}>Hình thức xem nhà</p>
+        <div
+          role="radiogroup"
+          aria-label="Hình thức xem nhà"
+          className="grid grid-cols-2 gap-1.5 rounded-xl border border-stone-200/80 bg-stone-100/80 p-1"
+        >
+          <button
+            type="button"
+            role="radio"
+            aria-checked={formData.viewingMode === "in_person"}
+            onClick={() =>
+              setFormData((prev) => ({ ...prev, viewingMode: "in_person" }))
+            }
+            className={cn(
+              "flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-all",
+              formData.viewingMode === "in_person"
+                ? "bg-white text-stone-900 shadow-xs"
+                : "text-stone-500 hover:text-stone-800",
+            )}
+          >
+            <Home className="h-3.5 w-3.5 shrink-0" />
+            Xem trực tiếp
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={formData.viewingMode === "video"}
+            onClick={() =>
+              setFormData((prev) => ({ ...prev, viewingMode: "video" }))
+            }
+            className={cn(
+              "flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-all",
+              formData.viewingMode === "video"
+                ? "bg-white text-stone-900 shadow-xs"
+                : "text-stone-500 hover:text-stone-800",
+            )}
+          >
+            <Video className="h-3.5 w-3.5 shrink-0" />
+            Xem qua video
+          </button>
         </div>
       </div>
 
+      {useCtvFields ? (
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <label className={labelClass}>
+                Tên khách <span className="text-rose-500">*</span>
+              </label>
+              <input
+                required
+                type="text"
+                maxLength={80}
+                name="clientName"
+                placeholder="Nguyễn Văn A"
+                value={formData.clientName}
+                onChange={handleChange}
+                className={inputClass}
+              />
+            </div>
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <label className={labelClass}>
+                SĐT khách <span className="text-rose-500">*</span>
+              </label>
+              <input
+                required
+                type="tel"
+                maxLength={24}
+                name="clientPhone"
+                placeholder="09xx xxx xxx"
+                value={formData.clientPhone}
+                onChange={handleChange}
+                className={inputClass}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <label className={labelClass}>Mã nguồn</label>
+              <input
+                type="text"
+                value={
+                  canViewInternalSourceCode(role)
+                    ? getDisplaySourceCode(
+                        apartment.sourceCode,
+                        role,
+                        apartment.id,
+                        apartment.publicNumber,
+                      )
+                    : getReadableListingCode(
+                        getDisplaySourceCode(
+                          apartment.sourceCode,
+                          role,
+                          apartment.id,
+                          apartment.publicNumber,
+                        ),
+                      )
+                }
+                readOnly
+                className={`${inputClass} bg-stone-100/80 text-stone-500`}
+              />
+            </div>
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <label className={labelClass}>Ngân sách</label>
+              <input
+                type="text"
+                name="budget"
+                maxLength={200}
+                value={formData.budget}
+                onChange={handleChange}
+                placeholder="VD: 7-9tr"
+                className={inputClass}
+              />
+            </div>
+          </div>
+
+          {showCommission && (
+            <div className="rounded-xl border border-amber-200/80 bg-[#faf7f0] p-3 text-xs space-y-1 text-stone-700">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-stone-500">Giá thuê đăng</span>
+                <strong className="text-stone-900">{formattedPrice}/tháng</strong>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-stone-500">Hoa hồng CTV dự kiến</span>
+                <strong className="text-[#9b8052]">
+                  {apartment.commission
+                    ? String(apartment.commission)
+                    : "Liên hệ Admin"}
+                </strong>
+              </div>
+              <p className="pt-0.5 text-[11px] text-stone-500">
+                Hoa hồng chỉ được chốt khi hoàn tất giao dịch và đối soát.
+              </p>
+            </div>
+          )}
+
+          <div className="flex flex-col gap-1.5">
+            <label className={labelClass}>Giá báo khách (nếu khác giá đăng)</label>
+            <input
+              type="text"
+              name="consultationPrice"
+              maxLength={100}
+              value={formData.consultationPrice}
+              onChange={handleChange}
+              placeholder="VD: 8.5 triệu/tháng"
+              className={inputClass}
+            />
+          </div>
+
+          {isCtvRole && (
+            <label className="flex items-start gap-2.5 rounded-xl border border-stone-200/80 bg-stone-50/70 p-3 text-xs leading-5 text-stone-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={formData.clientConsent}
+                onChange={(e) =>
+                  setFormData((prev) => ({
+                    ...prev,
+                    clientConsent: e.target.checked,
+                  }))
+                }
+                required
+                className="mt-0.5 h-4 w-4 rounded border-stone-300 accent-stone-900"
+              />
+              <span>
+                Khách đã đồng ý để tôi gửi thông tin liên hệ cho Hanoi Residences.
+              </span>
+            </label>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2.5">
+            <div className="flex flex-col gap-1.5">
+              <label className={labelClass}>
+                Họ và tên <span className="text-rose-500">*</span>
+              </label>
+              <input
+                required
+                type="text"
+                maxLength={80}
+                name="name"
+                placeholder="Nhập họ và tên của bạn"
+                value={formData.name}
+                onChange={handleChange}
+                className={inputClass}
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label className={labelClass}>
+                Số điện thoại <span className="text-rose-500">*</span>
+              </label>
+              <input
+                required
+                type="tel"
+                maxLength={24}
+                name="phone"
+                placeholder="09xx xxx xxx"
+                value={formData.phone}
+                onChange={handleChange}
+                className={inputClass}
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label className={labelClass}>Ngân sách dự kiến</label>
+            <input
+              type="text"
+              name="budget"
+              maxLength={200}
+              value={formData.budget}
+              onChange={handleChange}
+              placeholder="VD: 7 – 9 triệu/tháng"
+              className={inputClass}
+            />
+          </div>
+        </>
+      )}
+
+      {/* Khung giờ xem nhà */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <p className={labelClass}>
+            Thời gian đề xuất <span className="text-rose-500">*</span>
+          </p>
+          <span className="text-[11px] text-stone-400">08:00 – 22:00</span>
+        </div>
+        <p className="text-[11px] leading-4 text-stone-500">
+          Tối đa 3 phương án. Có thể để trống giờ nếu linh hoạt (trừ hôm nay), hẹn trước ít nhất 2 giờ.
+        </p>
+
+        <div className="space-y-2">
+          {[
+            { date: formData.bookingDate, time: formData.bookingTime },
+            ...formData.extraSlots,
+          ].map((slot, index) => (
+            <div
+              key={index}
+              className="rounded-xl border border-stone-200/80 bg-stone-50/50 p-2 space-y-1.5"
+            >
+              {index > 0 && (
+                <div className="flex items-center justify-between px-1">
+                  <span className="text-[11px] font-semibold text-stone-500">
+                    Phương án {index + 1}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Xóa phương án ${index + 1}`}
+                    onClick={() =>
+                      setFormData((prev) => ({
+                        ...prev,
+                        extraSlots: prev.extraSlots.filter(
+                          (_, i) => i !== index - 1,
+                        ),
+                      }))
+                    }
+                    className="inline-flex items-center gap-0.5 text-[11px] font-medium text-rose-600 hover:text-rose-700"
+                  >
+                    <X className="h-3 w-3" /> Xóa
+                  </button>
+                </div>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <label className="flex min-w-0 flex-col gap-1">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-stone-600">
+                    <CalendarDays className="h-3.5 w-3.5 text-[#9b8052] shrink-0" />
+                    Ngày xem <span className="text-rose-500">*</span>
+                  </span>
+                  <input
+                    aria-label={`Ngày xem phương án ${index + 1}`}
+                    required
+                    type="date"
+                    min={localViewingNow().slice(0, 10)}
+                    value={slot.date}
+                    onChange={(e) =>
+                      index === 0
+                        ? setFormData((prev) => ({
+                            ...prev,
+                            bookingDate: e.target.value,
+                          }))
+                        : setFormData((prev) => ({
+                            ...prev,
+                            extraSlots: prev.extraSlots.map((s, i) =>
+                              i === index - 1
+                                ? { ...s, date: e.target.value }
+                                : s,
+                            ),
+                          }))
+                    }
+                    className={dateTimeInputClass}
+                  />
+                </label>
+                <label className="flex min-w-0 flex-col gap-1">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-stone-600">
+                    <Clock className="h-3.5 w-3.5 text-[#9b8052] shrink-0" />
+                    Giờ xem (tùy chọn)
+                  </span>
+                  <input
+                    aria-label={`Giờ xem phương án ${index + 1}`}
+                    type="time"
+                    min="08:00"
+                    max="22:00"
+                    value={slot.time}
+                    onChange={(e) =>
+                      index === 0
+                        ? setFormData((prev) => ({
+                            ...prev,
+                            bookingTime: e.target.value,
+                          }))
+                        : setFormData((prev) => ({
+                            ...prev,
+                            extraSlots: prev.extraSlots.map((s, i) =>
+                              i === index - 1
+                                ? { ...s, time: e.target.value }
+                                : s,
+                            ),
+                          }))
+                    }
+                    className={dateTimeInputClass}
+                  />
+                </label>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {formData.extraSlots.length < 2 && (
+          <button
+            type="button"
+            onClick={() =>
+              setFormData((prev) => ({
+                ...prev,
+                extraSlots: [...prev.extraSlots, { date: "", time: "" }],
+              }))
+            }
+            className="inline-flex items-center gap-1 rounded-full border border-dashed border-stone-300 bg-white px-3 py-1 text-xs font-semibold text-stone-700 transition-colors hover:border-[#cda533] hover:text-[#9b8052]"
+          >
+            <Plus className="h-3.5 w-3.5" /> Thêm khung giờ dự phòng
+          </button>
+        )}
+      </div>
+
+      {/* Kênh liên hệ & ngày dự kiến chuyển vào */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <label className="flex min-w-0 flex-col gap-1.5">
+          <span className={labelClass}>
+            {useCtvFields ? "Liên hệ khách qua" : "Liên hệ qua"}
+          </span>
+          <div className="relative min-w-0">
+            <select
+              name="contactChannel"
+              value={formData.contactChannel}
+              onChange={handleChange}
+              className={`${inputClass} appearance-none bg-white pr-9`}
+            >
+              <option value="zalo">Zalo</option>
+              <option value="phone">Điện thoại</option>
+              <option value="whatsapp">WhatsApp</option>
+              <option value="email">Email</option>
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-stone-400" />
+          </div>
+        </label>
+        <label className="flex min-w-0 flex-col gap-1.5">
+          <span className={labelClass}>Dự kiến chuyển vào</span>
+          <input
+            type="date"
+            name="moveInDate"
+            min={formData.bookingDate || localViewingNow().slice(0, 10)}
+            value={formData.moveInDate}
+            onChange={handleChange}
+            className={dateTimeInputClass}
+          />
+        </label>
+      </div>
+
+      {formData.contactChannel === "email" && (
+        <label className="flex flex-col gap-1.5">
+          <span className={labelClass}>
+            Email liên hệ <span className="text-rose-500">*</span>
+          </span>
+          <input
+            type="email"
+            required
+            maxLength={120}
+            name="contactEmail"
+            placeholder="name@example.com"
+            value={formData.contactEmail}
+            onChange={handleChange}
+            className={inputClass}
+          />
+        </label>
+      )}
+
+      <div className="flex flex-col gap-1.5">
+        <label className={labelClass}>Lưu ý thêm</label>
+        <textarea
+          name="notes"
+          maxLength={2000}
+          value={formData.notes}
+          onChange={handleChange}
+          placeholder="Nhu cầu thêm: nuôi thú cưng, gửi xe điện, thời hạn thuê..."
+          className="w-full min-w-0 max-w-full rounded-xl border border-stone-200/90 bg-stone-50/60 px-3 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 outline-none transition-all focus:border-[#b8922a] focus:bg-white focus:ring-2 focus:ring-[#cda533]/20 resize-none h-20"
+        />
+      </div>
+    </>
+  );
+
+  return (
+    <>
+      <div className="hidden lg:block sticky top-[calc(var(--site-header-height)+0.75rem)]">
+        {isAdminRole ? (
+          <div className="overflow-hidden rounded-2xl border border-stone-200/90 bg-white shadow-[0_12px_36px_rgba(28,25,23,0.08)]">
+            <div className="border-b border-stone-200/80 bg-[#faf8f4] px-6 py-5">
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="flex items-baseline gap-1">
+                  <span className="text-2xl font-bold tracking-tight text-stone-900">
+                    {formattedPrice}
+                  </span>
+                  <span className="text-sm text-stone-500">/tháng</span>
+                </div>
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold",
+                    statusPillClass,
+                  )}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={cn("h-2 w-2 rounded-full", statusDotColor)}
+                  />
+                  {statusLabel}
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-4 p-6">
+              <div className="rounded-xl border border-stone-200/80 bg-stone-50/70 p-4 space-y-3">
+                <div className="flex items-center justify-between text-xs border-b border-stone-200/80 pb-3">
+                  <span className="font-semibold uppercase tracking-wider text-stone-500">
+                    {statusHeader}
+                  </span>
+                  <span className={cn("font-bold", statusTextColor)}>
+                    {statusLabel}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-stone-500">
+                    Hotline 24/7
+                  </span>
+                  <span className="font-mono text-base font-bold text-stone-900">
+                    081.2442.111
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => setIsOpen(true)}
+                  className="flex items-center justify-center gap-2 w-full h-12 rounded-xl bg-stone-900 text-white text-sm font-semibold shadow-sm hover:bg-stone-800 active:scale-[0.99] transition-all"
+                >
+                  <CalendarCheck className="h-4 w-4" />
+                  {getButtonText()}
+                </button>
+                <button
+                  type="button"
+                  onClick={onFavoriteToggle}
+                  disabled={isFavLoading}
+                  className={cn(
+                    "flex items-center justify-center gap-2 w-full h-11 rounded-xl border text-sm font-semibold transition-all",
+                    isFavorited
+                      ? "border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100"
+                      : "border-stone-200 bg-white text-stone-700 hover:border-stone-300 hover:bg-stone-50",
+                  )}
+                >
+                  <Heart
+                    className={cn(
+                      "h-4 w-4",
+                      isFavorited && "fill-current",
+                    )}
+                  />
+                  {isFavorited ? "Đã lưu tin" : "Lưu tin này"}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col overflow-hidden rounded-2xl border border-stone-200/90 bg-white shadow-[0_12px_36px_rgba(28,25,23,0.08)] max-h-[calc(100vh-8rem)]">
+            {/* Header báo giá & trạng thái kiểu Nestliving */}
+            <div className="shrink-0 border-b border-stone-200/80 bg-[#faf8f4] px-5 py-4 space-y-2">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div className="flex items-baseline gap-1">
+                  <span className="text-[22px] font-bold tracking-tight text-stone-900">
+                    {formattedPrice}
+                  </span>
+                  <span className="text-xs font-medium text-stone-500">
+                    /tháng
+                  </span>
+                </div>
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold",
+                    statusPillClass,
+                  )}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={cn("h-1.5 w-1.5 rounded-full", statusDotColor)}
+                  />
+                  {statusLabel}
+                </span>
+              </div>
+              <p className="text-xs text-stone-600">
+                {isCollaborator
+                  ? "Gửi yêu cầu dẫn khách · Xác nhận lịch nhanh"
+                  : "Đặt lịch xem nhà trực tiếp hoặc online · Phản hồi trong ngày"}
+              </p>
+            </div>
+
+            <div className="overflow-y-auto overflow-x-hidden px-5 py-4">
+              <form onSubmit={handleSubmit} className="flex flex-col gap-3.5">
+                {renderLeadFields()}
+
+                <div className="space-y-2 pt-1">
+                  <Button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="w-full h-11 rounded-xl bg-stone-900 hover:bg-stone-800 text-white font-semibold shadow-sm transition-all gap-2"
+                  >
+                    {isSubmitting ? (
+                      <Loader2 className="animate-spin h-4 w-4" />
+                    ) : (
+                      <>
+                        <CalendarCheck className="h-4 w-4" />
+                        {getButtonText()}
+                      </>
+                    )}
+                  </Button>
+
+                  <a
+                    href="tel:0812442111"
+                    className="flex items-center justify-center w-full h-10 rounded-xl border border-stone-200 bg-white text-stone-800 font-semibold text-sm hover:border-stone-300 hover:bg-stone-50 transition-colors gap-2"
+                  >
+                    <Phone className="h-4 w-4 text-[#9b8052]" />
+                    Gọi 081.2442.111
+                  </a>
+                </div>
+
+                {!isCollaborator && (
+                  <div className="flex items-center justify-center gap-1.5 pt-1 text-[11px] font-medium text-stone-500">
+                    <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                    <span>0đ phí môi giới · Miễn phí dẫn xem căn hộ</span>
+                  </div>
+                )}
+              </form>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Thanh CTA cố định trên di động */}
+      <div
+        className={cn(
+          "listing-sticky-cta lg:hidden fixed left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-stone-200 px-5 py-3 flex items-center gap-3 overflow-x-hidden shadow-[0_-6px_20px_rgba(0,0,0,0.05)]",
+          hideMobileBar && "hidden",
+        )}
+      >
+        <div
+          className="flex-1 min-w-0"
+          aria-label={`Giá thuê ${formattedPrice} mỗi tháng`}
+        >
+          <div className="flex items-baseline gap-1">
+            <p className="font-bold text-[18px] leading-6 tracking-[-0.02em] text-stone-900 whitespace-nowrap">
+              {typeof apartment.price === "number"
+                ? `${apartment.price.toLocaleString("vi-VN", { maximumFractionDigits: 3 })} triệu`
+                : formattedPrice}
+            </p>
+            <p className="font-normal text-[12px] leading-5 text-stone-500 shrink-0">
+              /tháng
+            </p>
+          </div>
+          <p className={cn("text-[11px] font-semibold truncate", statusTextColor)}>
+            {statusLabel}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setIsOpen(true)}
+          className="shrink-0 min-w-[152px] inline-flex items-center justify-center gap-1.5 bg-stone-900 hover:bg-stone-800 active:scale-[0.98] text-white font-semibold text-sm px-4 py-3 rounded-xl shadow-sm transition-all"
+        >
+          <CalendarCheck className="h-4 w-4" />
+          {getMobileButtonText()}
+        </button>
+      </div>
+
+      {/* Modal đặt lịch cho Mobile & Admin/Director */}
       <Dialog
         open={isOpen}
         onOpenChange={(open) => {
@@ -389,333 +950,187 @@ export default function BookingWidget({
           }
         }}
       >
-        <DialogContent className="sm:max-w-[450px] rounded-2xl bg-white max-h-[90vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="text-xl font-bold">
+        <DialogContent className="dialog-sheet-mobile rounded-t-3xl sm:rounded-2xl sm:max-w-[460px] bg-white p-0 overflow-hidden max-h-[90dvh] flex flex-col gap-0 border border-stone-200">
+          <DialogHeader className="border-b border-stone-200/80 bg-[#faf8f4] px-4 sm:px-6 pt-3 pb-3.5 sm:py-4 text-left shrink-0">
+            <div
+              aria-hidden="true"
+              className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-stone-300/80 sm:hidden"
+            />
+            <DialogTitle className="text-lg font-bold text-stone-900 pr-7">
               {getButtonText()}
             </DialogTitle>
+            <p className="text-xs text-stone-600 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="font-semibold text-stone-900">
+                {formattedPrice}/tháng
+              </span>
+              <span>·</span>
+              <span className={cn("font-semibold", statusTextColor)}>
+                {statusLabel}
+              </span>
+            </p>
           </DialogHeader>
 
-          <form onSubmit={handleSubmit} className="flex flex-col gap-4 mt-2">
-            {role === "admin" && (
-              <div className="flex bg-gray-100 p-1 rounded-xl mb-2">
+          <form
+            onSubmit={handleSubmit}
+            className="flex min-w-0 max-w-full flex-col gap-3.5 px-4 sm:px-6 pt-4 pb-[max(1.5rem,calc(var(--safe-bottom)+1rem))] overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y"
+          >
+            {(role === "admin" || role === "director") && (
+              <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-stone-200/80 bg-stone-100/80 p-1">
                 <button
                   type="button"
                   onClick={() =>
                     setFormData({ ...formData, adminBookingType: "external" })
                   }
-                  className={`flex-1 py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 transition-all ${formData.adminBookingType === "external" ? "bg-white text-gray-900 shadow-sm" : "text-gray-500 hover:text-gray-700"}`}
+                  className={cn(
+                    "py-2 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 transition-all",
+                    formData.adminBookingType === "external"
+                      ? "bg-white text-stone-900 shadow-xs"
+                      : "text-stone-500 hover:text-stone-800",
+                  )}
                 >
-                  <UserPlus className="h-3.5 w-3.5" /> Khách cá nhân (Private)
+                  <UserPlus className="h-3.5 w-3.5" /> Khách cá nhân
                 </button>
                 <button
                   type="button"
                   onClick={() =>
                     setFormData({ ...formData, adminBookingType: "ctv" })
                   }
-                  className={`flex-1 py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 transition-all ${formData.adminBookingType === "ctv" ? "bg-white text-gray-900 shadow-sm" : "text-gray-500 hover:text-gray-700"}`}
+                  className={cn(
+                    "py-2 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 transition-all",
+                    formData.adminBookingType === "ctv"
+                      ? "bg-white text-stone-900 shadow-xs"
+                      : "text-stone-500 hover:text-stone-800",
+                  )}
                 >
-                  <Users className="h-3.5 w-3.5" /> Khách CTV (Shared)
+                  <Users className="h-3.5 w-3.5" /> Khách CTV
                 </button>
               </div>
             )}
 
-            {role === "admin" && formData.adminBookingType === "ctv" && (
-              <div className="bg-blue-50/50 p-4 rounded-xl border border-blue-100 space-y-3 animate-in slide-in-from-top-2">
-                <div className="space-y-1.5 relative">
-                  <label className="text-xs font-bold text-blue-800">
-                    Tìm & chọn CTV trong hệ thống
-                  </label>
-                  <div className="relative">
-                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-blue-400" />
-                    <input
-                      type="text"
-                      placeholder="Gõ tên hoặc SĐT để tìm..."
-                      value={ctvSearchTerm}
-                      onChange={(e) => {
-                        setCtvSearchTerm(e.target.value);
-                        setIsCtvDropdownOpen(true);
-                      }}
-                      onFocus={() => setIsCtvDropdownOpen(true)}
-                      className="w-full pl-9 pr-3 py-2.5 border border-blue-200 rounded-lg text-sm outline-none bg-white focus:border-blue-400 shadow-sm transition-all"
-                    />
+            {(role === "admin" || role === "director") &&
+              formData.adminBookingType === "ctv" && (
+                <div className="bg-stone-50 p-4 rounded-xl border border-stone-200/80 space-y-3 animate-in slide-in-from-top-2">
+                  <div className="space-y-1.5 relative">
+                    <label className="text-xs font-semibold text-stone-700">
+                      Tìm &amp; chọn CTV trong hệ thống
+                    </label>
+                    <div className="relative">
+                      <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400" />
+                      <input
+                        type="text"
+                        placeholder="Gõ tên hoặc SĐT để tìm..."
+                        value={ctvSearchTerm}
+                        onChange={(e) => {
+                          setCtvSearchTerm(e.target.value);
+                          setIsCtvDropdownOpen(true);
+                        }}
+                        onFocus={() => setIsCtvDropdownOpen(true)}
+                        className="w-full pl-9 pr-3 py-2.5 border border-stone-200 rounded-xl text-sm outline-none bg-white focus:border-[#b8922a] focus:ring-2 focus:ring-[#cda533]/20 transition-all"
+                      />
 
-                    {isCtvDropdownOpen && (
-                      <>
-                        <div
-                          className="fixed inset-0 z-40"
-                          onClick={() => setIsCtvDropdownOpen(false)}
-                        ></div>
-                        <div className="absolute z-50 w-full mt-1.5 bg-white border border-gray-100 rounded-xl shadow-[0_10px_40px_rgba(0,0,0,0.08)] max-h-48 overflow-y-auto divide-y divide-gray-50">
-                          {filteredCtvs.length > 0 ? (
-                            filteredCtvs.map((c) => (
-                              <div
-                                key={c.uid}
-                                onClick={() => handleSelectCtv(c)}
-                                className="px-4 py-2.5 hover:bg-blue-50/80 cursor-pointer flex flex-col transition-colors"
-                              >
-                                <span className="font-bold text-gray-900 text-sm">
-                                  {c.displayName}
-                                </span>
-                                <span className="text-gray-500 text-xs">
-                                  {c.phoneNumber}
-                                </span>
+                      {isCtvDropdownOpen && (
+                        <>
+                          <div
+                            className="fixed inset-0 z-40"
+                            onClick={() => setIsCtvDropdownOpen(false)}
+                          ></div>
+                          <div className="absolute z-50 w-full mt-1.5 bg-white border border-stone-200 rounded-xl shadow-[0_10px_40px_rgba(0,0,0,0.08)] max-h-48 overflow-y-auto divide-y divide-stone-100">
+                            {filteredCtvs.length > 0 ? (
+                              filteredCtvs.map((c) => (
+                                <div
+                                  key={c.uid}
+                                  onClick={() => handleSelectCtv(c)}
+                                  className="px-4 py-2.5 hover:bg-stone-50 cursor-pointer flex flex-col transition-colors"
+                                >
+                                  <span className="font-semibold text-stone-900 text-sm">
+                                    {c.displayName}
+                                  </span>
+                                  <span className="text-stone-500 text-xs">
+                                    {c.phoneNumber}
+                                  </span>
+                                </div>
+                              ))
+                            ) : (
+                              <div className="px-4 py-4 text-sm text-stone-400 text-center italic">
+                                Không tìm thấy CTV nào.
                               </div>
-                            ))
-                          ) : (
-                            <div className="px-4 py-4 text-sm text-gray-400 text-center italic">
-                              Không tìm thấy CTV nào.
-                            </div>
-                          )}
-                        </div>
-                      </>
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-stone-200/70 relative">
+                    <div className="min-w-0 space-y-1">
+                      <label className="text-xs font-semibold text-stone-600">
+                        Tên CTV <span className="text-rose-500">*</span>
+                      </label>
+                      <input
+                        required={formData.adminBookingType === "ctv"}
+                        type="text"
+                        name="ctvName"
+                        value={formData.ctvName}
+                        onChange={handleChange}
+                        readOnly={isCtvSelectedFromList}
+                        className={`w-full border rounded-lg px-2.5 py-2 text-sm outline-none ${isCtvSelectedFromList ? "bg-stone-100 text-stone-500 border-stone-200" : "bg-white border-stone-200 focus:border-[#b8922a]"}`}
+                        placeholder="Tên CTV..."
+                      />
+                    </div>
+                    <div className="min-w-0 space-y-1">
+                      <label className="text-xs font-semibold text-stone-600">
+                        SĐT CTV
+                      </label>
+                      <input
+                        type="text"
+                        name="ctvPhone"
+                        value={formData.ctvPhone}
+                        onChange={handleChange}
+                        readOnly={isCtvSelectedFromList}
+                        className={`w-full border rounded-lg px-2.5 py-2 text-sm outline-none ${isCtvSelectedFromList ? "bg-stone-100 text-stone-500 border-stone-200" : "bg-white border-stone-200 focus:border-[#b8922a]"}`}
+                        placeholder="SĐT CTV..."
+                      />
+                    </div>
+                    {isCtvSelectedFromList && (
+                      <div className="sm:col-span-2 text-right">
+                        <button
+                          type="button"
+                          onClick={handleClearSelectedCtv}
+                          className="text-xs font-semibold text-rose-600 hover:text-rose-700 underline"
+                        >
+                          Huỷ chọn CTV này (Nhập tay)
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>
+              )}
 
-                <div className="grid grid-cols-2 gap-3 pt-1 border-t border-blue-100/50 relative">
-                  <div className="space-y-1">
-                    <label className="text-xs font-semibold text-gray-600">
-                      Tên CTV <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      required={formData.adminBookingType === "ctv"}
-                      type="text"
-                      name="ctvName"
-                      value={formData.ctvName}
-                      onChange={handleChange}
-                      readOnly={isCtvSelectedFromList}
-                      className={`w-full border rounded-md p-2 text-sm outline-none ${isCtvSelectedFromList ? "bg-gray-100 text-gray-500 border-gray-200" : "bg-white/60 focus:border-blue-400"}`}
-                      placeholder="Tên CTV..."
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-xs font-semibold text-gray-600">
-                      SĐT CTV
-                    </label>
-                    <input
-                      type="text"
-                      name="ctvPhone"
-                      value={formData.ctvPhone}
-                      onChange={handleChange}
-                      readOnly={isCtvSelectedFromList}
-                      className={`w-full border rounded-md p-2 text-sm outline-none ${isCtvSelectedFromList ? "bg-gray-100 text-gray-500 border-gray-200" : "bg-white/60 focus:border-blue-400"}`}
-                      placeholder="SĐT CTV..."
-                    />
-                  </div>
-                  {isCtvSelectedFromList && (
-                    <div className="col-span-2 text-right">
-                      <button
-                        type="button"
-                        onClick={handleClearSelectedCtv}
-                        className="text-xs font-bold text-red-500 hover:text-red-700 underline"
-                      >
-                        Huỷ chọn CTV này (Nhập tay)
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {isCollaborator ? (
-              <>
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="flex flex-col gap-2">
-                    <label className="text-sm font-semibold">
-                      Tên khách <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      required
-                      type="text"
-                      name="clientName"
-                      value={formData.clientName}
-                      onChange={handleChange}
-                      className="border rounded-lg p-2 outline-none focus:border-[#cda533] focus:ring-1 focus:ring-[#cda533]"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-2">
-                    <label className="text-sm font-semibold">
-                      SĐT khách <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      required
-                      type="tel"
-                      name="clientPhone"
-                      value={formData.clientPhone}
-                      onChange={handleChange}
-                      className="border rounded-lg p-2 outline-none focus:border-[#cda533] focus:ring-1 focus:ring-[#cda533]"
-                    />
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="flex flex-col gap-2">
-                    <label className="text-sm font-semibold">Mã căn</label>
-                    <input
-                      type="text"
-                      value={apartment.sourceCode}
-                      readOnly
-                      className="border rounded-lg p-2 bg-gray-50 text-gray-500 outline-none"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-2">
-                    <label className="text-sm font-semibold">Ngân sách</label>
-                    <input
-                      type="text"
-                      name="budget"
-                      value={formData.budget}
-                      onChange={handleChange}
-                      placeholder="VD: 5-7tr"
-                      className="border rounded-lg p-2 outline-none focus:border-[#cda533] focus:ring-1 focus:ring-[#cda533] text-sm"
-                    />
-                  </div>
-                </div>
-                <div className="flex flex-col gap-2">
-                  <label className="text-sm font-semibold">
-                    Giá tư vấn <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    required
-                    type="text"
-                    name="consultationPrice"
-                    value={formData.consultationPrice}
-                    onChange={handleChange}
-                    placeholder="Giá báo khách..."
-                    className="border rounded-lg p-2 outline-none focus:border-[#cda533] focus:ring-1 focus:ring-[#cda533] text-sm"
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="flex flex-col gap-2">
-                    <label className="text-sm font-semibold">
-                      Ngày dẫn khách <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      required
-                      type="date"
-                      name="bookingDate"
-                      value={formData.bookingDate}
-                      onChange={handleChange}
-                      className="border rounded-lg p-2 outline-none focus:border-[#cda533] focus:ring-1 focus:ring-[#cda533]"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-2">
-                    <label className="text-sm font-semibold whitespace-nowrap">
-                      Giờ dẫn{" "}
-                      <span className="text-gray-400 text-[11px] font-normal">
-                        (Có thể bỏ trống)
-                      </span>
-                    </label>
-                    <input
-                      type="time"
-                      name="bookingTime"
-                      value={formData.bookingTime}
-                      onChange={handleChange}
-                      className="border rounded-lg p-2 outline-none focus:border-[#cda533] focus:ring-1 focus:ring-[#cda533]"
-                    />
-                  </div>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="flex flex-col gap-2">
-                  <label className="text-sm font-semibold">
-                    Họ và tên <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    required
-                    type="text"
-                    name="name"
-                    value={formData.name}
-                    onChange={handleChange}
-                    className="border rounded-lg p-2 outline-none focus:border-[#cda533] focus:ring-1 focus:ring-[#cda533]"
-                  />
-                </div>
-                <div className="flex flex-col gap-2">
-                  <label className="text-sm font-semibold">
-                    Số điện thoại <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    required
-                    type="tel"
-                    name="phone"
-                    value={formData.phone}
-                    onChange={handleChange}
-                    className="border rounded-lg p-2 outline-none focus:border-[#cda533] focus:ring-1 focus:ring-[#cda533]"
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="flex flex-col gap-2">
-                    <label className="text-sm font-semibold">
-                      Ngày xem <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      required
-                      type="date"
-                      name="bookingDate"
-                      value={formData.bookingDate}
-                      onChange={handleChange}
-                      className="border rounded-lg p-2 outline-none focus:border-[#cda533] focus:ring-1 focus:ring-[#cda533]"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-2">
-                    <label className="text-sm font-semibold">
-                      Giờ xem{" "}
-                      <span className="text-gray-400 text-[11px] font-normal">
-                        (Bỏ trống)
-                      </span>
-                    </label>
-                    <input
-                      type="time"
-                      name="bookingTime"
-                      value={formData.bookingTime}
-                      onChange={handleChange}
-                      className="border rounded-lg p-2 outline-none focus:border-[#cda533] focus:ring-1 focus:ring-[#cda533]"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex flex-col gap-2">
-                  <label className="text-sm font-semibold">Ngân sách</label>
-                  <input
-                    type="text"
-                    name="budget"
-                    value={formData.budget}
-                    onChange={handleChange}
-                    placeholder="VD: 5-7 triệu"
-                    className="border rounded-lg p-2 outline-none focus:border-[#cda533] focus:ring-1 focus:ring-[#cda533]"
-                  />
-                </div>
-              </>
-            )}
-
-            <div className="flex flex-col gap-2">
-              <label className="text-sm font-semibold">Lưu ý thêm</label>
-              <textarea
-                name="notes"
-                value={formData.notes}
-                onChange={handleChange}
-                placeholder={
-                  isCollaborator
-                    ? "Tài chính, xe điện, pet..."
-                    : "Yêu cầu đặc biệt (pet, chỗ để oto...)"
-                }
-                className="border rounded-lg p-2 resize-none h-20 outline-none focus:border-[#cda533] focus:ring-1 focus:ring-[#cda533]"
-              />
-            </div>
+            {renderLeadFields()}
 
             <Button
               type="submit"
               disabled={isSubmitting}
-              className="w-full bg-[#cda533] hover:bg-[#b88e22] text-white font-bold h-11 mt-2 rounded-xl transition-colors"
+              className="w-full bg-stone-900 hover:bg-stone-800 text-white font-semibold h-11 mt-1 rounded-xl transition-colors gap-2"
             >
               {isSubmitting ? (
-                <Loader2 className="animate-spin h-5 w-5" />
+                <Loader2 className="animate-spin h-4 w-4" />
               ) : (
-                "Xác nhận tạo lịch"
+                <>
+                  <CalendarCheck className="h-4 w-4" />
+                  {isAdminRole
+                    ? "Tạo yêu cầu trong hệ thống"
+                    : "Gửi yêu cầu xem nhà"}
+                </>
               )}
             </Button>
+
+            {!isCollaborator && (
+              <p className="flex items-center justify-center gap-1.5 text-[11px] font-medium text-stone-500">
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                <span>0đ phí môi giới · Miễn phí dẫn xem căn hộ</span>
+              </p>
+            )}
           </form>
         </DialogContent>
       </Dialog>

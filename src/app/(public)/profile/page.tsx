@@ -15,11 +15,12 @@ import {
   BadgeCheck,
   User as UserIcon,
   CalendarDays, // Import CalendarDays icon
+  LayoutGrid,
 } from "lucide-react";
 import Header from "@/components/header";
 import Footer from "@/components/footer";
-import MobileNav from "@/components/mobile-nav";
 import Link from "next/link";
+import { ADMIN_PATH } from "@/lib/constants";
 
 export default function ProfilePage() {
   const { user, userData, loading: isUserLoading } = useAppAuth();
@@ -27,7 +28,9 @@ export default function ProfilePage() {
 
   const currentRole = userData?.role;
   const isPrivilegedUser =
-    currentRole === "collaborator" || currentRole === "admin";
+    currentRole === "collaborator" || currentRole === "agent" || (currentRole === "admin" || currentRole === "director");
+  const canAccessAdminPanel =
+    currentRole === "admin" || currentRole === "director" || currentRole === "agent";
 
   if (isUserLoading || !user)
     return (
@@ -59,7 +62,7 @@ export default function ProfilePage() {
         <div className="lg:grid lg:grid-cols-12 lg:gap-20">
           {/* CỘT TRÁI: INFO CARD */}
           <div className="lg:col-span-4 mb-12 lg:mb-0">
-            <div className="bg-white rounded-[3rem] p-10 shadow-[0_30px_100px_rgba(0,0,0,0.08)] border border-gray-50 flex flex-col items-center text-center sticky top-32">
+            <div className="bg-white rounded-[3rem] p-10 shadow-[0_30px_100px_rgba(0,0,0,0.08)] border border-gray-50 flex flex-col items-center text-center sticky top-[calc(var(--site-header-height)+1rem)]">
               <div className="h-32 w-32 lg:h-40 lg:w-40 rounded-full overflow-hidden shadow-2xl border-4 border-white mb-8 bg-gray-50 flex items-center justify-center">
                 {displayAvatar ? (
                   <img
@@ -128,6 +131,22 @@ export default function ProfilePage() {
 
             <div className="space-y-4 lg:grid lg:grid-cols-2 lg:gap-6 lg:space-y-0">
               {[
+                ...(canAccessAdminPanel
+                  ? [
+                      {
+                        icon: LayoutGrid,
+                        label:
+                          currentRole === "agent"
+                            ? "Khu vực dẫn khách"
+                            : "Trang quản trị",
+                        sub:
+                          currentRole === "agent"
+                            ? "Khách được giao & lịch hẹn dẫn khách"
+                            : "Quản lý hệ thống & điều hành",
+                        href: `/${ADMIN_PATH}`,
+                      },
+                    ]
+                  : []),
                 {
                   icon: CalendarDays,
                   label: isPrivilegedUser
@@ -152,7 +171,7 @@ export default function ProfilePage() {
                   icon: HelpCircle,
                   label: "Hỗ trợ khách hàng",
                   sub: "Chat trực tiếp với tư vấn viên",
-                  href: "https://zalo.me/0355885851",
+                  href: "https://zalo.me/0812442111",
                 },
               ].map((item, idx) => (
                 <Link
@@ -201,7 +220,6 @@ export default function ProfilePage() {
         </div>
       </main>
       <Footer />
-      <MobileNav />
     </div>
   );
 }

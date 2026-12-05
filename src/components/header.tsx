@@ -1,10 +1,14 @@
 "use client";
 
 import Link from "next/link";
+import { usePathname, useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useUser } from "@/firebase/provider";
 import { useAuth as useAuthContext } from "@/context/auth-context";
+import { useCompare } from "@/context/compare-context";
 import UserNav from "./user-nav";
 import NotificationBell from "./notification-bell";
+import DistrictNav from "./district-nav";
 import {
   Menu,
   X,
@@ -15,270 +19,897 @@ import {
   LogIn,
   UserPlus,
   CalendarDays,
-  BookOpen, // Thêm icon cho Hướng dẫn CTV
+  BookOpen,
+  Building,
+  Handshake,
+  CircleHelp,
+  MoonStar,
+  LayoutGrid,
+  KeyRound,
+  ChevronDown,
+  Search,
+  Scale,
+  BriefcaseBusiness,
+  FileText,
+  ShieldCheck,
+  House,
+  ClipboardList,
+  ShoppingBag,
 } from "lucide-react";
-import { useState, useEffect } from "react";
 import { cn } from "@/lib/utils";
+import { SITE_PATHS } from "@/lib/site";
+import { ADMIN_PATH, SHORT_TERM_PUBLIC_ACCESS } from "@/lib/constants";
 
 const COLLABORATOR_GUIDE_URL = "/huong-dan-cong-viec";
 
-export default function Header() {
-  const { user } = useUser();
-  const { userData } = useAuthContext();
-  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const userRole = (userData?.role || "user").toLowerCase();
+const HEADER_CATEGORY_PILLS = [
+  {
+    key: "serviced_apartment",
+    label: "CHDV",
+    href: "/tim-kiem?category=serviced_apartment",
+  },
+  {
+    key: "condo",
+    label: "Chung cư",
+    href: "/tim-kiem?category=condo",
+  },
+  {
+    key: "whole_house",
+    label: "Nhà nguyên căn",
+    href: "/tim-kiem?category=whole_house",
+  },
+] as const;
 
-  const canSeeCollaboratorGuide =
-    userRole === "collaborator" || userRole === "admin";
-
-  useEffect(() => {
-    if (isMobileMenuOpen) {
-      document.body.style.overflow = "hidden";
-    } else {
-      document.body.style.overflow = "unset";
-    }
-  }, [isMobileMenuOpen]);
+function CategoryPillGroupInner() {
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const activeCategory = searchParams.get("category") || "";
 
   return (
-    <header className="sticky top-0 z-40 w-full border-b border-gray-100 bg-white shadow-sm font-sans">
-      <div className="container mx-auto px-4 md:px-6 h-20 md:h-24 flex items-center justify-between relative bg-white z-40">
-        {/* LOGO */}
-        <Link
-          href="/"
-          className="flex items-center gap-2"
-          onClick={() => setIsMobileMenuOpen(false)}
-        >
-          <svg
-            className="h-8 w-8 text-[#cda533]"
-            viewBox="0 0 24 24"
-            fill="none"
-            xmlns="http://www.w3.org/2000/svg"
-          >
-            <path
-              d="M12 2L2 7V21H22V7L12 2Z"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <path
-              d="M12 12L2 7"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <path
-              d="M12 12L22 7"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <path
-              d="M12 12V21"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <path
-              d="M16 17H8V14H16V17Z"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-          <h1 className="font-headline text-xl md:text-3xl font-bold tracking-tight text-gray-900">
-            Hanoi Residences
-          </h1>
-        </Link>
-
-        {/* DESKTOP NAV */}
-        <nav className="hidden md:flex items-center gap-8">
-          <NavLink href="/" label="Trang chủ" icon={Home} />
-          <NavLink href="/#apartments-list" label="Căn hộ" icon={Building2} />
-          <NavLink href="/#about" label="Giới thiệu" icon={Info} />
-
-          {/* Lịch hẹn */}
-          {user && (
-            <NavLink
-              href="/profile/bookings"
-              label={
-                canSeeCollaboratorGuide ? "Lịch dẫn khách" : "Lịch xem phòng"
-              }
-              icon={CalendarDays}
-            />
-          )}
-
-          {/* Hướng dẫn CTV */}
-          {user && canSeeCollaboratorGuide && (
-            <NavLink
-              href={COLLABORATOR_GUIDE_URL}
-              label="Hướng dẫn CTV"
-              icon={BookOpen}
-            />
-          )}
-
-          {/* Yêu thích (Đã chuyển ra ngoài cùng bên phải) */}
-          {user && (
-            <Link
-              href="/favorites"
-              className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-[0.2em] text-gray-500 hover:text-red-500 transition-colors"
-            >
-              <Heart className="h-4 w-4" /> Yêu thích
-            </Link>
-          )}
-
-          <div className="flex items-center gap-4 border-l border-gray-100 pl-8 ml-2">
-            {user ? (
-              <>
-                <NotificationBell userId={user.uid} />
-                <UserNav />
-              </>
-            ) : (
-              <>
-                <Link
-                  href="/login"
-                  className="text-[11px] font-black uppercase tracking-[0.2em] text-gray-500 hover:text-[#cda533] transition-colors italic flex items-center gap-1.5"
-                >
-                  <LogIn className="h-4 w-4" /> Đăng nhập
-                </Link>
-                <Link
-                  href="/signup"
-                  className="bg-[#1a1a1a] text-white px-6 py-2.5 rounded-lg text-[13px] font-bold uppercase tracking-wider hover:bg-primary hover:shadow-lg transition-all duration-300 shadow-md active:scale-95 flex items-center gap-1.5"
-                >
-                  <UserPlus className="h-4 w-4" /> Đăng ký
-                </Link>
-              </>
+    <div
+      role="navigation"
+      aria-label="Hạng mục bất động sản"
+      className="hidden lg:inline-flex items-center rounded-full border border-white/15 bg-white/[0.04] p-1"
+    >
+      {HEADER_CATEGORY_PILLS.map((pill) => {
+        const isActive =
+          (pathname === "/tim-kiem" && activeCategory === pill.key) ||
+          (pathname === "/" && pill.key === "serviced_apartment");
+        return (
+          <Link
+            key={pill.key}
+            href={pill.href}
+            className={cn(
+              "rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all whitespace-nowrap",
+              isActive
+                ? "bg-white text-stone-950 shadow-xs"
+                : "text-stone-300 hover:text-white",
             )}
-          </div>
-        </nav>
-
-        {/* MOBILE MENU BUTTON */}
-        <div className="md:hidden flex items-center gap-1">
-          {user && <NotificationBell userId={user.uid} />}
-          <button
-            onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-            className="p-2 text-gray-600 hover:bg-gray-50 rounded-lg transition-colors"
           >
-            {isMobileMenuOpen ? <X size={28} /> : <Menu size={28} />}
-          </button>
-        </div>
-      </div>
-
-      {/* MOBILE DROPDOWN MENU */}
-      <div
-        className={cn(
-          "md:hidden absolute top-full left-0 w-full bg-white border-b border-gray-100 shadow-xl overflow-hidden transition-all duration-300 ease-in-out z-30",
-          isMobileMenuOpen
-            ? "max-h-[calc(100vh-80px)] opacity-100"
-            : "max-h-0 opacity-0",
-        )}
-      >
-        <div className="flex flex-col p-4 gap-2">
-          <MobileNavLink
-            href="/"
-            icon={Home}
-            label="Trang chủ"
-            onClick={() => setIsMobileMenuOpen(false)}
-          />
-          <MobileNavLink
-            href="/#apartments-list"
-            icon={Building2}
-            label="Danh sách Căn hộ"
-            onClick={() => setIsMobileMenuOpen(false)}
-          />
-          <MobileNavLink
-            href="/#about"
-            icon={Info}
-            label="Về chúng tôi"
-            onClick={() => setIsMobileMenuOpen(false)}
-          />
-
-          {user && (
-            <MobileNavLink
-              href="/profile/bookings"
-              icon={CalendarDays}
-              label={
-                canSeeCollaboratorGuide
-                  ? "Quản lý lịch dẫn khách"
-                  : "Quản lý lịch hẹn"
-              }
-              onClick={() => setIsMobileMenuOpen(false)}
-            />
-          )}
-
-          {user && canSeeCollaboratorGuide && (
-            <MobileNavLink
-              href={COLLABORATOR_GUIDE_URL}
-              icon={BookOpen}
-              label="Hướng dẫn CTV"
-              onClick={() => setIsMobileMenuOpen(false)}
-            />
-          )}
-
-          <div className="h-px bg-gray-100 my-2" />
-
-          {!user ? (
-            <div className="grid grid-cols-2 gap-3 pt-2">
-              <Link
-                href="/login"
-                onClick={() => setIsMobileMenuOpen(false)}
-                className="flex items-center justify-center gap-2 py-3 rounded-xl bg-gray-50 text-gray-700 font-bold text-sm"
-              >
-                <LogIn className="h-4 w-4" /> Đăng nhập
-              </Link>
-              <Link
-                href="/signup"
-                onClick={() => setIsMobileMenuOpen(false)}
-                className="flex items-center justify-center gap-2 py-3 rounded-xl bg-[#cda533] text-white font-bold text-sm shadow-md"
-              >
-                <UserPlus className="h-4 w-4" /> Đăng ký
-              </Link>
-            </div>
-          ) : (
-            <div className="p-2 bg-gray-50 rounded-xl text-center">
-              <p className="text-xs text-gray-500 mb-1">Xin chào,</p>
-              <p className="font-bold text-gray-900">
-                {user.displayName || "Thành viên"}
-              </p>
-            </div>
-          )}
-        </div>
-        <div
-          className="h-screen bg-black/20 backdrop-blur-[2px]"
-          onClick={() => setIsMobileMenuOpen(false)}
-        ></div>
-      </div>
-    </header>
+            {pill.label}
+          </Link>
+        );
+      })}
+    </div>
   );
 }
 
-// Cập nhật NavLink hỗ trợ icon truyền vào
-const NavLink = ({
-  href,
-  label,
-  icon: Icon,
-  className,
-}: {
-  href: string;
+function CategoryPillGroup() {
+  return (
+    <Suspense
+      fallback={
+        <div className="hidden lg:inline-flex items-center rounded-full border border-white/15 bg-white/[0.04] p-1">
+          {HEADER_CATEGORY_PILLS.map((pill) => (
+            <Link
+              key={pill.key}
+              href={pill.href}
+              className="rounded-full px-3.5 py-1.5 text-xs font-semibold text-stone-300 whitespace-nowrap"
+            >
+              {pill.label}
+            </Link>
+          ))}
+        </div>
+      }
+    >
+      <CategoryPillGroupInner />
+    </Suspense>
+  );
+}
+
+type DropdownItem = {
   label: string;
-  icon?: any; // Thêm prop icon
-  className?: string;
-}) => (
-  <Link
-    href={href}
-    className={cn(
-      "flex items-center gap-1.5 text-[11px] font-black uppercase tracking-[0.2em] text-gray-500 hover:text-[#cda533] transition-colors",
-      className,
-    )}
-  >
-    {Icon && <Icon className="h-4 w-4" />}
-    {label}
-  </Link>
-);
+  href: string;
+  description?: string;
+  highlight?: boolean;
+};
+
+function HeaderDropdown({
+  label,
+  items,
+  variant = "default",
+  align = "left",
+}: {
+  label: string;
+  items: DropdownItem[];
+  variant?: "default" | "workspace";
+  align?: "left" | "right";
+}) {
+  const pathname = usePathname();
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!wrapRef.current?.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [open]);
+
+  const isAnyActive = items.some((item) => pathname === item.href.split("?")[0]);
+
+  return (
+    <div
+      ref={wrapRef}
+      className="relative"
+      onMouseEnter={() => setOpen(true)}
+      onMouseLeave={() => setOpen(false)}
+    >
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-haspopup="menu"
+        onClick={() => setOpen((value) => !value)}
+        className={cn(
+          variant === "workspace"
+            ? cn(
+                "inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-all whitespace-nowrap",
+                open || isAnyActive
+                  ? "border-[#cda533] bg-[#cda533] text-stone-950"
+                  : "border-[#cda533]/65 bg-[#cda533]/12 text-[#f3d684] hover:border-[#cda533] hover:bg-[#cda533]/25",
+              )
+            : cn(
+                "flex items-center gap-1 text-sm font-medium transition-colors whitespace-nowrap",
+                open || isAnyActive
+                  ? "text-white"
+                  : "text-stone-200 hover:text-white",
+              ),
+        )}
+      >
+        {variant === "workspace" && (
+          <BriefcaseBusiness className="h-3.5 w-3.5 shrink-0" />
+        )}
+        {label}
+        <ChevronDown
+          className={cn(
+            "h-3.5 w-3.5 transition-transform",
+            open && "rotate-180",
+          )}
+        />
+      </button>
+
+      <div
+        role="menu"
+        className={cn(
+          "absolute top-full z-50 w-64 pt-3",
+          align === "right" ? "right-0" : "left-0",
+          open ? "visible pointer-events-auto" : "invisible pointer-events-none",
+        )}
+      >
+        <div
+          className={cn(
+            "overflow-hidden rounded-2xl border border-white/10 bg-[#181817] p-2 shadow-2xl shadow-black/40 transition-all",
+            open ? "translate-y-0 opacity-100" : "-translate-y-1 opacity-0",
+          )}
+        >
+          {items.map((item) => (
+            <Link
+              key={item.href}
+              href={item.href}
+              role="menuitem"
+              onClick={() => setOpen(false)}
+              className={cn(
+                "block rounded-xl px-3.5 py-2.5 text-sm transition-colors",
+                item.highlight
+                  ? "font-semibold text-[#f1d47e] hover:bg-[#cda533]/15"
+                  : pathname === item.href
+                    ? "bg-white/10 font-semibold text-white"
+                    : "text-stone-200 hover:bg-white/10 hover:text-white",
+              )}
+            >
+              <span>{item.label}</span>
+              {item.description && (
+                <span className="mt-0.5 block text-[11px] text-stone-400">
+                  {item.description}
+                </span>
+              )}
+            </Link>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function Header() {
+  const pathname = usePathname();
+  const { user } = useUser();
+  const { userData } = useAuthContext();
+  const { items: compareItems, viewingCartItems } = useCompare();
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
+
+  const isHomePage = pathname === "/";
+  const isTransparentHero = isHomePage && !scrolled && !isMobileMenuOpen;
+
+  const userRole = (userData?.role || "user").toLowerCase();
+  const canSeeCollaboratorGuide =
+    userRole === "collaborator" ||
+    userRole === "agent" ||
+    userRole === "admin" ||
+    userRole === "director";
+  const canAccessAdminPanel =
+    userRole === "admin" || userRole === "director" || userRole === "agent";
+
+  useEffect(() => {
+    setIsMobileMenuOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
+    const onScroll = () => {
+      const next = window.scrollY > 24;
+      setScrolled((prev) => (prev === next ? prev : next));
+    };
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  useEffect(() => {
+    document.body.style.overflow = isMobileMenuOpen ? "hidden" : "unset";
+    return () => {
+      document.body.style.overflow = "unset";
+    };
+  }, [isMobileMenuOpen]);
+
+  const isAdminOrDirector = userRole === "admin" || userRole === "director";
+
+  const workspaceMenuItems: DropdownItem[] = [
+    {
+      label: "Lịch dẫn khách",
+      href: isAdminOrDirector ? `/${ADMIN_PATH}/bookings` : "/profile/bookings",
+      description: "Theo dõi & chốt lịch đi xem nhà",
+    },
+    {
+      label: "Giỏ đề xuất khách",
+      href: "/profile/proposals",
+      description: "Bộ căn hộ gửi khách & phản hồi",
+      highlight: true,
+    },
+    {
+      label: isAdminOrDirector ? "Deal & Doanh thu HH" : "Hoa hồng của tôi",
+      href: isAdminOrDirector ? `/${ADMIN_PATH}/deals` : "/profile/commissions",
+      description: isAdminOrDirector
+        ? "Tiến độ thu/chi hoa hồng & nhắc tái ký"
+        : "Theo dõi deal chốt & lịch nhận hoa hồng",
+    },
+    {
+      label: "Tin đã đăng của tôi",
+      href: "/profile/apartments",
+      description: "Quản lý căn hộ bạn đã đăng",
+    },
+    ...(canAccessAdminPanel
+      ? [
+          {
+            label:
+              userRole === "agent" ? "Khu vực dẫn khách" : "Trang quản trị",
+            href: `/${ADMIN_PATH}`,
+            description: "Kho phòng, đối tác & điều hành",
+          },
+        ]
+      : []),
+    {
+      label: "Hướng dẫn CTV",
+      href: COLLABORATOR_GUIDE_URL,
+    },
+  ];
+
+  const serviceMenuItems: DropdownItem[] = [
+    {
+      label: "Sàn văn phòng",
+      href: "/tim-kiem?category=office",
+      description: "Mặt bằng & văn phòng cho thuê",
+    },
+    ...(SHORT_TERM_PUBLIC_ACCESS
+      ? [
+          {
+            label: "Căn hộ ngắn hạn",
+            href: "/can-ho-ngan-han",
+            description: "Thuê theo giờ, ngày, tuần",
+          },
+        ]
+      : []),
+    {
+      label: "Tất cả bất động sản",
+      href: SITE_PATHS.search,
+    },
+    {
+      label: "Hợp tác CTV",
+      href: "/ctv-register",
+    },
+    ...(user && !canSeeCollaboratorGuide
+      ? [
+          {
+            label: "Tin đã đăng của tôi",
+            href: "/profile/apartments",
+          },
+          {
+            label: "Lịch xem phòng",
+            href: "/profile/bookings",
+          },
+        ]
+      : []),
+  ];
+
+  const helpMenuItems: DropdownItem[] = [
+    { label: "Giới thiệu", href: SITE_PATHS.about },
+    { label: "Hỏi đáp (FAQ)", href: SITE_PATHS.faq },
+    { label: "Điều khoản dịch vụ", href: "/dieu-khoan-dich-vu" },
+    { label: "Chính sách bảo mật", href: "/chinh-sach-bao-mat" },
+    ...(canSeeCollaboratorGuide
+      ? [
+          {
+            label: "Hướng dẫn CTV",
+            href: COLLABORATOR_GUIDE_URL,
+            highlight: true,
+          },
+        ]
+      : []),
+  ];
+
+  const iconBtn =
+    "relative flex h-9 w-9 items-center justify-center rounded-full border border-white/12 bg-white/[0.04] text-stone-200 transition-all hover:border-white/25 hover:bg-white/10 hover:text-white";
+
+  return (
+    <div
+      className={cn(
+        "z-50 w-full",
+        isHomePage ? "fixed top-0 inset-x-0" : "sticky top-0",
+      )}
+    >
+      {!isTransparentHero && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-x-0 top-0 z-50 h-[var(--safe-top)] bg-[#141413]"
+        />
+      )}
+      <header
+        className={cn(
+          "w-full font-sans text-white transition-all duration-300 pt-[var(--safe-top)]",
+          isTransparentHero
+            ? "border-b border-transparent bg-gradient-to-b from-[#141413]/85 via-[#141413]/40 to-transparent"
+            : "border-b border-white/10 bg-[#141413] lg:bg-[#141413]/95 lg:backdrop-blur-md shadow-lg shadow-black/15",
+        )}
+      >
+        <div className="container relative z-40 mx-auto flex h-16 items-center justify-between gap-3 px-4 md:h-[72px] md:px-6">
+          {/* Trái: Logo + 3 nút hạng mục kiểu Nestliving */}
+          <div className="flex min-w-0 items-center gap-4 xl:gap-6">
+            <Link
+              href="/"
+              className="flex min-w-0 shrink-0 items-center gap-2.5 group"
+              onClick={() => setIsMobileMenuOpen(false)}
+            >
+              <svg
+                className="h-7 w-7 shrink-0 text-[#d8b454] transition-transform duration-300 group-hover:scale-105 md:h-8 md:w-8"
+                viewBox="0 0 24 24"
+                fill="none"
+                xmlns="http://www.w3.org/2000/svg"
+              >
+                <path
+                  d="M12 2L2 7V21H22V7L12 2Z"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M12 12L2 7"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M12 12L22 7"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M12 12V21"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M16 17H8V14H16V17Z"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <span className="font-headline truncate text-lg font-bold tracking-tight text-white md:text-xl">
+                Hanoi Residences
+              </span>
+            </Link>
+
+            <CategoryPillGroup />
+
+            <nav className="hidden items-center gap-5 lg:flex">
+              <HeaderDropdown label="Dịch vụ" items={serviceMenuItems} />
+              <DistrictNav tone="light" />
+              <HeaderDropdown label="Trợ giúp" items={helpMenuItems} />
+            </nav>
+          </div>
+
+          {/* Phải: Khu vực làm việc CTV/Admin + Đăng nhà cho thuê + Tiện ích nhanh + Tài khoản */}
+          <div className="hidden items-center gap-2 lg:flex">
+            {user && canSeeCollaboratorGuide ? (
+              <HeaderDropdown
+                label={isAdminOrDirector ? "Quản lý & Sale" : "Công việc"}
+                items={workspaceMenuItems}
+                variant="workspace"
+                align="right"
+              />
+            ) : (
+              <Link
+                href="/submit-apartment"
+                className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[#cda533]/65 bg-[#cda533]/12 px-4 text-xs font-semibold text-[#f3d684] transition-all hover:border-[#cda533] hover:bg-[#cda533] hover:text-stone-950 whitespace-nowrap"
+              >
+                <KeyRound className="h-3.5 w-3.5 shrink-0" />
+                Đăng nhà cho thuê
+              </Link>
+            )}
+
+            {user && canSeeCollaboratorGuide && (
+              <Link
+                href="/submit-apartment"
+                aria-label="Đăng nhà cho thuê"
+                title="Đăng nhà cho thuê"
+                className={iconBtn}
+              >
+                <KeyRound className="h-4 w-4" />
+              </Link>
+            )}
+
+            {!canSeeCollaboratorGuide && (
+              <Link
+                href="/gio-xem-nha"
+                aria-label="Giỏ xem nhà"
+                title="Giỏ xem nhà"
+                className={iconBtn}
+              >
+                <ShoppingBag className="h-4 w-4" />
+                {viewingCartItems.length > 0 && (
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#cda533] px-1 text-[10px] font-bold text-stone-950">
+                    {viewingCartItems.length}
+                  </span>
+                )}
+              </Link>
+            )}
+
+            <Link
+              href="/so-sanh"
+              aria-label="So sánh căn hộ"
+              title="So sánh căn hộ"
+              className={iconBtn}
+            >
+              <Scale className="h-4 w-4" />
+              {compareItems.length > 0 && (
+                <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#cda533] px-1 text-[10px] font-bold text-stone-950">
+                  {compareItems.length}
+                </span>
+              )}
+            </Link>
+
+            <Link
+              href="/favorites"
+              aria-label="Bộ sưu tập yêu thích"
+              title="Yêu thích"
+              className={cn(iconBtn, "hover:text-rose-300")}
+            >
+              <Heart className="h-4 w-4" />
+            </Link>
+
+            <Link
+              href={SITE_PATHS.search}
+              aria-label="Tìm kiếm"
+              title="Tìm kiếm"
+              className={iconBtn}
+            >
+              <Search className="h-4 w-4" />
+            </Link>
+
+            {user ? (
+              <div className="ml-1 flex items-center gap-2 pl-2 border-l border-white/10">
+                <NotificationBell
+                  userId={user.uid}
+                  triggerClassName={iconBtn}
+                />
+                <UserNav />
+              </div>
+            ) : (
+              <div className="ml-1 flex items-center gap-2 pl-2 border-l border-white/10">
+                <Link
+                  href="/login"
+                  className="px-2.5 py-1.5 text-xs font-semibold text-stone-200 transition-colors hover:text-white whitespace-nowrap"
+                >
+                  Đăng nhập
+                </Link>
+                <Link
+                  href="/signup"
+                  className="rounded-full bg-white px-4 py-1.5 text-xs font-semibold text-stone-950 transition-colors hover:bg-[#cda533] hover:text-stone-950 whitespace-nowrap"
+                >
+                  Đăng ký
+                </Link>
+              </div>
+            )}
+          </div>
+
+          {/* Mobile right actions */}
+          <div className="flex items-center gap-1.5 lg:hidden">
+            {user && canSeeCollaboratorGuide ? (
+              <Link
+                href="/profile/proposals"
+                aria-label="Giỏ đề xuất khách"
+                title="Giỏ đề xuất khách"
+                className="relative flex h-9 w-9 items-center justify-center rounded-full border border-[#cda533]/50 bg-[#cda533]/15 text-[#f3d684] transition-all hover:bg-[#cda533]/25"
+              >
+                <ClipboardList className="h-4 w-4" />
+              </Link>
+            ) : (
+              <Link
+                href="/gio-xem-nha"
+                aria-label="Giỏ xem nhà"
+                title="Giỏ xem nhà"
+                className={iconBtn}
+              >
+                <ShoppingBag className="h-4 w-4" />
+                {viewingCartItems.length > 0 && (
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#cda533] px-1 text-[10px] font-bold text-stone-950">
+                    {viewingCartItems.length}
+                  </span>
+                )}
+              </Link>
+            )}
+            <Link
+              href="/so-sanh"
+              aria-label="So sánh căn hộ"
+              className={iconBtn}
+            >
+              <Scale className="h-4 w-4" />
+              {compareItems.length > 0 && (
+                <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#cda533] px-1 text-[10px] font-bold text-stone-950">
+                  {compareItems.length}
+                </span>
+              )}
+            </Link>
+            <Link
+              href="/favorites"
+              aria-label="Yêu thích"
+              className={iconBtn}
+            >
+              <Heart className="h-4 w-4" />
+            </Link>
+            {user && (
+              <NotificationBell userId={user.uid} triggerClassName={iconBtn} />
+            )}
+            <button
+              type="button"
+              onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+              aria-label={isMobileMenuOpen ? "Đóng menu" : "Mở menu di động"}
+              className={iconBtn}
+            >
+              {isMobileMenuOpen ? <X size={20} /> : <Menu size={20} />}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Mobile Drawer */}
+      {isMobileMenuOpen ? (
+        <div className="fixed inset-x-0 bottom-0 top-[var(--site-header-height)] z-40 overflow-x-hidden bg-white lg:hidden">
+          <div className="flex h-full flex-col">
+            <div className="flex-1 overflow-y-auto overflow-x-hidden px-4 py-4 pb-[calc(6rem+var(--safe-bottom))] space-y-4">
+              {/* CTA Đăng nhà cho thuê nổi bật */}
+              <Link
+                href="/submit-apartment"
+                onClick={() => setIsMobileMenuOpen(false)}
+                className="flex items-center justify-center gap-2 rounded-2xl bg-[#161615] px-4 py-3.5 text-sm font-bold text-[#f3d684] shadow-sm"
+              >
+                <KeyRound className="h-4 w-4" />
+                Đăng nhà cho thuê miễn phí
+              </Link>
+
+              {/* Phím tắt Khu vực làm việc cho CTV / Admin / Giám đốc */}
+              {user && canSeeCollaboratorGuide && (
+                <div>
+                  <p className="mb-2 px-2 text-[11px] font-bold uppercase tracking-wider text-[#9b8052]">
+                    {isAdminOrDirector ? "Quản lý & Sale nhanh" : "Công việc"}
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <Link
+                      href={
+                        isAdminOrDirector
+                          ? `/${ADMIN_PATH}/bookings`
+                          : "/profile/bookings"
+                      }
+                      onClick={() => setIsMobileMenuOpen(false)}
+                      className="flex items-center gap-2 rounded-xl border border-[#e7dcc1] bg-[#faf7f0] px-3 py-2.5 text-xs font-bold text-stone-900"
+                    >
+                      <CalendarDays className="h-4 w-4 shrink-0 text-[#9b8052]" />
+                      Lịch dẫn khách
+                    </Link>
+                    <Link
+                      href="/profile/proposals"
+                      onClick={() => setIsMobileMenuOpen(false)}
+                      className="flex items-center gap-2 rounded-xl border border-[#e7dcc1] bg-[#faf7f0] px-3 py-2.5 text-xs font-bold text-stone-900"
+                    >
+                      <ClipboardList className="h-4 w-4 shrink-0 text-[#9b8052]" />
+                      Giỏ đề xuất
+                    </Link>
+                    <Link
+                      href="/profile/apartments"
+                      onClick={() => setIsMobileMenuOpen(false)}
+                      className="flex items-center gap-2 rounded-xl border border-stone-200 bg-stone-50/70 px-3 py-2.5 text-xs font-semibold text-stone-800"
+                    >
+                      <Building className="h-4 w-4 shrink-0 text-[#9b8052]" />
+                      Tin đã đăng
+                    </Link>
+                    {canAccessAdminPanel ? (
+                      <Link
+                        href={`/${ADMIN_PATH}`}
+                        onClick={() => setIsMobileMenuOpen(false)}
+                        className="flex items-center gap-2 rounded-xl border border-stone-200 bg-stone-50/70 px-3 py-2.5 text-xs font-semibold text-stone-800"
+                      >
+                        <LayoutGrid className="h-4 w-4 shrink-0 text-[#9b8052]" />
+                        {userRole === "agent" ? "Dẫn khách" : "Trang quản trị"}
+                      </Link>
+                    ) : (
+                      <Link
+                        href={COLLABORATOR_GUIDE_URL}
+                        onClick={() => setIsMobileMenuOpen(false)}
+                        className="flex items-center gap-2 rounded-xl border border-stone-200 bg-stone-50/70 px-3 py-2.5 text-xs font-semibold text-stone-800"
+                      >
+                        <BookOpen className="h-4 w-4 shrink-0 text-[#9b8052]" />
+                        Hướng dẫn CTV
+                      </Link>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Hạng mục nhanh */}
+              <div>
+                <p className="mb-2 px-2 text-[11px] font-bold uppercase tracking-wider text-stone-400">
+                  Hạng mục bất động sản
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <Link
+                    href="/tim-kiem?category=serviced_apartment"
+                    onClick={() => setIsMobileMenuOpen(false)}
+                    className="flex items-center gap-2.5 rounded-xl border border-stone-200 bg-stone-50/70 px-3 py-2.5 text-sm font-semibold text-stone-800"
+                  >
+                    <Building2 className="h-4 w-4 text-[#9b8052]" /> CHDV
+                  </Link>
+                  <Link
+                    href="/tim-kiem?category=condo"
+                    onClick={() => setIsMobileMenuOpen(false)}
+                    className="flex items-center gap-2.5 rounded-xl border border-stone-200 bg-stone-50/70 px-3 py-2.5 text-sm font-semibold text-stone-800"
+                  >
+                    <Building className="h-4 w-4 text-[#9b8052]" /> Chung cư
+                  </Link>
+                  <Link
+                    href="/tim-kiem?category=whole_house"
+                    onClick={() => setIsMobileMenuOpen(false)}
+                    className="flex items-center gap-2.5 rounded-xl border border-stone-200 bg-stone-50/70 px-3 py-2.5 text-sm font-semibold text-stone-800"
+                  >
+                    <House className="h-4 w-4 text-[#9b8052]" /> Nhà nguyên căn
+                  </Link>
+                  <Link
+                    href="/tim-kiem?category=office"
+                    onClick={() => setIsMobileMenuOpen(false)}
+                    className="flex items-center gap-2.5 rounded-xl border border-stone-200 bg-stone-50/70 px-3 py-2.5 text-sm font-semibold text-stone-800"
+                  >
+                    <BriefcaseBusiness className="h-4 w-4 text-[#9b8052]" /> Sàn văn phòng
+                  </Link>
+                </div>
+              </div>
+
+              <div className="space-y-0.5">
+                <MobileNavLink
+                  href="/"
+                  icon={Home}
+                  label="Trang chủ"
+                  onClick={() => setIsMobileMenuOpen(false)}
+                />
+                {SHORT_TERM_PUBLIC_ACCESS ? (
+                  <MobileNavLink
+                    href="/can-ho-ngan-han"
+                    icon={MoonStar}
+                    label="Căn hộ ngắn hạn"
+                    onClick={() => setIsMobileMenuOpen(false)}
+                  />
+                ) : null}
+                <DistrictNav
+                  variant="mobile"
+                  onNavigate={() => setIsMobileMenuOpen(false)}
+                />
+                {!canSeeCollaboratorGuide && (
+                  <MobileNavLink
+                    href="/gio-xem-nha"
+                    icon={ShoppingBag}
+                    label={
+                      viewingCartItems.length > 0
+                        ? `Giỏ xem nhà (${viewingCartItems.length})`
+                        : "Giỏ xem nhà"
+                    }
+                    onClick={() => setIsMobileMenuOpen(false)}
+                  />
+                )}
+                <MobileNavLink
+                  href="/so-sanh"
+                  icon={Scale}
+                  label={
+                    compareItems.length > 0
+                      ? `So sánh căn hộ (${compareItems.length})`
+                      : "So sánh căn hộ"
+                  }
+                  onClick={() => setIsMobileMenuOpen(false)}
+                />
+                <MobileNavLink
+                  href="/favorites"
+                  icon={Heart}
+                  label="Yêu thích"
+                  onClick={() => setIsMobileMenuOpen(false)}
+                />
+              </div>
+
+              <div className="h-px bg-stone-100" />
+
+              {/* Khu vực tài khoản / CTV */}
+              {user && (
+                <div className="space-y-0.5">
+                  <MobileNavLink
+                    href="/profile/apartments"
+                    icon={Building}
+                    label="Tin đã đăng của tôi"
+                    onClick={() => setIsMobileMenuOpen(false)}
+                  />
+                  <MobileNavLink
+                    href="/profile/bookings"
+                    icon={CalendarDays}
+                    label={
+                      canSeeCollaboratorGuide
+                        ? "Quản lý lịch dẫn khách"
+                        : "Quản lý lịch xem nhà"
+                    }
+                    onClick={() => setIsMobileMenuOpen(false)}
+                  />
+                  {canAccessAdminPanel && (
+                    <MobileNavLink
+                      href={`/${ADMIN_PATH}`}
+                      icon={LayoutGrid}
+                      label={
+                        userRole === "agent"
+                          ? "Khu vực dẫn khách"
+                          : "Trang quản trị"
+                      }
+                      onClick={() => setIsMobileMenuOpen(false)}
+                    />
+                  )}
+                  {canSeeCollaboratorGuide && (
+                    <MobileNavLink
+                      href="/profile/proposals"
+                      icon={ClipboardList}
+                      label="Giỏ đề xuất khách"
+                      onClick={() => setIsMobileMenuOpen(false)}
+                    />
+                  )}
+                  {canSeeCollaboratorGuide && (
+                    <MobileNavLink
+                      href={COLLABORATOR_GUIDE_URL}
+                      icon={BookOpen}
+                      label="Hướng dẫn CTV"
+                      onClick={() => setIsMobileMenuOpen(false)}
+                    />
+                  )}
+                </div>
+              )}
+
+              {/* Trợ giúp & Điều khoản */}
+              <div>
+                <p className="mb-1 px-2 text-[11px] font-bold uppercase tracking-wider text-stone-400">
+                  Trợ giúp &amp; Pháp lý
+                </p>
+                <div className="space-y-0.5">
+                  <MobileNavLink
+                    href={SITE_PATHS.about}
+                    icon={Info}
+                    label="Giới thiệu"
+                    onClick={() => setIsMobileMenuOpen(false)}
+                  />
+                  <MobileNavLink
+                    href={SITE_PATHS.faq}
+                    icon={CircleHelp}
+                    label="Hỏi đáp (FAQ)"
+                    onClick={() => setIsMobileMenuOpen(false)}
+                  />
+                  <MobileNavLink
+                    href="/dieu-khoan-dich-vu"
+                    icon={FileText}
+                    label="Điều khoản dịch vụ"
+                    onClick={() => setIsMobileMenuOpen(false)}
+                  />
+                  <MobileNavLink
+                    href="/chinh-sach-bao-mat"
+                    icon={ShieldCheck}
+                    label="Chính sách bảo mật"
+                    onClick={() => setIsMobileMenuOpen(false)}
+                  />
+                  <MobileNavLink
+                    href="/ctv-register"
+                    icon={Handshake}
+                    label="Hợp tác CTV"
+                    onClick={() => setIsMobileMenuOpen(false)}
+                  />
+                </div>
+              </div>
+
+              <div className="h-px bg-stone-100" />
+
+              {!user ? (
+                <div className="grid grid-cols-2 gap-3 pt-1">
+                  <Link
+                    href="/login"
+                    onClick={() => setIsMobileMenuOpen(false)}
+                    className="flex items-center justify-center gap-2 rounded-xl bg-stone-100 py-3 text-sm font-bold text-stone-800"
+                  >
+                    <LogIn className="h-4 w-4" /> Đăng nhập
+                  </Link>
+                  <Link
+                    href="/signup"
+                    onClick={() => setIsMobileMenuOpen(false)}
+                    className="flex items-center justify-center gap-2 rounded-xl bg-[#cda533] py-3 text-sm font-bold text-stone-950 shadow-sm"
+                  >
+                    <UserPlus className="h-4 w-4" /> Đăng ký
+                  </Link>
+                </div>
+              ) : (
+                <div className="rounded-xl bg-stone-50 p-3 text-center">
+                  <p className="mb-1 text-xs text-stone-500">Xin chào,</p>
+                  <p className="font-bold text-stone-900">
+                    {user.displayName || "Thành viên"}
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 const MobileNavLink = ({
   href,
@@ -294,11 +925,11 @@ const MobileNavLink = ({
   <Link
     href={href}
     onClick={onClick}
-    className="flex items-center gap-4 p-3 rounded-xl hover:bg-gray-50 text-gray-700 font-medium transition-colors"
+    className="flex items-center gap-3.5 rounded-xl p-2.5 font-medium text-stone-700 transition-colors hover:bg-stone-50"
   >
-    <div className="h-10 w-10 rounded-full bg-[#cda533]/10 flex items-center justify-center text-[#cda533]">
-      <Icon size={20} />
+    <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#cda533]/12 text-[#9b8052]">
+      <Icon size={18} />
     </div>
-    <span className="text-base">{label}</span>
+    <span className="text-[15px]">{label}</span>
   </Link>
 );

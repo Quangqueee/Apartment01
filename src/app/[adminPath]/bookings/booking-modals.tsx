@@ -20,11 +20,13 @@ import {
   Loader2,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { formatViewingPhone, viewingPreferencesLabel } from "@/lib/viewing-booking";
+import { ListingReference } from "@/components/listing-reference";
 
 // Format functions
 const formatCreationDate = (timestamp: any) => {
   if (!timestamp) return "N/A";
-  const date = timestamp.toDate ? timestamp.toDate() : new Date(timestamp);
+  const date = timestamp.toDate ? timestamp.toDate() : new Date(typeof timestamp.seconds === 'number' ? timestamp.seconds * 1000 : timestamp);
   return date.toLocaleString("vi-VN", {
     day: "2-digit",
     month: "2-digit",
@@ -82,7 +84,7 @@ export function CancelConfirmModal({
             <div className="text-sm text-gray-500 flex justify-between items-center gap-2">
               <span className="whitespace-nowrap">Mã căn hộ:</span>
               <span className="font-bold text-gray-900 text-right">
-                {booking?.apartmentCode || "N/A"}
+                <ListingReference code={booking?.apartmentCode} compactLegacy={false} />
               </span>
             </div>
           </div>
@@ -139,7 +141,7 @@ export function DeleteConfirmModal({
             <div className="text-sm text-red-800 flex justify-between items-center gap-2">
               <span className="whitespace-nowrap">Mã căn hộ:</span>
               <span className="font-bold text-right">
-                {booking?.apartmentCode || "N/A"}
+                <ListingReference code={booking?.apartmentCode} compactLegacy={false} />
               </span>
             </div>
           </div>
@@ -188,7 +190,7 @@ export function NoteModal({ isOpen, booking, onClose, onSave, isSaving }: any) {
         >
           <div className="space-y-2">
             <label className="text-sm font-bold text-gray-700 flex items-center gap-2">
-              Ghi chú ADMIN{" "}
+              Phản hồi cho người gửi lịch{" "}
               <span className="text-[10px] font-normal px-2 py-0.5 bg-blue-50 text-blue-600 rounded-full">
                 User/CTV sẽ thấy
               </span>
@@ -197,9 +199,11 @@ export function NoteModal({ isOpen, booking, onClose, onSave, isSaving }: any) {
               rows={4}
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              placeholder="VD: Đã check căn này chủ nhà đi vắng..."
-              className="w-full border border-gray-200 rounded-xl p-3 text-sm resize-none outline-none focus:border-[#cda533] focus:ring-1 focus:ring-[#cda533]"
+              placeholder="Ví dụ: Lịch đã được xác nhận, vui lòng đến đúng giờ..."
+              maxLength={booking?.canDelete === false ? 4000 : undefined}
+              className="w-full border border-gray-200 rounded-xl p-3 text-base resize-none outline-none focus:border-[#cda533] focus:ring-1 focus:ring-[#cda533]"
             />
+            <p className="text-xs text-muted-foreground">Người gửi lịch có thể xem nội dung này. Không dùng ô này cho nhận xét nhân sự hoặc thông tin nội bộ.</p>
           </div>
           <div className="pt-2 flex justify-end gap-3">
             <button
@@ -234,6 +238,7 @@ export function DetailsModal({
   onClose,
   onSave,
   isSaving,
+  canEdit = true,
 }: any) {
   const { toast } = useToast();
   const [note, setNote] = useState("");
@@ -255,10 +260,10 @@ export function DetailsModal({
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
       <DialogContent
         className={
-          "p-0 border-none shadow-2xl z-[100] gap-0 bg-gray-50 flex flex-col [&>button.absolute]:hidden sm:max-w-[650px] sm:max-h-[85vh] sm:rounded-2xl overflow-hidden max-sm:fixed max-sm:inset-0 max-sm:w-full max-sm:h-[100dvh] max-sm:max-h-[100dvh] max-sm:rounded-none max-sm:translate-x-0 max-sm:translate-y-0 max-sm:data-[state=open]:animate-in max-sm:data-[state=closed]:animate-out max-sm:data-[state=open]:slide-in-from-bottom-full max-sm:data-[state=closed]:slide-out-to-bottom-full max-sm:duration-300 max-sm:ease-out"
+          "p-0 border-none shadow-2xl z-[100] gap-0 bg-gray-50 flex flex-col [&>button.absolute]:hidden sm:max-w-[650px] sm:max-h-[85vh] sm:rounded-2xl overflow-hidden dialog-fullscreen-mobile max-sm:data-[state=open]:animate-in max-sm:data-[state=closed]:animate-out max-sm:data-[state=open]:slide-in-from-bottom-full max-sm:data-[state=closed]:slide-out-to-bottom-full max-sm:duration-300 max-sm:ease-out"
         }
       >
-        <div className="px-4 py-3.5 sm:px-6 sm:py-5 border-b border-gray-200 flex flex-row items-center justify-between bg-white z-20 shrink-0 shadow-sm w-full">
+        <div className="pwa-safe-header px-4 py-3.5 sm:px-6 sm:py-5 border-b border-gray-200 flex flex-row items-center justify-between bg-white z-20 shrink-0 shadow-sm w-full">
           <div className="flex items-center gap-3">
             <button
               onClick={onClose}
@@ -294,7 +299,7 @@ export function DetailsModal({
                       Mã căn
                     </span>
                     <div className="font-black text-[#cda533] text-xl sm:text-2xl leading-none mt-1">
-                      {booking.apartmentCode || "N/A"}
+                      <ListingReference code={booking.apartmentCode} compactLegacy={false} />
                     </div>
                   </div>
                   <div className="text-right">
@@ -326,9 +331,7 @@ export function DetailsModal({
                         href={`tel:${booking.type === "ctv" ? booking.clientPhone : booking.phone}`}
                         className="font-bold text-blue-600 hover:underline"
                       >
-                        {booking.type === "ctv"
-                          ? booking.clientPhone
-                          : booking.phone || "N/A"}
+                        {formatViewingPhone(booking.type === "ctv" ? booking.clientPhone : booking.phone) || "N/A"}
                       </a>
                       <button
                         type="button"
@@ -355,12 +358,13 @@ export function DetailsModal({
                   </div>
                   <div className="flex justify-between items-center">
                     <span className="text-gray-500 font-medium">
-                      Giá tư vấn:
+                       Giá báo khách:
                     </span>
                     <span className="font-bold text-gray-900">
                       {booking.consultationPrice || "Chưa nhập"}
                     </span>
                   </div>
+                  {booking.type === "ctv" && <div className="flex justify-between items-center gap-3"><span className="text-gray-500 font-medium">Hoa hồng dự kiến:</span><span className="font-bold text-gray-900">{booking.commissionSnapshot || "Chưa có"} · chờ đối soát</span></div>}
                 </div>
               </div>
 
@@ -377,7 +381,7 @@ export function DetailsModal({
                         href={`tel:${booking.ctvPhone}`}
                         className="text-blue-700 hover:underline"
                       >
-                        {booking.ctvPhone || "N/A"}
+                        {formatViewingPhone(booking.ctvPhone) || "N/A"}
                       </a>
                     </div>
                   </div>
@@ -399,7 +403,9 @@ export function DetailsModal({
                       Lịch khách xem
                     </span>
                     <div className="font-bold text-gray-900 text-sm sm:text-base">
-                      {formatBookingTime(booking.dateTime)}
+                       {formatBookingTime(booking.confirmedDateTime || booking.dateTime)}
+                       {booking.viewingPreferences && <p className="mt-1 text-xs font-normal text-gray-600">Đề xuất: {viewingPreferencesLabel(booking.viewingPreferences)}</p>}
+                       {booking.status === "confirmed" && <p className="mt-1 text-xs font-normal text-indigo-700">{booking.confirmedMode === "video" ? "Xem qua video" : "Xem trực tiếp"} · {booking.assignedAdminName || booking.confirmedByName || "Hanoi Residences"}</p>}
                     </div>
                   </div>
                 </div>
@@ -417,21 +423,22 @@ export function DetailsModal({
                 </div>
               </div>
 
-              <div className="pt-2 pb-2">
+              {canEdit && <div className="pt-2 pb-2">
                 <label className="text-[11px] sm:text-xs font-bold text-blue-600 uppercase tracking-widest flex items-center gap-1.5 mb-2 ml-1">
-                  <MessageSquareText className="h-4 w-4" /> Ghi chú ADMIN (Sửa
-                  được)
+                  <MessageSquareText className="h-4 w-4" /> Phản hồi cho người gửi lịch
                 </label>
                 <textarea
                   rows={2}
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
-                  placeholder="Nhập ghi chú nội bộ, lý do hủy..."
-                  className="w-full border border-gray-200 rounded-xl p-3.5 text-sm sm:text-base resize-none outline-none focus:border-[#cda533] focus:ring-1 focus:ring-[#cda533] bg-white shadow-sm transition-all"
+                  placeholder="Nhập phản hồi phù hợp để khách/CTV đọc..."
+                  maxLength={booking?.canDelete === false ? 4000 : undefined}
+                  className="w-full border border-gray-200 rounded-xl p-3.5 text-base resize-none outline-none focus:border-[#cda533] focus:ring-1 focus:ring-[#cda533] bg-white shadow-sm transition-all"
                 />
-              </div>
+                <p className="mt-2 text-xs text-muted-foreground">Người gửi lịch có thể xem nội dung này; đây chưa phải ghi chú nội bộ.</p>
+              </div>}
             </div>
-            <div className="shrink-0 p-3 sm:px-6 sm:py-4 border-t border-gray-200 bg-white z-20 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]">
+            {canEdit && <div className="shrink-0 p-3 sm:px-6 sm:py-4 border-t border-gray-200 bg-white z-20 pwa-safe-footer">
               <button
                 type="submit"
                 disabled={isSaving}
@@ -443,7 +450,7 @@ export function DetailsModal({
                   "Lưu ghi chú Admin"
                 )}
               </button>
-            </div>
+            </div>}
           </form>
         )}
       </DialogContent>

@@ -1,8 +1,10 @@
 "use client";
+import { LandlordContact } from "@/components/landlord-contact";
+import DuplicateWarningPanel from "@/components/duplicate-warning-panel";
 import React from "react";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useForm } from "react-hook-form";
+import { useForm, type FieldErrors } from "react-hook-form";
 import { z } from "zod";
 import { Button } from "@/components/ui/button";
 import {
@@ -26,15 +28,25 @@ import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   ADMIN_PATH,
+  APARTMENT_CATEGORIES,
+  DEFAULT_APARTMENT_CATEGORY,
   HANOI_DISTRICTS,
   MAX_APARTMENT_IMAGES,
   ROOM_TYPES,
+  normalizeApartmentCategory,
 } from "@/lib/constants";
 import { Apartment, ApartmentStatus, FeatureTag } from "@/lib/types";
 import {
-  createOrUpdateApartmentAction,
   generateSummaryAction,
+  revalidateApartmentCacheAction,
 } from "@/app/actions";
+import {
+  saveAdminApartmentClient,
+  saveLandlordApartmentClient,
+} from "@/lib/apartments-write-client";
+import { todayVietnamIso } from "@/lib/apartment-availability";
+import { notifyAdmins } from "@/lib/notifications";
+import { useAuth as useAppAuth } from "@/context/auth-context";
 import { useToast } from "@/hooks/use-toast";
 import {
   useState,
@@ -44,7 +56,24 @@ import {
   useMemo,
   useEffect,
 } from "react";
-import { Loader2, Trash2, Upload, Dog, Waves } from "lucide-react";
+
+import {
+  Loader2,
+  Trash2,
+  Upload,
+  Dog,
+  Waves,
+  Sparkles,
+  Wand2,
+  Building2,
+  ReceiptText,
+  Image as ImageIcon,
+  ShieldCheck,
+  CheckCircle2,
+  GripVertical,
+} from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+
 import {
   DndContext,
   closestCenter,
@@ -64,49 +93,146 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { cn } from "@/lib/utils";
+import { hasHyphenSourceCode } from "@/lib/source-code";
+import {
+  DEFAULT_DEPOSIT,
+  DEFAULT_MINIMUM_LEASE,
+  LEASE_TERM_FIELDS,
+  extractApartmentSpecs,
+  extractLeaseTerms,
+  fillMissingLeaseTerms,
+} from "@/lib/lease-terms-extractor";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
 import { storage } from "@/firebase";
 import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
 
-const MAX_IMAGE_WIDTH = 3840;
-const IMAGE_QUALITY = 0.95;
+const MAX_IMAGE_WIDTH = 1920;
+const IMAGE_QUALITY = 0.82;
 const ACCEPTED_IMAGE_TYPES = [
   "image/jpeg",
   "image/jpg",
   "image/png",
   "image/webp",
+  "image/heic",
+  "image/heif",
 ];
+const UPLOAD_RETRY_COUNT = 3;
 
-const formSchema = z.object({
-  title: z.string().min(5, "Title must be at least 5 characters."),
-  sourceCode: z.string().min(1, "Internal code is required."),
-  roomType: z.enum(["studio", "1n1k", "2n1k", "other"]),
-  district: z.string().min(1, "District is required."),
-  area: z.coerce.number().min(1, "Area must be greater than 0."),
-  price: z.coerce.number().min(0, "Price must be a positive number."),
-  commission: z.string().optional(),
-  details: z
-    .string()
-    .min(20, "Detailed information must be at least 20 characters."),
-  listingSummary: z.string().optional(),
-  seoTitle: z.string().optional(), // BỔ SUNG TRƯỜNG SEO TITLE
-  address: z.string().min(1, "Exact address is required."),
-  landlordPhoneNumber: z.string().min(1, "Landlord phone number is required."),
-  status: z.enum(["available", "rented"]),
-  tags: z.array(z.enum(["pet_friendly", "lake_view"])),
-  imageUrls: z
-    .array(z.string())
-    .min(
-      1,
-      "Ảnh đầu tiên được chọn làm ảnh bìa, và các ảnh hiển thị theo thứ tự sắp xếp.",
-    )
-    .max(
-      MAX_APARTMENT_IMAGES,
-      `You can upload a maximum of ${MAX_APARTMENT_IMAGES} images.`,
-    ),
-});
+const formSchema = z
+  .object({
+    formMode: z.enum(["admin", "landlord"]),
+    title: z.string().min(5, "Địa chỉ hiển thị phải có ít nhất 5 ký tự."),
+    category: z
+      .enum(["serviced_apartment", "condo", "whole_house", "office"])
+      .default(DEFAULT_APARTMENT_CATEGORY),
+    roomType: z.enum([
+      "studio",
+      "1n1k",
+      "2n1k",
+      "3n1k",
+      "4n1k",
+      "duplex",
+      "penthouse",
+      "other",
+    ]),
+    district: z.string().min(1, "Vui lòng chọn Quận."),
+    area: z.coerce.number().min(1, "Diện tích phải lớn hơn 0."),
+    price: z.coerce.number().min(0, "Giá thuê không được âm."),
+    commission: z.string().optional(),
+    details: z
+      .string()
+      .min(20, "Thông tin chi tiết phải có ít nhất 20 ký tự."),
+
+    listingSummary: z.string().optional(),
+    seoTitle: z.string().optional(),
+    seoDescription: z.string().optional(),
+    highlights: z.string().optional(),
+
+    imageUrls: z
+      .array(z.string())
+      .min(
+        1,
+        "Ảnh đầu tiên được chọn làm ảnh bìa, và các ảnh hiển thị theo thứ tự sắp xếp.",
+      )
+      .max(
+        MAX_APARTMENT_IMAGES,
+        `Chỉ được tải lên tối đa ${MAX_APARTMENT_IMAGES} ảnh.`,
+      ),
+    sourceCode: z.string().optional(),
+    address: z.string().optional(),
+    landlordPhoneNumber: z.string().optional(),
+    status: z.enum(["available", "rented"]).optional(),
+    tags: z.array(z.enum(["pet_friendly", "lake_view"])).optional(),
+    serviceFees: z.string().max(1000).optional(),
+    electricityFee: z.string().max(100).optional(),
+    waterFee: z.string().max(100).optional(),
+    internetFee: z.string().max(100).optional(),
+    deposit: z.string().max(100).optional(),
+    minimumLease: z.string().max(100).optional(),
+    availabilityCheckedAt: z.string().optional(),
+    contactPhone: z.string().optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.formMode === "admin") {
+      if (!data.sourceCode || !data.sourceCode.trim()) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["sourceCode"],
+          message: "Vui lòng nhập Mã nguồn nội bộ (ID).",
+        });
+      }
+      if (!data.address || !data.address.trim()) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["address"],
+          message: "Vui lòng nhập địa chỉ chính xác.",
+        });
+      }
+      if (!data.landlordPhoneNumber || !data.landlordPhoneNumber.trim()) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["landlordPhoneNumber"],
+          message: "Vui lòng nhập số liên hệ hiển thị.",
+        });
+      }
+      if (!data.status) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["status"],
+          message: "Vui lòng chọn trạng thái phòng.",
+        });
+      }
+    } else {
+      if (!data.contactPhone || data.contactPhone.trim().length < 8) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["contactPhone"],
+          message: "Số điện thoại không hợp lệ.",
+        });
+      }
+    }
+  });
+
+const AI_PROMPT_PRESETS = [
+  {
+    label: "Khách nước ngoài / Expat",
+    text: "Nhấn mạnh không gian yên tĩnh, nội thất hiện đại chuẩn Expat, tiện ích quanh khu vực và hợp đồng rõ ràng.",
+  },
+  {
+    label: "Văn phòng / Cặp đôi trẻ",
+    text: "Nhấn mạnh di chuyển thuận tiện, đầy đủ tiện nghi, chi phí minh bạch và sẵn sàng vào ở ngay.",
+  },
+  {
+    label: "Cao cấp / View đẹp",
+    text: "Văn phong sang trọng, làm nổi bật ánh sáng tự nhiên, tầm nhìn đẹp, thiết kế tinh tế và an ninh 24/7.",
+  },
+  {
+    label: "Ngắn gọn / Dễ chốt",
+    text: "Viết súc tích, gạch đầu dòng rõ ràng các điểm mạnh và chi phí thực tế để khách nhanh chóng đặt lịch xem.",
+  },
+];
 
 type FormSchema = z.infer<typeof formSchema>;
 
@@ -138,26 +264,31 @@ const SortableImage = React.memo(function SortableImage({
       style={style}
       {...attributes}
       {...listeners}
-      className="relative aspect-video touch-none"
+      className="group relative aspect-video touch-none overflow-hidden rounded-lg border border-gray-200 bg-gray-100 cursor-grab active:cursor-grabbing"
     >
       <img
         src={src}
         alt={`Preview ${index + 1}`}
-        className="h-full w-full rounded-md object-cover pointer-events-none [-webkit-touch-callout:none]"
+        className="h-full w-full object-cover pointer-events-none [-webkit-touch-callout:none]"
         draggable={false}
       />
+      <div className="pointer-events-none absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-black/65 px-1.5 py-0.5 text-[10px] font-bold text-white backdrop-blur-sm">
+        <GripVertical className="h-3 w-3 opacity-80" />
+        {index === 0 ? "Ảnh bìa" : `#${index + 1}`}
+      </div>
       <Button
         type="button"
         variant="destructive"
         size="icon"
-        className="absolute right-1 top-1 z-10 h-6 w-6 p-0 text-red-500 hover:bg-red-500/10"
+        className="absolute right-1.5 top-1.5 z-10 h-6 w-6 rounded-md bg-black/65 p-0 text-white hover:bg-red-600"
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => {
           e.stopPropagation();
           removeImage(id);
         }}
+        title="Xóa ảnh"
       >
-        <Trash2 className="h-4 w-4" />
+        <Trash2 className="h-3.5 w-3.5" />
       </Button>
     </div>
   );
@@ -165,6 +296,7 @@ const SortableImage = React.memo(function SortableImage({
 
 type ApartmentFormProps = {
   apartment?: Apartment;
+  mode?: "admin" | "landlord";
 };
 
 type PreviewItem = {
@@ -188,41 +320,122 @@ const flattenImageSources = (value: unknown): string[] => {
   return flatImageSources;
 };
 
+const normalizeHighlights = (value: unknown): string[] => {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  if (typeof value === "string") {
+    return value
+      .split("\n")
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  return [];
+};
+
+const getFirstFormErrorMessage = (errors: FieldErrors<FormSchema>): string => {
+  const visit = (value: unknown): string | null => {
+    if (!value || typeof value !== "object") return null;
+    const record = value as { message?: unknown };
+    if (typeof record.message === "string" && record.message.length > 0) {
+      return record.message;
+    }
+    for (const [key, nested] of Object.entries(record)) {
+      if (key === "ref" || key === "type" || key === "types") continue;
+      const found = visit(nested);
+      if (found) return found;
+    }
+    return null;
+  };
+  return (
+    visit(errors) ||
+    "Vui lòng kiểm tra các trường còn thiếu hoặc chưa hợp lệ."
+  );
+};
+
+const isAcceptedImageFile = (file: File) =>
+  !file.type || ACCEPTED_IMAGE_TYPES.includes(file.type);
+
+const uploadBlobWithRetry = async (blob: Blob, path: string): Promise<string> => {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < UPLOAD_RETRY_COUNT; attempt++) {
+    try {
+      const storageRef = ref(storage, path);
+      await uploadBytes(storageRef, blob, {
+        contentType: blob.type || "image/jpeg",
+      });
+      return await getDownloadURL(storageRef);
+    } catch (error) {
+      lastError = error;
+      if (attempt < UPLOAD_RETRY_COUNT - 1) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, 400 * (attempt + 1)),
+        );
+      }
+    }
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error("Không thể tải ảnh lên máy chủ.");
+};
+
 const compressImage = (file: File): Promise<{ src: string; blob: Blob }> => {
   return new Promise((resolve, reject) => {
+    const fail = (reason: unknown) => {
+      reject(
+        reason instanceof Error
+          ? reason
+          : new Error(`Không xử lý được ảnh: ${file.name}`),
+      );
+    };
+
     const reader = new FileReader();
     reader.readAsDataURL(file);
     reader.onload = (event) => {
       const img = document.createElement("img");
       img.src = event.target?.result as string;
       img.onload = () => {
-        const canvas = document.createElement("canvas");
-        const ctx = canvas.getContext("2d");
-        let { width, height } = img;
-        if (width > MAX_IMAGE_WIDTH) {
-          height = (height * MAX_IMAGE_WIDTH) / width;
-          width = MAX_IMAGE_WIDTH;
-        }
-        canvas.width = width;
-        canvas.height = height;
-        ctx?.drawImage(img, 0, 0, width, height);
+        try {
+          const canvas = document.createElement("canvas");
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            fail(new Error("Trình duyệt không hỗ trợ xử lý ảnh."));
+            return;
+          }
 
-        canvas.toBlob(
-          (blob) => {
-            if (!blob) {
-              reject(new Error("Lỗi xử lý ảnh trên canvas."));
-              return;
-            }
-            const objectUrl = URL.createObjectURL(blob);
-            resolve({ src: objectUrl, blob });
-          },
-          "image/jpeg",
-          IMAGE_QUALITY,
-        );
+          let { width, height } = img;
+          if (width > MAX_IMAGE_WIDTH) {
+            height = (height * MAX_IMAGE_WIDTH) / width;
+            width = MAX_IMAGE_WIDTH;
+          }
+          canvas.width = width;
+          canvas.height = height;
+          ctx.drawImage(img, 0, 0, width, height);
+
+          canvas.toBlob(
+            (blob) => {
+              if (!blob) {
+                fail(new Error(`Lỗi xử lý ảnh trên canvas: ${file.name}`));
+                return;
+              }
+              const objectUrl = URL.createObjectURL(blob);
+              resolve({ src: objectUrl, blob });
+            },
+            "image/jpeg",
+            IMAGE_QUALITY,
+          );
+        } catch (error) {
+          fail(error);
+        }
       };
-      img.onerror = reject;
+      img.onerror = () =>
+        fail(new Error(`Không đọc được ảnh: ${file.name}`));
     };
-    reader.onerror = reject;
+    reader.onerror = () =>
+      fail(new Error(`Không đọc được file: ${file.name}`));
   });
 };
 
@@ -238,18 +451,30 @@ const createInitialPreviewItems = (imageUrls: unknown): PreviewItem[] =>
 const getPreviewSources = (previewItems: PreviewItem[]) =>
   previewItems.map((item) => item.src);
 
-export default function ApartmentForm({ apartment }: ApartmentFormProps) {
+export default function ApartmentForm({
+  apartment,
+  mode = "admin",
+}: ApartmentFormProps) {
   const { toast } = useToast();
   const router = useRouter();
+  const { user, userData } = useAppAuth();
+  const isDirector = userData?.role === "director";
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isProcessingImages, setIsProcessingImages] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [isGeneratingAi, setIsGeneratingAi] = useState(false);
-  const [isSeoEnabled, setIsSeoEnabled] = useState(!!apartment?.listingSummary);
+  const [customAiPrompt, setCustomAiPrompt] = useState("");
+  const [actualLandlordPhone, setActualLandlordPhone] = useState("");
+
+  const aiData = apartment?.aiContent || {};
+  const hasOldSeo = !!aiData?.description;
+  const [isSeoEnabled, setIsSeoEnabled] = useState(!apartment || hasOldSeo);
 
   const [previewItems, setPreviewItems] = useState<PreviewItem[]>(
     createInitialPreviewItems(apartment?.imageUrls || []),
   );
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const createRequestIdRef = useRef<string | null>(null);
 
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
@@ -264,8 +489,10 @@ export default function ApartmentForm({ apartment }: ApartmentFormProps) {
   const form = useForm<FormSchema, unknown, FormSchema>({
     resolver: zodResolver(formSchema),
     defaultValues: {
+      formMode: mode,
       title: apartment?.title || "",
       sourceCode: apartment?.sourceCode || "",
+      category: normalizeApartmentCategory(apartment?.category),
       roomType: apartment?.roomType || "studio",
       district: apartment?.district || "",
       area: apartment?.area || 0,
@@ -273,14 +500,31 @@ export default function ApartmentForm({ apartment }: ApartmentFormProps) {
       commission:
         apartment?.commission !== undefined ? String(apartment.commission) : "",
       details: apartment?.details || "",
-      listingSummary: apartment?.listingSummary || "",
-      // Lấy lại tiêu đề SEO cũ nếu đã có
-      seoTitle: (apartment as any)?.aiContent?.seoTitle || "",
+
+      listingSummary: aiData?.description || "",
+      seoTitle: aiData?.seoTitle || "",
+      seoDescription: aiData?.seoDescription || "",
+      highlights: aiData?.highlights
+        ? Array.isArray(aiData.highlights)
+          ? aiData.highlights.join("\n")
+          : aiData.highlights
+        : "",
+
       address: apartment?.address || "",
       landlordPhoneNumber: apartment?.landlordPhoneNumber || "",
       status: apartment?.status || "available",
       tags: apartment?.tags || [],
-      imageUrls: apartment?.imageUrls || [],
+      imageUrls: flattenImageSources(apartment?.imageUrls || []),
+      serviceFees: apartment?.serviceFees || "",
+      electricityFee: apartment?.electricityFee || "",
+      waterFee: apartment?.waterFee || "",
+      internetFee: apartment?.internetFee || "",
+      deposit: apartment?.deposit ?? (!apartment ? DEFAULT_DEPOSIT : ""),
+      minimumLease:
+        apartment?.minimumLease ?? (!apartment ? DEFAULT_MINIMUM_LEASE : ""),
+      availabilityCheckedAt:
+        apartment?.availabilityCheckedAt ?? (!apartment ? todayVietnamIso() : ""),
+      contactPhone: apartment?.contactPhone || "",
     },
   });
 
@@ -301,6 +545,52 @@ export default function ApartmentForm({ apartment }: ApartmentFormProps) {
     });
   }, [previewItems, form]);
 
+  useEffect(() => {
+    if (apartment) {
+      const currentAiData = apartment?.aiContent || {};
+      form.reset({
+        formMode: mode,
+        title: apartment.title || "",
+        sourceCode: apartment.sourceCode || "",
+        category: normalizeApartmentCategory(apartment.category),
+        roomType: apartment.roomType || "studio",
+        district: apartment.district || "",
+        area: apartment.area || 0,
+        price: apartment.price || 0,
+        commission:
+          apartment.commission !== undefined
+            ? String(apartment.commission)
+            : "",
+        details: apartment.details || "",
+
+        listingSummary: currentAiData.description || "",
+        seoTitle: currentAiData.seoTitle || "",
+        seoDescription: currentAiData.seoDescription || "",
+        highlights: currentAiData.highlights
+          ? Array.isArray(currentAiData.highlights)
+            ? currentAiData.highlights.join("\n")
+            : currentAiData.highlights
+          : "",
+
+        address: apartment.address || "",
+        landlordPhoneNumber: apartment.landlordPhoneNumber || "",
+        status: apartment.status || "available",
+        tags: apartment.tags || [],
+        imageUrls: flattenImageSources(apartment.imageUrls || []),
+        serviceFees: apartment.serviceFees || "",
+        electricityFee: apartment.electricityFee || "",
+        waterFee: apartment.waterFee || "",
+        internetFee: apartment.internetFee || "",
+        deposit: apartment.deposit || "",
+        minimumLease: apartment.minimumLease || "",
+        availabilityCheckedAt: apartment.availabilityCheckedAt || "",
+        contactPhone: apartment.contactPhone || "",
+      });
+
+      setPreviewItems(createInitialPreviewItems(apartment.imageUrls || []));
+    }
+  }, [apartment, mode, form]);
+
   const removeImage = useCallback(
     (idToRemove: string) => {
       updatePreviewItems((currentPreviewItems) => {
@@ -319,6 +609,7 @@ export default function ApartmentForm({ apartment }: ApartmentFormProps) {
     [previewItems],
   );
 
+  // TỐI ƯU TỐC ĐỘ UPLOAD: Nén ảnh song song, giữ lại ảnh hợp lệ nếu một file lỗi
   const handleFiles = useCallback(
     (files: File[]) => {
       if (files.length === 0) return;
@@ -331,25 +622,56 @@ export default function ApartmentForm({ apartment }: ApartmentFormProps) {
         return;
       }
 
-      const filePromises = files.map((file) => {
-        return new Promise<{ src: string; blob: Blob }>((resolve, reject) => {
-          if (!ACCEPTED_IMAGE_TYPES.includes(file.type)) {
-            return reject(`Định dạng file không được hỗ trợ: ${file.name}`);
-          }
-          compressImage(file).then(resolve).catch(reject);
-        });
-      });
+      setIsProcessingImages(true);
 
-      Promise.all(filePromises)
-        .then((newImages) => {
-          updatePreviewItems((currentPreviewItems) => [
-            ...currentPreviewItems,
-            ...newImages.map((img) => ({
-              id: createPreviewId(),
-              src: img.src,
-              blob: img.blob,
-            })),
-          ]);
+      Promise.allSettled(
+        files.map(async (file) => {
+          if (!isAcceptedImageFile(file)) {
+            throw new Error(`Định dạng file không được hỗ trợ: ${file.name}`);
+          }
+          return compressImage(file);
+        }),
+      )
+        .then((results) => {
+          const succeeded: { src: string; blob: Blob }[] = [];
+          const failedMessages: string[] = [];
+
+          results.forEach((result, index) => {
+            if (result.status === "fulfilled") {
+              succeeded.push(result.value);
+              return;
+            }
+            const reason = result.reason;
+            failedMessages.push(
+              typeof reason === "string"
+                ? reason
+                : reason instanceof Error
+                  ? reason.message
+                  : `Không xử lý được: ${files[index]?.name || "ảnh"}`,
+            );
+          });
+
+          if (succeeded.length > 0) {
+            updatePreviewItems((currentPreviewItems) => [
+              ...currentPreviewItems,
+              ...succeeded.map((img) => ({
+                id: createPreviewId(),
+                src: img.src,
+                blob: img.blob,
+              })),
+            ]);
+          }
+
+          if (failedMessages.length > 0) {
+            toast({
+              variant: "destructive",
+              title:
+                succeeded.length > 0
+                  ? "Một số ảnh bị bỏ qua"
+                  : "Lỗi xử lý ảnh",
+              description: failedMessages.slice(0, 3).join(" "),
+            });
+          }
         })
         .catch((error) => {
           toast({
@@ -360,6 +682,9 @@ export default function ApartmentForm({ apartment }: ApartmentFormProps) {
                 ? error
                 : "Đã xảy ra lỗi không mong muốn.",
           });
+        })
+        .finally(() => {
+          setIsProcessingImages(false);
         });
     },
     [previewItems.length, toast, updatePreviewItems],
@@ -396,6 +721,105 @@ export default function ApartmentForm({ apartment }: ApartmentFormProps) {
     [handleFiles],
   );
 
+  const fillFeesFromDescription = (
+    aiDescription?: string,
+    applyDefaults = false,
+  ) => {
+    if (mode !== "admin") return [];
+    const current = Object.fromEntries(
+      LEASE_TERM_FIELDS.map((field) => [field, form.getValues(field) || ""]),
+    ) as Record<(typeof LEASE_TERM_FIELDS)[number], string>;
+    const extraction = extractLeaseTerms({
+      details: form.getValues("details"),
+      aiDescription:
+        aiDescription ??
+        form.getValues("listingSummary") ??
+        apartment?.aiContent?.description,
+    });
+    const { values, filled } = fillMissingLeaseTerms(current, extraction, {
+      applyDefaults,
+      splitLegacyWifi: true,
+    });
+    for (const field of filled) {
+      form.setValue(field, values[field] || "", {
+        shouldDirty: true,
+        shouldValidate: true,
+      });
+    }
+    return filled;
+  };
+
+  const handleAutoExtractDetails = () => {
+    const detailsText = form.getValues("details") || "";
+    if (!detailsText.trim()) {
+      toast({
+        title: "Thiếu dữ liệu",
+        description:
+          "Vui lòng dán nội dung vào Thông tin căn hộ trước khi trích xuất.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    try {
+      const filledLabels: string[] = [];
+      const specs = extractApartmentSpecs(
+        detailsText,
+        `${form.getValues("title") || ""} ${form.getValues("address") || ""}`,
+      );
+
+      if (specs.roomType) {
+        form.setValue("roomType", specs.roomType, { shouldValidate: true });
+        filledLabels.push("Dạng phòng");
+      }
+
+      if (specs.area) {
+        form.setValue("area", specs.area, { shouldValidate: true });
+        filledLabels.push("Diện tích");
+      }
+
+      if (specs.price !== undefined) {
+        form.setValue("price", specs.price, { shouldValidate: true });
+        filledLabels.push("Giá thuê");
+      }
+
+      if (specs.commission && !form.getValues("commission")?.trim()) {
+        form.setValue("commission", specs.commission, { shouldValidate: true });
+        filledLabels.push("Hoa hồng");
+      }
+
+      if (specs.district && !form.getValues("district")) {
+        form.setValue("district", specs.district, { shouldValidate: true });
+        filledLabels.push("Quận");
+      }
+
+      const feeFields = fillFeesFromDescription(undefined, true);
+      if (filledLabels.length > 0 || feeFields.length > 0) {
+        const summaryParts: string[] = [];
+        if (filledLabels.length > 0) {
+          summaryParts.push(filledLabels.join(", "));
+        }
+        if (feeFields.length > 0) {
+          summaryParts.push(`${feeFields.length} mục chi phí & điều kiện thuê`);
+        }
+        toast({
+          title: "Điền nhanh thành công",
+          description: `Đã điền: ${summaryParts.join(" + ")}. Vui lòng kiểm tra lại trước khi lưu.`,
+          className: "bg-green-50 text-green-900 border-green-200",
+        });
+      } else {
+        toast({
+          title: "Không tìm thấy dữ liệu mới",
+          description:
+            "Các trường thông số và chi phí đã có dữ liệu hoặc chưa nhận diện được thêm.",
+          variant: "destructive",
+        });
+      }
+    } catch (error) {
+      console.error("Lỗi trích xuất dữ liệu:", error);
+    }
+  };
+
   const handleDragEnd = useCallback(
     (event: DragEndEvent) => {
       const { active, over } = event;
@@ -414,11 +838,121 @@ export default function ApartmentForm({ apartment }: ApartmentFormProps) {
     [updatePreviewItems],
   );
 
+  const handleGenerateAi = async () => {
+    const title = form.getValues("title");
+    const roomType = form.getValues("roomType");
+    const district = form.getValues("district");
+    const address = form.getValues("address");
+    const area = form.getValues("area");
+    const price = form.getValues("price");
+    const details = form.getValues("details");
+
+    if (!details || details.length < 10) {
+      toast({
+        variant: "destructive",
+        title: "Thiếu thông tin",
+        description: "Vui lòng nhập Thông tin căn hộ trước khi tạo AI.",
+      });
+      return;
+    }
+
+    setIsSeoEnabled(true);
+    setIsGeneratingAi(true);
+    try {
+      const res = await generateSummaryAction({
+        title: title || "Căn hộ cho thuê",
+        roomType: roomType || "studio",
+        district: district || "Hà Nội",
+        address: address || "",
+        area: Number(area) || 0,
+        price: Number(price) || 0,
+        detailedInformation: details,
+        customPrompt: customAiPrompt.trim() || undefined,
+      });
+
+      if (res.error) {
+        throw new Error(res.error);
+      }
+
+      if (res.seoTitle) {
+        form.setValue("seoTitle", res.seoTitle, { shouldValidate: true });
+      }
+      if (res.seoDescription) {
+        form.setValue("seoDescription", res.seoDescription, {
+          shouldValidate: true,
+        });
+      }
+
+      const generatedContent = res.description;
+      if (generatedContent) {
+        form.setValue("listingSummary", generatedContent, {
+          shouldValidate: true,
+        });
+      }
+
+      if (res.highlights) {
+        const highlightsStr = Array.isArray(res.highlights)
+          ? res.highlights.join("\n")
+          : res.highlights;
+        form.setValue("highlights", highlightsStr, { shouldValidate: true });
+      }
+
+      const suggestedFees = fillFeesFromDescription(generatedContent);
+
+      toast({
+        title: "Thành công! ✨",
+        description: suggestedFees.length
+          ? `Đã tạo nội dung và gợi ý ${suggestedFees.length} khoản phí/điều kiện còn trống. Vui lòng kiểm tra trước khi lưu.`
+          : "AI đã tạo tiêu đề, mô tả và điểm nổi bật chuẩn SEO.",
+        className: "bg-purple-50 text-purple-900 border-purple-200",
+      });
+    } catch (error: any) {
+      toast({
+        variant: "destructive",
+        title: "Lỗi AI",
+        description: error.message || "Không thể tạo nội dung từ AI.",
+      });
+    } finally {
+      setIsGeneratingAi(false);
+    }
+  };
+
+  const onInvalid = (errors: FieldErrors<FormSchema>) => {
+    toast({
+      variant: "destructive",
+      title: "Chưa đủ thông tin để đăng tin",
+      description: getFirstFormErrorMessage(errors),
+    });
+  };
+
   async function onSubmit(values: z.infer<typeof formSchema>) {
+    if (isProcessingImages) {
+      toast({
+        variant: "destructive",
+        title: "Ảnh đang được xử lý",
+        description: "Vui lòng đợi ảnh nén xong rồi bấm lưu lại.",
+      });
+      return;
+    }
+
     if (previewItems.length === 0) {
       form.setError("imageUrls", {
         type: "manual",
         message: "Vui lòng tải lên ít nhất 1 ảnh.",
+      });
+      toast({
+        variant: "destructive",
+        title: "Thiếu hình ảnh",
+        description: "Vui lòng tải lên ít nhất 1 ảnh.",
+      });
+      return;
+    }
+
+    if (!user?.uid) {
+      toast({
+        variant: "destructive",
+        title: "Chưa đăng nhập",
+        description: "Vui lòng đăng nhập lại rồi thử gửi tin.",
       });
       return;
     }
@@ -426,44 +960,160 @@ export default function ApartmentForm({ apartment }: ApartmentFormProps) {
     setIsSubmitting(true);
 
     try {
-      const uploadPromises = previewItems.map(async (item) => {
-        if (item.blob) {
-          const fileName = `apartments/${Date.now()}-${item.id}.webp`;
-          const storageRef = ref(storage, fileName);
-          await uploadBytes(storageRef, item.blob);
-          return await getDownloadURL(storageRef);
-        } else {
+      const uploadResults = await Promise.allSettled(
+        previewItems.map(async (item) => {
+          if (item.blob) {
+            const fileName = `apartments/${user.uid}/${Date.now()}-${item.id}.jpg`;
+            return await uploadBlobWithRetry(item.blob, fileName);
+          }
+          if (item.src.startsWith("blob:") || item.src.startsWith("data:")) {
+            throw new Error(
+              "Có ảnh chưa tải lên được. Vui lòng xóa và chọn lại.",
+            );
+          }
           return item.src;
+        }),
+      );
+
+      const uploadedUrls: string[] = [];
+      let failedCount = 0;
+      for (const result of uploadResults) {
+        if (result.status === "fulfilled") {
+          uploadedUrls.push(result.value);
+        } else {
+          failedCount += 1;
         }
-      });
+      }
 
-      const uploadedUrls = await Promise.all(uploadPromises);
+      if (uploadedUrls.length === 0) {
+        throw new Error("Không tải được ảnh lên. Vui lòng thử lại.");
+      }
 
-      const result = await createOrUpdateApartmentAction(apartment?.id, {
+      if (failedCount > 0) {
+        throw new Error(
+          `Không tải được ${failedCount}/${previewItems.length} ảnh. Vui lòng thử lại.`,
+        );
+      }
+
+      const parsedHighlights = normalizeHighlights(values.highlights);
+
+      const currentAiContent = apartment?.aiContent || {};
+
+      const aiContentData = {
+        seoTitle: isSeoEnabled
+          ? values.seoTitle
+          : currentAiContent.seoTitle || "",
+        seoDescription: isSeoEnabled
+          ? values.seoDescription
+          : currentAiContent.seoDescription || "",
+        description: isSeoEnabled
+          ? values.listingSummary
+          : currentAiContent.description || "",
+        highlights:
+          isSeoEnabled && parsedHighlights.length > 0
+            ? parsedHighlights
+            : normalizeHighlights(currentAiContent.highlights),
+      };
+
+      const adminPayload = {
         title: values.title,
-        sourceCode: values.sourceCode,
+        sourceCode: values.sourceCode || "",
+        category: values.category || DEFAULT_APARTMENT_CATEGORY,
         roomType: values.roomType,
         district: values.district,
         area: values.area,
         price: values.price,
         commission: values.commission,
         details: values.details,
-        listingSummary: isSeoEnabled ? values.listingSummary : "",
-        seoTitle: isSeoEnabled ? values.seoTitle : "", // Đẩy biến seoTitle lên backend
-        address: values.address,
-        landlordPhoneNumber: values.landlordPhoneNumber,
-        status: values.status,
-        tags: values.tags,
+        serviceFees: values.serviceFees,
+        electricityFee: values.electricityFee,
+        waterFee: values.waterFee,
+        internetFee: values.internetFee,
+        deposit: values.deposit,
+        minimumLease: values.minimumLease,
+        availabilityCheckedAt: values.availabilityCheckedAt,
+        aiContent: aiContentData,
+        address: values.address || "",
+        landlordPhoneNumber: values.landlordPhoneNumber || "",
+        status: values.status || "available",
+        tags: (values.tags || []).filter(
+          (tag): tag is FeatureTag =>
+            tag === "pet_friendly" || tag === "lake_view",
+        ),
         imageUrlsJson: JSON.stringify(uploadedUrls),
-      });
+      };
 
-      if (result?.error) {
+      const landlordPayload = {
+        title: values.title,
+        category: values.category || DEFAULT_APARTMENT_CATEGORY,
+        roomType: values.roomType,
+        district: values.district,
+        area: values.area,
+        price: values.price,
+        details: values.details,
+        commission: values.commission,
+        contactPhone: values.contactPhone || "",
+        status: values.status || "available",
+        imageUrls: uploadedUrls,
+        aiContent: {
+          seoTitle: currentAiContent.seoTitle || "",
+          seoDescription: currentAiContent.seoDescription || "",
+          description: currentAiContent.description || "",
+          highlights: normalizeHighlights(currentAiContent.highlights),
+        },
+      };
+
+      if (mode === "landlord") {
+        if (!apartment?.id) createRequestIdRef.current ||= crypto.randomUUID();
+        await saveLandlordApartmentClient(
+          user.uid,
+          landlordPayload,
+          apartment?.id,
+          createRequestIdRef.current || undefined,
+        );
+        if (!apartment?.id) {
+          await notifyAdmins({
+            title: "Tin đăng mới cần duyệt",
+            message: `Chủ nhà vừa gửi tin đăng "${values.title}" - ${values.district} chờ duyệt.`,
+            type: "new_submission",
+            link: `/${ADMIN_PATH}/submissions`,
+          });
+        }
+      } else {
+        const trimmedActualPhone = actualLandlordPhone.trim();
+        if (!apartment?.id && isDirector && trimmedActualPhone && !/^[0-9+() \-]{8,20}$/.test(trimmedActualPhone)) {
+          throw new Error("Số chủ nhà thật không hợp lệ (8-20 ký tự số).");
+        }
+        const { imageUrlsJson: _imageUrlsJson, ...adminFields } = adminPayload;
+        if (!apartment?.id) createRequestIdRef.current ||= crypto.randomUUID();
+        await saveAdminApartmentClient(
+          {
+            ...adminFields,
+            imageUrls: uploadedUrls,
+            ...(!apartment?.id && isDirector && trimmedActualPhone
+              ? { actualLandlordPhone: trimmedActualPhone }
+              : {}),
+          },
+          apartment?.id,
+          createRequestIdRef.current || undefined,
+        );
+      }
+      createRequestIdRef.current = null;
+
+      await revalidateApartmentCacheAction(apartment?.id);
+
+      if (mode === "landlord") {
         toast({
-          variant: "destructive",
-          title: "Error",
-          description: result.error,
+          title: "Thành công",
+          description: apartment
+            ? "Đã cập nhật thông tin phòng thành công."
+            : "Đã gửi tin đăng, vui lòng chờ admin xét duyệt.",
+          duration: 2000,
         });
-        setIsSubmitting(false);
+        router.refresh();
+        setTimeout(() => {
+          router.push(apartment ? "/profile/apartments" : "/");
+        }, 100);
         return;
       }
 
@@ -478,84 +1128,53 @@ export default function ApartmentForm({ apartment }: ApartmentFormProps) {
       setTimeout(() => {
         router.push(`/${ADMIN_PATH}/apartments`);
       }, 100);
-    } catch (error) {
-      console.error("Lỗi khi upload ảnh:", error);
+    } catch (error: any) {
+      console.error("Lỗi khi cập nhật căn hộ:", error);
       toast({
         variant: "destructive",
-        title: "Lỗi Upload",
-        description: "Không thể tải ảnh lên máy chủ. Vui lòng kiểm tra mạng.",
+        title: "Lỗi Hệ thống",
+        description:
+          error.message || "Không thể lưu thông tin. Vui lòng kiểm tra lại.",
       });
+    } finally {
       setIsSubmitting(false);
     }
   }
 
-  const handleGenerateAi = async () => {
-    const title = form.getValues("title");
-    const roomType = form.getValues("roomType");
-    const district = form.getValues("district");
-    const price = form.getValues("price");
-    const details = form.getValues("details");
-
-    if (!details || details.length < 10) {
-      toast({
-        variant: "destructive",
-        title: "Thiếu thông tin",
-        description: "Vui lòng nhập Thông tin thô (chi tiết) trước khi tạo AI.",
-      });
-      return;
-    }
-
-    setIsGeneratingAi(true);
-    try {
-      const res = await generateSummaryAction({
-        title: title || "Căn hộ cho thuê",
-        roomType: roomType || "studio",
-        district: district || "Hà Nội",
-        price: Number(price) || 0,
-        detailedInformation: details,
-      });
-
-      if (res.error) {
-        throw new Error(res.error);
-      }
-
-      // Khi AI trả về kết quả, set value cho cả Nội dung và Tiêu đề
-      if (res.summary || res.seoTitle) {
-        if (res.seoTitle) {
-          form.setValue("seoTitle", res.seoTitle, { shouldValidate: true });
-        }
-        if (res.summary) {
-          form.setValue("listingSummary", res.summary, {
-            shouldValidate: true,
-          });
-        }
-
-        toast({
-          title: "Thành công! ✨",
-          description:
-            "AI đã tạo tiêu đề và bài viết tối ưu SEO cho căn hộ này.",
-          className: "bg-purple-50 text-purple-900 border-purple-200",
-        });
-      }
-    } catch (error: any) {
-      toast({
-        variant: "destructive",
-        title: "Lỗi AI",
-        description: error.message || "Không thể tạo nội dung từ AI.",
-      });
-    } finally {
-      setIsGeneratingAi(false);
-    }
-  };
+  const watchedSeoTitle = form.watch("seoTitle") || "";
+  const watchedSeoDesc = form.watch("seoDescription") || "";
+  const watchedTitle = form.watch("title") || "";
+  const watchedAddress = form.watch("address") || "";
+  const watchedDistrict = form.watch("district") || "";
+  const watchedSourceCode = form.watch("sourceCode") || "";
+  const watchedPrice = form.watch("price");
+  const watchedArea = form.watch("area");
 
   return (
     <Form {...form}>
-      <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-8">
-        <div className="grid grid-cols-1 gap-8 lg:grid-cols-3">
-          <div className="space-y-8 lg:col-span-2">
-            <Card>
-              <CardHeader>
-                <CardTitle>Thông tin chi tiết</CardTitle>
+      <form onSubmit={form.handleSubmit(onSubmit, onInvalid)} className="space-y-6 pb-16">
+        <DuplicateWarningPanel
+          title={watchedTitle}
+          address={watchedAddress}
+          district={watchedDistrict}
+          sourceCode={watchedSourceCode}
+          price={watchedPrice}
+          area={watchedArea}
+          excludeId={apartment?.id}
+        />
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
+          <div className="space-y-6 lg:col-span-8">
+            <Card className="border-gray-200 shadow-sm">
+              <CardHeader className="pb-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <CardTitle className="flex items-center gap-2 text-base font-bold text-gray-900">
+                    <Building2 className="h-4 w-4 text-[#cda533]" />
+                    Thông tin cơ bản &amp; Tin gốc
+                  </CardTitle>
+                  <Badge variant="outline" className="text-[11px] font-medium text-gray-500">
+                    Bước 1 · Nhập tin &amp; thông số
+                  </Badge>
+                </div>
               </CardHeader>
               <CardContent className="space-y-4">
                 <FormField
@@ -563,10 +1182,10 @@ export default function ApartmentForm({ apartment }: ApartmentFormProps) {
                   name="title"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>Địa chỉ hiển thị</FormLabel>
+                      <FormLabel>Địa chỉ hiển thị *</FormLabel>
                       <FormControl>
                         <Input
-                          placeholder="VD. Luxury Apartment with Lake View"
+                          placeholder="VD: 123 Nguyễn Trãi, Thanh Xuân"
                           {...field}
                         />
                       </FormControl>
@@ -580,10 +1199,22 @@ export default function ApartmentForm({ apartment }: ApartmentFormProps) {
                   name="details"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>Thông tin căn hộ</FormLabel>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <FormLabel>Thông tin căn hộ (tin gốc / mô tả thô) *</FormLabel>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={handleAutoExtractDetails}
+                          className="h-8 text-xs font-semibold text-blue-700 border-blue-200 bg-blue-50/60 hover:bg-blue-100"
+                        >
+                          <Sparkles className="h-3.5 w-3.5 mr-1.5" />
+                          Điền nhanh thông số, quận &amp; phí
+                        </Button>
+                      </div>
                       <FormControl>
                         <Textarea
-                          placeholder="Nhập thông số điện nước, phí dịch vụ, giờ giấc, nội thất thô..."
+                          placeholder="Dán tin gốc từ chủ nhà/CTV (giá, diện tích, điện nước, dịch vụ, nội thất, giờ giấc...) rồi bấm 'Điền nhanh' hoặc dùng AI bên dưới..."
                           className="min-h-[150px] text-base md:text-sm"
                           {...field}
                         />
@@ -593,76 +1224,183 @@ export default function ApartmentForm({ apartment }: ApartmentFormProps) {
                   )}
                 />
 
-                <div className="flex items-center gap-2 pt-2 border-t mt-6">
-                  <input
-                    type="checkbox"
-                    id="toggleSeo"
-                    checked={isSeoEnabled}
-                    onChange={(e) => setIsSeoEnabled(e.target.checked)}
-                    className="h-4 w-4 rounded border-primary text-primary focus:ring-primary cursor-pointer"
+                <FormField
+                  control={form.control}
+                  name="category"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Hạng mục bất động sản *</FormLabel>
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                        {APARTMENT_CATEGORIES.map((item) => {
+                          const active =
+                            (field.value || DEFAULT_APARTMENT_CATEGORY) ===
+                            item.value;
+                          return (
+                            <button
+                              key={item.value}
+                              type="button"
+                              onClick={() => field.onChange(item.value)}
+                              className={`rounded-xl border px-3 py-2.5 text-left text-xs font-semibold transition-all ${
+                                active
+                                  ? "border-[#cda533] bg-[#faf7f0] text-stone-900 ring-1 ring-[#cda533]"
+                                  : "border-gray-200 bg-white text-gray-600 hover:border-gray-300 hover:bg-gray-50"
+                              }`}
+                            >
+                              {item.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <div className="grid grid-cols-1 gap-4 pt-2 border-t border-gray-100 sm:grid-cols-2 xl:grid-cols-4">
+                  <FormField
+                    control={form.control}
+                    name="price"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Giá (triệu/tháng) *</FormLabel>
+                        <FormControl>
+                          <Input type="number" step="0.1" placeholder="VD: 8.5" {...field} />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
                   />
-                  <label
-                    htmlFor="toggleSeo"
-                    className="text-sm font-semibold cursor-pointer select-none text-gray-700"
-                  >
-                    Bật cấu hình tạo SEO AI (Dành cho khách thuê)
-                  </label>
+                  <FormField
+                    control={form.control}
+                    name="area"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Diện tích (m²) *</FormLabel>
+                        <FormControl>
+                          <Input type="number" placeholder="VD: 45" {...field} />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
+                    name="roomType"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Dạng phòng *</FormLabel>
+                        <Select
+                          onValueChange={field.onChange}
+                          value={field.value || undefined}
+                        >
+                          <FormControl>
+                            <SelectTrigger>
+                              <SelectValue placeholder="Chọn dạng phòng" />
+                            </SelectTrigger>
+                          </FormControl>
+                          <SelectContent>
+                            {ROOM_TYPES.map((rt) => (
+                              <SelectItem key={rt.value} value={rt.value}>
+                                {rt.label}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
+                    name="district"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Quận *</FormLabel>
+                        <Select
+                          onValueChange={field.onChange}
+                          value={field.value || undefined}
+                        >
+                          <FormControl>
+                            <SelectTrigger>
+                              <SelectValue placeholder="Chọn Quận" />
+                            </SelectTrigger>
+                          </FormControl>
+                          <SelectContent>
+                            {HANOI_DISTRICTS.map((d) => (
+                              <SelectItem key={d} value={d}>
+                                {d}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
                 </div>
 
-                {isSeoEnabled && (
-                  <div className="p-4 border rounded-md bg-purple-50/50 transition-all mt-4 space-y-4">
-                    <div className="flex items-center justify-between border-b border-purple-100 pb-3 mb-2">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={handleGenerateAi}
-                        disabled={isGeneratingAi}
-                        className="text-purple-600 border-purple-200 hover:bg-purple-100 gap-1.5 h-8 text-xs font-semibold cursor-pointer shadow-sm bg-white ml-auto"
-                      >
-                        {isGeneratingAi ? (
-                          <>
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />{" "}
-                            Đang viết...
-                          </>
-                        ) : (
-                          <>✨ Tối ưu SEO AI</>
-                        )}
-                      </Button>
-                    </div>
+                <FormField
+                  control={form.control}
+                  name="commission"
+                  render={({ field }) => (
+                    <FormItem className="max-w-sm">
+                      <FormLabel>Hoa hồng CTV</FormLabel>
+                      <FormControl>
+                        <Input
+                          type="text"
+                          placeholder="VD: 50%/12th hoặc 100% tháng đầu"
+                          {...field}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </CardContent>
+            </Card>
 
+            {mode === "admin" && (
+              <Card className="border-gray-200 shadow-sm">
+                <CardHeader className="pb-4">
+                  <CardTitle className="flex items-center gap-2 text-base font-bold text-gray-900">
+                    <ReceiptText className="h-4 w-4 text-[#cda533]" />
+                    Chi phí &amp; Điều kiện thuê
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                    {([
+                      ["electricityFee", "Tiền điện", "VD: 4.000đ/số hoặc Giá dân"],
+                      ["waterFee", "Tiền nước", "VD: 100.000đ/người hoặc Đã bao gồm"],
+                      ["internetFee", "Chi phí mạng / Wifi", "VD: 100.000đ/phòng hoặc Đã bao gồm"],
+                      ["deposit", "Tiền cọc", "VD: 1 tháng tiền nhà"],
+                      ["minimumLease", "Thời hạn tối thiểu", "VD: 1 năm"],
+                    ] as const).map(([name, label, placeholder]) => (
+                      <FormField
+                        key={name}
+                        control={form.control}
+                        name={name}
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>{label}</FormLabel>
+                            <FormControl>
+                              <Input placeholder={placeholder} {...field} />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    ))}
                     <FormField
                       control={form.control}
-                      name="seoTitle"
+                      name="availabilityCheckedAt"
                       render={({ field }) => (
                         <FormItem>
-                          <FormLabel className="text-purple-700 font-semibold">
-                            Tiêu đề bài đăng (B2C)
-                          </FormLabel>
+                          <FormLabel>Ngày xác minh còn trống</FormLabel>
                           <FormControl>
                             <Input
-                              placeholder="VD: Căn hộ Studio view hồ cực chill, full nội thất..."
-                              className="bg-white font-medium"
-                              {...field}
-                            />
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-
-                    <FormField
-                      control={form.control}
-                      name="listingSummary"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel className="text-purple-700 font-semibold">
-                            Nội dung chi tiết (B2C)
-                          </FormLabel>
-                          <FormControl>
-                            <Textarea
-                              placeholder="Nội dung bài viết sẽ hiển thị ở đây. Bạn cũng có thể tự do chỉnh sửa..."
-                              className="min-h-[250px] md:min-h-[300px] text-base md:text-sm bg-white"
+                              type="date"
+                              max={todayVietnamIso()}
                               {...field}
                             />
                           </FormControl>
@@ -671,13 +1409,262 @@ export default function ApartmentForm({ apartment }: ApartmentFormProps) {
                       )}
                     />
                   </div>
-                )}
-              </CardContent>
-            </Card>
+                  <FormField
+                    control={form.control}
+                    name="serviceFees"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Phí dịch vụ và phụ phí</FormLabel>
+                        <FormControl>
+                          <Textarea
+                            placeholder="Mỗi khoản phí một dòng, ví dụ:&#10;Dịch vụ chung: 150k/người&#10;Gửi xe máy: Miễn phí 1 xe"
+                            className="min-h-[84px] text-sm"
+                            {...field}
+                          />
+                        </FormControl>
+                        <FormDescription className="text-xs">
+                          Nút “Điền nhanh” chỉ gợi ý vào các ô đang trống. Kiểm tra lại trước khi lưu.
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </CardContent>
+              </Card>
+            )}
 
-            <Card>
-              <CardHeader>
-                <CardTitle>Hình ảnh</CardTitle>
+            {mode === "admin" && (
+              <Card className="border-purple-200/80 shadow-sm overflow-hidden">
+                <CardHeader className="bg-gradient-to-r from-purple-50/90 via-white to-amber-50/50 border-b border-purple-100 pb-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <CardTitle className="flex items-center gap-2 text-base font-bold text-purple-950">
+                        <Wand2 className="h-4 w-4 text-purple-600" />
+                        Trợ lý Prompt AI &amp; Nội dung SEO
+                      </CardTitle>
+                      <p className="text-xs text-purple-800/75">
+                        Định hướng giọng văn bằng Prompt tùy chỉnh rồi để AI viết bài chuẩn SEO, không bịa thông tin.
+                      </p>
+                    </div>
+                    <label
+                      htmlFor="toggleSeo"
+                      className="inline-flex items-center gap-2 rounded-lg border border-purple-200 bg-white px-3 py-1.5 text-xs font-semibold text-purple-900 cursor-pointer select-none shadow-sm"
+                    >
+                      <input
+                        type="checkbox"
+                        id="toggleSeo"
+                        checked={isSeoEnabled}
+                        onChange={(e) => setIsSeoEnabled(e.target.checked)}
+                        className="h-4 w-4 rounded accent-purple-600 cursor-pointer"
+                      />
+                      Lưu nội dung SEO AI
+                    </label>
+                  </div>
+                </CardHeader>
+
+                {isSeoEnabled && (
+                  <CardContent className="space-y-5 pt-5">
+                    <div className="rounded-xl border border-purple-200/80 bg-purple-50/40 p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-bold uppercase tracking-wide text-purple-900">
+                          Prompt định hướng cho AI (tùy chọn)
+                        </span>
+                        <span className="text-[11px] text-purple-700/80">
+                          AI tự nhận Tiêu đề, Giá, Diện tích, Quận, Địa chỉ &amp; Tin gốc
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {AI_PROMPT_PRESETS.map((preset) => {
+                          const active = customAiPrompt === preset.text;
+                          return (
+                            <button
+                              key={preset.label}
+                              type="button"
+                              onClick={() =>
+                                setCustomAiPrompt(active ? "" : preset.text)
+                              }
+                              className={cn(
+                                "rounded-full border px-3 py-1 text-xs font-semibold transition-colors",
+                                active
+                                  ? "border-purple-600 bg-purple-600 text-white"
+                                  : "border-purple-200 bg-white text-purple-800 hover:bg-purple-100/70",
+                              )}
+                            >
+                              {preset.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <Textarea
+                        value={customAiPrompt}
+                        onChange={(e) => setCustomAiPrompt(e.target.value)}
+                        maxLength={1000}
+                        placeholder="VD: Nhấn mạnh ban công thoáng, gần hồ Tây, phù hợp khách nước ngoài ở dài hạn, văn phong chuyên nghiệp..."
+                        className="min-h-[76px] bg-white text-sm border-purple-200 focus-visible:ring-purple-400"
+                      />
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <span className="text-[11px] text-muted-foreground">
+                          {customAiPrompt.length}/1000 ký tự
+                        </span>
+                        <div className="flex flex-wrap gap-2">
+                          {customAiPrompt && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => setCustomAiPrompt("")}
+                              className="h-9 text-xs text-gray-500"
+                            >
+                              Xóa prompt
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={handleGenerateAi}
+                            disabled={isGeneratingAi}
+                            className="h-9 bg-purple-600 hover:bg-purple-700 text-white font-semibold gap-1.5 px-4 shadow-sm"
+                          >
+                            {isGeneratingAi ? (
+                              <>
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                Đang viết bài bằng AI...
+                              </>
+                            ) : (
+                              <>
+                                <Sparkles className="h-3.5 w-3.5" />
+                                Tạo nội dung bằng AI
+                              </>
+                            )}
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-4">
+                      <FormField
+                        control={form.control}
+                        name="seoTitle"
+                        render={({ field }) => (
+                          <FormItem>
+                            <div className="flex items-center justify-between gap-2">
+                              <FormLabel className="text-purple-900 font-semibold">
+                                Tiêu đề bài đăng (B2C / SEO Title)
+                              </FormLabel>
+                              <span
+                                className={cn(
+                                  "text-[11px] font-medium",
+                                  watchedSeoTitle.length > 65
+                                    ? "text-amber-600"
+                                    : "text-muted-foreground",
+                                )}
+                              >
+                                {watchedSeoTitle.length} / 65 ký tự
+                              </span>
+                            </div>
+                            <FormControl>
+                              <Input
+                                placeholder="VD: Cho thuê căn hộ Studio 40m² full đồ tại Tây Hồ..."
+                                className="bg-white font-medium"
+                                {...field}
+                              />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+
+                      <FormField
+                        control={form.control}
+                        name="seoDescription"
+                        render={({ field }) => (
+                          <FormItem>
+                            <div className="flex items-center justify-between gap-2">
+                              <FormLabel className="text-purple-900 font-semibold">
+                                Mô tả ngắn SEO (Meta Description)
+                              </FormLabel>
+                              <span
+                                className={cn(
+                                  "text-[11px] font-medium",
+                                  watchedSeoDesc.length > 160
+                                    ? "text-amber-600"
+                                    : "text-muted-foreground",
+                                )}
+                              >
+                                {watchedSeoDesc.length} / 160 ký tự
+                              </span>
+                            </div>
+                            <FormControl>
+                              <Textarea
+                                placeholder="Đoạn mô tả ngắn 2-3 câu hiển thị trên kết quả tìm kiếm..."
+                                className="bg-white min-h-[68px] text-sm"
+                                {...field}
+                              />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+
+                      <FormField
+                        control={form.control}
+                        name="listingSummary"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel className="text-purple-900 font-semibold">
+                              Nội dung chi tiết bài đăng (Markdown)
+                            </FormLabel>
+                            <FormControl>
+                              <Textarea
+                                placeholder="Nội dung bài viết do AI tạo sẽ hiển thị tại đây. Bạn có thể tự do chỉnh sửa..."
+                                className="min-h-[240px] md:min-h-[280px] text-sm bg-white"
+                                {...field}
+                              />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+
+                      <FormField
+                        control={form.control}
+                        name="highlights"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel className="text-purple-900 font-semibold">
+                              Điểm nổi bật (mỗi dòng 1 ý)
+                            </FormLabel>
+                            <FormControl>
+                              <Textarea
+                                placeholder="Ban công thoáng sáng tự nhiên&#10;Full nội thất cao cấp vào ở ngay&#10;..."
+                                className="bg-white min-h-[100px] text-sm"
+                                {...field}
+                              />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    </div>
+                  </CardContent>
+                )}
+              </Card>
+            )}
+
+            <Card className="border-gray-200 shadow-sm">
+              <CardHeader className="pb-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <CardTitle className="flex items-center gap-2 text-base font-bold text-gray-900">
+                    <ImageIcon className="h-4 w-4 text-[#cda533]" />
+                    Hình ảnh căn hộ *
+                  </CardTitle>
+                  <Badge variant="secondary" className="text-xs font-semibold">
+                    {previewItems.length} / {MAX_APARTMENT_IMAGES} ảnh
+                  </Badge>
+                </div>
               </CardHeader>
               <CardContent>
                 <FormField
@@ -688,20 +1675,20 @@ export default function ApartmentForm({ apartment }: ApartmentFormProps) {
                       <FormControl>
                         <div
                           className={cn(
-                            "relative flex min-h-[200px] w-full cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-input p-4 text-center transition-colors",
-                            isDragging && "border-primary bg-accent",
+                            "relative flex min-h-[170px] w-full cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-gray-300 bg-gray-50/50 p-5 text-center transition-colors hover:border-[#cda533] hover:bg-amber-50/30",
+                            isDragging && "border-[#cda533] bg-amber-50/60",
                           )}
                           onClick={() => fileInputRef.current?.click()}
                           onDragOver={handleDragOver}
                           onDragLeave={handleDragLeave}
                           onDrop={handleDrop}
                         >
-                          <Upload className="mb-4 h-8 w-8 text-muted-foreground" />
-                          <p className="font-semibold text-muted-foreground">
-                            Kéo và thả hoặc nhấp để tải ảnh lên
+                          <Upload className="mb-3 h-8 w-8 text-[#cda533]" />
+                          <p className="text-sm font-semibold text-gray-800">
+                            Kéo thả ảnh vào đây hoặc bấm để chọn từ thiết bị
                           </p>
-                          <p className="text-sm text-muted-foreground">
-                            (Ảnh sẽ được tự động nén)
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            Tự động nén ảnh nhẹ · Hỗ trợ JPG, PNG, WebP, HEIC · Kéo ảnh để đổi vị trí (ảnh #1 là ảnh bìa)
                           </p>
                           <Input
                             type="file"
@@ -714,10 +1701,6 @@ export default function ApartmentForm({ apartment }: ApartmentFormProps) {
                           />
                         </div>
                       </FormControl>
-                      <FormDescription>
-                        Tải lên tối đa {MAX_APARTMENT_IMAGES} ảnh (JPG, PNG,
-                        WebP).
-                      </FormDescription>
                       <DndContext
                         sensors={sensors}
                         collisionDetection={closestCenter}
@@ -727,7 +1710,7 @@ export default function ApartmentForm({ apartment }: ApartmentFormProps) {
                           items={sortableIds}
                           strategy={rectSortingStrategy}
                         >
-                          <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4 touch-none select-none">
+                          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 touch-none select-none">
                             {previewItems.map((item, index) => (
                               <SortableImage
                                 key={item.id}
@@ -748,10 +1731,14 @@ export default function ApartmentForm({ apartment }: ApartmentFormProps) {
             </Card>
           </div>
 
-          <div className="space-y-8 lg:col-span-1">
-            <Card>
-              <CardHeader>
-                <CardTitle>Trạng thái & Đặc trưng</CardTitle>
+          <div className="space-y-6 lg:col-span-4 lg:sticky lg:top-20">
+            <Card className="border-gray-200 shadow-sm">
+              <CardHeader className="pb-4">
+                <CardTitle className="text-base font-bold text-gray-900">
+                  {mode === "admin"
+                    ? "Trạng thái & Đặc trưng"
+                    : "Trạng thái phòng"}
+                </CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
                 <FormField
@@ -759,10 +1746,10 @@ export default function ApartmentForm({ apartment }: ApartmentFormProps) {
                   name="status"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>Trạng thái phòng</FormLabel>
+                      <FormLabel>Trạng thái phòng *</FormLabel>
                       <Select
                         onValueChange={field.onChange}
-                        defaultValue={field.value}
+                        value={field.value || undefined}
                       >
                         <FormControl>
                           <SelectTrigger>
@@ -779,226 +1766,203 @@ export default function ApartmentForm({ apartment }: ApartmentFormProps) {
                   )}
                 />
 
-                <FormField
-                  control={form.control}
-                  name="tags"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Tag nổi bật</FormLabel>
-                      <div className="flex flex-col gap-2 pt-1">
-                        {[
-                          {
-                            id: "pet_friendly",
-                            label: "Pet Friendly",
-                            icon: Dog,
-                          },
-                          { id: "lake_view", label: "Lake View", icon: Waves },
-                        ].map((item) => {
-                          const isChecked = field.value?.includes(
-                            item.id as FeatureTag,
-                          );
-                          const IconComp = item.icon;
-                          return (
-                            <label
-                              key={item.id}
-                              className={cn(
-                                "flex items-center justify-between p-3 rounded-md border cursor-pointer transition-all select-none",
-                                isChecked
-                                  ? "border-primary bg-primary/5 text-primary font-medium"
-                                  : "bg-transparent border-input text-muted-foreground hover:bg-accent hover:text-accent-foreground",
-                              )}
-                            >
-                              <div className="flex items-center gap-2">
-                                <IconComp className="h-4 w-4" />
-                                <span className="text-sm">{item.label}</span>
-                              </div>
-                              <input
-                                type="checkbox"
-                                className="h-4 w-4 rounded border-primary text-primary focus:ring-primary"
-                                checked={isChecked}
-                                onChange={(e) => {
-                                  const currentTags = field.value || [];
-                                  if (e.target.checked) {
-                                    field.onChange([...currentTags, item.id]);
-                                  } else {
-                                    field.onChange(
-                                      currentTags.filter((t) => t !== item.id),
-                                    );
-                                  }
-                                }}
-                              />
-                            </label>
-                          );
-                        })}
-                      </div>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
+                {mode === "admin" && (
+                  <FormField
+                    control={form.control}
+                    name="tags"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Tag nổi bật</FormLabel>
+                        <div className="grid grid-cols-2 gap-2 pt-1">
+                          {[
+                            {
+                              id: "pet_friendly",
+                              label: "Pet Friendly",
+                              icon: Dog,
+                            },
+                            {
+                              id: "lake_view",
+                              label: "Lake View",
+                              icon: Waves,
+                            },
+                          ].map((item) => {
+                            const isChecked = field.value?.includes(
+                              item.id as FeatureTag,
+                            );
+                            const IconComp = item.icon;
+                            return (
+                              <label
+                                key={item.id}
+                                className={cn(
+                                  "flex items-center justify-between p-2.5 rounded-lg border cursor-pointer transition-all select-none",
+                                  isChecked
+                                    ? "border-[#cda533] bg-amber-50/70 text-amber-950 font-semibold"
+                                    : "bg-white border-gray-200 text-muted-foreground hover:bg-gray-50",
+                                )}
+                              >
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <IconComp className="h-4 w-4 shrink-0" />
+                                  <span className="text-xs truncate">{item.label}</span>
+                                </div>
+                                <input
+                                  type="checkbox"
+                                  className="h-4 w-4 rounded accent-[#cda533]"
+                                  checked={isChecked}
+                                  onChange={(e) => {
+                                    const currentTags = field.value || [];
+                                    if (e.target.checked) {
+                                      field.onChange([...currentTags, item.id]);
+                                    } else {
+                                      field.onChange(
+                                        currentTags.filter(
+                                          (t) => t !== item.id,
+                                        ),
+                                      );
+                                    }
+                                  }}
+                                />
+                              </label>
+                            );
+                          })}
+                        </div>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                )}
               </CardContent>
             </Card>
 
-            <Card>
-              <CardHeader>
-                <CardTitle>Thông tin căn hộ</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <FormField
-                  control={form.control}
-                  name="price"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Giá (triệu/tháng)</FormLabel>
-                      <FormControl>
-                        <Input type="number" placeholder="15" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={form.control}
-                  name="area"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Diện tích (m²)</FormLabel>
-                      <FormControl>
-                        <Input type="number" placeholder="45" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={form.control}
-                  name="commission"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Hoa hồng</FormLabel>
-                      <FormControl>
-                        <Input
-                          type="text"
-                          placeholder="VD. 50%/12th"
-                          {...field}
-                        />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={form.control}
-                  name="district"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Quận</FormLabel>
-                      <Select
-                        onValueChange={field.onChange}
-                        defaultValue={field.value}
-                      >
+            {mode === "admin" && (
+              <Card className="border-gray-200 shadow-sm">
+                <CardHeader className="pb-4">
+                  <CardTitle className="flex items-center gap-2 text-base font-bold text-gray-900">
+                    <ShieldCheck className="h-4 w-4 text-[#cda533]" />
+                    Thông tin nội bộ &amp; Liên hệ
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <FormField
+                    control={form.control}
+                    name="sourceCode"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Mã nguồn nội bộ (ID) *</FormLabel>
                         <FormControl>
-                          <SelectTrigger>
-                            <SelectValue placeholder="Chọn Quận" />
-                          </SelectTrigger>
+                          <Input placeholder="VD: TH0012" {...field} />
                         </FormControl>
-                        <SelectContent>
-                          {HANOI_DISTRICTS.map((d) => (
-                            <SelectItem key={d} value={d}>
-                              {d}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={form.control}
-                  name="roomType"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Dạng phòng</FormLabel>
-                      <Select
-                        onValueChange={field.onChange}
-                        defaultValue={field.value}
-                      >
+                        {hasHyphenSourceCode(field.value) && (
+                          <FormDescription className="text-xs">
+                            Khách sẽ thấy mã tin HR theo số thứ tự; mã nguồn này chỉ hiện cho CTV &amp; Admin.
+                          </FormDescription>
+                        )}
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
+                    name="address"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Địa chỉ chính xác *</FormLabel>
                         <FormControl>
-                          <SelectTrigger>
-                            <SelectValue placeholder="Chọn dạng phòng" />
-                          </SelectTrigger>
+                          <Textarea
+                            rows={2}
+                            placeholder="Số nhà, ngõ, phố, quận (chỉ hiện cho CTV/Admin/CTV dẫn khách)..."
+                            {...field}
+                          />
                         </FormControl>
-                        <SelectContent>
-                          {ROOM_TYPES.map((rt) => (
-                            <SelectItem key={rt.value} value={rt.value}>
-                              {rt.label}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </CardContent>
-            </Card>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
+                    name="landlordPhoneNumber"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Số liên hệ hiển thị *</FormLabel>
+                        <FormControl>
+                          <Input placeholder="VD: 0812442111" {...field} />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <LandlordContact
+                    id={apartment?.id}
+                    editable
+                    draftValue={actualLandlordPhone}
+                    onDraftChange={setActualLandlordPhone}
+                  />
+                </CardContent>
+              </Card>
+            )}
 
-            <Card>
-              <CardHeader>
-                <CardTitle>Admin Information</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <FormField
-                  control={form.control}
-                  name="sourceCode"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>ID</FormLabel>
-                      <FormControl>
-                        <Input placeholder="VD. TH0012" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
+            {mode === "landlord" && (
+              <Card className="border-gray-200 shadow-sm">
+                <CardHeader className="pb-4">
+                  <CardTitle className="text-base font-bold text-gray-900">
+                    Thông tin liên hệ
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <FormField
+                    control={form.control}
+                    name="contactPhone"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Số điện thoại liên hệ *</FormLabel>
+                        <FormControl>
+                          <Input placeholder="VD: 09xxxxxxxx" {...field} />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </CardContent>
+              </Card>
+            )}
+
+            <Card className="border-gray-200 bg-white shadow-sm">
+              <CardContent className="p-4 space-y-2.5">
+                <Button
+                  type="submit"
+                  disabled={isSubmitting || isProcessingImages}
+                  className="w-full h-11 bg-[#cda533] hover:bg-[#b88e22] text-white font-bold text-sm shadow-sm"
+                >
+                  {(isSubmitting || isProcessingImages) ? (
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="mr-2 h-4 w-4" />
                   )}
-                />
-                <FormField
-                  control={form.control}
-                  name="address"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Địa chỉ</FormLabel>
-                      <FormControl>
-                        <Textarea placeholder="" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={form.control}
-                  name="landlordPhoneNumber"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>SĐT Chủ nhà</FormLabel>
-                      <FormControl>
-                        <Input placeholder="VD. 09xxxxxxxx" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
+                  {isProcessingImages
+                    ? "Đang nén ảnh..."
+                    : isSubmitting
+                      ? "Đang lưu dữ liệu..."
+                      : mode === "landlord"
+                        ? apartment
+                          ? "Lưu thay đổi"
+                          : "Gửi tin đăng"
+                        : apartment
+                          ? "Lưu thay đổi căn hộ"
+                          : "Đăng căn hộ mới"}
+                </Button>
+                <Button variant="outline" asChild className="w-full h-10">
+                  <Link
+                    href={
+                      mode === "landlord"
+                        ? "/profile/apartments"
+                        : `/${ADMIN_PATH}/apartments`
+                    }
+                  >
+                    Hủy bỏ
+                  </Link>
+                </Button>
               </CardContent>
             </Card>
           </div>
-        </div>
-        <div className="flex items-center gap-4">
-          <Button type="submit" disabled={isSubmitting}>
-            {isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            {apartment ? "Update" : "Create"} Apartment
-          </Button>
-          <Button variant="outline" asChild>
-            <Link href={`/${ADMIN_PATH}`}>Cancel</Link>
-          </Button>
         </div>
       </form>
     </Form>

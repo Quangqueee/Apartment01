@@ -1,0 +1,174 @@
+import { createHash } from "node:crypto";
+import { NextRequest, NextResponse } from "next/server";
+import { FieldValue } from "firebase-admin/firestore";
+import { z } from "zod";
+import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { formatViewingPhone, validViewingDate, validViewingPhone, validateViewingSlots } from "@/lib/viewing-booking";
+import { checkGuestBookingAntiAbuse, recordGuestBookingAttempt } from "@/lib/booking-anti-abuse";
+import { getPublicListingCode } from "@/lib/source-code";
+import { ADMIN_PATH } from "@/lib/constants";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const text = (max: number) => z.string().trim().max(max);
+const phone = z.string().trim().refine(validViewingPhone, "Số điện thoại không hợp lệ.");
+const schema = z.object({
+  requestId: z.string().uuid(),
+  apartmentId: z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/),
+  name: z.string().trim().min(2).max(80),
+  phone,
+  budget: text(200).default(""),
+  notes: text(2000).default(""),
+  quotedPrice: text(100).default(""),
+  viewingMode: z.enum(["in_person", "video"]),
+  contactChannel: z.enum(["zalo", "phone", "whatsapp", "email"]),
+  contactEmail: z.string().trim().email().max(120).or(z.literal("")).default(""),
+  moveInDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).or(z.literal("")).default(""),
+  slots: z.array(z.object({ date: z.string(), time: z.string() }).strict()).min(1).max(3),
+  adminBookingType: z.enum(["external", "ctv"]).default("external"),
+  ctvId: text(128).default(""),
+  ctvName: text(80).default(""),
+  ctvPhone: text(24).default(""),
+  clientConsent: z.boolean().default(false),
+}).strict();
+
+class BookingError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    const input = schema.parse(await request.json());
+    const slotError = validateViewingSlots(input.slots);
+    if (slotError) throw new BookingError(400, slotError);
+    if (input.contactChannel === "email" && !input.contactEmail) throw new BookingError(400, "Vui lòng nhập email liên hệ.");
+    if (input.moveInDate && (input.moveInDate < input.slots[0].date.slice(0, 10) ||
+      !validViewingDate(input.moveInDate))) {
+      throw new BookingError(400, "Ngày dự kiến chuyển vào không hợp lệ.");
+    }
+
+    let uid = "";
+    const bearer = request.headers.get("authorization");
+    if (bearer) {
+      if (!bearer.startsWith("Bearer ")) throw new BookingError(401, "Phiên đăng nhập không hợp lệ.");
+      try { uid = (await adminAuth.verifyIdToken(bearer.slice(7), true)).uid; }
+      catch { throw new BookingError(401, "Phiên đăng nhập không hợp lệ."); }
+    }
+    const actor = uid ? (await adminDb.doc(`users/${uid}`).get()).data() : null;
+    if (uid && !actor) throw new BookingError(403, "Tài khoản chưa có hồ sơ.");
+    const role = actor?.role || "guest";
+    const isAdmin = role === "admin" || role === "director";
+    const isCtv = role === "collaborator" || role === "agent" || (isAdmin && input.adminBookingType === "ctv");
+    if (isCtv && !input.clientConsent && !isAdmin) throw new BookingError(400, "Vui lòng xác nhận khách đã đồng ý chia sẻ số liên hệ.");
+
+    if (!isAdmin && !isCtv) {
+      const antiAbuse = await checkGuestBookingAntiAbuse({
+        db: adminDb,
+        request,
+        phone: input.phone,
+        uid,
+        requestedApartmentIds: [input.apartmentId],
+      });
+      if (!antiAbuse.allowed) {
+        throw new BookingError(antiAbuse.status, antiAbuse.reason || "Không thể gửi yêu cầu lúc này.");
+      }
+    }
+
+    const collectionName = isCtv ? "ctv_bookings" : role === "user" || isAdmin ? "user_bookings" : "guest_consultations";
+    const ref = adminDb.doc(`${collectionName}/${input.requestId}`);
+    const fingerprint = createHash("sha256").update(JSON.stringify({ input, uid, collectionName })).digest("hex");
+    const existing = await ref.get();
+    if (existing.exists) {
+      if (existing.data()?.requestFingerprint !== fingerprint) throw new BookingError(409, "Nội dung yêu cầu đã thay đổi. Hãy tải lại trang rồi gửi lại.");
+      return NextResponse.json({ id: ref.id, status: existing.data()?.status, created: false });
+    }
+
+    const aptSnap = await adminDb.doc(`apartments/${input.apartmentId}`).get();
+    if (!aptSnap.exists || aptSnap.data()?.submissionStatus !== "published") throw new BookingError(404, "Không tìm thấy căn hộ đang đăng.");
+    const apartment = aptSnap.data()!;
+    if (apartment.status === "rented") throw new BookingError(409, "Căn hộ này đã cho thuê. Vui lòng chọn căn khác.");
+
+    if (isAdmin && isCtv && input.ctvId && input.ctvId !== "manual_entry") {
+      const ctv = (await adminDb.doc(`users/${input.ctvId}`).get()).data();
+      if (ctv?.role !== "collaborator" && ctv?.role !== "agent") {
+        throw new BookingError(403, "Tài khoản được chọn không phải là CTV.");
+      }
+    }
+    if (isAdmin && isCtv && !input.ctvName) throw new BookingError(400, "Vui lòng nhập tên CTV.");
+
+    const ownerAdminId = isAdmin ? uid : apartment.ownerAdminId || "";
+    const base = {
+      apartmentId: input.apartmentId,
+      ...(ownerAdminId ? { ownerAdminId } : {}),
+      apartmentCode: isCtv || isAdmin ? apartment.sourceCode || input.apartmentId : getPublicListingCode(input.apartmentId, apartment.publicNumber),
+      apartmentPublicNumber: apartment.publicNumber || null,
+      apartmentLink: `${new URL(request.url).origin}/apartments/${input.apartmentId}`,
+      dateTime: `${input.slots[0].date}${input.slots[0].time ? `T${input.slots[0].time}` : ""}`,
+      viewingPreferences: {
+        mode: input.viewingMode,
+        slots: input.slots,
+        contactChannel: input.contactChannel,
+        contactEmail: input.contactEmail,
+        moveInDate: input.moveInDate,
+      },
+      notes: input.notes,
+      budget: input.budget,
+      requestFingerprint: fingerprint,
+      status: isAdmin ? "approved" : "pending",
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+    const payload = isCtv ? {
+      ...base,
+      ctvId: isAdmin ? input.ctvId || "manual_entry" : uid,
+      ctvName: isAdmin ? input.ctvName : actor?.displayName || "Cộng tác viên",
+      ctvPhone: isAdmin ? input.ctvPhone || "N/A" : actor?.phoneNumber || "N/A",
+      address: apartment.title,
+      clientName: input.name,
+      clientPhone: input.phone,
+      consultationPrice: input.quotedPrice,
+      commissionSnapshot: apartment.commission || "",
+      ...(isAdmin ? { createdByAdminId: uid } : {}),
+    } : collectionName === "user_bookings" ? {
+      ...base,
+      ...(isAdmin ? { isExternal: true, createdByAdminId: uid } : { userId: uid }),
+      name: input.name,
+      phone: input.phone,
+      ...(isAdmin ? { consultationPrice: input.quotedPrice } : {}),
+    } : { ...base, name: input.name, phone: input.phone };
+
+    const staff = isAdmin ? [] : (await adminDb.collection("users").where("role", "in", ["admin", "director"]).get()).docs;
+    const notifications = staff.map(member => ({
+      id: member.id,
+      title: isCtv ? "Yêu cầu dẫn khách từ CTV" : "Yêu cầu xem nhà mới",
+      message: `${isCtv ? `CTV ${actor?.displayName || "Cộng tác viên"} gửi khách` : `Khách ${input.name} (${formatViewingPhone(input.phone)}) muốn xem`} căn ${apartment.sourceCode || input.apartmentId}.`,
+      link: `/${ADMIN_PATH}/bookings`,
+    }));
+    if (uid && !isAdmin) notifications.push({ id: uid, title: "Đã nhận yêu cầu xem nhà",
+      message: "Yêu cầu xem nhà đã được ghi nhận. Nhân viên sẽ liên hệ xác nhận ngày giờ.", link: "/profile/bookings" });
+
+    const created = await adminDb.runTransaction(async tx => {
+      const previous = await tx.get(ref);
+      if (previous.exists) {
+        if (previous.data()?.requestFingerprint !== fingerprint) throw new BookingError(409, "Nội dung yêu cầu đã thay đổi. Hãy tải lại trang rồi gửi lại.");
+        return false;
+      }
+      tx.create(ref, payload);
+      for (const notice of notifications) tx.create(adminDb.doc(`notifications/viewing_${collectionName}_${input.requestId}_${notice.id}`), {
+        recipientId: notice.id, title: notice.title, message: notice.message,
+        type: "new_booking", link: notice.link, isRead: false, createdAt: FieldValue.serverTimestamp(),
+      });
+      return true;
+    });
+    if (created && !isAdmin && !isCtv) {
+      await recordGuestBookingAttempt({ db: adminDb, request });
+    }
+    return NextResponse.json({ id: ref.id, status: base.status, created });
+  } catch (error) {
+    if (!(error instanceof BookingError) && !(error instanceof z.ZodError)) console.error("viewing-bookings API:", error);
+    const status = error instanceof BookingError ? error.status : error instanceof z.ZodError ? 400 : 500;
+    return NextResponse.json({ error: error instanceof BookingError ? error.message :
+      status === 400 ? "Thông tin yêu cầu xem nhà không hợp lệ." : "Không thể gửi yêu cầu. Vui lòng thử lại." }, { status });
+  }
+}

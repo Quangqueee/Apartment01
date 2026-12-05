@@ -15,9 +15,11 @@ const ToastViewport = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <ToastPrimitives.Viewport
     ref={ref}
-    // Sửa flex-col-reverse thành flex-col vì toast xuất hiện từ top-0
+    tabIndex={-1}
+    suppressHydrationWarning
+    // flex-col + top-0: toast xếp từ trên xuống, tránh lệch class SSR/client
     className={cn(
-      "fixed top-0 left-1/2 z-[100] flex max-h-screen -translate-x-1/2 flex-col p-4 w-[360px] max-w-[95vw] sm:w-[420px]",
+      "fixed top-0 left-1/2 z-[100] flex max-h-screen w-[360px] max-w-[95vw] -translate-x-1/2 flex-col p-4 pt-[max(1rem,var(--safe-top))] sm:w-[420px]",
       className,
     )}
     {...props}
@@ -31,9 +33,10 @@ const toastVariants = cva(
   {
     variants: {
       variant: {
-        default: "border bg-background text-foreground",
+        default:
+          "border border-stone-200 bg-white text-stone-900 shadow-[0_14px_40px_rgba(20,20,19,0.14)]",
         destructive:
-          "destructive group border-destructive bg-destructive text-destructive-foreground",
+          "destructive group border-rose-300 bg-rose-50 text-rose-950 shadow-[0_14px_40px_rgba(190,18,60,0.16)]",
       },
     },
     defaultVariants: {
@@ -81,7 +84,7 @@ const ToastClose = React.forwardRef<
   <ToastPrimitives.Close
     ref={ref}
     className={cn(
-      "absolute right-2 top-2 rounded-md p-1 text-foreground/50 opacity-0 transition-opacity hover:text-foreground focus:opacity-100 focus:outline-none focus:ring-2 group-hover:opacity-100 group-[.destructive]:text-red-300 group-[.destructive]:hover:text-red-50 group-[.destructive]:focus:ring-red-400 group-[.destructive]:focus:ring-offset-red-600",
+      "absolute right-2.5 top-2.5 rounded-md p-1 text-stone-500 opacity-70 transition-opacity hover:text-stone-900 hover:opacity-100 focus:opacity-100 focus:outline-none focus:ring-2 group-[.destructive]:text-rose-700 group-[.destructive]:hover:text-rose-950",
       className,
     )}
     toast-close=""
