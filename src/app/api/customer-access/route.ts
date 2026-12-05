@@ -36,7 +36,9 @@ const schema = z.discriminatedUnion('action', [
 class AccessError extends Error { constructor(public status: number, message: string) { super(message); } }
 const deny = () => { throw new AccessError(403, 'Không có quyền truy cập.'); };
 const profileKeys = ['email', 'displayName', 'phoneNumber', 'photoURL', 'dob', 'gender', 'interests',
+  'preferredDistrict', 'preferredBudget', 'preferredMoveInDate', 'preferenceNotes',
   'ctvIntroduction', 'role', 'requestStatus', 'createdAt', 'lastActiveAt'];
+const profileArrayKeys = ['preferredDistricts', 'preferredCategories', 'preferredRoomTypes', 'preferredAmenities'];
 function profileView(id: string, data: Record<string, any>, director: boolean, staff: boolean) {
   const isStaffTarget = ['admin', 'director'].includes(data.role);
   const canOperate = director || (staff && !isStaffTarget);
@@ -45,6 +47,11 @@ function profileView(id: string, data: Record<string, any>, director: boolean, s
     if (data[key] === undefined) continue;
     row[key] = ['createdAt', 'lastActiveAt'].includes(key) ? (typeof data[key]?.toMillis === 'function'
       ? { seconds: data[key].seconds, nanoseconds: data[key].nanoseconds } : data[key]) : directoryText(data[key]);
+  }
+  for (const key of profileArrayKeys) {
+    if (Array.isArray(data[key])) {
+      row[key] = data[key].filter((v: unknown): v is string => typeof v === 'string' && v.trim().length > 0);
+    }
   }
   if (staff) row.ownerAdminId = data.ownerAdminId || '';
   return row;

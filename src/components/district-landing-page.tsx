@@ -58,7 +58,7 @@ export default async function DistrictLandingPage({
   const searchHref = buildSearchHref({ districts: [landing.name], sort });
 
   return (
-    <div className="flex min-h-screen flex-col overflow-x-hidden bg-white">
+    <div className="flex min-h-screen flex-col overflow-x-clip bg-white">
       <JsonLd
         id="schema-district-search"
         data={buildDistrictSearchJsonLd({

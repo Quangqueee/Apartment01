@@ -909,7 +909,7 @@ export default function ApartmentDetailsPageClient({
 
   return (
     <>
-      {!isGalleryLightboxOpen && <Header />}
+      <Header />
 
       <textarea
         ref={infoCopyRef}

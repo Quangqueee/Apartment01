@@ -12,7 +12,7 @@ import {
   updateDoc,
   writeBatch,
 } from "firebase/firestore";
-import { db } from "@/firebase";
+import { auth, db } from "@/firebase";
 import type { NotificationType } from "@/lib/notifications";
 
 export interface AppNotification {
@@ -54,7 +54,13 @@ export function useNotifications(userId?: string | null) {
         setIsLoading(false);
       },
       (error) => {
-        console.error("Lỗi lắng nghe thông báo:", error);
+        const code = (error as { code?: string } | null)?.code || "";
+        if (!auth.currentUser || code === "permission-denied" || code === "unauthenticated") {
+          setNotifications([]);
+          setIsLoading(false);
+          return;
+        }
+        console.warn("Lỗi lắng nghe thông báo:", error);
         setIsLoading(false);
       },
     );

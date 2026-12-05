@@ -52,7 +52,7 @@ export default function FavoritesPage() {
 
   if (authLoading || !favoritesReady || loading)
     return (
-      <div className="flex min-h-screen flex-col overflow-x-hidden bg-white">
+      <div className="flex min-h-screen flex-col overflow-x-clip bg-white">
         <Header />
         <div className="flex flex-1 items-center justify-center">
           <div className="text-center">
@@ -67,7 +67,7 @@ export default function FavoritesPage() {
     );
 
   return (
-    <div className="flex min-h-screen flex-col overflow-x-hidden bg-white">
+    <div className="flex min-h-screen flex-col overflow-x-clip bg-white">
       <Header />
 
       <main className="flex-1">

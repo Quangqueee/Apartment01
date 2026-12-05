@@ -15,6 +15,8 @@ const checkSchema = z.object({
   address: z.string().trim().max(500).optional().default(""),
   district: z.string().trim().max(150).optional().default(""),
   sourceCode: z.string().trim().max(100).optional().default(""),
+  roomType: z.string().trim().max(50).optional().default(""),
+  category: z.string().trim().max(50).optional().default(""),
   price: z.union([z.number(), z.string()]).optional(),
   area: z.union([z.number(), z.string()]).optional(),
   excludeId: z.string().trim().max(120).optional().default(""),
@@ -29,6 +31,7 @@ const LITE_FIELDS = [
   "price",
   "area",
   "roomType",
+  "category",
   "status",
   "submissionStatus",
   "imageUrls",
@@ -51,10 +54,16 @@ export async function POST(request: NextRequest) {
     }
 
     const body = checkSchema.parse(await request.json());
+    const numericPrice = Number(body.price);
+    const numericArea = Number(body.area);
+    const hasUnitSpecs =
+      (Number.isFinite(numericPrice) && numericPrice > 0) ||
+      (Number.isFinite(numericArea) && numericArea > 0);
     const hasEnoughInput =
-      body.sourceCode.length >= 3 ||
-      (body.district.length >= 2 &&
-        (body.title.length >= 4 || body.address.length >= 4));
+      hasUnitSpecs &&
+      (body.sourceCode.length >= 3 ||
+        (body.district.length >= 2 &&
+          (body.title.length >= 4 || body.address.length >= 4)));
 
     if (!hasEnoughInput) {
       return NextResponse.json({ matches: [] });
@@ -79,7 +88,7 @@ export async function POST(request: NextRequest) {
             .collection("apartments")
             .where("sourceCode", "==", variant)
             .select(...LITE_FIELDS)
-            .limit(10)
+            .limit(50)
             .get()
             .then((snap) => {
               snap.docs.forEach((doc) => {
@@ -123,6 +132,8 @@ export async function POST(request: NextRequest) {
         address: body.address,
         district: body.district,
         sourceCode: canSeeInternal ? body.sourceCode : "",
+        roomType: body.roomType,
+        category: body.category,
         price: body.price,
         area: body.area,
         excludeId: body.excludeId,

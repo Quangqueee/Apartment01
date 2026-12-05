@@ -69,7 +69,7 @@ function CategoryPillGroupInner() {
     <div
       role="navigation"
       aria-label="Hạng mục bất động sản"
-      className="hidden lg:inline-flex items-center rounded-full border border-white/15 bg-white/[0.04] p-1"
+      className="hidden xl:inline-flex shrink-0 items-center rounded-full border border-white/15 bg-white/[0.04] p-0.5"
     >
       {HEADER_CATEGORY_PILLS.map((pill) => {
         const isActive =
@@ -80,7 +80,7 @@ function CategoryPillGroupInner() {
             key={pill.key}
             href={pill.href}
             className={cn(
-              "rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all whitespace-nowrap",
+              "rounded-full px-3 py-1 text-xs font-semibold transition-all whitespace-nowrap",
               isActive
                 ? "bg-white text-stone-950 shadow-xs"
                 : "text-stone-300 hover:text-white",
@@ -98,12 +98,12 @@ function CategoryPillGroup() {
   return (
     <Suspense
       fallback={
-        <div className="hidden lg:inline-flex items-center rounded-full border border-white/15 bg-white/[0.04] p-1">
+        <div className="hidden xl:inline-flex shrink-0 items-center rounded-full border border-white/15 bg-white/[0.04] p-0.5">
           {HEADER_CATEGORY_PILLS.map((pill) => (
             <Link
               key={pill.key}
               href={pill.href}
-              className="rounded-full px-3.5 py-1.5 text-xs font-semibold text-stone-300 whitespace-nowrap"
+              className="rounded-full px-3 py-1 text-xs font-semibold text-stone-300 whitespace-nowrap"
             >
               {pill.label}
             </Link>
@@ -137,6 +137,7 @@ function HeaderDropdown({
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const hoverOpenedAtRef = useRef(0);
 
   useEffect(() => {
     setOpen(false);
@@ -149,8 +150,15 @@ function HeaderDropdown({
         setOpen(false);
       }
     };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
     document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
   }, [open]);
 
   const isAnyActive = items.some((item) => pathname === item.href.split("?")[0]);
@@ -159,14 +167,22 @@ function HeaderDropdown({
     <div
       ref={wrapRef}
       className="relative"
-      onMouseEnter={() => setOpen(true)}
+      onMouseEnter={() => {
+        if (!open) hoverOpenedAtRef.current = Date.now();
+        setOpen(true);
+      }}
       onMouseLeave={() => setOpen(false)}
     >
       <button
         type="button"
         aria-expanded={open}
         aria-haspopup="menu"
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          if (open && Date.now() - hoverOpenedAtRef.current < 350) {
+            return;
+          }
+          setOpen((value) => !value);
+        }}
         className={cn(
           variant === "workspace"
             ? cn(
@@ -273,9 +289,11 @@ export default function Header() {
   }, []);
 
   useEffect(() => {
-    document.body.style.overflow = isMobileMenuOpen ? "hidden" : "unset";
+    if (!isMobileMenuOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     return () => {
-      document.body.style.overflow = "unset";
+      document.body.style.overflow = prevOverflow;
     };
   }, [isMobileMenuOpen]);
 
@@ -375,35 +393,37 @@ export default function Header() {
   ];
 
   const iconBtn =
-    "relative flex h-9 w-9 items-center justify-center rounded-full border border-white/12 bg-white/[0.04] text-stone-200 transition-all hover:border-white/25 hover:bg-white/10 hover:text-white";
+    "relative flex h-8 w-8 xl:h-9 xl:w-9 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.04] text-stone-200 transition-all hover:border-white/25 hover:bg-white/10 hover:text-white";
 
   return (
-    <div
-      className={cn(
-        "z-50 w-full",
-        isHomePage ? "fixed top-0 inset-x-0" : "sticky top-0",
-      )}
-    >
-      {!isTransparentHero && (
+    <>
+      {!isHomePage && (
         <div
           aria-hidden="true"
-          className="pointer-events-none fixed inset-x-0 top-0 z-50 h-[var(--safe-top)] bg-[#141413]"
+          className="h-[var(--site-header-height)] w-full shrink-0"
         />
       )}
-      <header
-        className={cn(
-          "w-full font-sans text-white transition-all duration-300 pt-[var(--safe-top)]",
-          isTransparentHero
-            ? "border-b border-transparent bg-gradient-to-b from-[#141413]/85 via-[#141413]/40 to-transparent"
-            : "border-b border-white/10 bg-[#141413] lg:bg-[#141413]/95 lg:backdrop-blur-md shadow-lg shadow-black/15",
+      <div className="fixed inset-x-0 top-0 z-[60] w-full">
+        {!isTransparentHero && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none fixed inset-x-0 top-0 z-[60] h-[var(--safe-top)] bg-[#141413]"
+          />
         )}
-      >
-        <div className="container relative z-40 mx-auto flex h-16 items-center justify-between gap-3 px-4 md:h-[72px] md:px-6">
+        <header
+          className={cn(
+            "w-full font-sans text-white transition-all duration-300 pt-[var(--safe-top)]",
+            isTransparentHero
+              ? "border-b border-transparent bg-gradient-to-b from-[#141413]/85 via-[#141413]/40 to-transparent"
+              : "border-b border-white/10 bg-[#141413] lg:bg-[#141413]/95 lg:backdrop-blur-md shadow-lg shadow-black/15",
+          )}
+        >
+        <div className="relative z-40 mx-auto flex h-16 w-full max-w-[1440px] items-center justify-between gap-3 px-4 md:h-[72px] md:px-6">
           {/* Trái: Logo + 3 nút hạng mục kiểu Nestliving */}
-          <div className="flex min-w-0 items-center gap-4 xl:gap-6">
+          <div className="flex shrink-0 items-center gap-3 xl:gap-4 2xl:gap-6">
             <Link
               href="/"
-              className="flex min-w-0 shrink-0 items-center gap-2.5 group"
+              className="flex shrink-0 items-center gap-2 group"
               onClick={() => setIsMobileMenuOpen(false)}
             >
               <svg
@@ -448,14 +468,14 @@ export default function Header() {
                   strokeLinejoin="round"
                 />
               </svg>
-              <span className="font-headline truncate text-lg font-bold tracking-tight text-white md:text-xl">
+              <span className="font-headline whitespace-nowrap text-lg font-bold tracking-tight text-white xl:text-[19px]">
                 Hanoi Residences
               </span>
             </Link>
 
             <CategoryPillGroup />
 
-            <nav className="hidden items-center gap-5 lg:flex">
+            <nav className="hidden shrink-0 items-center gap-3.5 xl:gap-4 2xl:gap-5 lg:flex">
               <HeaderDropdown label="Dịch vụ" items={serviceMenuItems} />
               <DistrictNav tone="light" />
               <HeaderDropdown label="Trợ giúp" items={helpMenuItems} />
@@ -463,7 +483,7 @@ export default function Header() {
           </div>
 
           {/* Phải: Khu vực làm việc CTV/Admin + Đăng nhà cho thuê + Tiện ích nhanh + Tài khoản */}
-          <div className="hidden items-center gap-2 lg:flex">
+          <div className="hidden shrink-0 items-center gap-1.5 xl:gap-2 lg:flex">
             {user && canSeeCollaboratorGuide ? (
               <HeaderDropdown
                 label={isAdminOrDirector ? "Quản lý & Sale" : "Công việc"}
@@ -474,7 +494,7 @@ export default function Header() {
             ) : (
               <Link
                 href="/submit-apartment"
-                className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[#cda533]/65 bg-[#cda533]/12 px-4 text-xs font-semibold text-[#f3d684] transition-all hover:border-[#cda533] hover:bg-[#cda533] hover:text-stone-950 whitespace-nowrap"
+                className="inline-flex h-8 xl:h-9 shrink-0 items-center gap-1.5 rounded-full border border-[#cda533]/65 bg-[#cda533]/12 px-3 xl:px-3.5 text-xs font-semibold text-[#f3d684] transition-all hover:border-[#cda533] hover:bg-[#cda533] hover:text-stone-950 whitespace-nowrap"
               >
                 <KeyRound className="h-3.5 w-3.5 shrink-0" />
                 Đăng nhà cho thuê
@@ -624,11 +644,12 @@ export default function Header() {
             </button>
           </div>
         </div>
-      </header>
+        </header>
+      </div>
 
       {/* Mobile Drawer */}
       {isMobileMenuOpen ? (
-        <div className="fixed inset-x-0 bottom-0 top-[var(--site-header-height)] z-40 overflow-x-hidden bg-white lg:hidden">
+        <div className="fixed inset-x-0 bottom-0 top-[var(--site-header-height)] z-[59] overflow-x-hidden bg-white lg:hidden">
           <div className="flex h-full flex-col">
             <div className="flex-1 overflow-y-auto overflow-x-hidden px-4 py-4 pb-[calc(6rem+var(--safe-bottom))] space-y-4">
               {/* CTA Đăng nhà cho thuê nổi bật */}
@@ -907,7 +928,7 @@ export default function Header() {
           </div>
         </div>
       ) : null}
-    </div>
+    </>
   );
 }
 

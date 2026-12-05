@@ -44,7 +44,7 @@ import { useToast } from "@/hooks/use-toast";
 import { ADMIN_PATH } from "@/lib/constants";
 import { cn, normalizeSearchText } from "@/lib/utils";
 import { useAuth as useAccountAuth } from "@/context/auth-context";
-import { showAccessManagement, showSharedMenu } from "@/lib/customer-access-policy";
+import { showAccessManagement } from "@/lib/customer-access-policy";
 
 const NAV_BUTTON_CLASS =
   "h-auto min-h-9 rounded-[6px] px-2.5 py-2 text-sm text-[#2e3033] hover:bg-[#f2f2f3] data-[active=true]:bg-[#f2f2f3] data-[active=true]:font-medium [&>svg]:size-4 group-data-[collapsible=icon]:!size-10 group-data-[collapsible=icon]:!p-2.5";
@@ -112,12 +112,6 @@ const ADMIN_SECTIONS: NavSectionConfig[] = [
         icon: Wallet,
         accent: true,
         isActive: (pathname) => pathname.includes("/deals"),
-      },
-      {
-        href: "/profile/shared",
-        label: "Dữ liệu được chia sẻ",
-        tooltip: "Dữ liệu được chia sẻ",
-        icon: Users,
       },
     ],
   },
@@ -411,9 +405,6 @@ export function AdminSidebar() {
             if (item.href === `/${ADMIN_PATH}/access` && !showAccessManagement(userData?.role)) {
               return false;
             }
-            if (item.href === "/profile/shared" && !showSharedMenu(userData?.role)) {
-              return false;
-            }
           }
           return true;
         }),
@@ -453,9 +444,18 @@ export function AdminSidebar() {
           className="flex items-center gap-3 overflow-hidden py-1"
         >
           <BrandMark />
-          <span className="truncate text-[15px] font-bold leading-tight text-[#2e3033] group-data-[collapsible=icon]:hidden">
-            Hanoi Residences
-          </span>
+          <div className="min-w-0 group-data-[collapsible=icon]:hidden">
+            <span className="block truncate text-[15px] font-bold leading-tight text-[#2e3033]">
+              Hanoi Residences
+            </span>
+            <span className="mt-0.5 inline-flex items-center rounded-full bg-stone-100 px-2 py-0.5 text-[10px] font-bold text-stone-700">
+              {userData?.role === "director"
+                ? "Tài khoản Giám đốc"
+                : userData?.role === "agent"
+                  ? "Tài khoản CTV dẫn khách"
+                  : "Tài khoản Quản trị viên"}
+            </span>
+          </div>
         </Link>
 
         <div className="relative">

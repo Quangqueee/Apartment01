@@ -2,7 +2,6 @@
 import { watchDoc, watchQuery } from "@/lib/firestore-listener";
 import { createContext, useContext, useEffect, useState, useMemo } from "react";
 import { onAuthStateChanged, User } from "firebase/auth";
-// BỔ SUNG: import thêm updateDoc và serverTimestamp
 import {
   collection,
   doc,
@@ -12,7 +11,13 @@ import {
 import { auth, db } from "@/firebase/app";
 import { mergeFavoriteIds } from "@/lib/favorites";
 
-export type UserRole = "user" | "collaborator" | "admin" | "landlord" | "director" | "agent";
+export type UserRole =
+  | "user"
+  | "collaborator"
+  | "admin"
+  | "landlord"
+  | "director"
+  | "agent";
 
 export type UserData = {
   uid?: string;
@@ -21,13 +26,22 @@ export type UserData = {
   photoURL?: string;
   phoneNumber?: string;
   preferredDistrict?: string;
+  preferredDistricts?: string[];
+  preferredCategories?: string[];
+  preferredRoomTypes?: string[];
+  preferredBudget?: string;
+  preferredMoveInDate?: string;
+  preferredAmenities?: string[];
+  preferenceNotes?: string;
+  bankName?: string;
+  bankAccountName?: string;
+  bankAccountNumber?: string;
   dob?: string;
   gender?: string;
   interests?: string;
   favorites?: string[];
   role?: UserRole;
   landlordApprovalStatus?: "pending" | "approved" | "rejected";
-  // BỔ SUNG: Trường theo dõi hoạt động
   lastActiveAt?: any;
 };
 
@@ -47,6 +61,16 @@ const AuthContext = createContext<AuthContextValue>({
   loading: true,
 });
 
+function isPermissionDeniedError(error: unknown): boolean {
+  const code = (error as { code?: string } | null)?.code || "";
+  const message = (error as { message?: string } | null)?.message || "";
+  return (
+    code === "permission-denied" ||
+    code === "unauthenticated" ||
+    /missing or insufficient permissions/i.test(message)
+  );
+}
+
 export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   const [user, setUser] = useState<User | null>(null);
   const [userData, setUserData] = useState<UserData | null>(null);
@@ -59,14 +83,9 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   useEffect(() => {
     let unsubscribeUserDoc: (() => void) | null = null;
     let unsubscribeFavorites: (() => void) | null = null;
-    let activityInterval: NodeJS.Timeout | null = null; // BỔ SUNG: Biến lưu trữ bộ đếm thời gian
+    let activityInterval: NodeJS.Timeout | null = null;
 
-    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
-      setUser(currentUser);
-      setUserData(null);
-      setLoading(true);
-
-      // Xóa các listener và interval cũ nếu có
+    const cleanupListeners = () => {
       if (unsubscribeUserDoc) {
         unsubscribeUserDoc();
         unsubscribeUserDoc = null;
@@ -79,11 +98,39 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         clearInterval(activityInterval);
         activityInterval = null;
       }
+    };
+
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      cleanupListeners();
+      setUser(currentUser);
+      setUserData(null);
 
       if (currentUser) {
-        const userDocRef = doc(db, "users", currentUser.uid);
+        setLoading(true);
+        const uid = currentUser.uid;
+        const userDocRef = doc(db, "users", uid);
         setSubcollectionReady(false);
         setSubcollectionFavoriteIds([]);
+        let activityStarted = false;
+
+        const updateActivity = async () => {
+          if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+          try {
+            await updateDoc(userDocRef, {
+              lastActiveAt: serverTimestamp(),
+            });
+          } catch (error) {
+            // Bỏ qua lỗi permission-denied / not-found khi đang đăng xuất hoặc hồ sơ chưa kịp khởi tạo
+            if (
+              !auth.currentUser ||
+              isPermissionDeniedError(error) ||
+              (error as { code?: string } | null)?.code === "not-found"
+            ) {
+              return;
+            }
+            console.warn("Không thể cập nhật lastActiveAt:", error);
+          }
+        };
 
         // 1. Lắng nghe dữ liệu User
         unsubscribeUserDoc = watchDoc(
@@ -91,46 +138,46 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
           (docSnap) => {
             if (docSnap.exists()) {
               setUserData(docSnap.data() as UserData);
+              if (!activityStarted) {
+                activityStarted = true;
+                void updateActivity();
+                activityInterval = setInterval(updateActivity, 15 * 60 * 1000);
+              }
             } else {
               setUserData(null);
             }
             setLoading(false);
           },
           (error) => {
-            console.error("Auth Snapshot Error:", error);
+            if (!auth.currentUser || isPermissionDeniedError(error)) {
+              setUserData(null);
+              setLoading(false);
+              return;
+            }
+            console.warn("Auth Snapshot Error:", error);
             setUserData(null);
             setLoading(false);
           },
         );
 
         unsubscribeFavorites = watchQuery(
-          collection(db, "users", currentUser.uid, "favorites"),
+          collection(db, "users", uid, "favorites"),
           (favSnap) => {
-            setSubcollectionFavoriteIds(favSnap.docs.map((favDoc) => favDoc.id));
+            setSubcollectionFavoriteIds(
+              favSnap.docs.map((favDoc) => favDoc.id),
+            );
             setSubcollectionReady(true);
           },
           (error) => {
-            console.error("Favorites Snapshot Error:", error);
+            if (!auth.currentUser || isPermissionDeniedError(error)) {
+              setSubcollectionFavoriteIds([]);
+              setSubcollectionReady(true);
+              return;
+            }
+            console.warn("Favorites Snapshot Error:", error);
             setSubcollectionReady(true);
           },
         );
-
-        // 2. BỔ SUNG: Logic cập nhật thời gian hoạt động (lastActiveAt)
-        const updateActivity = async () => {
-          try {
-            await updateDoc(userDocRef, {
-              lastActiveAt: serverTimestamp(),
-            });
-          } catch (error) {
-            console.error("Lỗi cập nhật lastActiveAt:", error);
-          }
-        };
-
-        // Ghi nhận ngay lần đầu đăng nhập/mở app
-        updateActivity();
-
-        // Ghi nhận lặp lại mỗi 15 phút (15 * 60 * 1000 ms) nếu user vẫn đang dùng app
-        activityInterval = setInterval(updateActivity, 15 * 60 * 1000);
       } else {
         setUserData(null);
         setSubcollectionFavoriteIds([]);
@@ -141,9 +188,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
 
     return () => {
       unsubscribe();
-      if (unsubscribeUserDoc) unsubscribeUserDoc();
-      if (unsubscribeFavorites) unsubscribeFavorites();
-      if (activityInterval) clearInterval(activityInterval); // Dọn dẹp interval khi unmount
+      cleanupListeners();
     };
   }, []);
 

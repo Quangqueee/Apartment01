@@ -31,7 +31,17 @@ import { useAuth } from "@/context/auth-context";
 import { useToast } from "@/hooks/use-toast";
 import { watchDoc } from "@/lib/firestore-listener";
 import { accessApi, customerAccessApi, operationsApi } from "@/lib/access-client";
-import { CUSTOMER_STATUS_LABELS, type OperationCustomer } from "@/lib/customer-operations";
+import {
+  CUSTOMER_STATUS_LABELS,
+  extractPreferenceProfile,
+  summarizePreferenceProfile,
+  type OperationCustomer,
+} from "@/lib/customer-operations";
+import { PRICE_RANGES } from "@/lib/constants";
+import {
+  CustomerPreferenceModal,
+  type CustomerPreferenceDetailTarget,
+} from "@/components/customer-preference-modal";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Table,
@@ -72,6 +82,14 @@ interface UserData {
   dob?: string;
   gender?: string;
   interests?: string;
+  preferredDistrict?: string;
+  preferredDistricts?: string[];
+  preferredCategories?: string[];
+  preferredRoomTypes?: string[];
+  preferredBudget?: string;
+  preferredMoveInDate?: string;
+  preferredAmenities?: string[];
+  preferenceNotes?: string;
   ownerAdminId?: string;
   canManage?: boolean;
   canExport?: boolean;
@@ -708,6 +726,8 @@ function StaffUsersPage() {
   // Add manual customer modal
   const [createOpen, setCreateOpen] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [preferenceDetail, setPreferenceDetail] =
+    useState<CustomerPreferenceDetailTarget | null>(null);
   const [newCustomer, setNewCustomer] = useState({
     displayName: "",
     phoneNumber: "",
@@ -1469,32 +1489,65 @@ function StaffUsersPage() {
                             </div>
                           </TableCell>
 
-                          <TableCell className="max-w-[260px]">
-                            {c.needs ? (
-                              <Dialog>
-                                <DialogTrigger asChild>
-                                  <div className="cursor-pointer rounded p-1 hover:bg-gray-100">
-                                    <p className="line-clamp-2 text-xs text-gray-700">
-                                      <FileText className="mr-1 inline h-3 w-3 text-gray-400" />
-                                      {c.needs}
-                                    </p>
-                                  </div>
-                                </DialogTrigger>
-                                <DialogContent className="bg-white">
-                                  <DialogHeader>
-                                    <DialogTitle>Nhu cầu khách hàng</DialogTitle>
-                                    <DialogDescription>
-                                      {c.displayName || "Khách hàng"} · {c.phoneNumber || "Chưa có SĐT"}
-                                    </DialogDescription>
-                                  </DialogHeader>
-                                  <div className="whitespace-pre-wrap rounded bg-gray-50 p-4 text-sm">
-                                    {c.needs}
-                                  </div>
-                                </DialogContent>
-                              </Dialog>
-                            ) : (
-                              <span className="text-xs italic text-gray-300">--</span>
-                            )}
+                          <TableCell className="max-w-[280px]">
+                            {(() => {
+                              const pref = c.preferenceProfile || (linkedAccount ? extractPreferenceProfile(linkedAccount) : null);
+                              const summary = c.needs || summarizePreferenceProfile(pref);
+                              const budgetLabel = pref?.budget
+                                ? PRICE_RANGES.find((r) => r.value === pref.budget)?.label || pref.budget
+                                : "";
+                              const openDetail = () =>
+                                setPreferenceDetail({
+                                  displayName: c.displayName || "Chưa có tên khách",
+                                  phoneNumber: c.phoneNumber,
+                                  email: c.email,
+                                  sourceLabel: SOURCE_LABELS[c.source] || c.source,
+                                  referralName: c.referralName,
+                                  createdAt: c.createdAt,
+                                  needs: summary,
+                                  careNotes: c.careNotes,
+                                  preferenceProfile: pref,
+                                });
+                              return summary || pref ? (
+                                <button
+                                  type="button"
+                                  onClick={openDetail}
+                                  className="w-full rounded-lg border border-transparent p-1.5 text-left transition-colors hover:border-stone-200 hover:bg-stone-50"
+                                >
+                                  {pref && (pref.districts.length > 0 || budgetLabel) ? (
+                                    <div className="mb-1 flex flex-wrap gap-1">
+                                      {pref.districts.slice(0, 2).map((d) => (
+                                        <span
+                                          key={d}
+                                          className="inline-flex rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800"
+                                        >
+                                          {d}
+                                        </span>
+                                      ))}
+                                      {pref.districts.length > 2 && (
+                                        <span className="inline-flex rounded bg-stone-100 px-1.5 py-0.5 text-[10px] font-semibold text-stone-600">
+                                          +{pref.districts.length - 2}
+                                        </span>
+                                      )}
+                                      {budgetLabel && (
+                                        <span className="inline-flex rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                                          {budgetLabel}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ) : null}
+                                  <p className="line-clamp-2 text-xs text-gray-700">
+                                    <FileText className="mr-1 inline h-3 w-3 text-gray-400" />
+                                    {summary}
+                                  </p>
+                                  <span className="mt-1 inline-block text-[10px] font-semibold text-blue-600">
+                                    Xem form chi tiết →
+                                  </span>
+                                </button>
+                              ) : (
+                                <span className="text-xs italic text-gray-300">--</span>
+                              );
+                            })()}
                           </TableCell>
 
                           <TableCell>
@@ -1572,9 +1625,35 @@ function StaffUsersPage() {
                             )}
                           </div>
                         </div>
-                        {c.needs && (
-                          <p className="rounded bg-gray-50 p-2 text-xs text-gray-700">{c.needs}</p>
-                        )}
+                        {(() => {
+                          const pref = c.preferenceProfile || (linkedAccount ? extractPreferenceProfile(linkedAccount) : null);
+                          const summary = c.needs || summarizePreferenceProfile(pref);
+                          if (!summary && !pref) return null;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreferenceDetail({
+                                  displayName: c.displayName || "Chưa có tên khách",
+                                  phoneNumber: c.phoneNumber,
+                                  email: c.email,
+                                  sourceLabel: SOURCE_LABELS[c.source] || c.source,
+                                  referralName: c.referralName,
+                                  createdAt: c.createdAt,
+                                  needs: summary,
+                                  careNotes: c.careNotes,
+                                  preferenceProfile: pref,
+                                })
+                              }
+                              className="w-full rounded-lg border border-stone-200/70 bg-stone-50 p-2.5 text-left text-xs text-gray-700 hover:bg-stone-100"
+                            >
+                              <p className="line-clamp-2">{summary}</p>
+                              <span className="mt-1 inline-block text-[11px] font-semibold text-blue-600">
+                                Xem form nhu cầu chi tiết →
+                              </span>
+                            </button>
+                          );
+                        })()}
                         {linkedAccount && (
                           <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5">
                             {renderRoleControl(linkedAccount)}
@@ -1754,28 +1833,35 @@ function StaffUsersPage() {
                           </div>
                         </TableCell>
 
-                        <TableCell className="max-w-[220px]">
+                        <TableCell className="max-w-[240px]">
                           {(() => {
-                            const noteContent = u.interests || u.ctvIntroduction;
-                            return noteContent ? (
-                              <Dialog>
-                                <DialogTrigger asChild>
-                                  <div className="cursor-pointer rounded p-1 hover:bg-gray-100">
-                                    <p className="line-clamp-2 text-xs text-gray-700">
-                                      <FileText className="mr-1 inline h-3 w-3 text-gray-400" />
-                                      {noteContent}
-                                    </p>
-                                  </div>
-                                </DialogTrigger>
-                                <DialogContent className="bg-white">
-                                  <DialogHeader>
-                                    <DialogTitle>Thông tin chi tiết</DialogTitle>
-                                  </DialogHeader>
-                                  <div className="whitespace-pre-wrap rounded bg-gray-50 p-4 text-sm">
-                                    {noteContent}
-                                  </div>
-                                </DialogContent>
-                              </Dialog>
+                            const pref = (u.role || "user") === "user" ? extractPreferenceProfile(u) : null;
+                            const noteContent = pref
+                              ? summarizePreferenceProfile(pref, u.interests || "")
+                              : u.interests || u.ctvIntroduction;
+                            return noteContent || pref ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreferenceDetail({
+                                    displayName: u.displayName || "Chưa đặt tên",
+                                    phoneNumber: u.phoneNumber,
+                                    email: u.email,
+                                    sourceLabel: ROLE_LABELS[u.role || "user"] || "Tài khoản",
+                                    needs: noteContent || "",
+                                    preferenceProfile: pref,
+                                  })
+                                }
+                                className="w-full rounded-lg p-1.5 text-left transition-colors hover:bg-gray-100"
+                              >
+                                <p className="line-clamp-2 text-xs text-gray-700">
+                                  <FileText className="mr-1 inline h-3 w-3 text-gray-400" />
+                                  {noteContent}
+                                </p>
+                                <span className="mt-0.5 inline-block text-[10px] font-semibold text-blue-600">
+                                  Xem chi tiết →
+                                </span>
+                              </button>
                             ) : (
                               <span className="text-xs italic text-gray-300">--</span>
                             );
@@ -1961,6 +2047,12 @@ function StaffUsersPage() {
           </form>
         </DialogContent>
       </Dialog>
+      <CustomerPreferenceModal
+        target={preferenceDetail}
+        open={!!preferenceDetail}
+        onOpenChange={(open) => !open && setPreferenceDetail(null)}
+        onCopyPhone={handleCopy}
+      />
     </div>
   );
 }

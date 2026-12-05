@@ -17,7 +17,15 @@ import {
 import { Button } from "./ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { useAuth as useAccountAuth } from "@/context/auth-context";
-import { showSharedMenu } from "@/lib/customer-access-policy";
+
+const ROLE_LABELS: Record<string, string> = {
+  director: "Giám đốc",
+  admin: "Quản trị viên",
+  agent: "CTV dẫn khách",
+  collaborator: "Cộng tác viên",
+  landlord: "Chủ nhà đối tác",
+  user: "Khách hàng",
+};
 
 export default function UserNav() {
   const { user } = useUser();
@@ -37,7 +45,7 @@ export default function UserNav() {
     .toUpperCase();
 
   return (
-    <DropdownMenu>
+    <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
         <Button
           variant="ghost"
@@ -58,9 +66,8 @@ export default function UserNav() {
       </DropdownMenuTrigger>
 
       <DropdownMenuContent
-        className="w-64 rounded-[2rem] p-4 shadow-[0_20px_50px_rgba(0,0,0,0.2)] border-none bg-white opacity-100 z-[200]"
+        className="w-64 rounded-[2rem] p-4 shadow-[0_20px_50px_rgba(0,0,0,0.2)] border border-stone-100 bg-white z-[120]"
         align="end"
-        forceMount
       >
         <DropdownMenuLabel className="font-normal p-4">
           <div className="flex flex-col space-y-2">
@@ -70,6 +77,9 @@ export default function UserNav() {
             <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest italic leading-none">
               {user.email}
             </p>
+            <span className="inline-flex w-fit items-center rounded-full bg-stone-100 px-2.5 py-0.5 text-[10px] font-bold text-stone-800">
+              {ROLE_LABELS[(userData?.role || "user").toLowerCase()] || "Khách hàng"}
+            </span>
           </div>
         </DropdownMenuLabel>
         <DropdownMenuSeparator className="bg-gray-50" />
@@ -97,7 +107,6 @@ export default function UserNav() {
             </span>
           </Link>
         </DropdownMenuItem>
-        {showSharedMenu(userData?.role) && <DropdownMenuItem asChild><Link href="/profile/shared">Dữ liệu được chia sẻ</Link></DropdownMenuItem>}
         <DropdownMenuSeparator className="bg-gray-50" />
         <DropdownMenuItem
           onClick={() => signOut(auth).then(() => router.push("/"))}

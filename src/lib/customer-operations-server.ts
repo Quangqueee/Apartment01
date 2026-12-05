@@ -1,7 +1,7 @@
 import { adminDb } from '@/firebase/admin-init';
 import { createHash } from 'node:crypto';
 import type { Transaction } from 'firebase-admin/firestore';
-import { CUSTOMER_SOURCES, customerKey, safeText, isoTime, stringIds, type OperationCustomer } from './customer-operations';
+import { CUSTOMER_SOURCES, customerKey, extractPreferenceProfile, safeText, isoTime, stringIds, summarizePreferenceProfile, type OperationCustomer } from './customer-operations';
 
 type Source = { id: string; collection: string; data: Record<string, any>; createTime?: any };
 // Freeze search membership without retaining names/phone/email search text in jobs.
@@ -12,6 +12,8 @@ export function operationCustomer(source: Source, work: Record<string, any> = {}
   const d = source.data, profile = source.collection === 'users';
   // createTime is Firestore metadata, never the client-controlled createdAt field.
   const createdAt = isoTime(source.createTime), legacy = permission.legacy === true;
+  const preferenceProfile = profile ? extractPreferenceProfile(d) : null;
+  const rawNeeds = safeText(profile ? d.interests : source.collection === 'customerLeads' ? d.interests : d.budget);
   return { key: customerKey(source.collection, source.id), collection: source.collection, id: source.id,
     displayName: safeText(profile || source.collection === 'customerLeads' ? d.displayName : d.clientName || d.name),
     email: profile ? safeText(d.email) : '', phoneNumber: safeText(profile || source.collection === 'customerLeads' ? d.phoneNumber : d.clientPhone || d.phone),
@@ -22,7 +24,9 @@ export function operationCustomer(source: Source, work: Record<string, any> = {}
     careNotes: safeText(work.careNotes),
     revision: Number.isSafeInteger(work.revision) && work.revision >= 0 ? work.revision : 0,
     age: legacy ? 'legacy' : cutoff && createdAt && createdAt > cutoff ? 'new' : 'unknown',
-    legacy, adminReaders: stringIds(permission.adminReaders), createdAt, updatedAt: isoTime(work.updatedAt || d.updatedAt), bookingKeys: [], needs: safeText(profile ? d.interests : source.collection === 'customerLeads' ? d.interests : d.budget),
+    legacy, adminReaders: stringIds(permission.adminReaders), createdAt, updatedAt: isoTime(work.updatedAt || d.updatedAt), bookingKeys: [],
+    needs: profile ? summarizePreferenceProfile(preferenceProfile, rawNeeds) : rawNeeds,
+    preferenceProfile,
     canProcess: false, canManage: false, canExport: false };
 }
 export const visibilityPath = (collection: string, id: string) => collection === 'users' ? `customerVisibility/${id}` : `customerLeadVisibility/${customerKey(collection, id)}`;

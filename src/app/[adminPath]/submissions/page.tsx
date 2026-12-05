@@ -375,6 +375,8 @@ export default function AdminSubmissionsPage() {
                 address={address || selectedSubmission.address}
                 district={selectedSubmission.district}
                 sourceCode={sourceCode || selectedSubmission.sourceCode}
+                roomType={selectedSubmission.roomType}
+                category={selectedSubmission.category}
                 price={selectedSubmission.price}
                 area={selectedSubmission.area}
                 excludeId={selectedSubmission.id}

@@ -61,6 +61,18 @@ function AdminLayoutContent({ children }: { children: React.ReactNode }) {
             <span className="flex-1 truncate font-headline text-base font-bold text-[#cda533]">
               {pageTitle}
             </span>
+            <Badge
+              variant="outline"
+              className={
+                isDirector
+                  ? "shrink-0 border-amber-300 bg-amber-50 text-[10px] font-bold text-amber-800"
+                  : isAgent
+                    ? "shrink-0 border-teal-200 bg-teal-50 text-[10px] font-bold text-teal-700"
+                    : "shrink-0 border-blue-200 bg-blue-50 text-[10px] font-bold text-blue-700"
+              }
+            >
+              {isDirector ? "Giám đốc" : isAgent ? "CTV dẫn khách" : "Admin"}
+            </Badge>
             <NotificationBell userId={authUser?.uid} />
           </header>
 

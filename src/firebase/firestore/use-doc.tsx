@@ -10,6 +10,7 @@ import {
 } from 'firebase/firestore';
 import { errorEmitter } from '@/firebase/error-emitter';
 import { FirestorePermissionError } from '@/firebase/errors';
+import { auth } from '@/firebase/app';
 
 /** Utility type to add an 'id' field to a given type T. */
 type WithId<T> = T & { id: string };
@@ -72,8 +73,8 @@ export function useDoc<T = any>(
         setIsLoading(false);
       },
       (error: Error) => {
-        if ((error as FirestoreError).code !== 'permission-denied') {
-          setError(error);
+        if ((error as FirestoreError).code !== 'permission-denied' || !auth.currentUser) {
+          setError(auth.currentUser ? error : null);
           setData(null);
           setIsLoading(false);
           return;

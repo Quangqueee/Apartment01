@@ -19,6 +19,7 @@ export default function DistrictNav({
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const hoverOpenedAtRef = useRef(0);
 
   useEffect(() => {
     setOpen(false);
@@ -31,8 +32,15 @@ export default function DistrictNav({
         setOpen(false);
       }
     };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
     document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
   }, [open]);
 
   if (variant === "mobile") {
@@ -90,14 +98,22 @@ export default function DistrictNav({
     <div
       ref={wrapRef}
       className="relative"
-      onMouseEnter={() => setOpen(true)}
+      onMouseEnter={() => {
+        if (!open) hoverOpenedAtRef.current = Date.now();
+        setOpen(true);
+      }}
       onMouseLeave={() => setOpen(false)}
     >
       <button
         type="button"
         aria-expanded={open}
         aria-haspopup="menu"
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          if (open && Date.now() - hoverOpenedAtRef.current < 350) {
+            return;
+          }
+          setOpen((value) => !value);
+        }}
         className={cn(
           "flex items-center gap-1.5 text-sm font-medium transition-colors whitespace-nowrap",
           open ||

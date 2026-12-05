@@ -11,7 +11,7 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import { useAuth } from "@/context/auth-context";
-import { ADMIN_PATH } from "@/lib/constants";
+import { ADMIN_PATH, ROOM_TYPES } from "@/lib/constants";
 import { getPublicListingCode } from "@/lib/source-code";
 import type { DuplicateMatchItem } from "@/lib/apartment-duplicate";
 import { cn } from "@/lib/utils";
@@ -21,17 +21,25 @@ interface DuplicateWarningPanelProps {
   address?: string;
   district?: string;
   sourceCode?: string;
+  roomType?: string;
+  category?: string;
   price?: number | string;
   area?: number | string;
   excludeId?: string;
   className?: string;
 }
 
+const ROOM_TYPE_LABEL_MAP = new Map<string, string>(
+  ROOM_TYPES.map((item) => [item.value, item.label]),
+);
+
 export default function DuplicateWarningPanel({
   title = "",
   address = "",
   district = "",
   sourceCode = "",
+  roomType = "",
+  category = "",
   price,
   area,
   excludeId = "",
@@ -46,10 +54,17 @@ export default function DuplicateWarningPanel({
   const role = (userData?.role || "").toLowerCase();
   const isAdmin = role === "admin" || role === "director";
 
+  const numericPrice = Number(price);
+  const numericArea = Number(area);
+  const hasUnitSpecs =
+    (Number.isFinite(numericPrice) && numericPrice > 0) ||
+    (Number.isFinite(numericArea) && numericArea > 0);
+
   const hasEnoughInput =
-    sourceCode.trim().length >= 3 ||
-    (district.trim().length >= 2 &&
-      (title.trim().length >= 4 || address.trim().length >= 4));
+    hasUnitSpecs &&
+    (sourceCode.trim().length >= 3 ||
+      (district.trim().length >= 2 &&
+        (title.trim().length >= 4 || address.trim().length >= 4)));
 
   const runCheck = useCallback(
     async (force = false) => {
@@ -63,6 +78,8 @@ export default function DuplicateWarningPanel({
         address: address.trim(),
         district: district.trim(),
         sourceCode: sourceCode.trim(),
+        roomType: roomType.trim(),
+        category: category.trim(),
         price: price ?? "",
         area: area ?? "",
         excludeId,
@@ -101,7 +118,19 @@ export default function DuplicateWarningPanel({
         }
       }
     },
-    [user, hasEnoughInput, title, address, district, sourceCode, price, area, excludeId],
+    [
+      user,
+      hasEnoughInput,
+      title,
+      address,
+      district,
+      sourceCode,
+      roomType,
+      category,
+      price,
+      area,
+      excludeId,
+    ],
   );
 
   useEffect(() => {
@@ -229,8 +258,11 @@ export default function DuplicateWarningPanel({
                       {match.title}
                     </p>
                     <p className="text-[11px] text-stone-600">
-                      {match.district} ·{" "}
-                      <strong className="text-stone-900">{match.price} tr</strong> ·{" "}
+                      {match.district}
+                      {match.roomType
+                        ? ` · ${ROOM_TYPE_LABEL_MAP.get(match.roomType) || match.roomType}`
+                        : ""}{" "}
+                      · <strong className="text-stone-900">{match.price} tr</strong> ·{" "}
                       {match.area}m²
                       {match.address && match.address !== match.title
                         ? ` · ĐC: ${match.address}`

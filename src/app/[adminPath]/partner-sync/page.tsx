@@ -764,6 +764,8 @@ export default function AdminPartnerSyncPage() {
                 address={editAddress || selectedItem.apartment.address}
                 district={selectedItem.apartment.district}
                 sourceCode={editSourceCode || selectedItem.apartment.sourceCode}
+                roomType={selectedItem.apartment.roomType}
+                category={editCategory || selectedItem.apartment.category}
                 price={selectedItem.apartment.price}
                 area={selectedItem.apartment.area}
               />

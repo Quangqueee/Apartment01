@@ -1147,6 +1147,8 @@ export default function ApartmentForm({
   const watchedAddress = form.watch("address") || "";
   const watchedDistrict = form.watch("district") || "";
   const watchedSourceCode = form.watch("sourceCode") || "";
+  const watchedRoomType = form.watch("roomType") || "";
+  const watchedCategory = form.watch("category") || "";
   const watchedPrice = form.watch("price");
   const watchedArea = form.watch("area");
 
@@ -1158,6 +1160,8 @@ export default function ApartmentForm({
           address={watchedAddress}
           district={watchedDistrict}
           sourceCode={watchedSourceCode}
+          roomType={watchedRoomType}
+          category={watchedCategory}
           price={watchedPrice}
           area={watchedArea}
           excludeId={apartment?.id}
