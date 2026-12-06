@@ -24,7 +24,7 @@ import {
 import { unstable_cache } from "next/cache";
 import { firestore } from "@/firebase/server-init";
 import { adminDb } from "@/firebase/admin-init";
-import { Apartment, Favorite, UserProfile } from "./types";
+import { Apartment, ApartmentCategory, Favorite, UserProfile } from "./types";
 import {
   planApartmentTextSearch,
   matchesAllSearchTokens,
@@ -35,7 +35,7 @@ import { APARTMENTS_CACHE_TAG } from "./apartment-cache-tag";
 import { LISTING_REVALIDATE } from "./cache-policy";
 import { mergeFavoriteIds, normalizeFavoriteIds } from "./favorites";
 import { toApartment } from "./apartment-mapper";
-import { normalizeApartmentCategory } from "./constants";
+import { APARTMENT_CATEGORIES, normalizeApartmentCategory } from "./constants";
 
 export { toApartment } from "./apartment-mapper";
 
@@ -299,6 +299,7 @@ export async function getApartments(
             searchPlan.meaningfulTokens,
             [],
             searchPlan.normalizedPhrase,
+            searchPlan.rawQuery,
           ),
         }))
         .filter((entry) => entry.score > 0);
@@ -348,6 +349,7 @@ export async function getApartments(
               searchPlan.meaningfulTokens,
               [],
               searchPlan.normalizedPhrase,
+              searchPlan.rawQuery,
             ),
           }))
           .filter((entry) => entry.score > 0);
@@ -642,6 +644,35 @@ export const getCachedFeaturedDistrictStats = unstable_cache(
     return stats;
   },
   ["featured-district-stats-v3"],
+  { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
+);
+
+/** Thống kê số căn đang hiển thị công khai theo từng hạng mục (CHDV, Chung cư, Nhà nguyên căn, Văn phòng). */
+export const getCachedPublishedCategoryCounts = unstable_cache(
+  async (): Promise<Record<ApartmentCategory, number>> => {
+    const snaps = await Promise.all(
+      APARTMENT_CATEGORIES.map((cat) =>
+        getCountFromServer(
+          query(
+            apartmentsCollection,
+            where("submissionStatus", "==", "published"),
+            where("category", "==", cat.value),
+          ),
+        ),
+      ),
+    );
+    const counts = {
+      serviced_apartment: 0,
+      condo: 0,
+      whole_house: 0,
+      office: 0,
+    } as Record<ApartmentCategory, number>;
+    APARTMENT_CATEGORIES.forEach((cat, idx) => {
+      counts[cat.value] = snaps[idx]?.data().count ?? 0;
+    });
+    return counts;
+  },
+  ["published-category-counts-v1"],
   { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
 );
 

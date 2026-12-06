@@ -258,7 +258,11 @@ export default function Header() {
   const pathname = usePathname();
   const { user } = useUser();
   const { userData } = useAuthContext();
-  const { items: compareItems, viewingCartItems } = useCompare();
+  const {
+    items: compareItems,
+    viewingCartItems,
+    proposalItems,
+  } = useCompare();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
 
@@ -301,27 +305,27 @@ export default function Header() {
 
   const workspaceMenuItems: DropdownItem[] = [
     {
-      label: "Lịch dẫn khách",
+      label: "Lịch hẹn xem nhà",
       href: isAdminOrDirector ? `/${ADMIN_PATH}/bookings` : "/profile/bookings",
-      description: "Theo dõi & chốt lịch đi xem nhà",
+      description: "Quản lý lịch dẫn khách",
     },
     {
-      label: "Giỏ đề xuất khách",
+      label: "Đề xuất cho khách",
       href: "/profile/proposals",
-      description: "Bộ căn hộ gửi khách & phản hồi",
+      description: "Link bộ căn hộ đã tạo",
       highlight: true,
     },
     {
-      label: isAdminOrDirector ? "Deal & Doanh thu HH" : "Hoa hồng của tôi",
+      label: isAdminOrDirector ? "Hoa hồng & Hợp đồng" : "Hoa hồng của tôi",
       href: isAdminOrDirector ? `/${ADMIN_PATH}/deals` : "/profile/commissions",
       description: isAdminOrDirector
-        ? "Tiến độ thu/chi hoa hồng & nhắc tái ký"
-        : "Theo dõi deal chốt & lịch nhận hoa hồng",
+        ? "Theo dõi doanh thu & tái ký"
+        : "Xem deal chốt & tiền hoa hồng",
     },
     {
-      label: "Tin đã đăng của tôi",
+      label: "Tin của tôi",
       href: "/profile/apartments",
-      description: "Quản lý căn hộ bạn đã đăng",
+      description: "Căn hộ bạn đã đăng",
     },
     ...(canAccessAdminPanel
       ? [
@@ -329,13 +333,14 @@ export default function Header() {
             label:
               userRole === "agent" ? "Khu vực dẫn khách" : "Trang quản trị",
             href: `/${ADMIN_PATH}`,
-            description: "Kho phòng, đối tác & điều hành",
+            description: "Quản lý kho căn & hệ thống",
           },
         ]
       : []),
     {
       label: "Hướng dẫn CTV",
       href: COLLABORATOR_GUIDE_URL,
+      description: "Quy trình làm việc & tính phí",
     },
   ];
 
@@ -468,7 +473,7 @@ export default function Header() {
                   strokeLinejoin="round"
                 />
               </svg>
-              <span className="font-headline whitespace-nowrap text-lg font-bold tracking-tight text-white xl:text-[19px]">
+              <span className="font-serif whitespace-nowrap text-[19px] font-semibold tracking-[0.025em] text-white transition-colors group-hover:text-[#e5c46a] xl:text-[21px]">
                 Hanoi Residences
               </span>
             </Link>
@@ -512,7 +517,21 @@ export default function Header() {
               </Link>
             )}
 
-            {!canSeeCollaboratorGuide && (
+            {user && canSeeCollaboratorGuide ? (
+              <Link
+                href="/profile/proposals"
+                aria-label="Giỏ đề xuất khách"
+                title="Giỏ đề xuất khách"
+                className="relative flex h-8 w-8 xl:h-9 xl:w-9 shrink-0 items-center justify-center rounded-full border border-[#cda533]/50 bg-[#cda533]/15 text-[#f3d684] transition-all hover:border-[#cda533] hover:bg-[#cda533] hover:text-stone-950"
+              >
+                <ClipboardList className="h-4 w-4" />
+                {proposalItems.length > 0 && (
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#cda533] px-1 text-[10px] font-bold text-stone-950">
+                    {proposalItems.length}
+                  </span>
+                )}
+              </Link>
+            ) : (
               <Link
                 href="/gio-xem-nha"
                 aria-label="Giỏ xem nhà"
@@ -596,6 +615,11 @@ export default function Header() {
                 className="relative flex h-9 w-9 items-center justify-center rounded-full border border-[#cda533]/50 bg-[#cda533]/15 text-[#f3d684] transition-all hover:bg-[#cda533]/25"
               >
                 <ClipboardList className="h-4 w-4" />
+                {proposalItems.length > 0 && (
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#cda533] px-1 text-[10px] font-bold text-stone-950">
+                    {proposalItems.length}
+                  </span>
+                )}
               </Link>
             ) : (
               <Link

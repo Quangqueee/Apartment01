@@ -25,10 +25,10 @@ export default function Hero({ totalListings }: { totalListings?: number }) {
         <div className="mx-auto max-w-5xl space-y-5 md:space-y-9">
           {/* Tiêu đề chính phong cách editorial Nestliving */}
           <div className="max-w-2xl space-y-3 md:space-y-4">
-            <h1 className="font-body text-[32px] font-bold leading-[1.1] tracking-tight text-white sm:text-5xl lg:text-[62px]">
+            <h1 className="font-serif text-[36px] font-semibold leading-[1.16] tracking-[-0.01em] text-white sm:text-5xl lg:text-[64px]">
               Căn hộ cho thuê
               <br />
-              tại Hà Nội.
+              tại Hà Nội<span className="text-[#e5c46a]">.</span>
             </h1>
 
             <p className="max-w-xl text-xs leading-relaxed text-stone-200/90 sm:text-base">

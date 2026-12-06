@@ -4,6 +4,7 @@ import { useEffect, useState, useTransition } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Loader2, RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
 import { APARTMENT_CATEGORIES } from "@/lib/constants";
+import type { ApartmentCategory } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { buildSearchHref } from "@/lib/districts";
 import {
@@ -19,7 +20,11 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 
-export default function SearchMobileBar() {
+export default function SearchMobileBar({
+  categoryCounts,
+}: {
+  categoryCounts?: Partial<Record<ApartmentCategory, number>>;
+} = {}) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [open, setOpen] = useState(false);
@@ -163,6 +168,7 @@ export default function SearchMobileBar() {
           </button>
           {APARTMENT_CATEGORIES.map((cat) => {
             const active = activeSingleCategory === cat.value;
+            const count = categoryCounts?.[cat.value];
             return (
               <button
                 key={cat.value}
@@ -171,13 +177,25 @@ export default function SearchMobileBar() {
                   navigateWith({ category: active ? "" : cat.value })
                 }
                 className={cn(
-                  "shrink-0 rounded-full border px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap",
+                  "inline-flex shrink-0 items-center gap-1 rounded-full border px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap",
                   active
                     ? "border-[#1c3326] bg-[#1c3326] text-white"
                     : "border-stone-200 bg-stone-50 text-stone-600",
                 )}
               >
-                {cat.shortLabel}
+                <span>{cat.shortLabel}</span>
+                {typeof count === "number" && (
+                  <span
+                    className={cn(
+                      "rounded-full px-1.5 text-[10px] font-bold tabular-nums",
+                      active
+                        ? "bg-white/20 text-white"
+                        : "bg-stone-200/80 text-stone-700",
+                    )}
+                  >
+                    {count.toLocaleString("vi-VN")}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -211,6 +229,7 @@ export default function SearchMobileBar() {
           <SearchSidebar
             hideQuery
             className="min-h-0 flex-1"
+            categoryCounts={categoryCounts}
             onApplied={() => setOpen(false)}
           />
         </SheetContent>

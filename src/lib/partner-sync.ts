@@ -137,7 +137,7 @@ export const partnerSyncApartmentPayloadSchema = z.object({
     price: z.number().finite().nonnegative(),
     details: z.string().max(50000).optional().default(""),
     address: z.string().trim().max(500).optional().default(""),
-    landlordPhoneNumber: z.string().trim().max(40).optional().default(""),
+    landlordPhoneNumber: z.string().trim().max(200).optional().default(""),
     commission: z.union([z.string().max(100), z.number().finite()]).optional().default(""),
     status: z.enum(["available", "rented"]).optional().default("available"),
     tags: z.array(z.enum(["pet_friendly", "lake_view"])).max(2).optional().default([]),

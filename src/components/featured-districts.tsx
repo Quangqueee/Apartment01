@@ -21,7 +21,7 @@ export default function FeaturedDistricts({
 }) {
   return (
     <section className="py-8">
-      <h2 className="mb-10 text-center font-headline text-3xl font-semibold tracking-tight text-gray-900">
+      <h2 className="mb-10 text-center font-serif text-3xl md:text-4xl font-semibold tracking-[0.01em] leading-snug text-stone-900">
         Khu Vực Tiêu Biểu
       </h2>
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4 lg:gap-6">
@@ -60,7 +60,7 @@ export default function FeaturedDistricts({
 
               {/* Container 1: Tên quận căn giữa tuyệt đối */}
               <div className="absolute inset-0 flex items-center justify-center px-4">
-                <span className="font-headline text-3xl font-bold uppercase tracking-widest text-white drop-shadow-2xl text-center">
+                <span className="font-serif text-[26px] sm:text-3xl font-semibold uppercase tracking-[0.14em] leading-tight text-white drop-shadow-[0_4px_16px_rgba(0,0,0,0.45)] text-center">
                   {district.name}
                 </span>
               </div>

@@ -20,6 +20,7 @@ const AGENT_ALLOWED_PATHS = [
   `/${ADMIN_PATH}`,
   `/${ADMIN_PATH}/users`,
   `/${ADMIN_PATH}/bookings`,
+  `/${ADMIN_PATH}/proposals`,
 ];
 
 function isAgentAllowedPath(pathname: string) {

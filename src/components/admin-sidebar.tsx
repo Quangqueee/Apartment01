@@ -14,6 +14,7 @@ import {
   CalendarClock,
   CalendarDays,
   CheckSquare,
+  ClipboardList,
   Compass,
   Home,
   LayoutGrid,
@@ -104,6 +105,13 @@ const ADMIN_SECTIONS: NavSectionConfig[] = [
         icon: CalendarCheck,
         isActive: (pathname) =>
           pathname.includes("/bookings") && !pathname.includes("/stay-bookings"),
+      },
+      {
+        href: `/${ADMIN_PATH}/proposals`,
+        label: "Giỏ đề xuất khách",
+        tooltip: "Bộ căn hộ đề xuất gửi khách & theo dõi phản hồi",
+        icon: ClipboardList,
+        isActive: (pathname) => pathname.includes("/proposals"),
       },
       {
         href: `/${ADMIN_PATH}/deals`,
@@ -219,6 +227,13 @@ const AGENT_SECTIONS: NavSectionConfig[] = [
         tooltip: "Lịch hẹn được phân công dẫn",
         icon: CalendarCheck,
         isActive: (pathname) => pathname.includes("/bookings"),
+      },
+      {
+        href: `/${ADMIN_PATH}/proposals`,
+        label: "Giỏ đề xuất khách",
+        tooltip: "Bộ căn hộ đề xuất gửi khách & theo dõi phản hồi",
+        icon: ClipboardList,
+        isActive: (pathname) => pathname.includes("/proposals"),
       },
     ],
   },

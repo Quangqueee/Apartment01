@@ -6,6 +6,11 @@ import { canChangeRole, grantId, SHARE_KINDS, sharedView } from '@/lib/sharing-p
 import type { UserRole } from '@/lib/rbac';
 import { directoryText } from '@/lib/director-account-directory';
 import { ADMIN_PATH } from '@/lib/constants';
+import {
+  MAX_PHONE_LIST_LENGTH,
+  normalizePhoneListString,
+  validatePhoneListString,
+} from '@/lib/phone-list';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -28,7 +33,10 @@ const bodySchema = z.discriminatedUnion('action', [
     id: idSchema.optional(), collection: z.enum(managedCollections).optional() }).strict(),
   z.object({ action: z.literal('phone-read'), collection: z.enum(['apartments', 'short_term_apartments']), id: idSchema }).strict(),
   z.object({ action: z.literal('phone-write'), collection: z.enum(['apartments', 'short_term_apartments']), id: idSchema,
-    phone: z.string().trim().max(20).refine(v => v === '' || /^[0-9+() \-]{8,20}$/.test(v)) }).strict(),
+    phone: z.string().trim().max(MAX_PHONE_LIST_LENGTH).refine(
+      v => validatePhoneListString(v, { allowEmpty: true }).valid,
+      { message: 'Danh sách số điện thoại không hợp lệ (tối đa 5 số, mỗi số 8–15 chữ số).' },
+    ) }).strict(),
   z.object({ action: z.literal('role'), uid: uidSchema,
     role: z.enum(['user', 'collaborator', 'landlord', 'agent', 'admin', 'director']),
     approveLandlord: z.boolean().optional() }).strict(),
@@ -158,7 +166,8 @@ export async function POST(request: NextRequest) {
         const apartment = await tx.get(adminDb.doc(`${input.collection}/${input.id}`));
         if (!apartment.exists) throw new AccessError(404, 'Không tìm thấy căn hộ.');
         const contactRef = adminDb.doc(`landlordContacts/${input.collection}~${input.id}`);
-        tx.set(contactRef, { phone: input.phone, updatedBy: actorUid, updatedAt: FieldValue.serverTimestamp() });
+        const normalizedPhone = normalizePhoneListString(input.phone);
+        tx.set(contactRef, { phone: normalizedPhone, updatedBy: actorUid, updatedAt: FieldValue.serverTimestamp() });
         // Never log old or new phone values.
         tx.set(auditRef, audit(actorUid, 'phone-update', contactRef.path, null, { updated: true }));
         return;

@@ -1005,14 +1005,14 @@ export default function ApartmentDetailsPageClient({
                   </h1>
                 </div>
 
-                {/* Thanh hành động phong cách Nestliving */}
+                {/* Thanh hành động gọn gàng, rõ nghĩa */}
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={handleFavoriteToggle}
                     disabled={isFavLoading}
                     className={cn(
-                      "inline-flex items-center gap-2 rounded-full border px-4 py-2 text-xs md:text-sm font-semibold transition-all active:scale-[0.98]",
+                      "inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs md:text-[13px] font-semibold transition-all active:scale-[0.98]",
                       isFavorited
                         ? "border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100"
                         : "border-stone-300 bg-white text-stone-800 hover:border-stone-400 hover:bg-stone-50",
@@ -1020,11 +1020,11 @@ export default function ApartmentDetailsPageClient({
                   >
                     <Heart
                       className={cn(
-                        "h-4 w-4 shrink-0",
+                        "h-3.5 w-3.5 shrink-0",
                         isFavorited && "fill-current",
                       )}
                     />
-                    {isFavorited ? "Đã lưu" : "Lưu tin"}
+                    {isFavorited ? "Đã lưu" : "Lưu"}
                   </button>
 
                   <button
@@ -1032,7 +1032,7 @@ export default function ApartmentDetailsPageClient({
                     onClick={() => toggleCompare(apartment)}
                     aria-pressed={compared}
                     className={cn(
-                      "inline-flex items-center gap-2 rounded-full border px-4 py-2 text-xs md:text-sm font-semibold transition-all active:scale-[0.98]",
+                      "inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs md:text-[13px] font-semibold transition-all active:scale-[0.98]",
                       compared
                         ? "border-[#cda533] bg-[#faf7f0] text-stone-900"
                         : "border-stone-300 bg-white text-stone-800 hover:border-stone-400 hover:bg-stone-50",
@@ -1040,13 +1040,13 @@ export default function ApartmentDetailsPageClient({
                   >
                     <span
                       className={cn(
-                        "flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors",
+                        "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border transition-colors",
                         compared
                           ? "border-[#cda533] bg-[#cda533] text-white"
                           : "border-stone-400 bg-white",
                       )}
                     >
-                      {compared && <Check className="h-3 w-3 stroke-[3]" />}
+                      {compared && <Check className="h-2.5 w-2.5 stroke-[3]" />}
                     </span>
                     So sánh
                   </button>
@@ -1054,9 +1054,9 @@ export default function ApartmentDetailsPageClient({
                   <button
                     type="button"
                     onClick={handleOpenShare}
-                    className="inline-flex items-center gap-2 rounded-full border border-stone-300 bg-white px-4 py-2 text-xs md:text-sm font-semibold text-stone-800 transition-all hover:border-stone-400 hover:bg-stone-50 active:scale-[0.98]"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-stone-300 bg-white px-3.5 py-1.5 text-xs md:text-[13px] font-semibold text-stone-800 transition-all hover:border-stone-400 hover:bg-stone-50 active:scale-[0.98]"
                   >
-                    <Share className="h-4 w-4 shrink-0" />
+                    <Share className="h-3.5 w-3.5 shrink-0" />
                     Chia sẻ
                   </button>
 
@@ -1067,13 +1067,13 @@ export default function ApartmentDetailsPageClient({
                         onClick={() => toggleViewingCart(apartment)}
                         aria-pressed={inViewingCart}
                         className={cn(
-                          "inline-flex items-center gap-2 rounded-full border px-4 py-2 text-xs md:text-sm font-semibold transition-all active:scale-[0.98]",
+                          "inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs md:text-[13px] font-semibold transition-all active:scale-[0.98]",
                           inViewingCart
                             ? "border-[#cda533] bg-[#faf7f0] text-stone-900"
                             : "border-stone-900 bg-stone-900 text-white hover:bg-stone-800",
                         )}
                       >
-                        <ShoppingBag className="h-4 w-4 shrink-0" />
+                        <ShoppingBag className="h-3.5 w-3.5 shrink-0" />
                         {inViewingCart
                           ? `Đã vào giỏ xem (${viewingCartItems.length})`
                           : "Thêm vào giỏ xem"}
@@ -1082,7 +1082,7 @@ export default function ApartmentDetailsPageClient({
                       {viewingCartItems.length > 0 && (
                         <Link
                           href="/gio-xem-nha"
-                          className="inline-flex items-center gap-1.5 rounded-full border border-[#cda533]/70 bg-[#cda533]/15 px-3.5 py-2 text-xs md:text-sm font-bold text-stone-900 hover:bg-[#cda533]/25 transition-colors"
+                          className="inline-flex items-center gap-1.5 rounded-full border border-[#cda533]/70 bg-[#cda533]/15 px-3.5 py-1.5 text-xs md:text-[13px] font-bold text-stone-900 hover:bg-[#cda533]/25 transition-colors"
                         >
                           Đặt lịch ngay ({viewingCartItems.length})
                           <ArrowRight className="h-3.5 w-3.5" />
@@ -1093,29 +1093,34 @@ export default function ApartmentDetailsPageClient({
 
                   {isCollaborator && (
                     <>
+                      <span
+                        aria-hidden="true"
+                        className="hidden sm:inline-block h-5 w-px bg-stone-200 mx-0.5"
+                      />
+
                       <button
                         type="button"
                         onClick={handleCopyZaloPost}
-                        className="inline-flex items-center gap-2 rounded-full border border-[#cda533]/70 bg-[#faf7f0] px-4 py-2 text-xs md:text-sm font-semibold text-stone-900 transition-all hover:bg-[#cda533] hover:text-stone-950 active:scale-[0.98]"
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[#cda533]/70 bg-[#faf7f0] px-3.5 py-1.5 text-xs md:text-[13px] font-semibold text-stone-900 transition-all hover:bg-[#cda533] hover:text-stone-950 active:scale-[0.98]"
                       >
                         {zaloCopied ? (
-                          <Check className="h-4 w-4 shrink-0 text-emerald-600" />
+                          <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
                         ) : (
-                          <Copy className="h-4 w-4 shrink-0 text-[#9b8052]" />
+                          <Copy className="h-3.5 w-3.5 shrink-0 text-[#9b8052]" />
                         )}
-                        {zaloCopied ? "Đã copy tin!" : "Copy tin gửi khách"}
+                        {zaloCopied ? "Đã copy!" : "Copy tin"}
                       </button>
 
                       <button
                         type="button"
                         onClick={handleDownloadImages}
                         disabled={isDownloading}
-                        className="inline-flex items-center gap-2 rounded-full border border-stone-300 bg-white px-4 py-2 text-xs md:text-sm font-semibold text-stone-800 transition-all hover:border-[#cda533] hover:bg-[#faf7f0] hover:text-[#9b8052] active:scale-[0.98] disabled:opacity-60"
+                        className="inline-flex items-center gap-1.5 rounded-full border border-stone-300 bg-white px-3.5 py-1.5 text-xs md:text-[13px] font-semibold text-stone-800 transition-all hover:border-[#cda533] hover:bg-[#faf7f0] hover:text-[#9b8052] active:scale-[0.98] disabled:opacity-60"
                       >
                         {isDownloading ? (
-                          <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                          <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
                         ) : (
-                          <Download className="h-4 w-4 shrink-0" />
+                          <Download className="h-3.5 w-3.5 shrink-0" />
                         )}
                         Tải ảnh
                         {apartment.imageUrls?.length
@@ -1128,23 +1133,27 @@ export default function ApartmentDetailsPageClient({
                         onClick={() => toggleProposalCart(apartment)}
                         aria-pressed={inProposalCart}
                         className={cn(
-                          "inline-flex items-center gap-2 rounded-full border px-4 py-2 text-xs md:text-sm font-semibold transition-all active:scale-[0.98]",
+                          "inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs md:text-[13px] font-semibold transition-all active:scale-[0.98]",
                           inProposalCart
                             ? "border-[#cda533] bg-[#faf7f0] text-stone-900"
                             : "border-stone-300 bg-white text-stone-800 hover:border-[#cda533] hover:bg-[#faf7f0]",
                         )}
                       >
-                        <FolderPlus className="h-4 w-4 shrink-0 text-[#9b8052]" />
-                        {inProposalCart ? "Đã trong giỏ đề xuất" : "Thêm vào giỏ đề xuất"}
+                        {inProposalCart ? (
+                          <Check className="h-3.5 w-3.5 shrink-0 text-[#9b8052]" />
+                        ) : (
+                          <FolderPlus className="h-3.5 w-3.5 shrink-0 text-[#9b8052]" />
+                        )}
+                        {inProposalCart ? "Đã chọn gửi" : "Chọn gửi khách"}
                       </button>
 
                       <button
                         type="button"
                         onClick={() => setProposalOpen(true)}
-                        className="inline-flex items-center gap-2 rounded-full border border-stone-900 bg-stone-900 px-4 py-2 text-xs md:text-sm font-semibold text-[#f3d684] transition-all hover:bg-stone-800 active:scale-[0.98]"
+                        className="inline-flex items-center gap-1.5 rounded-full border border-stone-900 bg-stone-900 px-3.5 py-1.5 text-xs md:text-[13px] font-semibold text-[#f3d684] transition-all hover:bg-stone-800 active:scale-[0.98]"
                       >
-                        <FolderPlus className="h-4 w-4 shrink-0" />
-                        Tạo link đề xuất
+                        <LinkIcon className="h-3.5 w-3.5 shrink-0" />
+                        Tạo link khách
                       </button>
                     </>
                   )}

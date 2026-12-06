@@ -11,6 +11,11 @@ import {
   notifyTelegramPendingSubmission,
   notifyTelegramSafe,
 } from "@/lib/telegram-bot";
+import {
+  MAX_PHONE_LIST_LENGTH,
+  normalizePhoneListString,
+  validatePhoneListString,
+} from "@/lib/phone-list";
 import { generateSearchKeywords } from "@/lib/utils";
 
 export const runtime = "nodejs";
@@ -36,7 +41,7 @@ const schema = z.discriminatedUnion("kind", [
     ...common,
     sourceCode: z.string().trim().min(1).max(100),
     address: z.string().trim().min(1).max(500),
-    landlordPhoneNumber: z.string().max(30),
+    landlordPhoneNumber: z.string().max(MAX_PHONE_LIST_LENGTH),
     tags: z.array(z.enum(["pet_friendly", "lake_view"])).max(2).optional(),
     serviceFees: z.string().max(1000).optional(),
     electricityFee: z.string().max(200).optional(),
@@ -45,11 +50,11 @@ const schema = z.discriminatedUnion("kind", [
     deposit: z.string().max(200).optional(),
     minimumLease: z.string().max(200).optional(),
     availabilityCheckedAt: z.string().max(20).optional(),
-    actualLandlordPhone: z.string().trim().max(20).optional(),
+    actualLandlordPhone: z.string().trim().max(MAX_PHONE_LIST_LENGTH).optional(),
   }).strict() }).strict(),
   z.object({ kind: z.literal("landlord"), requestId: z.string().uuid(), data: z.object({
     ...common,
-    contactPhone: z.string().max(30),
+    contactPhone: z.string().max(MAX_PHONE_LIST_LENGTH),
   }).strict() }).strict(),
 ]);
 
@@ -80,13 +85,24 @@ export async function POST(request: NextRequest) {
       if (actualLandlordPhone && actor?.role !== "director") {
         throw new CreateError(403, "Chỉ Giám đốc mới được lưu số chủ nhà thật.");
       }
-      if (actualLandlordPhone && !/^[0-9+() \-]{8,20}$/.test(actualLandlordPhone)) {
-        throw new CreateError(400, "Số chủ nhà thật không hợp lệ (8-20 ký tự số).");
+      if (actualLandlordPhone) {
+        const checkedActual = validatePhoneListString(actualLandlordPhone, { allowEmpty: true });
+        if (!checkedActual.valid) {
+          throw new CreateError(
+            400,
+            checkedActual.error || "Số chủ nhà thật không hợp lệ (8-15 chữ số mỗi số).",
+          );
+        }
+        actualLandlordPhone = checkedActual.normalized;
       }
+      const normalizedDisplayPhone =
+        normalizePhoneListString(data.landlordPhoneNumber) ||
+        data.landlordPhoneNumber.trim();
       const effectiveStatus = data.status || "available";
       const syncConfig = getPartnerSyncConfig();
       payload = {
         ...data,
+        landlordPhoneNumber: normalizedDisplayPhone,
         category: data.category || "serviced_apartment",
         commission: data.commission ?? "",
         aiContent: data.aiContent ?? null,
@@ -101,7 +117,9 @@ export async function POST(request: NextRequest) {
         availabilityCheckedAt:
           data.availabilityCheckedAt ||
           (effectiveStatus === "available" ? todayVietnamIso() : ""),
-        searchKeywords: generateSearchKeywords(`${data.title} ${data.address} ${data.district} ${data.sourceCode}`.trim()),
+        searchKeywords: generateSearchKeywords(
+          `${data.title} ${data.address} ${data.district} ${data.sourceCode} ${normalizedDisplayPhone}`.trim(),
+        ),
         submissionStatus: "published",
         ownerAdminId: uid,
         syncMeta: {
@@ -112,16 +130,19 @@ export async function POST(request: NextRequest) {
       };
     } else {
       const data = input.data;
+      const normalizedContactPhone =
+        normalizePhoneListString(data.contactPhone) || data.contactPhone.trim();
       const effectiveStatus = data.status || "available";
       payload = {
         ...data,
+        contactPhone: normalizedContactPhone,
         category: data.category || "serviced_apartment",
         commission: data.commission ?? "",
         aiContent: data.aiContent ?? null,
         status: effectiveStatus,
         sourceCode: "",
         address: data.district,
-        landlordPhoneNumber: data.contactPhone,
+        landlordPhoneNumber: normalizedContactPhone,
         tags: [],
         availabilityCheckedAt:
           effectiveStatus === "available" ? todayVietnamIso() : "",

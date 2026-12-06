@@ -1,6 +1,15 @@
 "use client";
 import { LandlordContact } from "@/components/landlord-contact";
-import DuplicateWarningPanel from "@/components/duplicate-warning-panel";
+import { MultiPhoneInput } from "@/components/multi-phone-input";
+import {
+  DuplicateConfirmDialog,
+  checkApartmentDuplicates,
+} from "@/components/duplicate-warning-panel";
+import type { DuplicateMatchItem } from "@/lib/apartment-duplicate";
+import {
+  normalizePhoneListString,
+  validatePhoneListString,
+} from "@/lib/phone-list";
 import React from "react";
 
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -190,11 +199,16 @@ const formSchema = z
           message: "Vui lòng nhập địa chỉ chính xác.",
         });
       }
-      if (!data.landlordPhoneNumber || !data.landlordPhoneNumber.trim()) {
+      const displayPhoneCheck = validatePhoneListString(
+        data.landlordPhoneNumber,
+        { allowEmpty: false },
+      );
+      if (!displayPhoneCheck.valid) {
         ctx.addIssue({
           code: "custom",
           path: ["landlordPhoneNumber"],
-          message: "Vui lòng nhập số liên hệ hiển thị.",
+          message:
+            displayPhoneCheck.error || "Vui lòng nhập số liên hệ hiển thị hợp lệ.",
         });
       }
       if (!data.status) {
@@ -205,11 +219,14 @@ const formSchema = z
         });
       }
     } else {
-      if (!data.contactPhone || data.contactPhone.trim().length < 8) {
+      const contactPhoneCheck = validatePhoneListString(data.contactPhone, {
+        allowEmpty: false,
+      });
+      if (!contactPhoneCheck.valid) {
         ctx.addIssue({
           code: "custom",
           path: ["contactPhone"],
-          message: "Số điện thoại không hợp lệ.",
+          message: contactPhoneCheck.error || "Số điện thoại không hợp lệ.",
         });
       }
     }
@@ -459,7 +476,16 @@ export default function ApartmentForm({
   const router = useRouter();
   const { user, userData } = useAppAuth();
   const isDirector = userData?.role === "director";
+  const isAdminRole =
+    mode !== "landlord" &&
+    (userData?.role === "admin" || userData?.role === "director");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isCheckingDuplicates, setIsCheckingDuplicates] = useState(false);
+  const [duplicateMatches, setDuplicateMatches] = useState<DuplicateMatchItem[]>([]);
+  const [duplicateDialogOpen, setDuplicateDialogOpen] = useState(false);
+  const [pendingSubmitValues, setPendingSubmitValues] = useState<z.infer<
+    typeof formSchema
+  > | null>(null);
   const [isProcessingImages, setIsProcessingImages] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [isGeneratingAi, setIsGeneratingAi] = useState(false);
@@ -925,29 +951,7 @@ export default function ApartmentForm({
     });
   };
 
-  async function onSubmit(values: z.infer<typeof formSchema>) {
-    if (isProcessingImages) {
-      toast({
-        variant: "destructive",
-        title: "Ảnh đang được xử lý",
-        description: "Vui lòng đợi ảnh nén xong rồi bấm lưu lại.",
-      });
-      return;
-    }
-
-    if (previewItems.length === 0) {
-      form.setError("imageUrls", {
-        type: "manual",
-        message: "Vui lòng tải lên ít nhất 1 ảnh.",
-      });
-      toast({
-        variant: "destructive",
-        title: "Thiếu hình ảnh",
-        description: "Vui lòng tải lên ít nhất 1 ảnh.",
-      });
-      return;
-    }
-
+  async function executeSave(values: z.infer<typeof formSchema>) {
     if (!user?.uid) {
       toast({
         variant: "destructive",
@@ -1034,7 +1038,10 @@ export default function ApartmentForm({
         availabilityCheckedAt: values.availabilityCheckedAt,
         aiContent: aiContentData,
         address: values.address || "",
-        landlordPhoneNumber: values.landlordPhoneNumber || "",
+        landlordPhoneNumber:
+          normalizePhoneListString(values.landlordPhoneNumber) ||
+          values.landlordPhoneNumber ||
+          "",
         status: values.status || "available",
         tags: (values.tags || []).filter(
           (tag): tag is FeatureTag =>
@@ -1052,7 +1059,10 @@ export default function ApartmentForm({
         price: values.price,
         details: values.details,
         commission: values.commission,
-        contactPhone: values.contactPhone || "",
+        contactPhone:
+          normalizePhoneListString(values.contactPhone) ||
+          values.contactPhone ||
+          "",
         status: values.status || "available",
         imageUrls: uploadedUrls,
         aiContent: {
@@ -1081,8 +1091,18 @@ export default function ApartmentForm({
         }
       } else {
         const trimmedActualPhone = actualLandlordPhone.trim();
-        if (!apartment?.id && isDirector && trimmedActualPhone && !/^[0-9+() \-]{8,20}$/.test(trimmedActualPhone)) {
-          throw new Error("Số chủ nhà thật không hợp lệ (8-20 ký tự số).");
+        let normalizedActualPhone = "";
+        if (!apartment?.id && isDirector && trimmedActualPhone) {
+          const checkedActual = validatePhoneListString(trimmedActualPhone, {
+            allowEmpty: true,
+          });
+          if (!checkedActual.valid) {
+            throw new Error(
+              checkedActual.error ||
+                "Số chủ nhà thật không hợp lệ (8-15 chữ số mỗi số).",
+            );
+          }
+          normalizedActualPhone = checkedActual.normalized;
         }
         const { imageUrlsJson: _imageUrlsJson, ...adminFields } = adminPayload;
         if (!apartment?.id) createRequestIdRef.current ||= crypto.randomUUID();
@@ -1090,8 +1110,8 @@ export default function ApartmentForm({
           {
             ...adminFields,
             imageUrls: uploadedUrls,
-            ...(!apartment?.id && isDirector && trimmedActualPhone
-              ? { actualLandlordPhone: trimmedActualPhone }
+            ...(!apartment?.id && isDirector && normalizedActualPhone
+              ? { actualLandlordPhone: normalizedActualPhone }
               : {}),
           },
           apartment?.id,
@@ -1130,6 +1150,7 @@ export default function ApartmentForm({
       }, 100);
     } catch (error: any) {
       console.error("Lỗi khi cập nhật căn hộ:", error);
+      setDuplicateDialogOpen(false);
       toast({
         variant: "destructive",
         title: "Lỗi Hệ thống",
@@ -1141,31 +1162,81 @@ export default function ApartmentForm({
     }
   }
 
+  async function onSubmit(values: z.infer<typeof formSchema>) {
+    if (isProcessingImages) {
+      toast({
+        variant: "destructive",
+        title: "Ảnh đang được xử lý",
+        description: "Vui lòng đợi ảnh nén xong rồi bấm lưu lại.",
+      });
+      return;
+    }
+
+    if (previewItems.length === 0) {
+      form.setError("imageUrls", {
+        type: "manual",
+        message: "Vui lòng tải lên ít nhất 1 ảnh.",
+      });
+      toast({
+        variant: "destructive",
+        title: "Thiếu hình ảnh",
+        description: "Vui lòng tải lên ít nhất 1 ảnh.",
+      });
+      return;
+    }
+
+    if (!user?.uid) {
+      toast({
+        variant: "destructive",
+        title: "Chưa đăng nhập",
+        description: "Vui lòng đăng nhập lại rồi thử gửi tin.",
+      });
+      return;
+    }
+
+    // Chỉ quét trùng đúng 1 lần khi bấm Lưu (không quét lúc đang nhập liệu)
+    setIsCheckingDuplicates(true);
+    let foundMatches: DuplicateMatchItem[] = [];
+    try {
+      const token = await user.getIdToken();
+      foundMatches = await checkApartmentDuplicates(token, {
+        title: values.title,
+        address: mode === "landlord" ? "" : values.address || "",
+        district: values.district,
+        sourceCode: mode === "landlord" ? "" : values.sourceCode || "",
+        roomType: values.roomType,
+        category: values.category || DEFAULT_APARTMENT_CATEGORY,
+        price: values.price,
+        area: values.area,
+        excludeId: apartment?.id || "",
+      });
+    } catch (error) {
+      console.error("Kiểm tra trùng căn hộ thất bại, tiếp tục lưu:", error);
+    } finally {
+      setIsCheckingDuplicates(false);
+    }
+
+    if (foundMatches.length > 0) {
+      setDuplicateMatches(foundMatches);
+      setPendingSubmitValues(values);
+      setDuplicateDialogOpen(true);
+      return;
+    }
+
+    await executeSave(values);
+  }
+
+  const handleConfirmSaveDespiteDuplicates = async () => {
+    if (!pendingSubmitValues || isSubmitting) return;
+    await executeSave(pendingSubmitValues);
+  };
+
   const watchedSeoTitle = form.watch("seoTitle") || "";
   const watchedSeoDesc = form.watch("seoDescription") || "";
-  const watchedTitle = form.watch("title") || "";
-  const watchedAddress = form.watch("address") || "";
-  const watchedDistrict = form.watch("district") || "";
-  const watchedSourceCode = form.watch("sourceCode") || "";
-  const watchedRoomType = form.watch("roomType") || "";
-  const watchedCategory = form.watch("category") || "";
-  const watchedPrice = form.watch("price");
-  const watchedArea = form.watch("area");
 
   return (
     <Form {...form}>
       <form onSubmit={form.handleSubmit(onSubmit, onInvalid)} className="space-y-6 pb-16">
-        <DuplicateWarningPanel
-          title={watchedTitle}
-          address={watchedAddress}
-          district={watchedDistrict}
-          sourceCode={watchedSourceCode}
-          roomType={watchedRoomType}
-          category={watchedCategory}
-          price={watchedPrice}
-          area={watchedArea}
-          excludeId={apartment?.id}
-        />
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
           <div className="space-y-6 lg:col-span-8">
             <Card className="border-gray-200 shadow-sm">
@@ -1888,8 +1959,17 @@ export default function ApartmentForm({
                       <FormItem>
                         <FormLabel>Số liên hệ hiển thị *</FormLabel>
                         <FormControl>
-                          <Input placeholder="VD: 0812442111" {...field} />
+                          <MultiPhoneInput
+                            value={field.value || ""}
+                            onChange={field.onChange}
+                            placeholder="VD: 0812442111"
+                            addButtonLabel="Thêm số liên lạc"
+                            ariaLabelPrefix="Số liên hệ hiển thị"
+                          />
                         </FormControl>
+                        <FormDescription className="text-[11px]">
+                          Có thể thêm nhiều số (tối đa 5 số) hoặc dán nhiều số ngăn cách bởi dấu phẩy.
+                        </FormDescription>
                         <FormMessage />
                       </FormItem>
                     )}
@@ -1919,8 +1999,17 @@ export default function ApartmentForm({
                       <FormItem>
                         <FormLabel>Số điện thoại liên hệ *</FormLabel>
                         <FormControl>
-                          <Input placeholder="VD: 09xxxxxxxx" {...field} />
+                          <MultiPhoneInput
+                            value={field.value || ""}
+                            onChange={field.onChange}
+                            placeholder="VD: 09xxxxxxxx"
+                            addButtonLabel="Thêm số liên lạc"
+                            ariaLabelPrefix="Số điện thoại liên hệ"
+                          />
                         </FormControl>
+                        <FormDescription className="text-[11px]">
+                          Có thể thêm nhiều số liên lạc (tối đa 5 số) để admin dễ liên hệ hơn.
+                        </FormDescription>
                         <FormMessage />
                       </FormItem>
                     )}
@@ -1933,25 +2022,27 @@ export default function ApartmentForm({
               <CardContent className="p-4 space-y-2.5">
                 <Button
                   type="submit"
-                  disabled={isSubmitting || isProcessingImages}
+                  disabled={isSubmitting || isProcessingImages || isCheckingDuplicates}
                   className="w-full h-11 bg-[#cda533] hover:bg-[#b88e22] text-white font-bold text-sm shadow-sm"
                 >
-                  {(isSubmitting || isProcessingImages) ? (
+                  {(isSubmitting || isProcessingImages || isCheckingDuplicates) ? (
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                   ) : (
                     <CheckCircle2 className="mr-2 h-4 w-4" />
                   )}
                   {isProcessingImages
                     ? "Đang nén ảnh..."
-                    : isSubmitting
-                      ? "Đang lưu dữ liệu..."
-                      : mode === "landlord"
-                        ? apartment
-                          ? "Lưu thay đổi"
-                          : "Gửi tin đăng"
-                        : apartment
-                          ? "Lưu thay đổi căn hộ"
-                          : "Đăng căn hộ mới"}
+                    : isCheckingDuplicates
+                      ? "Đang kiểm tra trùng lặp..."
+                      : isSubmitting
+                        ? "Đang lưu dữ liệu..."
+                        : mode === "landlord"
+                          ? apartment
+                            ? "Lưu thay đổi"
+                            : "Gửi tin đăng"
+                          : apartment
+                            ? "Lưu thay đổi căn hộ"
+                            : "Đăng căn hộ mới"}
                 </Button>
                 <Button variant="outline" asChild className="w-full h-10">
                   <Link
@@ -1969,6 +2060,37 @@ export default function ApartmentForm({
           </div>
         </div>
       </form>
+
+      <DuplicateConfirmDialog
+        open={duplicateDialogOpen}
+        onOpenChange={setDuplicateDialogOpen}
+        matches={duplicateMatches}
+        candidateSummary={
+          pendingSubmitValues
+            ? {
+                title: pendingSubmitValues.title,
+                district: pendingSubmitValues.district,
+                roomType: pendingSubmitValues.roomType,
+                price: pendingSubmitValues.price,
+                area: pendingSubmitValues.area,
+                sourceCode:
+                  mode === "landlord" ? undefined : pendingSubmitValues.sourceCode,
+              }
+            : undefined
+        }
+        isAdmin={isAdminRole}
+        isSaving={isSubmitting}
+        confirmLabel={
+          mode === "landlord"
+            ? apartment
+              ? "Vẫn lưu thay đổi"
+              : "Vẫn gửi tin đăng"
+            : apartment
+              ? "Vẫn lưu thay đổi"
+              : "Vẫn đăng căn hộ mới"
+        }
+        onConfirmSave={handleConfirmSaveDespiteDuplicates}
+      />
     </Form>
   );
 }

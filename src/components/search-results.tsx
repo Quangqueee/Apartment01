@@ -1,4 +1,9 @@
-import { getCachedHomeApartments, getCachedHomeApartmentsPage, getCachedPublishedApartments } from "@/lib/data";
+import {
+  getCachedHomeApartments,
+  getCachedHomeApartmentsPage,
+  getCachedPublishedApartments,
+  getCachedPublishedCategoryCounts,
+} from "@/lib/data";
 import Header from "@/components/header";
 import Footer from "@/components/footer";
 import SortControls from "@/components/sort-controls";
@@ -7,7 +12,7 @@ import SearchMobileBar from "@/components/search-mobile-bar";
 import SearchPagination from "@/components/search-pagination";
 import ApartmentCard from "@/components/apartment-card";
 import { APARTMENT_CATEGORIES } from "@/lib/constants";
-import type { Apartment } from "@/lib/types";
+import type { Apartment, ApartmentCategory } from "@/lib/types";
 import { Suspense } from "react";
 import { cn } from "@/lib/utils";
 
@@ -81,23 +86,28 @@ export default async function SearchResults({
   let apartments: Apartment[] = [];
   let totalResults = 0;
   let nextCursor: string | null = null;
+  let categoryCounts: Record<ApartmentCategory, number> | undefined;
 
   try {
     // Cùng bộ dữ liệu/khóa cache với trang chủ khi không có bộ lọc.
     // Cursor cũ trên URL vẫn điều hướng theo page để số lượng luôn đồng bộ.
     const defaultListing = !query && !district && !category && !price && !roomType && (!sort || sort === "newest");
-    const result = defaultListing
-      ? requestedPage === 1
-        ? await getCachedHomeApartments()
-        : await getCachedHomeApartmentsPage(requestedPage, SEARCH_PAGE_SIZE)
-      : await getCachedPublishedApartments(
-          query, district, price, roomType,
-          cursor || before ? 1 : requestedPage,
-          SEARCH_PAGE_SIZE, sort, cursor, before, category,
-        );
+    const [result, counts] = await Promise.all([
+      defaultListing
+        ? requestedPage === 1
+          ? getCachedHomeApartments()
+          : getCachedHomeApartmentsPage(requestedPage, SEARCH_PAGE_SIZE)
+        : getCachedPublishedApartments(
+            query, district, price, roomType,
+            cursor || before ? 1 : requestedPage,
+            SEARCH_PAGE_SIZE, sort, cursor, before, category,
+          ),
+      getCachedPublishedCategoryCounts().catch(() => undefined),
+    ]);
     apartments = result.apartments;
     totalResults = result.totalResults;
     nextCursor = result.nextCursor;
+    categoryCounts = counts;
   } catch (error) {
     console.error("Lỗi khi tải danh sách căn hộ tìm kiếm:", error);
   }
@@ -109,7 +119,7 @@ export default async function SearchResults({
     <div className="flex min-h-screen flex-col overflow-x-clip bg-white">
       <Header />
       <Suspense fallback={null}>
-        <SearchMobileBar />
+        <SearchMobileBar categoryCounts={categoryCounts} />
       </Suspense>
 
       <main className="flex-1 overflow-x-clip">
@@ -127,7 +137,10 @@ export default async function SearchResults({
                   Bộ lọc tìm kiếm
                 </h2>
                 <Suspense fallback={null}>
-                  <SearchSidebar className="min-h-0" />
+                  <SearchSidebar
+                    className="min-h-0"
+                    categoryCounts={categoryCounts}
+                  />
                 </Suspense>
               </div>
             </aside>

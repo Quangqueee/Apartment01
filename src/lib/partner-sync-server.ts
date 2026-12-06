@@ -13,6 +13,7 @@ import {
   type PartnerSyncApartmentPayload,
   type PartnerSyncOutboxItem,
 } from "@/lib/partner-sync";
+import { fitPhoneListToLength } from "@/lib/phone-list";
 
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024; // 15MB — khớp storage.rules
 const IMAGE_FETCH_TIMEOUT_MS = 15_000;
@@ -131,7 +132,10 @@ export function buildOutboundApartmentPayload(params: {
       price: Math.max(0, Number(apartmentData.price) || 0),
       details: String(apartmentData.details || ""),
       address: String(apartmentData.address || "").trim(),
-      landlordPhoneNumber: String(apartmentData.landlordPhoneNumber || "").trim(),
+      landlordPhoneNumber: fitPhoneListToLength(
+        String(apartmentData.landlordPhoneNumber || ""),
+        40,
+      ),
       commission,
       status: apartmentData.status === "rented" ? "rented" : "available",
       tags: rawTags,

@@ -831,7 +831,7 @@ export default function BookingWidget({
             </div>
           </div>
         ) : (
-          <div className="flex flex-col overflow-hidden rounded-2xl border border-stone-200/90 bg-white shadow-[0_12px_36px_rgba(28,25,23,0.08)] max-h-[calc(100vh-8rem)]">
+          <div className="flex flex-col overflow-hidden rounded-2xl border border-stone-200/90 bg-white shadow-[0_12px_36px_rgba(28,25,23,0.08)]">
             {/* Header báo giá & trạng thái kiểu Nestliving */}
             <div className="shrink-0 border-b border-stone-200/80 bg-[#faf8f4] px-5 py-4 space-y-2">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -863,7 +863,7 @@ export default function BookingWidget({
               </p>
             </div>
 
-            <div className="overflow-y-auto overflow-x-hidden px-5 py-4">
+            <div className="px-5 py-4">
               <form onSubmit={handleSubmit} className="flex flex-col gap-3.5">
                 {renderLeadFields()}
 

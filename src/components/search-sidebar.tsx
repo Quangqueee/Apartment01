@@ -3,6 +3,7 @@
 import { useEffect, useState, useTransition } from "react";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { APARTMENT_CATEGORIES, HANOI_DISTRICTS, ROOM_TYPES } from "@/lib/constants";
+import type { ApartmentCategory } from "@/lib/types";
 import {
   buildSearchHref,
   districtFromPathname,
@@ -44,10 +45,12 @@ export default function SearchSidebar({
   className,
   onApplied,
   hideQuery = false,
+  categoryCounts,
 }: {
   className?: string;
   onApplied?: () => void;
   hideQuery?: boolean;
+  categoryCounts?: Partial<Record<ApartmentCategory, number>>;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -145,6 +148,7 @@ export default function SearchSidebar({
         <div className="flex flex-wrap gap-1.5 overflow-x-hidden">
           {APARTMENT_CATEGORIES.map((item) => {
             const checked = categories.includes(item.value);
+            const count = categoryCounts?.[item.value];
             return (
               <button
                 key={item.value}
@@ -154,13 +158,25 @@ export default function SearchSidebar({
                   setCategories(toggleValue(categories, item.value))
                 }
                 className={cn(
-                  "inline-flex h-8 max-w-full items-center rounded-full border px-3 text-xs font-semibold transition-colors",
+                  "inline-flex h-8 max-w-full items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors",
                   checked
                     ? "border-[#cda533] bg-[#cda533] text-white"
                     : "border-gray-200 bg-white text-gray-700 hover:border-gray-300",
                 )}
               >
-                {item.label}
+                <span>{item.label}</span>
+                {typeof count === "number" && (
+                  <span
+                    className={cn(
+                      "rounded-full px-1.5 text-[10px] font-bold tabular-nums",
+                      checked
+                        ? "bg-white/25 text-white"
+                        : "bg-stone-100 text-stone-600",
+                    )}
+                  >
+                    {count.toLocaleString("vi-VN")}
+                  </span>
+                )}
               </button>
             );
           })}

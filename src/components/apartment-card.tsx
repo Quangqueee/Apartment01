@@ -620,8 +620,8 @@ export default memo(function ApartmentCard({
                 <span>
                   {isCollaborator
                     ? cardCartSelected
-                      ? "Trong giỏ"
-                      : "Vào giỏ"
+                      ? "Đã đề xuất"
+                      : "Đề xuất"
                     : "So sánh"}
                 </span>
               </button>

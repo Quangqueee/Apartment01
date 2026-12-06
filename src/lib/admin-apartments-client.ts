@@ -16,7 +16,10 @@ import {
 import { db } from "@/firebase";
 import { APARTMENT_CATEGORIES } from "@/lib/constants";
 import { isMissingLeaseTerms } from "@/lib/lease-terms-extractor";
-import { matchesAllSearchTokens, planApartmentTextSearch } from "@/lib/utils";
+import {
+  planApartmentTextSearch,
+  scoreApartmentSearchMatch,
+} from "@/lib/utils";
 import type { Apartment, ApartmentCategory } from "@/lib/types";
 
 const COLLECTION = "apartments";
@@ -36,9 +39,43 @@ export type AdminSortOption =
   | "source-asc"
   | "available-first";
 
+export type CategoryCountMap = Record<ApartmentCategory, number>;
+
+const EMPTY_CATEGORY_COUNTS: CategoryCountMap = {
+  serviced_apartment: 0,
+  condo: 0,
+  whole_house: 0,
+  office: 0,
+};
+
 const VALID_CATEGORY_SET = new Set<string>(
   APARTMENT_CATEGORIES.map((item) => item.value),
 );
+
+// Cache tạm toàn bộ kho trên RAM của phiên admin (2 phút) cho các nhánh fallback tìm kiếm/lọc nâng cao
+// giúp tránh đọc lại 1.300+ doc Firestore mỗi lần gõ từ khóa khác nhau.
+const ADMIN_BROAD_CACHE_TTL_MS = 2 * 60 * 1000;
+let adminBroadCache: { fetchedAt: number; items: Apartment[] } | null = null;
+
+export function invalidateAdminApartmentsCache() {
+  adminBroadCache = null;
+}
+
+async function getCachedAdminBroadList(): Promise<Apartment[]> {
+  const now = Date.now();
+  if (
+    adminBroadCache &&
+    now - adminBroadCache.fetchedAt < ADMIN_BROAD_CACHE_TTL_MS
+  ) {
+    return adminBroadCache.items;
+  }
+  const snap = await getDocs(
+    query(apartmentsCol(), orderBy("createdAt", "desc"), limit(2500)),
+  );
+  const items = snap.docs.map(mapApartment);
+  adminBroadCache = { fetchedAt: now, items };
+  return items;
+}
 
 function mapApartment(docSnap: { id: string; data: () => unknown }): Apartment {
   return { id: docSnap.id, ...(docSnap.data() as object) } as Apartment;
@@ -74,6 +111,7 @@ function matchesAdminCategoryFilter(
 function sortAdminApartments(
   items: Apartment[],
   sortBy: AdminSortOption,
+  relevanceById?: Map<string, number>,
 ): Apartment[] {
   const copy = [...items];
   copy.sort((a, b) => {
@@ -93,6 +131,11 @@ function sortAdminApartments(
       const aRented = a.status === "rented" ? 1 : 0;
       const bRented = b.status === "rented" ? 1 : 0;
       if (aRented !== bRented) return aRented - bRented;
+    }
+    if (relevanceById) {
+      const scoreDiff =
+        (relevanceById.get(b.id) ?? 0) - (relevanceById.get(a.id) ?? 0);
+      if (scoreDiff !== 0) return scoreDiff;
     }
     return (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0);
   });
@@ -159,21 +202,33 @@ export async function getAdminApartmentCounts(): Promise<{
   total: number;
   published: number;
   pushRequested: number;
+  byCategory: CategoryCountMap;
   error?: string;
 }> {
   try {
     const col = apartmentsCol();
-    const [allSnap, publishedSnap, pushSnap] = await Promise.all([
-      getCountFromServer(col),
-      getCountFromServer(
-        query(col, where("submissionStatus", "==", "published")),
-      ),
-      getCountFromServer(query(col, where("isPushRequested", "==", true))),
-    ]);
+    const [allSnap, publishedSnap, pushSnap, ...categorySnaps] =
+      await Promise.all([
+        getCountFromServer(col),
+        getCountFromServer(
+          query(col, where("submissionStatus", "==", "published")),
+        ),
+        getCountFromServer(query(col, where("isPushRequested", "==", true))),
+        ...APARTMENT_CATEGORIES.map((cat) =>
+          getCountFromServer(query(col, where("category", "==", cat.value))),
+        ),
+      ]);
+
+    const byCategory: CategoryCountMap = { ...EMPTY_CATEGORY_COUNTS };
+    APARTMENT_CATEGORIES.forEach((cat, idx) => {
+      byCategory[cat.value] = categorySnaps[idx]?.data().count ?? 0;
+    });
+
     return {
       total: allSnap.data().count,
       published: publishedSnap.data().count,
       pushRequested: pushSnap.data().count,
+      byCategory,
     };
   } catch (error) {
     console.error("getAdminApartmentCounts:", error);
@@ -181,6 +236,7 @@ export async function getAdminApartmentCounts(): Promise<{
       total: 0,
       published: 0,
       pushRequested: 0,
+      byCategory: { ...EMPTY_CATEGORY_COUNTS },
       error: "Không lấy được số liệu danh sách.",
     };
   }
@@ -210,6 +266,21 @@ export async function listAdminApartmentsPage(options: {
     const col = apartmentsCol();
     const plan = searchQuery ? planApartmentTextSearch(searchQuery) : null;
 
+    const scoreCandidate = (
+      apt: Apartment,
+      exactMatchedIds?: Set<string>,
+    ): number => {
+      if (!plan) return 1;
+      if (exactMatchedIds?.has(apt.id)) return 1000;
+      return scoreApartmentSearchMatch(
+        apt,
+        plan.meaningfulTokens,
+        [apt.landlordPhoneNumber],
+        plan.normalizedPhrase,
+        plan.rawQuery,
+      );
+    };
+
     // Nhánh 1: Hàng chờ đẩy từ chủ nhà
     if (pushRequestedOnly) {
       const snap = await getDocs(
@@ -218,14 +289,19 @@ export async function listAdminApartmentsPage(options: {
       let items = snap.docs
         .map(mapApartment)
         .filter((apt) => matchesAdminCategoryFilter(apt, categoryFilter));
+      const relevanceById = new Map<string, number>();
       if (plan) {
-        items = items.filter((apt) =>
-          matchesAllSearchTokens(apt, plan.meaningfulTokens, [
-            apt.landlordPhoneNumber,
-          ]),
-        );
+        items = items.filter((apt) => {
+          const score = scoreCandidate(apt);
+          if (score > 0) relevanceById.set(apt.id, score);
+          return score > 0;
+        });
       }
-      items = sortAdminApartments(items, sortBy);
+      items = sortAdminApartments(
+        items,
+        sortBy,
+        plan ? relevanceById : undefined,
+      );
       const start = cursorId
         ? Math.max(0, items.findIndex((item) => item.id === cursorId) + 1)
         : 0;
@@ -303,7 +379,7 @@ export async function listAdminApartmentsPage(options: {
                   col,
                   where("searchKeywords", "array-contains", value),
                   orderBy("createdAt", "desc"),
-                  limit(1000),
+                  limit(500),
                 ),
               ),
             )
@@ -320,50 +396,47 @@ export async function listAdminApartmentsPage(options: {
         }
       }
     } else {
-      const baseSnap = await getDocs(
-        query(col, orderBy("createdAt", "desc"), limit(2500)),
-      );
-      for (const d of baseSnap.docs) {
-        byId.set(d.id, mapApartment(d));
+      const allItems = await getCachedAdminBroadList();
+      for (const apt of allItems) {
+        byId.set(apt.id, apt);
       }
     }
 
-    let items = [...byId.values()];
-    if (plan) {
-      items = items.filter(
-        (apt) =>
-          exactMatchedIds.has(apt.id) ||
-          matchesAllSearchTokens(apt, plan.meaningfulTokens, [
-            apt.landlordPhoneNumber,
-          ]),
-      );
-    }
+    const relevanceById = new Map<string, number>();
+    const filterAndScore = (pool: Apartment[]): Apartment[] => {
+      if (!plan) return pool;
+      const matched: Apartment[] = [];
+      for (const apt of pool) {
+        const score = scoreCandidate(apt, exactMatchedIds);
+        if (score > 0) {
+          relevanceById.set(apt.id, score);
+          matched.push(apt);
+        }
+      }
+      return matched;
+    };
 
-    // Nếu truy vấn theo mã/keyword ra ít kết quả (vd gõ 1 phần mã nguồn như "0249", số nhà, đuôi SĐT,
-    // hoặc doc cũ thiếu keyword token), quét toàn bộ kho (tối đa 2500 căn) để không bao giờ bỏ sót.
-    if (searchQuery && items.length < 20) {
-      const broadSnap = await getDocs(
-        query(col, orderBy("createdAt", "desc"), limit(2500)),
-      );
-      for (const d of broadSnap.docs) {
-        if (!byId.has(d.id)) byId.set(d.id, mapApartment(d));
+    let items = filterAndScore([...byId.values()]);
+
+    // Chỉ dùng fallback cache kho đầy đủ khi không có mã khớp chính xác và keyword query ra quá ít (< 3 căn,
+    // vd gõ 1 phần mã nguồn như "0249", đuôi SĐT, gõ thiếu chữ cuối, hoặc doc cũ thiếu searchKeywords).
+    if (searchQuery && exactMatchedIds.size === 0 && items.length < 3) {
+      const allItems = await getCachedAdminBroadList();
+      for (const apt of allItems) {
+        if (!byId.has(apt.id)) byId.set(apt.id, apt);
       }
-      items = [...byId.values()];
-      if (plan) {
-        items = items.filter(
-          (apt) =>
-            exactMatchedIds.has(apt.id) ||
-            matchesAllSearchTokens(apt, plan.meaningfulTokens, [
-              apt.landlordPhoneNumber,
-            ]),
-        );
-      }
+      relevanceById.clear();
+      items = filterAndScore([...byId.values()]);
     }
 
     items = items.filter((apt) =>
       matchesAdminCategoryFilter(apt, categoryFilter),
     );
-    items = sortAdminApartments(items, sortBy);
+    items = sortAdminApartments(
+      items,
+      sortBy,
+      plan ? relevanceById : undefined,
+    );
 
     const start = cursorId
       ? Math.max(0, items.findIndex((item) => item.id === cursorId) + 1)

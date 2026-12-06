@@ -71,9 +71,11 @@ import {
 import {
   ADMIN_APARTMENTS_PAGE_SIZE,
   getAdminApartmentCounts,
+  invalidateAdminApartmentsCache,
   listAdminApartmentsPage,
   type AdminCategoryFilter,
   type AdminSortOption,
+  type CategoryCountMap,
 } from "@/lib/admin-apartments-client";
 import { Input } from "@/components/ui/input";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
@@ -127,6 +129,9 @@ export default function ApartmentsPage() {
   const [allCount, setAllCount] = useState(0);
   const [publishedCount, setPublishedCount] = useState(0);
   const [pushRequestCount, setPushRequestCount] = useState(0);
+  const [categoryCounts, setCategoryCounts] = useState<CategoryCountMap | null>(
+    null,
+  );
 
   // Quản lý Tab hiển thị ("all" hoặc "push_requests"), lọc hạng mục & sắp xếp
   const [activeTab, setActiveTab] = useState<"all" | "push_requests">("all");
@@ -194,6 +199,7 @@ export default function ApartmentsPage() {
     setAllCount(counts.total);
     setPublishedCount(counts.published);
     setPushRequestCount(counts.pushRequested);
+    setCategoryCounts(counts.byCategory);
   }, [toast]);
 
   const loadPage = useCallback(
@@ -243,6 +249,7 @@ export default function ApartmentsPage() {
   );
 
   const refetchCurrent = useCallback(async () => {
+    invalidateAdminApartmentsCache();
     await Promise.all([
       loadCounts(),
       loadPage(effectivePage, { silent: true }),
@@ -292,8 +299,17 @@ export default function ApartmentsPage() {
   const handleSearch = (e: FormEvent) => {
     e.preventDefault();
     const params = new URLSearchParams(searchParams.toString());
-    if (queryVal) params.set("q", queryVal);
+    if (queryVal.trim()) params.set("q", queryVal.trim());
     else params.delete("q");
+    params.set("page", "1");
+    setSelectedIds(new Set());
+    router.push(`${pathname}?${params.toString()}`);
+  };
+
+  const handleClearSearch = () => {
+    setQueryVal("");
+    const params = new URLSearchParams(searchParams.toString());
+    params.delete("q");
     params.set("page", "1");
     setSelectedIds(new Set());
     router.push(`${pathname}?${params.toString()}`);
@@ -368,6 +384,17 @@ export default function ApartmentsPage() {
             : prev,
         );
       }
+      invalidateAdminApartmentsCache();
+      setCategoryCounts((prev) => {
+        if (!prev) return prev;
+        const next = { ...prev };
+        if (prevCategory && prevCategory in next) {
+          const prevKey = prevCategory as ApartmentCategory;
+          next[prevKey] = Math.max(0, next[prevKey] - 1);
+        }
+        next[nextCategory] = (next[nextCategory] || 0) + 1;
+        return next;
+      });
       const catLabel =
         APARTMENT_CATEGORIES.find((c) => c.value === nextCategory)?.label ||
         nextCategory;
@@ -1159,8 +1186,22 @@ export default function ApartmentsPage() {
                   placeholder="Tìm địa chỉ, Mã ID, HR-... hoặc SĐT..."
                   value={queryVal}
                   onChange={(e) => setQueryVal(e.target.value)}
-                  className="pr-10 bg-stone-50 border-stone-200 text-sm"
+                  className={
+                    queryVal || appliedQuery
+                      ? "pr-16 bg-stone-50 border-stone-200 text-sm"
+                      : "pr-10 bg-stone-50 border-stone-200 text-sm"
+                  }
                 />
+                {(queryVal || appliedQuery) && (
+                  <button
+                    type="button"
+                    aria-label="Xóa từ khóa tìm kiếm"
+                    onClick={handleClearSearch}
+                    className="absolute right-9 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-stone-400 hover:bg-stone-200/70 hover:text-stone-700"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
                 <Button
                   type="submit"
                   size="icon"
@@ -1236,36 +1277,36 @@ export default function ApartmentsPage() {
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
-                { value: "all", label: "Tất cả" },
+                {
+                  value: "all",
+                  label: "Tất cả",
+                  count: allCount,
+                },
                 ...APARTMENT_CATEGORIES.map((c) => ({
                   value: c.value,
                   label: c.shortLabel,
+                  count: categoryCounts ? categoryCounts[c.value] : undefined,
                 })),
                 {
                   value: "missing_code",
-                  label: `Thiếu mã HR${
-                    syncStats?.missingPublicNumber
-                      ? ` (${syncStats.missingPublicNumber})`
-                      : ""
-                  }`,
+                  label: "Thiếu mã HR",
+                  count: syncStats?.missingPublicNumber || undefined,
                 },
                 {
                   value: "unlabeled",
-                  label: `Chưa gán nhãn${
-                    syncStats?.missingCategory
-                      ? ` (${syncStats.missingCategory})`
-                      : ""
-                  }`,
+                  label: "Chưa gán nhãn",
+                  count: syncStats?.missingCategory || undefined,
                 },
                 {
                   value: "missing_lease_terms",
-                  label: `Thiếu chi phí${
-                    syncStats?.missingLeaseTerms
-                      ? ` (${syncStats.missingLeaseTerms})`
-                      : ""
-                  }`,
+                  label: "Thiếu chi phí",
+                  count: syncStats?.missingLeaseTerms || undefined,
                 },
-              ] as { value: AdminCategoryFilter; label: string }[]
+              ] as {
+                value: AdminCategoryFilter;
+                label: string;
+                count?: number;
+              }[]
             ).map((pill) => {
               const active = categoryFilter === pill.value;
               const isWarn =
@@ -1277,7 +1318,7 @@ export default function ApartmentsPage() {
                   key={pill.value}
                   type="button"
                   onClick={() => handleCategoryFilterChange(pill.value)}
-                  className={`rounded-full border px-3 py-1 text-xs font-semibold transition-all ${
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-all ${
                     active
                       ? isWarn
                         ? "border-amber-600 bg-amber-600 text-white"
@@ -1287,11 +1328,83 @@ export default function ApartmentsPage() {
                         : "border-stone-200 bg-white text-stone-600 hover:border-stone-300 hover:bg-stone-50"
                   }`}
                 >
-                  {pill.label}
+                  <span>{pill.label}</span>
+                  {typeof pill.count === "number" && (
+                    <span
+                      className={`rounded-full px-1.5 py-0.2 text-[11px] font-bold tabular-nums ${
+                        active
+                          ? "bg-white/20 text-white"
+                          : isWarn
+                            ? "bg-amber-200/70 text-amber-900"
+                            : "bg-stone-100 text-stone-700"
+                      }`}
+                    >
+                      {pill.count.toLocaleString("vi-VN")}
+                    </span>
+                  )}
                 </button>
               );
             })}
           </div>
+
+          {/* Thanh tóm tắt số lượng khi đang lọc hạng mục hoặc tìm kiếm */}
+          {(categoryFilter !== "all" || appliedQuery) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-200/80 bg-stone-50/80 px-3 py-2 text-xs text-stone-700">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {appliedQuery && (
+                  <span>
+                    Từ khóa:{" "}
+                    <strong className="text-stone-950">&ldquo;{appliedQuery}&rdquo;</strong>
+                  </span>
+                )}
+                {appliedQuery && categoryFilter !== "all" && (
+                  <span className="text-stone-400">·</span>
+                )}
+                {categoryFilter !== "all" && (
+                  <span>
+                    Hạng mục:{" "}
+                    <strong className="text-stone-950">
+                      {APARTMENT_CATEGORIES.find((c) => c.value === categoryFilter)
+                        ?.label ||
+                        (categoryFilter === "missing_code"
+                          ? "Thiếu mã HR"
+                          : categoryFilter === "unlabeled"
+                            ? "Chưa gán nhãn"
+                            : "Thiếu chi phí")}
+                    </strong>
+                  </span>
+                )}
+                <span className="text-stone-400">·</span>
+                <span>
+                  Tìm thấy{" "}
+                  <strong className="text-amber-700 tabular-nums">
+                    {loading ? "..." : listTotal.toLocaleString("vi-VN")}
+                  </strong>{" "}
+                  căn hộ
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                {appliedQuery && (
+                  <button
+                    type="button"
+                    onClick={handleClearSearch}
+                    className="font-semibold text-stone-600 underline-offset-2 hover:text-stone-950 hover:underline"
+                  >
+                    Xóa từ khóa
+                  </button>
+                )}
+                {categoryFilter !== "all" && (
+                  <button
+                    type="button"
+                    onClick={() => handleCategoryFilterChange("all")}
+                    className="font-semibold text-stone-600 underline-offset-2 hover:text-stone-950 hover:underline"
+                  >
+                    Xem tất cả
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Thanh thao tác hàng loạt khi có căn được chọn */}
           {selectedCount > 0 && (

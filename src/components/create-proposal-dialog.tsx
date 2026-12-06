@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Check,
@@ -110,17 +110,32 @@ export default function CreateProposalDialog({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [createdLink, setCreatedLink] = useState("");
   const [createdId, setCreatedId] = useState("");
+  const [createdMeta, setCreatedMeta] = useState<{
+    count: number;
+    customerName: string;
+    advisorName: string;
+    note: string;
+  } | null>(null);
   const [copiedMode, setCopiedMode] = useState<"link" | "zalo" | null>(null);
+  const [autoCopied, setAutoCopied] = useState(false);
+  const wasOpenRef = useRef(false);
 
-  // Hydrate modal whenever opened
+  // Chỉ hydrate/reset state khi chuyển trạng thái từ đóng -> mở (tránh reset mất link vừa tạo khi parent re-render)
   useEffect(() => {
     if (!open) {
+      wasOpenRef.current = false;
       setCopiedMode(null);
+      setAutoCopied(false);
       return;
     }
 
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+
     setCreatedLink("");
     setCreatedId("");
+    setCreatedMeta(null);
+    setAutoCopied(false);
     setSearchQuery("");
     setSearchDistrict("");
 
@@ -316,11 +331,34 @@ export default function CreateProposalDialog({
           ? `${window.location.origin}${result.path}`
           : result.path;
 
+      const snapshotCount = selectedApartments.length;
+      const snapshotCustomer = customerName.trim();
+      const snapshotAdvisor = advisorName.trim();
+      const snapshotNote = note.trim();
+
       setCreatedId(result.id);
       setCreatedLink(fullUrl);
+      setCreatedMeta({
+        count: snapshotCount,
+        customerName: snapshotCustomer,
+        advisorName: snapshotAdvisor,
+        note: snapshotNote,
+      });
+
+      // Tự động copy link sẵn vào clipboard để gửi ngay cho khách
+      const copied =
+        copyTextNow(fullUrl) ||
+        (await navigator.clipboard
+          ?.writeText(fullUrl)
+          .then(() => true)
+          .catch(() => false));
+      setAutoCopied(Boolean(copied));
+
       onSaved?.();
       toast({
-        title: "Đã tạo link giỏ hàng đề xuất!",
+        title: copied
+          ? "Đã tạo & tự động sao chép link khách!"
+          : "Đã tạo link gửi khách!",
         description: "Link đã tự động ẩn SĐT chủ nhà và mã nguồn nội bộ.",
         className: "bg-emerald-50 text-emerald-900 border-emerald-200",
       });
@@ -338,12 +376,17 @@ export default function CreateProposalDialog({
 
   const handleCopy = async (mode: "link" | "zalo") => {
     if (!createdLink) return;
+    const snapCustomer = createdMeta?.customerName || customerName;
+    const snapAdvisor = createdMeta?.advisorName || advisorName;
+    const snapCount = createdMeta?.count ?? selectedApartments.length;
+    const snapNote = createdMeta?.note ?? note.trim();
+
     const text =
       mode === "link"
         ? createdLink
         : [
-            `Chào ${customerName || "anh/chị"}, em ${advisorName} gửi anh/chị bộ đề xuất ${selectedApartments.length} căn hộ phù hợp nhất hiện đang trống ạ:`,
-            note.trim() ? `\n📝 ${note.trim()}` : "",
+            `Chào ${snapCustomer || "anh/chị"}, em ${snapAdvisor} gửi anh/chị bộ đề xuất ${snapCount} căn hộ phù hợp nhất hiện đang trống ạ:`,
+            snapNote ? `\n📝 ${snapNote}` : "",
             `\n👉 Xem đầy đủ ảnh, giá & chi phí chi tiết tại đây:\n${createdLink}`,
             "\nAnh/chị có thể tick trực tiếp các căn ưng ý trên link để em sắp xếp lịch xem nhà miễn phí nhé!",
           ]
@@ -381,35 +424,86 @@ export default function CreateProposalDialog({
             className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-stone-300/80 sm:hidden"
           />
           <DialogTitle className="flex items-center gap-2 text-lg font-bold text-stone-900 pr-7">
-            {isEditMode ? (
+            {createdLink ? (
+              <ShieldCheck className="h-5 w-5 text-emerald-600 shrink-0" />
+            ) : isEditMode ? (
               <ClipboardList className="h-5 w-5 text-[#9b8052] shrink-0" />
             ) : (
               <FolderPlus className="h-5 w-5 text-[#9b8052] shrink-0" />
             )}
-            {isEditMode
-              ? `Chỉnh sửa giỏ đề xuất (${editingProposal?.id})`
-              : "Tạo giỏ hàng đề xuất gửi khách"}
+            {createdLink
+              ? "Tạo link gửi khách thành công!"
+              : isEditMode
+                ? `Sửa bộ đề xuất (${editingProposal?.id})`
+                : "Tạo link gửi khách"}
           </DialogTitle>
           <p className="mt-1 text-xs text-stone-600">
-            Chọn từ 1–{MAX_PROPOSAL_APARTMENTS} căn hộ thành 1 link riêng gửi
-            khách · Tự động ẩn SĐT chủ nhà &amp; mã nguồn nội bộ.
+            {createdLink
+              ? "Sao chép link hoặc mẫu tin Zalo bên dưới để gửi ngay cho khách."
+              : `Chọn 1–${MAX_PROPOSAL_APARTMENTS} căn hộ thành 1 link riêng gửi khách · Tự động ẩn SĐT chủ nhà & mã nội bộ.`}
           </p>
         </DialogHeader>
 
         <div className="overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y px-5 pt-4 pb-[max(1.5rem,calc(var(--safe-bottom)+1rem))]">
           {createdLink ? (
             <div className="space-y-4">
-              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-2">
-                <div className="flex items-center gap-2 text-sm font-bold text-emerald-900">
-                  <ShieldCheck className="h-4 w-4 text-emerald-600 shrink-0" />
-                  Link đề xuất đã sẵn sàng ({createdId})
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-bold text-emerald-900">
+                    <ShieldCheck className="h-4 w-4 text-emerald-600 shrink-0" />
+                    <span>
+                      Link đề xuất ({createdMeta?.count ?? 0} căn · {createdId})
+                    </span>
+                  </div>
+                  {autoCopied && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                      <Check className="h-3 w-3" /> Đã tự động copy
+                    </span>
+                  )}
                 </div>
-                <p className="break-all rounded-xl border border-emerald-200/80 bg-white px-3 py-2 font-mono text-xs text-stone-800">
-                  {createdLink}
-                </p>
+
+                <div className="flex items-center gap-2 rounded-xl border border-emerald-200/90 bg-white p-1.5 pl-3">
+                  <input
+                    type="text"
+                    readOnly
+                    value={createdLink}
+                    onFocus={(e) => e.currentTarget.select()}
+                    aria-label="Link đề xuất gửi khách"
+                    className="min-w-0 flex-1 bg-transparent font-mono text-xs text-stone-800 outline-none select-all"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleCopy("link")}
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-stone-900 px-3 text-xs font-semibold text-white transition-colors hover:bg-stone-800"
+                  >
+                    {copiedMode === "link" ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        Đã copy
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        Copy
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <Button
+                  type="button"
+                  onClick={() => handleCopy("link")}
+                  className="h-11 rounded-xl bg-[#cda533] hover:bg-[#b88e22] text-stone-950 font-bold gap-2"
+                >
+                  {copiedMode === "link" ? (
+                    <Check className="h-4 w-4" />
+                  ) : (
+                    <Copy className="h-4 w-4" />
+                  )}
+                  {copiedMode === "link" ? "Đã sao chép link!" : "Copy link gửi khách"}
+                </Button>
                 <Button
                   type="button"
                   onClick={() => handleCopy("zalo")}
@@ -420,39 +514,37 @@ export default function CreateProposalDialog({
                   ) : (
                     <Send className="h-4 w-4" />
                   )}
-                  Copy tin nhắn Zalo
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => handleCopy("link")}
-                  className="h-11 rounded-xl border-stone-300 font-semibold gap-2"
-                >
-                  {copiedMode === "link" ? (
-                    <Check className="h-4 w-4 text-emerald-600" />
-                  ) : (
-                    <Copy className="h-4 w-4" />
-                  )}
-                  Chỉ copy link
+                  {copiedMode === "zalo" ? "Đã copy mẫu Zalo!" : "Copy kèm tin Zalo"}
                 </Button>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-stone-100">
-                <Link
-                  href={`/de-xuat/${createdId}?preview=1`}
-                  target="_blank"
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#9b8052] hover:underline"
-                >
-                  Xem trước trang khách thấy{" "}
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </Link>
-                <Link
-                  href="/profile/proposals"
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-stone-100">
+                <div className="flex flex-wrap items-center gap-3">
+                  <Link
+                    href={`/de-xuat/${createdId}?preview=1`}
+                    target="_blank"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#9b8052] hover:underline"
+                  >
+                    Xem thử link
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </Link>
+                  <Link
+                    href="/profile/proposals"
+                    onClick={() => handleResetAndClose(false)}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-stone-600 hover:text-stone-900"
+                  >
+                    Quản lý đề xuất →
+                  </Link>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
                   onClick={() => handleResetAndClose(false)}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-stone-600 hover:text-stone-900"
+                  className="h-8 text-xs font-semibold text-stone-600 hover:text-stone-900"
                 >
-                  Quản lý giỏ đề xuất →
-                </Link>
+                  Đóng
+                </Button>
               </div>
             </div>
           ) : (
