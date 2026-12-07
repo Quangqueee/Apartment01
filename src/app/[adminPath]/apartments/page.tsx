@@ -33,6 +33,7 @@ import {
   ClipboardCopy,
   Trash2,
   Pencil,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ArrowUpCircle,
@@ -73,10 +74,17 @@ import {
   getAdminApartmentCounts,
   invalidateAdminApartmentsCache,
   listAdminApartmentsPage,
+  patchAdminBroadCacheItem,
+  removeAdminBroadCacheItem,
   type AdminCategoryFilter,
   type AdminSortOption,
   type CategoryCountMap,
 } from "@/lib/admin-apartments-client";
+import {
+  getApartmentAvailabilityStatus,
+  todayVietnamIso,
+  type ApartmentAvailabilityState,
+} from "@/lib/apartment-availability";
 import { Input } from "@/components/ui/input";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import {
@@ -273,7 +281,7 @@ export default function ApartmentsPage() {
     const maybeReload = () => {
       if (document.visibilityState !== "visible") return;
       const now = Date.now();
-      if (now - lastFocusFetchRef.current < 15000) return;
+      if (now - lastFocusFetchRef.current < 180000) return;
       lastFocusFetchRef.current = now;
       void loadCounts();
       if (effectivePage <= 1) {
@@ -384,7 +392,7 @@ export default function ApartmentsPage() {
             : prev,
         );
       }
-      invalidateAdminApartmentsCache();
+      patchAdminBroadCacheItem(apt.id, { category: nextCategory });
       setCategoryCounts((prev) => {
         if (!prev) return prev;
         const next = { ...prev };
@@ -496,12 +504,14 @@ export default function ApartmentsPage() {
         const target = apartments.find((item) => item.id === apartmentToDelete);
         await deleteApartmentClient(apartmentToDelete, target?.imageUrls);
         await revalidateApartmentCacheAction(apartmentToDelete);
+        removeAdminBroadCacheItem(apartmentToDelete);
+        setApartments((prev) => prev.filter((item) => item.id !== apartmentToDelete));
         setSelectedIds((prev) => {
           const next = new Set(prev);
           next.delete(apartmentToDelete);
           return next;
         });
-        await refetchCurrent();
+        void loadCounts();
         toast({
           title: "Thành công!",
           description: `Đã xóa căn hộ. Còn ${quota.remaining} lượt xóa trong giờ này.`,
@@ -530,8 +540,26 @@ export default function ApartmentsPage() {
     startTransition(async () => {
       const result = await pushApartmentClient(id);
       if (!result.error) {
-        await revalidateApartmentCacheAction(id);
-        await refetchCurrent();
+        const nowSec = Math.floor(Date.now() / 1000);
+        const tsLike = { seconds: nowSec, nanoseconds: 0 };
+        const patch = {
+          status: "available" as const,
+          manualUnconfirmed: false,
+          availabilityCheckedAt: todayVietnamIso(),
+          updatedAt: tsLike,
+          createdAt: tsLike,
+        };
+        patchAdminBroadCacheItem(id, patch);
+        setApartments((prev) => {
+          const found = prev.find((item) => item.id === id);
+          if (!found) return prev;
+          const updated = { ...found, ...patch };
+          if (sortBy === "newest" && effectivePage === 1) {
+            return [updated, ...prev.filter((item) => item.id !== id)];
+          }
+          return prev.map((item) => (item.id === id ? updated : item));
+        });
+        void revalidateApartmentCacheAction(id);
       }
       if (result?.error) {
         toast({
@@ -542,32 +570,71 @@ export default function ApartmentsPage() {
       } else {
         toast({
           title: "Đã đẩy top & cập nhật Còn trống!",
-          description: "Căn hộ đã lên đầu danh sách với trạng thái Còn trống.",
+          description: "Căn hộ đã lên đầu danh sách (làm mới hạn 30 ngày).",
         });
       }
     });
   };
 
-  const handleToggleStatus = async (apt: { id: string; status?: string }) => {
-    const nextStatus = apt.status === "rented" ? "available" : "rented";
+  const handleChangeStatus = async (
+    apt: {
+      id: string;
+      status?: "available" | "rented";
+      manualUnconfirmed?: boolean;
+      availabilityCheckedAt?: string;
+    },
+    nextState: ApartmentAvailabilityState,
+  ) => {
+    const prevSnapshot = {
+      status: apt.status,
+      manualUnconfirmed: apt.manualUnconfirmed,
+      availabilityCheckedAt: apt.availabilityCheckedAt,
+    };
+    const today = todayVietnamIso();
+    const optimisticPatch =
+      nextState === "unconfirmed"
+        ? { status: "available" as const, manualUnconfirmed: true }
+        : nextState === "available"
+          ? {
+              status: "available" as const,
+              manualUnconfirmed: false,
+              availabilityCheckedAt: today,
+            }
+          : { status: "rented" as const, manualUnconfirmed: false };
+
+    setApartments((prev) =>
+      prev.map((item) =>
+        item.id === apt.id ? { ...item, ...optimisticPatch } : item,
+      ),
+    );
+
     startTransition(async () => {
-      const result = await updateAdminApartmentStatusClient(apt.id, nextStatus);
-      if (!result.error) {
-        await revalidateApartmentCacheAction(apt.id);
-        await refetchCurrent();
-      }
+      const result = await updateAdminApartmentStatusClient(apt.id, nextState);
       if (result?.error) {
+        setApartments((prev) =>
+          prev.map((item) =>
+            item.id === apt.id ? { ...item, ...prevSnapshot } : item,
+          ),
+        );
         toast({
           variant: "destructive",
           title: "Lỗi!",
           description: result.error,
         });
-      } else {
-        toast({
-          title: nextStatus === "available" ? "Đã chuyển sang Còn trống" : "Đã chuyển sang Tạm hết",
-          description: "Trạng thái hiển thị trên website đã được cập nhật.",
-        });
+        return;
       }
+      patchAdminBroadCacheItem(apt.id, optimisticPatch);
+      void revalidateApartmentCacheAction(apt.id);
+      const label =
+        nextState === "available"
+          ? "Đã chuyển sang Còn trống (hạn 30 ngày)"
+          : nextState === "unconfirmed"
+            ? "Đã gắn nhãn Cần xác nhận"
+            : "Đã chuyển sang Tạm hết";
+      toast({
+        title: label,
+        description: "Trạng thái hiển thị trên website đã được cập nhật.",
+      });
     });
   };
 
@@ -903,10 +970,18 @@ export default function ApartmentsPage() {
           title: data.title,
           roomType: data.roomType,
           district: data.district,
-          address: data.address,
+          address: data.title ? "" : data.address,
           price: Number(data.price) || 0,
           area: Number(data.area) || 0,
           detailedInformation: data.detailedInformation,
+          category: data.category,
+          tags: Array.isArray(data.tags) ? data.tags : [],
+          electricityFee: data.electricityFee,
+          waterFee: data.waterFee,
+          internetFee: data.internetFee,
+          serviceFees: data.serviceFees,
+          deposit: data.deposit,
+          minimumLease: data.minimumLease,
         });
         if ("error" in ai && ai.error) {
           update({
@@ -1618,30 +1693,80 @@ export default function ApartmentsPage() {
                             )}
                           </div>
 
-                          {/* Hàng 3: Trạng thái (1-click toggle) + SĐT copy + Push request */}
+                          {/* Hàng 3: Trạng thái (menu chọn nhanh 3 trạng thái) + SĐT copy + Push request */}
                           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                            <button
-                              type="button"
-                              disabled={isPending}
-                              onClick={() => void handleToggleStatus(apt)}
-                              title={`Bấm để đổi sang ${apt.status === "rented" ? "Còn trống" : "Tạm hết"}`}
-                              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
-                                apt.status === "rented"
+                            {(() => {
+                              const availability = getApartmentAvailabilityStatus(apt);
+                              const pillStyle =
+                                availability.state === "rented"
                                   ? "border-stone-200 bg-stone-100 text-stone-600 hover:bg-stone-200"
-                                  : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
-                              }`}
-                            >
-                              <span
-                                className={`h-1.5 w-1.5 rounded-full ${
-                                  apt.status === "rented"
-                                    ? "bg-stone-400"
-                                    : "bg-emerald-500"
-                                }`}
-                              />
-                              {apt.status === "rented"
-                                ? "Tạm hết"
-                                : "Đang trống"}
-                            </button>
+                                  : availability.state === "unconfirmed"
+                                    ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                                    : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100";
+                              const dotStyle =
+                                availability.state === "rented"
+                                  ? "bg-stone-400"
+                                  : availability.state === "unconfirmed"
+                                    ? "bg-amber-500"
+                                    : "bg-emerald-500";
+                              const displayLabel =
+                                availability.state === "rented"
+                                  ? "Tạm hết"
+                                  : availability.state === "unconfirmed"
+                                    ? "Cần xác nhận"
+                                    : "Đang trống";
+                              const checkedHint = availability.checkedDate
+                                ? ` · Xác minh: ${availability.checkedDate}`
+                                : "";
+                              return (
+                                <DropdownMenu>
+                                  <DropdownMenuTrigger asChild>
+                                    <button
+                                      type="button"
+                                      disabled={isPending}
+                                      title={`Bấm để đổi trạng thái (tự chuyển Cần xác nhận sau 30 ngày${checkedHint})`}
+                                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${pillStyle}`}
+                                    >
+                                      <span className={`h-1.5 w-1.5 rounded-full ${dotStyle}`} />
+                                      {displayLabel}
+                                      <ChevronDown className="h-3 w-3 opacity-70" />
+                                    </button>
+                                  </DropdownMenuTrigger>
+                                  <DropdownMenuContent align="start" className="w-48">
+                                    <DropdownMenuItem
+                                      onClick={() => void handleChangeStatus(apt, "available")}
+                                      className="flex items-center gap-2 text-xs font-medium cursor-pointer"
+                                    >
+                                      <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                                      <span className="flex-1">Đang trống (làm mới 30 ngày)</span>
+                                      {availability.state === "available" && (
+                                        <span className="text-emerald-600 font-bold">✓</span>
+                                      )}
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem
+                                      onClick={() => void handleChangeStatus(apt, "unconfirmed")}
+                                      className="flex items-center gap-2 text-xs font-medium cursor-pointer"
+                                    >
+                                      <span className="h-2 w-2 rounded-full bg-amber-500" />
+                                      <span className="flex-1">Cần xác nhận</span>
+                                      {availability.state === "unconfirmed" && (
+                                        <span className="text-amber-600 font-bold">✓</span>
+                                      )}
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem
+                                      onClick={() => void handleChangeStatus(apt, "rented")}
+                                      className="flex items-center gap-2 text-xs font-medium cursor-pointer"
+                                    >
+                                      <span className="h-2 w-2 rounded-full bg-stone-400" />
+                                      <span className="flex-1">Tạm hết (Đã thuê)</span>
+                                      {availability.state === "rented" && (
+                                        <span className="text-stone-600 font-bold">✓</span>
+                                      )}
+                                    </DropdownMenuItem>
+                                  </DropdownMenuContent>
+                                </DropdownMenu>
+                              );
+                            })()}
 
                             {apt.landlordPhoneNumber && (
                               <button

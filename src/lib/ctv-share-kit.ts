@@ -4,6 +4,10 @@ import {
 } from "./constants";
 import { getApartmentAvailabilityStatus } from "./apartment-availability";
 import { getPublicListingCode } from "./source-code";
+import {
+  dedupeApartmentHighlights,
+  stripSensitiveSeoText,
+} from "./seo-content-cleaner";
 import type { Apartment } from "./types";
 
 const PHONE_REGEX = /(?:\+?84|0)(?:[\s.\-]*\d){8,10}\b/g;
@@ -117,6 +121,7 @@ export function buildZaloSharePost(
   const availability = getApartmentAvailabilityStatus({
     status: apartment.status,
     availabilityCheckedAt: apartment.availabilityCheckedAt,
+    manualUnconfirmed: apartment.manualUnconfirmed,
     updatedAt: apartment.updatedAt ?? { seconds: 0, nanoseconds: 0 },
     createdAt: apartment.createdAt ?? { seconds: 0, nanoseconds: 0 },
   });
@@ -151,19 +156,20 @@ export function buildZaloSharePost(
     `• Đặt cọc: ${deposit} · Hợp đồng tối thiểu: ${minimumLease}`,
   ];
 
-  const highlights = Array.isArray(apartment.aiContent?.highlights)
-    ? apartment.aiContent!.highlights
-        .map((h) => sanitizePublicDetails(h))
-        .filter(Boolean)
-        .slice(0, 5)
-    : [];
+  const highlights = dedupeApartmentHighlights(apartment.aiContent?.highlights, {
+    tags: apartment.tags,
+    includeTagLabels: false,
+    maxItems: 5,
+  })
+    .map((h) => sanitizePublicDetails(h))
+    .filter(Boolean);
 
   if (highlights.length > 0) {
     lines.push("", "✨ Điểm nổi bật:");
     highlights.forEach((item) => lines.push(`- ${item}`));
   } else {
     const cleanSummary = sanitizePublicDetails(
-      apartment.aiContent?.description || apartment.details,
+      stripSensitiveSeoText(apartment.aiContent?.description || apartment.details),
     );
     if (cleanSummary) {
       const preview = cleanSummary
@@ -175,7 +181,10 @@ export function buildZaloSharePost(
     }
   }
 
-  if (apartment.tags?.includes("pet_friendly")) {
+  const hasPetMention = highlights.some((h) =>
+    /\b(?:pet|thú\s*cưng|chó\s*mèo)\b/i.test(h),
+  );
+  if (apartment.tags?.includes("pet_friendly") && !hasPetMention) {
     lines.push("🐾 Hỗ trợ nuôi thú cưng (trao đổi trước khi ký HĐ)");
   }
 

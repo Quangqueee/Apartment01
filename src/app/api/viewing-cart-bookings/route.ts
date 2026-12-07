@@ -15,6 +15,7 @@ import {
 } from "@/lib/booking-anti-abuse";
 import { getPublicListingCode } from "@/lib/source-code";
 import { ADMIN_PATH } from "@/lib/constants";
+import { getPublicOriginFromRequest } from "@/lib/site";
 import {
   buildApartmentRawInfo,
   notifyTelegramSafe,
@@ -167,7 +168,7 @@ export async function POST(request: NextRequest) {
 
     const collectionName = uid ? "user_bookings" : "guest_consultations";
     const normalizedPhone = normalizePhoneKey(input.phone);
-    const origin = new URL(request.url).origin;
+    const origin = getPublicOriginFromRequest(request);
     const dateTime = `${input.slots[0].date}${input.slots[0].time ? `T${input.slots[0].time}` : ""}`;
 
     const batch = adminDb.batch();

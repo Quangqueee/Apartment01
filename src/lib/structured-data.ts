@@ -2,6 +2,10 @@ import type { Apartment, RoomType } from "@/lib/types";
 import type { DistrictLanding } from "@/lib/districts";
 import { FAQ_ITEMS } from "@/lib/faq";
 import { SITE, SITE_PATHS, absoluteUrl } from "@/lib/site";
+import {
+  dedupeApartmentHighlights,
+  stripSensitiveSeoText,
+} from "@/lib/seo-content-cleaner";
 
 export function safeJsonLd(data: unknown): string {
   return JSON.stringify(data).replace(/</g, "\\u003c");
@@ -158,13 +162,18 @@ function amenityFeatures(apartment: Apartment) {
       value: true,
     });
   }
-  for (const highlight of apartment.aiContent?.highlights ?? []) {
-    if (highlight?.trim()) {
-      features.push({
-        "@type": "LocationFeatureSpecification",
-        name: highlight.trim(),
-      });
-    }
+  const cleanHighlights = dedupeApartmentHighlights(
+    apartment.aiContent?.highlights,
+    {
+      tags: apartment.tags,
+      includeTagLabels: false,
+    },
+  );
+  for (const highlight of cleanHighlights) {
+    features.push({
+      "@type": "LocationFeatureSpecification",
+      name: highlight,
+    });
   }
   return features;
 }
@@ -176,10 +185,12 @@ export function buildApartmentJsonLd(apartment: Apartment) {
       ? apartment.price * 1_000_000
       : apartment.price;
   const description =
-    apartment.aiContent?.seoDescription ||
-    apartment.listingSummary ||
-    apartment.details?.slice(0, 200) ||
-    SITE.description;
+    stripSensitiveSeoText(
+      apartment.aiContent?.seoDescription ||
+        apartment.listingSummary ||
+        apartment.details?.slice(0, 200) ||
+        "",
+    ) || SITE.description;
   const images = (apartment.imageUrls || []).filter(Boolean);
   const bedrooms = getBedroomCount(apartment.roomType);
   const offerAvailability =

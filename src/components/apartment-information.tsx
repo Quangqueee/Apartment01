@@ -24,6 +24,10 @@ import { ListingReference } from "@/components/listing-reference";
 import type { ApartmentAvailabilityInfo } from "@/lib/apartment-availability";
 import { ROOM_TYPES } from "@/lib/constants";
 import { parsePhoneList } from "@/lib/phone-list";
+import {
+  dedupeApartmentHighlights,
+  stripSensitiveSeoText,
+} from "@/lib/seo-content-cleaner";
 import type { Apartment } from "@/lib/types";
 
 interface ApartmentInformationProps {
@@ -61,18 +65,18 @@ export default function ApartmentInformation({
       ? `${apartment.area} m²`
       : "Cần xác nhận";
   const location = district ? `${district}, Hà Nội` : "Hà Nội";
-  const description =
-    apartment.aiContent?.description?.trim() || apartment.details?.trim();
+  const description = stripSensitiveSeoText(
+    apartment.aiContent?.description?.trim() || apartment.details?.trim(),
+  );
   const introduction = `Căn ${roomType.toLowerCase()} tại ${location}${area !== "Cần xác nhận" ? `, diện tích ${area}` : ""}. Giá thuê ${formattedPrice}/tháng.`;
 
-  const highlights = [
-    ...(apartment.tags?.includes("pet_friendly") ? ["Cho phép thú cưng"] : []),
-    ...(apartment.tags?.includes("lake_view") ? ["Tầm nhìn hồ"] : []),
-    ...(apartment.aiContent?.highlights || [])
-      .map((item) => item.trim())
-      .filter(Boolean),
-  ];
-  const uniqueHighlights = [...new Set(highlights)];
+  const uniqueHighlights = dedupeApartmentHighlights(
+    apartment.aiContent?.highlights,
+    {
+      tags: apartment.tags,
+      includeTagLabels: true,
+    },
+  );
 
   const facts = [
     { label: "Diện tích", value: area, icon: Maximize },

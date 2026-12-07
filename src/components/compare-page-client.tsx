@@ -37,6 +37,7 @@ import {
   getApartmentCategoryMeta,
 } from "@/lib/constants";
 import { getApartmentAvailabilityStatus } from "@/lib/apartment-availability";
+import { dedupeApartmentHighlights } from "@/lib/seo-content-cleaner";
 import { getDisplaySourceCode } from "@/lib/source-code";
 import { cn, formatPrice } from "@/lib/utils";
 import type { Apartment } from "@/lib/types";
@@ -295,17 +296,17 @@ export default function ComparePageClient() {
       key: "highlights",
       label: "Tiện ích & Điểm nổi bật",
       render: (apt) => {
-        const list = [
-          ...(apt.tags?.includes("pet_friendly") ? ["Cho phép thú cưng"] : []),
-          ...(apt.tags?.includes("lake_view") ? ["Tầm nhìn hồ"] : []),
-          ...(apt.aiContent?.highlights || []).slice(0, 4),
-        ];
+        const list = dedupeApartmentHighlights(apt.aiContent?.highlights, {
+          tags: apt.tags,
+          includeTagLabels: true,
+          maxItems: 5,
+        });
         if (list.length === 0) {
           return <span className="text-xs text-stone-400">Đang cập nhật</span>;
         }
         return (
           <ul className="space-y-1.5">
-            {[...new Set(list)].map((item) => (
+            {list.map((item) => (
               <li
                 key={item}
                 className="flex items-start gap-1.5 text-xs leading-5 text-stone-700"

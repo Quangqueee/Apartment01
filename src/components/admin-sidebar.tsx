@@ -17,6 +17,7 @@ import {
   ClipboardList,
   Compass,
   Home,
+  Inbox,
   LayoutGrid,
   LogOut,
   PlusCircle,
@@ -134,6 +135,14 @@ const ADMIN_SECTIONS: NavSectionConfig[] = [
         icon: Building2,
         isActive: (pathname) =>
           pathname.includes("/apartments") && !pathname.includes("/new"),
+      },
+      {
+        href: `/${ADMIN_PATH}/drafts`,
+        label: "Hộp thư nháp",
+        tooltip: "Căn hộ kéo tự động từ LDPlayer chờ mở form duyệt đăng",
+        icon: Inbox,
+        accent: true,
+        isActive: (pathname) => pathname.includes("/drafts"),
       },
       {
         href: `/${ADMIN_PATH}/submissions`,

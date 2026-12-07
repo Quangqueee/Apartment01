@@ -190,14 +190,29 @@ function normalizeTonePlacement(word: string): string {
     .replace(/uỵ/g, "ụy");
 }
 
+/**
+ * Tách chuẩn ký tự phân cách địa chỉ BĐS (/, \, ngõ/ngách nhiều lớp như "12/34/5 Đào Tấn")
+ * và tách chữ dính số ("12/34Đào Tấn" -> "12 34 Đào Tấn", "ngõ12" -> "ngõ 12")
+ * mà KHÔNG phá mã nguồn / dạng phòng ("2n1k", "1pn", "45a", "40m2", "ct2a", "dd0124").
+ */
+function splitAddressSeparators(text: string): string {
+  return text
+    .replace(/[\/\\⁄∕|,\-_?.:;()[\]{}#]+/g, " ")
+    .replace(
+      /(^|\s)(ngõ|ngo|ngách|ngach|hẻm|hem|kiệt|kiet|số|so|sn)(\d)/gi,
+      "$1$2 $3",
+    )
+    .replace(
+      /(\d)(?=[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]|[a-z]{3,})/gi,
+      "$1 ",
+    )
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function tokenizeRawWords(text: string): string[] {
   if (!text) return [];
-  return text
-    .toLowerCase()
-    .normalize("NFC")
-    .replace(/[\/,\-_?.:;()[\]{}#]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
+  return splitAddressSeparators(text.toLowerCase().normalize("NFC"))
     .split(" ")
     .filter(Boolean);
 }
@@ -252,11 +267,8 @@ function stripSearchFillerPhrases(rawQuery: string): string {
 export function tokenizeSearchKeywords(text: string): string[] {
   if (!text) return [];
 
-  const normalized = removeVietnameseTones(text)
-    .replace(/[\/,\-_?.:;()[\]{}#]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-
+  const normalized = splitAddressSeparators(removeVietnameseTones(text));
+  if (!normalized) return [];
   return normalized.split(" ").filter(Boolean);
 }
 
@@ -548,14 +560,22 @@ function tokenMatchesSingleField(
   token: string,
   fieldNorm: string,
   allowPrefix: boolean,
-): "exact" | "prefix" | null {
+): "exact" | "house_letter" | "prefix" | null {
   if (!fieldNorm) return null;
   const words = fieldNorm.split(" ");
   if (words.includes(token)) return "exact";
+  if (/^\d{1,4}$/.test(token)) {
+    const houseRe = new RegExp(`^${token}[a-z]$`);
+    if (words.some((w) => houseRe.test(w))) return "house_letter";
+  }
   if (allowPrefix && token.length >= 2) {
     if (words.some((w) => w.startsWith(token))) return "prefix";
   }
   return null;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /**
@@ -748,11 +768,24 @@ export function scoreApartmentSearchMatch(
     .filter(Boolean)
     .join(" ");
 
+  const hasLocationWords = intents.freeTextTokens.length > 0;
   for (const numTok of intents.numericOrCodeTokens) {
     const tokDigits = numTok.replace(/\D/g, "");
-    const primaryHit = tokenMatchesSingleField(numTok, primaryIdAndAddressNorm, true);
+    // Khi tìm địa chỉ kiểu "12 đào tấn", "12" khớp chính xác "12", "12/34/5", "12A"
+    // nhưng KHÔNG khớp nhầm sang số nhà khác như "120" / "125".
+    const isShortHouseNum = /^\d{1,3}$/.test(numTok) && hasLocationWords;
+    const primaryHit = tokenMatchesSingleField(
+      numTok,
+      primaryIdAndAddressNorm,
+      !isShortHouseNum,
+    );
     if (primaryHit) {
-      score += primaryHit === "exact" ? 28 : 18;
+      score +=
+        primaryHit === "exact"
+          ? 34
+          : primaryHit === "house_letter"
+            ? 26
+            : 18;
       continue;
     }
     if (
@@ -771,6 +804,31 @@ export function scoreApartmentSearchMatch(
       continue;
     }
     return 0;
+  }
+
+  // Cộng điểm ưu tiên cho địa chỉ phân cấp nhiều dấu "/" kiểu "12/34/5 Đào Tấn"
+  if (intents.numericOrCodeTokens.length >= 2) {
+    const numSeq = intents.numericOrCodeTokens.join(" ");
+    if (
+      containsWordAlignedPhrase(titleNorm, numSeq, false) ||
+      containsWordAlignedPhrase(addressNorm, numSeq, false)
+    ) {
+      score += 22;
+    }
+  }
+  if (intents.numericOrCodeTokens.length >= 1 && intents.freeTextTokens.length >= 1) {
+    const firstNum = escapeRegExp(intents.numericOrCodeTokens[0]);
+    const streetSeg = escapeRegExp(intents.freeTextTokens.join(" "));
+    // Khớp cả "12 Đào Tấn", "12/5 Đào Tấn", "12/34/56/7 Đào Tấn", "12 ngách 34 Đào Tấn"
+    const hierarchyRe = new RegExp(
+      `\\b${firstNum}[a-z]?(?:\\s+(?:ngo|ngach|hem|kiet|so|nha|\\d+[a-z]?)){0,6}\\s+${streetSeg}\\b`,
+    );
+    const directRe = new RegExp(`\\b${firstNum}[a-z]?\\s+${streetSeg}\\b`);
+    if (directRe.test(titleNorm) || directRe.test(addressNorm)) {
+      score += 28;
+    } else if (hierarchyRe.test(titleNorm) || hierarchyRe.test(addressNorm)) {
+      score += 20;
+    }
   }
 
   // 4. Kiểm tra phần địa chỉ / từ khóa tự do còn lại
@@ -903,10 +961,7 @@ export function matchesAllSearchTokens(
 }
 
 export function normalizeSearchText(text: string): string {
-  return removeVietnameseTones(text || "")
-    .replace(/[\/,\-_?.:;()[\]{}#]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  return splitAddressSeparators(removeVietnameseTones(text || ""));
 }
 
 export function matchesApartmentSearch(

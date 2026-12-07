@@ -11,6 +11,7 @@ import {
 } from "firebase/firestore";
 import { useToast } from "@/hooks/use-toast";
 import { formatViewingPhone, localViewingNow, validateViewingSlots, viewingPreferencesLabel, type ViewingPreferences } from "@/lib/viewing-booking";
+import { resolveBookingApartmentHref } from "@/lib/site";
 import { ListingReference } from "@/components/listing-reference";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
@@ -1182,16 +1183,19 @@ export default function AdminBookingsPage() {
                         <div className="font-bold text-gray-900 text-sm leading-snug break-words">
                           <ListingReference code={booking.apartmentCode} compactLegacy={false} />
                         </div>
-                        {booking.apartmentLink && (
-                          <a
-                            href={booking.apartmentLink}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-blue-600 hover:underline text-[11px] flex items-center gap-1 font-semibold whitespace-nowrap"
-                          >
-                            Xem chi tiết <ExternalLink className="h-3 w-3" />
-                          </a>
-                        )}
+                        {(() => {
+                          const detailHref = resolveBookingApartmentHref(booking.apartmentLink, booking.apartmentId);
+                          return detailHref ? (
+                            <a
+                              href={detailHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-blue-600 hover:underline text-[11px] flex items-center gap-1 font-semibold whitespace-nowrap"
+                            >
+                              Xem chi tiết <ExternalLink className="h-3 w-3" />
+                            </a>
+                          ) : null;
+                        })()}
                       </div>
                     </td>
                     <td className="px-3.5 py-3.5 align-top">
@@ -1477,16 +1481,19 @@ export default function AdminBookingsPage() {
                     <div className="font-black text-[#cda533] text-base leading-none">
                       <ListingReference code={booking.apartmentCode} compactLegacy={false} />
                     </div>
-                    {booking.apartmentLink && (
-                      <a
-                        href={booking.apartmentLink}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-blue-500 hover:underline font-semibold text-[11px] flex items-center gap-1 mt-1.5"
-                      >
-                        Chi tiết <ExternalLink className="h-3 w-3" />
-                      </a>
-                    )}
+                    {(() => {
+                      const detailHref = resolveBookingApartmentHref(booking.apartmentLink, booking.apartmentId);
+                      return detailHref ? (
+                        <a
+                          href={detailHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-blue-500 hover:underline font-semibold text-[11px] flex items-center gap-1 mt-1.5"
+                        >
+                          Chi tiết <ExternalLink className="h-3 w-3" />
+                        </a>
+                      ) : null;
+                    })()}
                   </div>
                 </div>
 

@@ -267,6 +267,14 @@ const generateSummarySchema = z.object({
   area: z.number().optional(),
   detailedInformation: z.string().optional(),
   customPrompt: z.string().max(1000).optional(),
+  category: z.string().optional(),
+  tags: z.array(z.string()).optional(),
+  electricityFee: z.string().optional(),
+  waterFee: z.string().optional(),
+  internetFee: z.string().optional(),
+  serviceFees: z.string().optional(),
+  deposit: z.string().optional(),
+  minimumLease: z.string().optional(),
 });
 
 export async function generateSummaryAction(
@@ -280,11 +288,19 @@ export async function generateSummaryAction(
       title: validatedInput.data.title,
       roomType: validatedInput.data.roomType,
       district: validatedInput.data.district,
-      address: validatedInput.data.address || "", 
+      address: validatedInput.data.address || "",
       price: validatedInput.data.price,
-      area: validatedInput.data.area || 0,        
+      area: validatedInput.data.area || 0,
       detailedInformation: validatedInput.data.detailedInformation || "",
       customPrompt: validatedInput.data.customPrompt || "",
+      category: validatedInput.data.category,
+      tags: validatedInput.data.tags,
+      electricityFee: validatedInput.data.electricityFee,
+      waterFee: validatedInput.data.waterFee,
+      internetFee: validatedInput.data.internetFee,
+      serviceFees: validatedInput.data.serviceFees,
+      deposit: validatedInput.data.deposit,
+      minimumLease: validatedInput.data.minimumLease,
     });
     
     return {

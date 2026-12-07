@@ -25,6 +25,7 @@ export interface DuplicateMatchItem {
   category?: string;
   status?: string;
   submissionStatus?: string;
+  landlordPhoneNumber?: string;
   imageUrl?: string;
   confidence: DuplicateConfidence;
   score: number;
@@ -44,6 +45,7 @@ export interface ExistingApartmentLite {
   category?: string;
   status?: string;
   submissionStatus?: string;
+  landlordPhoneNumber?: string;
   imageUrls?: string[];
 }
 
@@ -700,6 +702,7 @@ export function findDuplicateApartments(
         category: apt.category,
         status: apt.status,
         submissionStatus: apt.submissionStatus,
+        landlordPhoneNumber: apt.landlordPhoneNumber,
         imageUrl: Array.isArray(apt.imageUrls) ? apt.imageUrls[0] : undefined,
         confidence,
         score,

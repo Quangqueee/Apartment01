@@ -52,13 +52,38 @@ const VALID_CATEGORY_SET = new Set<string>(
   APARTMENT_CATEGORIES.map((item) => item.value),
 );
 
-// Cache tạm toàn bộ kho trên RAM của phiên admin (2 phút) cho các nhánh fallback tìm kiếm/lọc nâng cao
-// giúp tránh đọc lại 1.300+ doc Firestore mỗi lần gõ từ khóa khác nhau.
-const ADMIN_BROAD_CACHE_TTL_MS = 2 * 60 * 1000;
+// Cache tạm toàn bộ kho trên RAM của phiên admin (15 phút) cho tìm kiếm & lọc nâng cao:
+// đảm bảo không bỏ sót căn cũ (thiếu searchKeywords hoặc ghi địa chỉ phân cấp 12/34/5 Đào Tấn)
+// và tránh đọc lại hàng nghìn doc Firestore mỗi lần đổi trạng thái / gõ từ khóa khác nhau.
+const ADMIN_BROAD_CACHE_TTL_MS = 15 * 60 * 1000;
+const ADMIN_BROAD_CACHE_LIMIT = 6000;
 let adminBroadCache: { fetchedAt: number; items: Apartment[] } | null = null;
 
 export function invalidateAdminApartmentsCache() {
   adminBroadCache = null;
+}
+
+/** Cập nhật in-place 1 căn hộ trong RAM cache thay vì xóa toàn bộ cache (tiết kiệm >1.300 reads/lần). */
+export function patchAdminBroadCacheItem(
+  apartmentId: string,
+  patch: Partial<Apartment>,
+) {
+  if (!adminBroadCache) return;
+  adminBroadCache = {
+    fetchedAt: adminBroadCache.fetchedAt,
+    items: adminBroadCache.items.map((item) =>
+      item.id === apartmentId ? { ...item, ...patch } : item,
+    ),
+  };
+}
+
+/** Gỡ 1 căn hộ đã xóa khỏi RAM cache mà không cần đọc lại toàn bộ Firestore. */
+export function removeAdminBroadCacheItem(apartmentId: string) {
+  if (!adminBroadCache) return;
+  adminBroadCache = {
+    fetchedAt: adminBroadCache.fetchedAt,
+    items: adminBroadCache.items.filter((item) => item.id !== apartmentId),
+  };
 }
 
 async function getCachedAdminBroadList(): Promise<Apartment[]> {
@@ -70,7 +95,11 @@ async function getCachedAdminBroadList(): Promise<Apartment[]> {
     return adminBroadCache.items;
   }
   const snap = await getDocs(
-    query(apartmentsCol(), orderBy("createdAt", "desc"), limit(2500)),
+    query(
+      apartmentsCol(),
+      orderBy("createdAt", "desc"),
+      limit(ADMIN_BROAD_CACHE_LIMIT),
+    ),
   );
   const items = snap.docs.map(mapApartment);
   adminBroadCache = { fetchedAt: now, items };
@@ -370,29 +399,37 @@ export async function listAdminApartmentsPage(options: {
     const exactMatchedIds = new Set<string>();
 
     if (searchQuery) {
-      const [exactItems, ...keywordSnaps] = await Promise.all([
-        findExactAdminApartments(searchQuery),
-        ...(plan
-          ? plan.firestoreValues.map((value) =>
-              getDocs(
-                query(
-                  col,
-                  where("searchKeywords", "array-contains", value),
-                  orderBy("createdAt", "desc"),
-                  limit(500),
-                ),
-              ),
-            )
-          : []),
-      ]);
-
+      const exactItems = await findExactAdminApartments(searchQuery);
       for (const apt of exactItems) {
         exactMatchedIds.add(apt.id);
         byId.set(apt.id, apt);
       }
-      for (const kwSnap of keywordSnaps) {
-        for (const d of kwSnap.docs) {
-          if (!byId.has(d.id)) byId.set(d.id, mapApartment(d));
+
+      // Khi tìm địa chỉ/từ khóa (VD "12 đào tấn" -> "12/34/5 Đào Tấn"), quét trực tiếp cache RAM
+      // toàn kho (TTL 2 phút) để không bỏ sót doc cũ thiếu searchKeywords hoặc dính dấu "/".
+      const allItems = await getCachedAdminBroadList();
+      for (const apt of allItems) {
+        if (!byId.has(apt.id)) byId.set(apt.id, apt);
+      }
+
+      // Nếu kho vượt ngưỡng cache (> 6.000 căn), gộp thêm kết quả Firestore index searchKeywords.
+      if (plan && allItems.length >= ADMIN_BROAD_CACHE_LIMIT) {
+        const keywordSnaps = await Promise.all(
+          plan.firestoreValues.map((value) =>
+            getDocs(
+              query(
+                col,
+                where("searchKeywords", "array-contains", value),
+                orderBy("createdAt", "desc"),
+                limit(500),
+              ),
+            ),
+          ),
+        );
+        for (const kwSnap of keywordSnaps) {
+          for (const d of kwSnap.docs) {
+            if (!byId.has(d.id)) byId.set(d.id, mapApartment(d));
+          }
         }
       }
     } else {
@@ -417,17 +454,6 @@ export async function listAdminApartmentsPage(options: {
     };
 
     let items = filterAndScore([...byId.values()]);
-
-    // Chỉ dùng fallback cache kho đầy đủ khi không có mã khớp chính xác và keyword query ra quá ít (< 3 căn,
-    // vd gõ 1 phần mã nguồn như "0249", đuôi SĐT, gõ thiếu chữ cuối, hoặc doc cũ thiếu searchKeywords).
-    if (searchQuery && exactMatchedIds.size === 0 && items.length < 3) {
-      const allItems = await getCachedAdminBroadList();
-      for (const apt of allItems) {
-        if (!byId.has(apt.id)) byId.set(apt.id, apt);
-      }
-      relevanceById.clear();
-      items = filterAndScore([...byId.values()]);
-    }
 
     items = items.filter((apt) =>
       matchesAdminCategoryFilter(apt, categoryFilter),

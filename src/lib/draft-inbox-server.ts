@@ -1,0 +1,277 @@
+import { NextRequest, NextResponse } from "next/server";
+import {
+  adminAuth,
+  adminDb,
+  adminStorage,
+  adminStorageBucketName,
+} from "@/firebase/admin-init";
+import {
+  DRAFT_INBOX_COLLECTION,
+  extractStorageObjectPathFromUrl,
+  isApartmentStoragePath,
+  isDraftInboxStoragePath,
+  type DraftInboxItem,
+} from "@/lib/draft-inbox";
+import { revalidateApartmentListings } from "@/lib/apartment-cache";
+import { removeDuplicateCandidateFromCache } from "@/lib/duplicate-candidates-cache";
+
+export interface DraftAdminActor {
+  uid: string;
+  role: "admin" | "director";
+  displayName: string;
+}
+
+export async function requireDraftAdmin(
+  request: NextRequest,
+): Promise<{ actor: DraftAdminActor } | { error: NextResponse }> {
+  const bearer = request.headers.get("authorization");
+  if (!bearer?.startsWith("Bearer ")) {
+    return {
+      error: NextResponse.json({ error: "Vui lòng đăng nhập." }, { status: 401 }),
+    };
+  }
+
+  let uid: string;
+  try {
+    uid = (await adminAuth.verifyIdToken(bearer.slice(7), true)).uid;
+  } catch {
+    return {
+      error: NextResponse.json(
+        { error: "Phiên đăng nhập không hợp lệ." },
+        { status: 401 },
+      ),
+    };
+  }
+
+  const snap = await adminDb.doc(`users/${uid}`).get();
+  const data = snap.data() || {};
+  const role = String(data.role || "").toLowerCase();
+  if (role !== "admin" && role !== "director") {
+    return {
+      error: NextResponse.json(
+        { error: "Chỉ Admin hoặc Giám đốc mới có quyền truy cập hộp thư nháp." },
+        { status: 403 },
+      ),
+    };
+  }
+
+  return {
+    actor: {
+      uid,
+      role: role as "admin" | "director",
+      displayName: String(data.displayName || data.email || "Admin"),
+    },
+  };
+}
+
+/**
+ * Xóa an toàn các file ảnh nháp nằm trong `apartments/draft-inbox/`.
+ * Bỏ qua mọi object path nằm trong `keepUrls` để không bao giờ xóa ảnh đã dùng cho căn đã đăng.
+ */
+export async function deleteDraftStorageObjects(
+  storagePaths: string[] | undefined,
+  keepUrls: string[] = [],
+  allowAnyApartmentPath = false,
+): Promise<{ deleted: number; failed: number }> {
+  const validator = allowAnyApartmentPath
+    ? isApartmentStoragePath
+    : isDraftInboxStoragePath;
+  const candidates = Array.isArray(storagePaths)
+    ? Array.from(new Set(storagePaths.filter(validator)))
+    : [];
+  if (candidates.length === 0) return { deleted: 0, failed: 0 };
+
+  const keepPaths = new Set(
+    keepUrls
+      .map((url) => extractStorageObjectPathFromUrl(url))
+      .filter((p): p is string => Boolean(p)),
+  );
+
+  const toDelete = candidates.filter((objectPath) => !keepPaths.has(objectPath));
+  if (toDelete.length === 0) return { deleted: 0, failed: 0 };
+
+  const bucket = adminStorage.bucket(adminStorageBucketName);
+  let deleted = 0;
+  let failed = 0;
+
+  await Promise.all(
+    toDelete.map(async (objectPath) => {
+      try {
+        await bucket.file(objectPath).delete({ ignoreNotFound: true });
+        deleted += 1;
+      } catch (err) {
+        console.error(`deleteDraftStorageObjects failed (${objectPath}):`, err);
+        failed += 1;
+      }
+    }),
+  );
+
+  return { deleted, failed };
+}
+
+/**
+ * Xóa hoàn toàn 1 bản nháp khỏi Firestore + Firebase Storage.
+ * Nếu `deletePublishedApartment = true` và bản nháp đã đăng thành căn hộ live,
+ * sẽ xóa cả document `apartments/{id}`, `landlordContacts/apartments~{id}` và toàn bộ ảnh của căn đó.
+ */
+export async function purgeDraftRecord(
+  item: DraftInboxItem,
+  options: { deletePublishedApartment?: boolean } = {},
+): Promise<{
+  deletedImages: number;
+  failedImages: number;
+  deletedApartmentId?: string;
+}> {
+  const { deletePublishedApartment = false } = options;
+  let deletedImages = 0;
+  let failedImages = 0;
+  let deletedApartmentId: string | undefined;
+
+  const isPublished =
+    item.reviewStatus === "published" && Boolean(item.publishedApartmentId);
+
+  if (isPublished && deletePublishedApartment && item.publishedApartmentId) {
+    const aptId = item.publishedApartmentId;
+    const aptRef = adminDb.doc(`apartments/${aptId}`);
+    const aptSnap = await aptRef.get();
+
+    const pathsToRemove = new Set<string>(
+      Array.isArray(item.storagePaths) ? item.storagePaths : [],
+    );
+
+    if (aptSnap.exists) {
+      const aptData = aptSnap.data() || {};
+      if (Array.isArray(aptData.imageUrls)) {
+        for (const url of aptData.imageUrls) {
+          const objPath = extractStorageObjectPathFromUrl(String(url || ""));
+          if (objPath && isApartmentStoragePath(objPath)) {
+            pathsToRemove.add(objPath);
+          }
+        }
+      }
+      await aptRef.delete();
+      deletedApartmentId = aptId;
+      removeDuplicateCandidateFromCache(aptId);
+      await adminDb
+        .doc(`landlordContacts/apartments~${aptId}`)
+        .delete()
+        .catch(() => {});
+      await revalidateApartmentListings(aptId).catch(() => {});
+    }
+
+    const res = await deleteDraftStorageObjects(
+      Array.from(pathsToRemove),
+      [],
+      true,
+    );
+    deletedImages += res.deleted;
+    failedImages += res.failed;
+  } else if (!isPublished) {
+    const pathsToRemove = new Set<string>(
+      Array.isArray(item.storagePaths) ? item.storagePaths : [],
+    );
+    if (Array.isArray(item.apartment?.imageUrls)) {
+      for (const url of item.apartment.imageUrls) {
+        const objPath = extractStorageObjectPathFromUrl(String(url || ""));
+        if (objPath && isDraftInboxStoragePath(objPath)) {
+          pathsToRemove.add(objPath);
+        }
+      }
+    }
+    const res = await deleteDraftStorageObjects(
+      Array.from(pathsToRemove),
+      [],
+      false,
+    );
+    deletedImages += res.deleted;
+    failedImages += res.failed;
+  }
+
+  await adminDb.doc(`${DRAFT_INBOX_COLLECTION}/${item.id}`).delete();
+
+  return { deletedImages, failedImages, deletedApartmentId };
+}
+
+export interface DraftStorageStats {
+  bucketName: string;
+  totalFiles: number;
+  totalBytes: number;
+  referencedFiles: number;
+  referencedBytes: number;
+  orphanFiles: number;
+  orphanBytes: number;
+  orphanPaths: string[];
+}
+
+export async function inspectDraftStorage(): Promise<DraftStorageStats> {
+  const bucket = adminStorage.bucket(adminStorageBucketName);
+  const [files] = await bucket.getFiles({ prefix: "apartments/draft-inbox/" });
+
+  const referenced = new Set<string>();
+
+  const [draftsSnap, apartmentsSnap] = await Promise.all([
+    adminDb
+      .collection(DRAFT_INBOX_COLLECTION)
+      .select("storagePaths", "apartment.imageUrls")
+      .get(),
+    adminDb.collection("apartments").select("imageUrls").get(),
+  ]);
+
+  for (const doc of draftsSnap.docs) {
+    const data = doc.data() || {};
+    if (Array.isArray(data.storagePaths)) {
+      for (const p of data.storagePaths) {
+        if (typeof p === "string") referenced.add(p);
+      }
+    }
+    const aptImgs = data.apartment?.imageUrls;
+    if (Array.isArray(aptImgs)) {
+      for (const u of aptImgs) {
+        const p = extractStorageObjectPathFromUrl(String(u || ""));
+        if (p) referenced.add(p);
+      }
+    }
+  }
+
+  for (const doc of apartmentsSnap.docs) {
+    const data = doc.data() || {};
+    if (Array.isArray(data.imageUrls)) {
+      for (const u of data.imageUrls) {
+        const p = extractStorageObjectPathFromUrl(String(u || ""));
+        if (p && isDraftInboxStoragePath(p)) referenced.add(p);
+      }
+    }
+  }
+
+  let totalBytes = 0;
+  let referencedFiles = 0;
+  let referencedBytes = 0;
+  let orphanFiles = 0;
+  let orphanBytes = 0;
+  const orphanPaths: string[] = [];
+
+  for (const file of files) {
+    if (!isDraftInboxStoragePath(file.name) || file.name.endsWith("/")) continue;
+    const size = Number(file.metadata?.size || 0);
+    totalBytes += size;
+    if (referenced.has(file.name)) {
+      referencedFiles += 1;
+      referencedBytes += size;
+    } else {
+      orphanFiles += 1;
+      orphanBytes += size;
+      orphanPaths.push(file.name);
+    }
+  }
+
+  return {
+    bucketName: bucket.name,
+    totalFiles: referencedFiles + orphanFiles,
+    totalBytes,
+    referencedFiles,
+    referencedBytes,
+    orphanFiles,
+    orphanBytes,
+    orphanPaths,
+  };
+}

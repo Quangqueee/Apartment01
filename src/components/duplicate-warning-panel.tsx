@@ -1,17 +1,41 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
+  ArrowUpToLine,
   CheckCircle2,
   ExternalLink,
   Loader2,
   Pencil,
+  Phone,
   RefreshCw,
   ShieldAlert,
+  Trash2,
 } from "lucide-react";
 import { useAuth } from "@/context/auth-context";
+import { useToast } from "@/hooks/use-toast";
+import { revalidateApartmentCacheAction } from "@/app/actions";
+import {
+  pushApartmentClient,
+  syncDuplicateApartmentQuickClient,
+} from "@/lib/apartments-write-client";
+import {
+  patchAdminBroadCacheItem,
+  removeAdminBroadCacheItem,
+} from "@/lib/admin-apartments-client";
+import {
+  normalizePhoneListString,
+  validatePhoneListString,
+} from "@/lib/phone-list";
 import { ADMIN_PATH, ROOM_TYPES } from "@/lib/constants";
 import { getPublicListingCode } from "@/lib/source-code";
 import type {
@@ -19,6 +43,16 @@ import type {
   DuplicateMatchItem,
 } from "@/lib/apartment-duplicate";
 import { Button } from "@/components/ui/button";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import {
   Dialog,
   DialogContent,
@@ -38,7 +72,12 @@ interface DuplicateWarningPanelProps {
   category?: string;
   price?: number | string;
   area?: number | string;
+  landlordPhoneNumber?: string;
   excludeId?: string;
+  initialMatches?: DuplicateMatchItem[];
+  debounceMs?: number;
+  showStatusBar?: boolean;
+  headerExtra?: ReactNode;
   className?: string;
 }
 
@@ -95,21 +134,222 @@ export async function checkApartmentDuplicates(
   return Array.isArray(data.matches) ? data.matches : [];
 }
 
+function normalizePhoneDigitsSet(raw?: string): string {
+  if (!raw) return "";
+  const list = raw
+    .split(/[,;\n/|]+/)
+    .map((part) => {
+      let d = part.replace(/\D/g, "");
+      if (d.startsWith("84") && d.length >= 10 && d.length <= 12) {
+        d = `0${d.slice(2)}`;
+      }
+      return d;
+    })
+    .filter((d) => d.length >= 8);
+  return Array.from(new Set(list)).sort().join(",");
+}
+
 function DuplicateMatchCard({
   match,
   isAdmin,
+  candidatePhone = "",
+  onDeleted,
 }: {
   match: DuplicateMatchItem;
   isAdmin: boolean;
+  candidatePhone?: string;
+  onDeleted?: (id: string) => void;
 }) {
+  const { user } = useAuth();
+  const { toast } = useToast();
+  const [pushing, setPushing] = useState(false);
+  const [pushed, setPushed] = useState(false);
+  const [currentPhone, setCurrentPhone] = useState(
+    (match.landlordPhoneNumber || "").trim(),
+  );
+  const [savingPhone, setSavingPhone] = useState(false);
+  const [phoneSynced, setPhoneSynced] = useState(false);
+  const [editingPhone, setEditingPhone] = useState(false);
+  const [phoneDraft, setPhoneDraft] = useState("");
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleted, setDeleted] = useState(false);
+
+  useEffect(() => {
+    setPushing(false);
+    setPushed(false);
+    setCurrentPhone((match.landlordPhoneNumber || "").trim());
+    setSavingPhone(false);
+    setPhoneSynced(false);
+    setEditingPhone(false);
+    setPhoneDraft("");
+    setConfirmDeleteOpen(false);
+    setDeleting(false);
+    setDeleted(false);
+  }, [match.id, match.landlordPhoneNumber]);
+
+  const cleanCandidatePhone = (
+    normalizePhoneListString(candidatePhone) || candidatePhone
+  ).trim();
+  const hasPhoneDiff =
+    isAdmin &&
+    Boolean(cleanCandidatePhone) &&
+    normalizePhoneDigitsSet(currentPhone) !==
+      normalizePhoneDigitsSet(cleanCandidatePhone);
+
   const rawCode = getPublicListingCode(match.id, match.publicNumber);
   const publicCode =
     rawCode && rawCode !== "Chưa cấp mã"
       ? rawCode
       : `HR-${match.id.slice(0, 6).toUpperCase()}`;
 
+  const codeLabel = match.sourceCode
+    ? `${match.sourceCode} (${publicCode})`
+    : publicCode;
+
+  const canQuickPush = isAdmin && match.submissionStatus !== "pending";
+
+  const handleQuickPush = async () => {
+    if (!canQuickPush || pushing || pushed || savingPhone || deleting || deleted)
+      return;
+    setPushing(true);
+    try {
+      const res = await pushApartmentClient(match.id);
+      if ("error" in res && res.error) {
+        toast({
+          variant: "destructive",
+          title: "Không thể push căn lên đầu",
+          description: res.error,
+        });
+        return;
+      }
+      await revalidateApartmentCacheAction(match.id).catch(() => {});
+      setPushed(true);
+      toast({
+        title: `Đã push ${codeLabel} lên đầu`,
+        description:
+          "Trạng thái đã chuyển sang Còn trống (làm mới hạn 30 ngày).",
+      });
+    } catch (err) {
+      toast({
+        variant: "destructive",
+        title: "Lỗi khi push căn lên đầu",
+        description: err instanceof Error ? err.message : "Vui lòng thử lại.",
+      });
+    } finally {
+      setPushing(false);
+    }
+  };
+
+  const handleQuickUpdatePhone = async (
+    nextRawPhone: string,
+    options?: { alsoPush?: boolean },
+  ) => {
+    if (!isAdmin || savingPhone || pushing || deleting || deleted) return;
+    const checked = validatePhoneListString(nextRawPhone, {
+      allowEmpty: false,
+    });
+    if (!checked.valid || !checked.normalized) {
+      toast({
+        variant: "destructive",
+        title: "Số điện thoại chưa hợp lệ",
+        description:
+          checked.error || "Vui lòng nhập SĐT hợp lệ (8-15 chữ số, ngăn cách bởi dấu phẩy).",
+      });
+      return;
+    }
+    const normalized = checked.normalized;
+    const alsoPush = Boolean(options?.alsoPush && canQuickPush);
+    setSavingPhone(true);
+    if (alsoPush) setPushing(true);
+    try {
+      const res = await syncDuplicateApartmentQuickClient(match.id, {
+        landlordPhoneNumber: normalized,
+        pushToTop: alsoPush,
+      });
+      if ("error" in res && res.error) {
+        toast({
+          variant: "destructive",
+          title: "Không thể cập nhật SĐT",
+          description: res.error,
+        });
+        return;
+      }
+      patchAdminBroadCacheItem(match.id, {
+        landlordPhoneNumber: normalized,
+        ...(alsoPush ? { status: "available", manualUnconfirmed: false } : {}),
+      });
+      await revalidateApartmentCacheAction(match.id).catch(() => {});
+      setCurrentPhone(normalized);
+      setPhoneSynced(true);
+      setEditingPhone(false);
+      if (alsoPush) setPushed(true);
+      toast({
+        title: alsoPush
+          ? `Đã push & cập nhật SĐT ${codeLabel}`
+          : `Đã cập nhật SĐT ${codeLabel}`,
+        description: `Số liên hệ hiển thị → ${normalized}${alsoPush ? " · Làm mới hạn 30 ngày" : ""}.`,
+      });
+    } catch (err) {
+      toast({
+        variant: "destructive",
+        title: "Lỗi khi cập nhật SĐT",
+        description: err instanceof Error ? err.message : "Vui lòng thử lại.",
+      });
+    } finally {
+      setSavingPhone(false);
+      if (alsoPush) setPushing(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!isAdmin || !user || deleting || deleted) return;
+    setDeleting(true);
+    try {
+      const token = await user.getIdToken();
+      const res = await fetch(
+        `/api/apartments/${encodeURIComponent(match.id)}`,
+        {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "Không thể xóa căn hộ cũ.");
+      }
+      removeAdminBroadCacheItem(match.id);
+      setDeleted(true);
+      setConfirmDeleteOpen(false);
+      onDeleted?.(match.id);
+      const deletedImgs = Number(data.deletedImages || 0);
+      const remainPart =
+        typeof data.remainingQuota === "number"
+          ? ` · Còn ${data.remainingQuota} lượt xóa/giờ`
+          : "";
+      toast({
+        title: `Đã xóa vĩnh viễn ${codeLabel}`,
+        description: `${deletedImgs > 0 ? `Đã dọn ${deletedImgs} ảnh Storage` : "Đã gỡ khỏi Database & landlordContacts"}${remainPart}.`,
+      });
+    } catch (err) {
+      toast({
+        variant: "destructive",
+        title: "Xóa căn cũ thất bại",
+        description: err instanceof Error ? err.message : "Vui lòng thử lại.",
+      });
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   return (
-    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-stone-200 bg-white p-3 shadow-xs">
+    <>
+      <div
+        className={cn(
+          "flex flex-col gap-2.5 rounded-xl border bg-white p-3 shadow-xs transition-opacity",
+          deleted ? "border-stone-200 bg-stone-50 opacity-70" : "border-stone-200",
+        )}
+      >
       <div className="flex items-start gap-3 min-w-0">
         <div className="h-14 w-14 shrink-0 overflow-hidden rounded-lg bg-stone-100 border border-stone-200">
           {match.imageUrl ? (
@@ -134,7 +374,7 @@ function DuplicateMatchCard({
             </span>
             {match.sourceCode && (
               <span className="rounded bg-stone-900 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
-                {match.sourceCode}
+                Mã: {match.sourceCode}
               </span>
             )}
             <span className="rounded bg-stone-100 px-1.5 py-0.5 text-[10px] font-semibold text-stone-700">
@@ -163,28 +403,245 @@ function DuplicateMatchCard({
           <p className="text-[11px] font-medium text-rose-700">
             Lý do: {match.reasons.join(" · ")}
           </p>
+          {isAdmin && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]">
+              <span className="inline-flex items-center gap-1 font-medium text-stone-500">
+                <Phone className="h-3 w-3" />
+                SĐT căn cũ:
+              </span>
+              {hasPhoneDiff ? (
+                <>
+                  <span className="rounded bg-stone-100 px-1.5 py-0.5 font-mono text-stone-500 line-through">
+                    {currentPhone || "(Trống)"}
+                  </span>
+                  <span className="text-stone-400">→</span>
+                  <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono font-semibold text-emerald-800">
+                    {cleanCandidatePhone}
+                  </span>
+                </>
+              ) : (
+                <span className="rounded bg-stone-100 px-1.5 py-0.5 font-mono font-medium text-stone-800">
+                  {currentPhone || "(Trống)"}
+                </span>
+              )}
+              {phoneSynced && !hasPhoneDiff && (
+                <span className="font-semibold text-emerald-700">✓ Đã lưu</span>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5">
-        <Link
-          href={`/apartments/${match.id}`}
-          target="_blank"
-          className="inline-flex h-8 items-center gap-1 rounded-lg border border-stone-200 px-2.5 text-xs font-semibold text-stone-700 hover:bg-stone-50"
-        >
-          Xem <ExternalLink className="h-3 w-3" />
-        </Link>
-        {isAdmin && (
-          <Link
-            href={`/${ADMIN_PATH}/apartments/${match.id}/edit`}
-            target="_blank"
-            className="inline-flex h-8 items-center gap-1 rounded-lg bg-stone-900 px-2.5 text-xs font-semibold text-white hover:bg-[#cda533] hover:text-stone-950"
+      {isAdmin && !deleted && editingPhone && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/70 p-2">
+          <input
+            type="text"
+            value={phoneDraft}
+            onChange={(e) => setPhoneDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void handleQuickUpdatePhone(phoneDraft);
+              } else if (e.key === "Escape") {
+                setEditingPhone(false);
+              }
+            }}
+            placeholder="Nhập SĐT mới (nhiều số cách dấu phẩy)"
+            className="h-8 min-w-[210px] flex-1 rounded-md border border-blue-300 bg-white px-2.5 font-mono text-xs text-stone-900 focus:border-blue-500 focus:outline-none"
+            autoFocus
+            disabled={savingPhone}
+          />
+          <button
+            type="button"
+            disabled={savingPhone || !phoneDraft.trim()}
+            onClick={() => void handleQuickUpdatePhone(phoneDraft)}
+            className="inline-flex h-8 items-center gap-1 rounded-md bg-blue-600 px-3 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
           >
-            <Pencil className="h-3 w-3" /> Sửa căn cũ
-          </Link>
+            {savingPhone ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <CheckCircle2 className="h-3 w-3" />
+            )}
+            Lưu SĐT
+          </button>
+          <button
+            type="button"
+            disabled={savingPhone}
+            onClick={() => setEditingPhone(false)}
+            className="inline-flex h-8 items-center rounded-md border border-stone-200 bg-white px-2.5 text-xs font-medium text-stone-600 hover:bg-stone-50"
+          >
+            Hủy
+          </button>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-1.5 border-t border-stone-100 pt-2">
+        {deleted ? (
+          <span className="inline-flex h-7 items-center gap-1 rounded-lg border border-stone-300 bg-stone-100 px-2.5 text-xs font-semibold text-stone-600">
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+            Đã xóa vĩnh viễn
+          </span>
+        ) : (
+          <>
+            <Link
+              href={`/apartments/${match.id}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-stone-200 px-2.5 text-xs font-semibold text-stone-700 hover:bg-stone-50"
+            >
+              Xem web <ExternalLink className="h-3 w-3" />
+            </Link>
+            {isAdmin && (
+              <Link
+                href={`/${ADMIN_PATH}/apartments/${match.id}/edit`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-7 items-center gap-1 rounded-lg bg-stone-900 px-2.5 text-xs font-semibold text-white hover:bg-[#cda533] hover:text-stone-950"
+              >
+                <Pencil className="h-3 w-3" /> Sửa
+              </Link>
+            )}
+            {isAdmin && hasPhoneDiff && (
+              <button
+                type="button"
+                disabled={savingPhone || pushing || deleting}
+                onClick={() => void handleQuickUpdatePhone(cleanCandidatePhone)}
+                title={`Đổi SĐT hiển thị căn cũ thành ${cleanCandidatePhone}`}
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-blue-300 bg-blue-50 px-2.5 text-xs font-semibold text-blue-800 transition-colors hover:bg-blue-600 hover:text-white disabled:opacity-60"
+              >
+                {savingPhone && !pushing ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Phone className="h-3 w-3" />
+                )}
+                Cập nhật SĐT
+              </button>
+            )}
+            {isAdmin && hasPhoneDiff && canQuickPush && !pushed && (
+              <button
+                type="button"
+                disabled={savingPhone || pushing || deleting}
+                onClick={() =>
+                  void handleQuickUpdatePhone(cleanCandidatePhone, {
+                    alsoPush: true,
+                  })
+                }
+                title={`Đẩy căn cũ lên đầu + cập nhật SĐT thành ${cleanCandidatePhone}`}
+                className="inline-flex h-7 items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60"
+              >
+                {savingPhone && pushing ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <ArrowUpToLine className="h-3 w-3" />
+                )}
+                Push + Sửa SĐT
+              </button>
+            )}
+            {isAdmin && !editingPhone && (
+              <button
+                type="button"
+                disabled={savingPhone || pushing || deleting}
+                onClick={() => {
+                  setPhoneDraft(cleanCandidatePhone || currentPhone);
+                  setEditingPhone(true);
+                }}
+                title="Tự nhập / chỉnh nhanh SĐT hiển thị cho căn cũ"
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 text-xs font-semibold text-sky-800 transition-colors hover:bg-sky-600 hover:text-white disabled:opacity-60"
+              >
+                <Phone className="h-3 w-3" />
+                {hasPhoneDiff ? "Nhập số khác" : "Sửa SĐT"}
+              </button>
+            )}
+            {canQuickPush && (
+              <button
+                type="button"
+                disabled={pushing || pushed || savingPhone || deleting}
+                onClick={() => void handleQuickPush()}
+                className={cn(
+                  "inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-colors",
+                  pushed
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-700 cursor-default"
+                    : "border-[#cda533] bg-[#fdf8e8] text-[#8a6a12] hover:bg-[#cda533] hover:text-white disabled:opacity-60",
+                )}
+              >
+                {pushing && !savingPhone ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : pushed ? (
+                  <CheckCircle2 className="h-3 w-3" />
+                ) : (
+                  <ArrowUpToLine className="h-3 w-3" />
+                )}
+                {pushing && !savingPhone
+                  ? "Đang push..."
+                  : pushed
+                    ? "Đã push"
+                    : "Push lên đầu"}
+              </button>
+            )}
+            {isAdmin && (
+              <button
+                type="button"
+                disabled={deleting || pushing || savingPhone}
+                onClick={() => setConfirmDeleteOpen(true)}
+                className="ml-auto inline-flex h-7 items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 text-xs font-semibold text-rose-700 transition-colors hover:border-rose-600 hover:bg-rose-600 hover:text-white disabled:opacity-60"
+                title="Xóa vĩnh viễn căn hộ cũ này (kèm ảnh Storage & landlordContacts)"
+              >
+                {deleting ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Trash2 className="h-3 w-3" />
+                )}
+                Xóa
+              </button>
+            )}
+          </>
         )}
       </div>
     </div>
+
+      <AlertDialog
+        open={confirmDeleteOpen}
+        onOpenChange={(open) => {
+          if (!deleting) setConfirmDeleteOpen(open);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Xóa vĩnh viễn căn hộ cũ?</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2 text-sm text-stone-600">
+                <p>
+                  Thao tác này sẽ xóa sạch căn hộ khỏi website,{" "}
+                  <strong className="text-stone-900">toàn bộ ảnh trên Firebase Storage</strong>{" "}
+                  và thông tin <code className="rounded bg-stone-100 px-1 py-0.5 text-xs">landlordContacts</code>. Không thể hoàn tác.
+                </p>
+                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-950">
+                  <div className="font-mono font-bold">{codeLabel}</div>
+                  <div className="mt-0.5 font-semibold">{match.title}</div>
+                  <div className="mt-0.5 text-rose-800">
+                    {match.district} · {match.price} tr · {match.area}m²
+                  </div>
+                </div>
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>Hủy</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={deleting}
+              onClick={(e) => {
+                e.preventDefault();
+                void handleConfirmDelete();
+              }}
+              className="bg-rose-600 text-white hover:bg-rose-700"
+            >
+              {deleting && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+              Xác nhận xóa vĩnh viễn
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
   );
 }
 
@@ -199,6 +656,7 @@ interface DuplicateConfirmDialogProps {
     price?: number | string;
     area?: number | string;
     sourceCode?: string;
+    landlordPhoneNumber?: string;
   };
   isAdmin: boolean;
   isSaving?: boolean;
@@ -274,7 +732,7 @@ export function DuplicateConfirmDialog({
                   : `Có ${matches.length} căn hộ tương đồng trong kho`}
               </DialogTitle>
               <DialogDescription className="text-xs text-stone-600">
-                Đối chiếu nhanh bên dưới trước khi lưu để tránh đăng trùng tin. Bạn có thể mở sửa căn cũ hoặc tiếp tục lưu căn mới.
+                Đối chiếu nhanh bên dưới trước khi lưu để tránh đăng trùng tin. Bạn có thể mở xem web, sửa căn cũ, push nhanh lên đầu, xóa vĩnh viễn căn cũ hoặc tiếp tục lưu căn mới.
               </DialogDescription>
             </div>
           </div>
@@ -291,6 +749,9 @@ export function DuplicateConfirmDialog({
               {candidateSummary.area ? ` · ${candidateSummary.area}m²` : ""}
               {isAdmin && candidateSummary.sourceCode
                 ? ` · Mã: ${candidateSummary.sourceCode}`
+                : ""}
+              {isAdmin && candidateSummary.landlordPhoneNumber
+                ? ` · SĐT: ${candidateSummary.landlordPhoneNumber}`
                 : ""}
             </div>
           )}
@@ -350,7 +811,12 @@ export function DuplicateConfirmDialog({
 
           <div className="space-y-2.5">
             {visibleMatches.map((match) => (
-              <DuplicateMatchCard key={match.id} match={match} isAdmin={isAdmin} />
+              <DuplicateMatchCard
+                key={match.id}
+                match={match}
+                isAdmin={isAdmin}
+                candidatePhone={candidateSummary?.landlordPhoneNumber}
+              />
             ))}
           </div>
         </div>
@@ -396,12 +862,20 @@ export default function DuplicateWarningPanel({
   category = "",
   price,
   area,
+  landlordPhoneNumber = "",
   excludeId = "",
+  initialMatches,
+  debounceMs = 1200,
+  showStatusBar = false,
+  headerExtra,
   className,
 }: DuplicateWarningPanelProps) {
   const { user, userData } = useAuth();
-  const [matches, setMatches] = useState<DuplicateMatchItem[]>([]);
+  const [matches, setMatches] = useState<DuplicateMatchItem[]>(
+    () => initialMatches ?? [],
+  );
   const [checking, setChecking] = useState(false);
+  const [hasChecked, setHasChecked] = useState(false);
   const lastSignatureRef = useRef("");
   const abortRef = useRef<AbortController | null>(null);
 
@@ -417,10 +891,48 @@ export default function DuplicateWarningPanel({
     area,
   });
 
+  const mergeWithInitial = useCallback(
+    (liveFound: DuplicateMatchItem[]): DuplicateMatchItem[] => {
+      if (!initialMatches || initialMatches.length === 0) return liveFound;
+      const byId = new Map<string, DuplicateMatchItem>();
+      for (const item of liveFound) {
+        byId.set(item.id, item);
+      }
+      // Giữ lại các cảnh báo trùng ảnh do tool phát hiện nếu check text không trả về
+      for (const seed of initialMatches) {
+        if (!seed.id || seed.id.startsWith("tp_")) continue;
+        const existing = byId.get(seed.id);
+        if (existing) {
+          const extraReasons = seed.reasons.filter(
+            (r) => r && !existing.reasons.includes(r),
+          );
+          if (extraReasons.length > 0) {
+            byId.set(seed.id, {
+              ...existing,
+              confidence:
+                seed.confidence === "high" ? "high" : existing.confidence,
+              reasons: [...extraReasons, ...existing.reasons],
+            });
+          }
+        } else if (seed.reasons.some((r) => r.toLowerCase().includes("ảnh"))) {
+          byId.set(seed.id, seed);
+        }
+      }
+      return Array.from(byId.values()).sort((a, b) => {
+        if (a.confidence !== b.confidence) {
+          return a.confidence === "high" ? -1 : 1;
+        }
+        return (b.score || 0) - (a.score || 0);
+      });
+    },
+    [initialMatches],
+  );
+
   const runCheck = useCallback(
     async (force = false) => {
       if (!user || !hasEnoughInput) {
-        setMatches([]);
+        setMatches(initialMatches ?? []);
+        setHasChecked(false);
         return;
       }
 
@@ -462,11 +974,13 @@ export default function DuplicateWarningPanel({
           controller.signal,
         );
         if (!controller.signal.aborted) {
-          setMatches(found);
+          setMatches(mergeWithInitial(found));
+          setHasChecked(true);
         }
       } catch (err) {
         if ((err as Error)?.name !== "AbortError") {
-          setMatches([]);
+          setMatches(initialMatches ?? []);
+          setHasChecked(true);
         }
       } finally {
         if (!controller.signal.aborted) {
@@ -486,28 +1000,74 @@ export default function DuplicateWarningPanel({
       price,
       area,
       excludeId,
+      initialMatches,
+      mergeWithInitial,
     ],
   );
 
   useEffect(() => {
     if (!hasEnoughInput) {
-      setMatches([]);
+      setMatches(initialMatches ?? []);
       lastSignatureRef.current = "";
       return;
     }
     const timer = window.setTimeout(() => {
       void runCheck(false);
-    }, 1200);
+    }, Math.max(0, debounceMs));
     return () => window.clearTimeout(timer);
-  }, [hasEnoughInput, runCheck]);
+  }, [hasEnoughInput, runCheck, debounceMs, initialMatches]);
 
   useEffect(() => {
     return () => abortRef.current?.abort();
   }, []);
 
-  // Quét ẩn: chỉ render khi thực sự có căn nghi trùng (không hiện khung loading gây giật trang).
-  if (!user || matches.length === 0) {
+  if (!user) {
     return null;
+  }
+
+  if (matches.length === 0) {
+    if (!showStatusBar || !hasEnoughInput) {
+      return null;
+    }
+    return (
+      <div
+        className={cn(
+          "flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs",
+          checking
+            ? "border-stone-200 bg-stone-50 text-stone-600"
+            : hasChecked
+              ? "border-emerald-200 bg-emerald-50/70 text-emerald-800"
+              : "border-stone-200 bg-stone-50 text-stone-500",
+          className,
+        )}
+      >
+        <div className="flex items-center gap-2 font-medium">
+          {checking ? (
+            <>
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#cda533]" />
+              <span>Đang quét tự động kiểm tra trùng căn hộ trong kho...</span>
+            </>
+          ) : hasChecked ? (
+            <>
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+              <span>Đã quét kho: chưa phát hiện căn hộ nghi trùng.</span>
+            </>
+          ) : (
+            <span>Chuẩn bị quét kiểm tra trùng...</span>
+          )}
+        </div>
+        {hasChecked && !checking && (
+          <button
+            type="button"
+            onClick={() => void runCheck(true)}
+            className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-50"
+          >
+            <RefreshCw className="h-3 w-3" />
+            Quét lại
+          </button>
+        )}
+      </div>
+    );
   }
 
   const hasHigh = matches.some((m) => m.confidence === "high");
@@ -515,10 +1075,10 @@ export default function DuplicateWarningPanel({
   return (
     <div
       className={cn(
-        "rounded-2xl border p-4 space-y-3 transition-all",
+        "rounded-2xl border p-4 space-y-3 transition-all shadow-xs",
         hasHigh
-          ? "border-rose-300 bg-rose-50/80"
-          : "border-amber-300 bg-amber-50/80",
+          ? "border-rose-300 bg-rose-50/90"
+          : "border-amber-300 bg-amber-50/90",
         className,
       )}
     >
@@ -536,25 +1096,39 @@ export default function DuplicateWarningPanel({
             )}
           >
             {hasHigh
-              ? `Cảnh báo: Phát hiện ${matches.length} căn có khả năng trùng rất cao!`
-              : `Lưu ý: Có ${matches.length} căn tương đồng trong kho, hãy đối chiếu trước khi lưu`}
+              ? `Cảnh báo: Phát hiện ${matches.length} căn nghi trùng cao trong kho!`
+              : `Lưu ý: Có ${matches.length} căn tương đồng trong kho — đối chiếu trước khi duyệt`}
           </p>
+          {checking && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-white/80 px-2 py-0.5 text-[10px] font-medium text-stone-600">
+              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+              Đang đối chiếu mới nhất...
+            </span>
+          )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => runCheck(true)}
-          disabled={checking}
-          className="inline-flex items-center gap-1 rounded-lg border border-black/10 bg-white/80 px-2.5 py-1 text-[11px] font-semibold text-stone-700 hover:bg-white"
-        >
-          <RefreshCw className={cn("h-3 w-3", checking && "animate-spin")} />
-          Kiểm tra lại
-        </button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {headerExtra}
+          <button
+            type="button"
+            onClick={() => runCheck(true)}
+            disabled={checking}
+            className="inline-flex h-7 items-center gap-1 rounded-lg border border-black/10 bg-white/90 px-2.5 text-[11px] font-semibold text-stone-700 hover:bg-white"
+          >
+            <RefreshCw className={cn("h-3 w-3", checking && "animate-spin")} />
+            Kiểm tra lại
+          </button>
+        </div>
       </div>
 
       <div className="space-y-2">
         {matches.map((match) => (
-          <DuplicateMatchCard key={match.id} match={match} isAdmin={isAdmin} />
+          <DuplicateMatchCard
+            key={match.id}
+            match={match}
+            isAdmin={isAdmin}
+            candidatePhone={landlordPhoneNumber}
+          />
         ))}
       </div>
     </div>

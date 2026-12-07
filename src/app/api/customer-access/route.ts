@@ -9,6 +9,7 @@ import { directoryText, mergeAccountDirectory } from '@/lib/director-account-dir
 import { assignmentVersion } from '@/lib/booking-workflow';
 import { ADMIN_PATH } from '@/lib/constants';
 import { getPublicListingCode } from '@/lib/source-code';
+import { resolveBookingApartmentHref } from '@/lib/site';
 import {
   lookupApartmentRawInfo,
   notifyTelegramBookingAssigned,
@@ -511,9 +512,14 @@ export async function POST(request: NextRequest) {
       }
       result.rows = result.rows.map(row => {
         const apartment = apartmentCodes.get(String(row.apartmentId || ''));
+        const normalizedLink = resolveBookingApartmentHref(
+          typeof row.apartmentLink === 'string' ? row.apartmentLink : undefined,
+          typeof row.apartmentId === 'string' ? row.apartmentId : undefined,
+        );
         return { ...row,
           apartmentCode: apartment?.sourceCode || row.apartmentCode,
-          apartmentPublicNumber: apartment?.publicNumber || row.apartmentPublicNumber };
+          apartmentPublicNumber: apartment?.publicNumber || row.apartmentPublicNumber,
+          ...(normalizedLink ? { apartmentLink: normalizedLink } : {}) };
       });
       return reply(result);
     }

@@ -39,6 +39,7 @@ function getAdminPageTitle(pathname: string, isAgent = false) {
   if (pathname.includes("/short-term")) return "Căn hộ ngắn hạn";
   if (pathname.includes("/stay-bookings")) return "Đặt phòng ngắn hạn";
   if (pathname.includes("/submissions")) return "Duyệt tin đăng";
+  if (pathname.includes("/drafts")) return "Hộp thư nháp";
   if (pathname.includes("/partner-sync")) return "Đồng bộ căn hộ đối tác";
   if (pathname.includes("/partners")) return "Quản lý Đối tác";
   return "Quản trị Hanoi Residences";

@@ -8,6 +8,7 @@ import Footer from "@/components/footer";
 import { JsonLd } from "@/components/json-ld";
 import { SITE } from "@/lib/site";
 import { buildApartmentJsonLd } from "@/lib/structured-data";
+import { cleanSeoTitle, stripSensitiveSeoText } from "@/lib/seo-content-cleaner";
 import {
   getApartmentById as getApartmentByIdUncached,
   getRelatedApartments,
@@ -38,15 +39,26 @@ export async function generateMetadata({
 
   // src/app/apartments/[id]/page.tsx
 
-  // Ưu tiên tuyệt đối cho tiêu đề và mô tả SEO do AI tạo nằm bên trong object aiContent
+  // Ưu tiên tuyệt đối cho tiêu đề và mô tả SEO do AI tạo nằm bên trong object aiContent (lọc sạch thông tin nội bộ nếu có)
+  const fallbackTitle = `${apartment.title} - ${apartment.district} | Hanoi Residences`;
   const title =
-    apartment.aiContent?.seoTitle ||
-    `${apartment.title} - ${apartment.district} | Hanoi Residences`;
+    cleanSeoTitle(apartment.aiContent?.seoTitle, apartment.district) ||
+    fallbackTitle;
 
-  const description =
+  const rawDescription =
     apartment.aiContent?.seoDescription ||
     apartment.aiContent?.description ||
     apartment.details ||
+    "";
+  const cleanedDescription = stripSensitiveSeoText(rawDescription)
+    .replace(/^#{1,4}\s+/gm, "")
+    .replace(/^\-\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const description =
+    (cleanedDescription.length > 260
+      ? `${cleanedDescription.slice(0, 257).trim()}...`
+      : cleanedDescription) ||
     "Nền tảng tìm thuê căn hộ uy tín tại Hà Nội. Khám phá ngay không gian lý tưởng để an cư.";
 
   const primaryImage = apartment.imageUrls?.[0] || SITE.ogImage;

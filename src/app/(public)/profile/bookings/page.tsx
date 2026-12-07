@@ -42,6 +42,7 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { formatViewingPhone, validateViewingSlots, viewingPreferencesLabel } from "@/lib/viewing-booking";
 import { getPublicListingCode, getReadableListingCode } from "@/lib/source-code";
+import { resolveBookingApartmentHref } from "@/lib/site";
 import { ListingReference } from "@/components/listing-reference";
 import { triggerTelegramEvent } from "@/lib/telegram-client";
 
@@ -516,16 +517,19 @@ export default function BookingsManagementPage() {
                         <div className="font-black text-gray-900 text-base">
                            <ListingReference code={bookingFullCode(booking)} compactLegacy={!isCollaborator} />
                         </div>
-                        {booking.apartmentLink && (
-                          <a
-                            href={booking.apartmentLink}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-blue-600 hover:underline text-[11px] flex items-center gap-1 mt-1 font-semibold whitespace-nowrap"
-                          >
-                            Xem chi tiết <ExternalLink className="h-3 w-3" />
-                          </a>
-                        )}
+                        {(() => {
+                          const detailHref = resolveBookingApartmentHref(booking.apartmentLink, booking.apartmentId);
+                          return detailHref ? (
+                            <a
+                              href={detailHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-blue-600 hover:underline text-[11px] flex items-center gap-1 mt-1 font-semibold whitespace-nowrap"
+                            >
+                              Xem chi tiết <ExternalLink className="h-3 w-3" />
+                            </a>
+                          ) : null;
+                        })()}
                       </td>
                       <td className="px-6 py-5 align-middle">
                         <div className="font-bold text-gray-900">

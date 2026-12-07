@@ -52,7 +52,9 @@ import {
 import {
   saveAdminApartmentClient,
   saveLandlordApartmentClient,
+  type PartnerSyncCreateResult,
 } from "@/lib/apartments-write-client";
+import type { DraftApartmentData } from "@/lib/draft-inbox";
 import { todayVietnamIso } from "@/lib/apartment-availability";
 import { notifyAdmins } from "@/lib/notifications";
 import { useAuth as useAppAuth } from "@/context/auth-context";
@@ -80,6 +82,7 @@ import {
   ShieldCheck,
   CheckCircle2,
   GripVertical,
+  ArrowRight,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 
@@ -314,6 +317,20 @@ const SortableImage = React.memo(function SortableImage({
 type ApartmentFormProps = {
   apartment?: Apartment;
   mode?: "admin" | "landlord";
+  initialDraft?: Partial<DraftApartmentData> | null;
+  showPublishAndNext?: boolean;
+  onAdminCreated?: (result: {
+    id: string;
+    publicNumber?: number;
+    partnerSync?: PartnerSyncCreateResult | null;
+    imageUrls: string[];
+    openNext?: boolean;
+  }) => Promise<string | void> | string | void;
+  onCancel?: () => Promise<void> | void;
+  cancelLabel?: string;
+  onDismissAndNext?: () => Promise<void> | void;
+  cancelBusy?: boolean;
+  redirectAfterCreate?: string;
 };
 
 type PreviewItem = {
@@ -471,6 +488,14 @@ const getPreviewSources = (previewItems: PreviewItem[]) =>
 export default function ApartmentForm({
   apartment,
   mode = "admin",
+  initialDraft = null,
+  showPublishAndNext = false,
+  onAdminCreated,
+  onCancel,
+  cancelLabel,
+  onDismissAndNext,
+  cancelBusy = false,
+  redirectAfterCreate,
 }: ApartmentFormProps) {
   const { toast } = useToast();
   const router = useRouter();
@@ -496,11 +521,22 @@ export default function ApartmentForm({
   const hasOldSeo = !!aiData?.description;
   const [isSeoEnabled, setIsSeoEnabled] = useState(!apartment || hasOldSeo);
 
+  const initialSeed = apartment || initialDraft;
+  const initialImages = useMemo(
+    () =>
+      flattenImageSources(initialSeed?.imageUrls || []).slice(
+        0,
+        MAX_APARTMENT_IMAGES,
+      ),
+    [initialSeed?.imageUrls],
+  );
+
   const [previewItems, setPreviewItems] = useState<PreviewItem[]>(
-    createInitialPreviewItems(apartment?.imageUrls || []),
+    createInitialPreviewItems(initialImages),
   );
   const fileInputRef = useRef<HTMLInputElement>(null);
   const createRequestIdRef = useRef<string | null>(null);
+  const publishAndNextRef = useRef(false);
 
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
@@ -516,16 +552,18 @@ export default function ApartmentForm({
     resolver: zodResolver(formSchema),
     defaultValues: {
       formMode: mode,
-      title: apartment?.title || "",
-      sourceCode: apartment?.sourceCode || "",
-      category: normalizeApartmentCategory(apartment?.category),
-      roomType: apartment?.roomType || "studio",
-      district: apartment?.district || "",
-      area: apartment?.area || 0,
-      price: apartment?.price || 0,
+      title: initialSeed?.title || "",
+      sourceCode: initialSeed?.sourceCode || "",
+      category: normalizeApartmentCategory(initialSeed?.category),
+      roomType: initialSeed?.roomType || "studio",
+      district: initialSeed?.district || "",
+      area: initialSeed?.area || 0,
+      price: initialSeed?.price || 0,
       commission:
-        apartment?.commission !== undefined ? String(apartment.commission) : "",
-      details: apartment?.details || "",
+        initialSeed?.commission !== undefined
+          ? String(initialSeed.commission)
+          : "",
+      details: initialSeed?.details || "",
 
       listingSummary: aiData?.description || "",
       seoTitle: aiData?.seoTitle || "",
@@ -536,20 +574,21 @@ export default function ApartmentForm({
           : aiData.highlights
         : "",
 
-      address: apartment?.address || "",
-      landlordPhoneNumber: apartment?.landlordPhoneNumber || "",
-      status: apartment?.status || "available",
-      tags: apartment?.tags || [],
-      imageUrls: flattenImageSources(apartment?.imageUrls || []),
-      serviceFees: apartment?.serviceFees || "",
-      electricityFee: apartment?.electricityFee || "",
-      waterFee: apartment?.waterFee || "",
-      internetFee: apartment?.internetFee || "",
-      deposit: apartment?.deposit ?? (!apartment ? DEFAULT_DEPOSIT : ""),
+      address: initialSeed?.address || "",
+      landlordPhoneNumber: initialSeed?.landlordPhoneNumber || "",
+      status: initialSeed?.status || "available",
+      tags: initialSeed?.tags || [],
+      imageUrls: initialImages,
+      serviceFees: initialSeed?.serviceFees || "",
+      electricityFee: initialSeed?.electricityFee || "",
+      waterFee: initialSeed?.waterFee || "",
+      internetFee: initialSeed?.internetFee || "",
+      deposit: initialSeed?.deposit || (!apartment ? DEFAULT_DEPOSIT : ""),
       minimumLease:
-        apartment?.minimumLease ?? (!apartment ? DEFAULT_MINIMUM_LEASE : ""),
+        initialSeed?.minimumLease || (!apartment ? DEFAULT_MINIMUM_LEASE : ""),
       availabilityCheckedAt:
-        apartment?.availabilityCheckedAt ?? (!apartment ? todayVietnamIso() : ""),
+        initialSeed?.availabilityCheckedAt ||
+        (!apartment ? todayVietnamIso() : ""),
       contactPhone: apartment?.contactPhone || "",
     },
   });
@@ -616,6 +655,65 @@ export default function ApartmentForm({
       setPreviewItems(createInitialPreviewItems(apartment.imageUrls || []));
     }
   }, [apartment, mode, form]);
+
+  useEffect(() => {
+    if (apartment || !initialDraft) return;
+    const draftImages = flattenImageSources(initialDraft.imageUrls || []).slice(
+      0,
+      MAX_APARTMENT_IMAGES,
+    );
+    const draftLeaseSeed = {
+      electricityFee: initialDraft.electricityFee || "",
+      waterFee: initialDraft.waterFee || "",
+      internetFee: initialDraft.internetFee || "",
+      serviceFees: initialDraft.serviceFees || "",
+      deposit: initialDraft.deposit || "",
+      minimumLease: initialDraft.minimumLease || "",
+    };
+    const draftExtracted = extractLeaseTerms({
+      details: initialDraft.details || "",
+    });
+    const { values: autoDraftFees } = fillMissingLeaseTerms(
+      draftLeaseSeed,
+      draftExtracted,
+      { applyDefaults: true, splitLegacyWifi: true },
+    );
+
+    form.reset({
+      formMode: mode,
+      title: initialDraft.title || "",
+      sourceCode: initialDraft.sourceCode || "",
+      category: normalizeApartmentCategory(initialDraft.category),
+      roomType: initialDraft.roomType || "studio",
+      district: initialDraft.district || "",
+      area: initialDraft.area || 0,
+      price: initialDraft.price || 0,
+      commission:
+        initialDraft.commission !== undefined
+          ? String(initialDraft.commission)
+          : "",
+      details: initialDraft.details || "",
+      listingSummary: "",
+      seoTitle: "",
+      seoDescription: "",
+      highlights: "",
+      address: initialDraft.address || "",
+      landlordPhoneNumber: initialDraft.landlordPhoneNumber || "",
+      status: initialDraft.status || "available",
+      tags: initialDraft.tags || [],
+      imageUrls: draftImages,
+      serviceFees: autoDraftFees.serviceFees || "",
+      electricityFee: autoDraftFees.electricityFee || "",
+      waterFee: autoDraftFees.waterFee || "",
+      internetFee: autoDraftFees.internetFee || "",
+      deposit: autoDraftFees.deposit || DEFAULT_DEPOSIT,
+      minimumLease: autoDraftFees.minimumLease || DEFAULT_MINIMUM_LEASE,
+      availabilityCheckedAt:
+        initialDraft.availabilityCheckedAt || todayVietnamIso(),
+      contactPhone: "",
+    });
+    setPreviewItems(createInitialPreviewItems(draftImages));
+  }, [apartment, initialDraft, mode, form]);
 
   const removeImage = useCallback(
     (idToRemove: string) => {
@@ -889,11 +987,19 @@ export default function ApartmentForm({
         title: title || "Căn hộ cho thuê",
         roomType: roomType || "studio",
         district: district || "Hà Nội",
-        address: address || "",
+        address: title ? "" : address || "",
         area: Number(area) || 0,
         price: Number(price) || 0,
         detailedInformation: details,
         customPrompt: customAiPrompt.trim() || undefined,
+        category: form.getValues("category") || undefined,
+        tags: form.getValues("tags") || [],
+        electricityFee: form.getValues("electricityFee") || undefined,
+        waterFee: form.getValues("waterFee") || undefined,
+        internetFee: form.getValues("internetFee") || undefined,
+        serviceFees: form.getValues("serviceFees") || undefined,
+        deposit: form.getValues("deposit") || undefined,
+        minimumLease: form.getValues("minimumLease") || undefined,
       });
 
       if (res.error) {
@@ -1073,6 +1179,12 @@ export default function ApartmentForm({
         },
       };
 
+      let createdAdminResult: {
+        id: string;
+        publicNumber?: number;
+        partnerSync?: PartnerSyncCreateResult | null;
+      } | null = null;
+
       if (mode === "landlord") {
         if (!apartment?.id) createRequestIdRef.current ||= crypto.randomUUID();
         await saveLandlordApartmentClient(
@@ -1106,7 +1218,7 @@ export default function ApartmentForm({
         }
         const { imageUrlsJson: _imageUrlsJson, ...adminFields } = adminPayload;
         if (!apartment?.id) createRequestIdRef.current ||= crypto.randomUUID();
-        await saveAdminApartmentClient(
+        createdAdminResult = await saveAdminApartmentClient(
           {
             ...adminFields,
             imageUrls: uploadedUrls,
@@ -1121,6 +1233,25 @@ export default function ApartmentForm({
       createRequestIdRef.current = null;
 
       await revalidateApartmentCacheAction(apartment?.id);
+
+      const shouldOpenNext = publishAndNextRef.current;
+      publishAndNextRef.current = false;
+      let customRedirect: string | undefined;
+
+      if (!apartment?.id && mode !== "landlord" && createdAdminResult && onAdminCreated) {
+        try {
+          const nextPath = await onAdminCreated({
+            ...createdAdminResult,
+            imageUrls: uploadedUrls,
+            openNext: shouldOpenNext,
+          });
+          if (typeof nextPath === "string" && nextPath.trim()) {
+            customRedirect = nextPath.trim();
+          }
+        } catch (callbackErr) {
+          console.error("onAdminCreated error:", callbackErr);
+        }
+      }
 
       if (mode === "landlord") {
         toast({
@@ -1137,18 +1268,36 @@ export default function ApartmentForm({
         return;
       }
 
+      const syncStatus = createdAdminResult?.partnerSync?.status;
+      const createDescription =
+        syncStatus === "sent"
+          ? "Đã đăng căn hộ và tự động gửi sang website đối tác."
+          : syncStatus === "failed"
+            ? "Đã đăng căn hộ (gửi đối tác thất bại — có thể thử lại ở mục Đồng bộ đối tác)."
+            : "Đã thêm căn hộ mới.";
+
       toast({
         title: "Thành công",
-        description: apartment ? "Đã cập nhật căn hộ." : "Đã thêm căn hộ mới.",
-        duration: 1000,
+        description: apartment ? "Đã cập nhật căn hộ." : createDescription,
+        duration: syncStatus ? 2600 : 1200,
       });
 
-      router.refresh();
+      const targetPath =
+        customRedirect ||
+        (!apartment && redirectAfterCreate
+          ? redirectAfterCreate
+          : `/${ADMIN_PATH}/apartments`);
+
+      // Nếu chuyển thẳng sang bản nháp kế tiếp -> bỏ router.refresh() dư thừa để mượt & tiết kiệm reads
+      if (!targetPath.includes("draftId=")) {
+        router.refresh();
+      }
 
       setTimeout(() => {
-        router.push(`/${ADMIN_PATH}/apartments`);
-      }, 100);
+        router.push(targetPath);
+      }, 120);
     } catch (error: any) {
+      publishAndNextRef.current = false;
       console.error("Lỗi khi cập nhật căn hộ:", error);
       setDuplicateDialogOpen(false);
       toast({
@@ -1479,6 +1628,9 @@ export default function ApartmentForm({
                               {...field}
                             />
                           </FormControl>
+                          <FormDescription className="text-[11px]">
+                            Tự chuyển nhãn &ldquo;Cần xác nhận&rdquo; sau 30 ngày kể từ ngày này.
+                          </FormDescription>
                           <FormMessage />
                         </FormItem>
                       )}
@@ -2022,6 +2174,9 @@ export default function ApartmentForm({
               <CardContent className="p-4 space-y-2.5">
                 <Button
                   type="submit"
+                  onClick={() => {
+                    publishAndNextRef.current = false;
+                  }}
                   disabled={isSubmitting || isProcessingImages || isCheckingDuplicates}
                   className="w-full h-11 bg-[#cda533] hover:bg-[#b88e22] text-white font-bold text-sm shadow-sm"
                 >
@@ -2042,19 +2197,68 @@ export default function ApartmentForm({
                             : "Gửi tin đăng"
                           : apartment
                             ? "Lưu thay đổi căn hộ"
-                            : "Đăng căn hộ mới"}
+                            : showPublishAndNext
+                              ? "Lưu & Đăng (về Hộp thư)"
+                              : "Đăng căn hộ mới"}
                 </Button>
-                <Button variant="outline" asChild className="w-full h-10">
-                  <Link
-                    href={
-                      mode === "landlord"
-                        ? "/profile/apartments"
-                        : `/${ADMIN_PATH}/apartments`
-                    }
+                {!apartment && mode === "admin" && showPublishAndNext && (
+                  <Button
+                    type="button"
+                    disabled={isSubmitting || isProcessingImages || isCheckingDuplicates}
+                    onClick={() => {
+                      publishAndNextRef.current = true;
+                      void form.handleSubmit(onSubmit, (errors) => {
+                        publishAndNextRef.current = false;
+                        onInvalid(errors);
+                      })();
+                    }}
+                    className="w-full h-10 bg-stone-900 hover:bg-stone-800 text-white font-semibold text-xs shadow-sm"
                   >
-                    Hủy bỏ
-                  </Link>
-                </Button>
+                    {isSubmitting && publishAndNextRef.current ? (
+                      <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                    ) : (
+                      <ArrowRight className="mr-1.5 h-4 w-4 text-[#cda533]" />
+                    )}
+                    Đăng &amp; Mở nháp tiếp theo
+                  </Button>
+                )}
+                {onCancel ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={isSubmitting || cancelBusy}
+                    onClick={() => void onCancel()}
+                    className="w-full h-10"
+                  >
+                    {cancelBusy ? (
+                      <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                    ) : null}
+                    {cancelLabel || "Hủy bỏ"}
+                  </Button>
+                ) : (
+                  <Button variant="outline" asChild className="w-full h-10">
+                    <Link
+                      href={
+                        mode === "landlord"
+                          ? "/profile/apartments"
+                          : `/${ADMIN_PATH}/apartments`
+                      }
+                    >
+                      Hủy bỏ
+                    </Link>
+                  </Button>
+                )}
+                {onDismissAndNext && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    disabled={isSubmitting || cancelBusy}
+                    onClick={() => void onDismissAndNext()}
+                    className="w-full h-8 text-xs text-stone-500 hover:bg-rose-50 hover:text-rose-700"
+                  >
+                    Đánh dấu bỏ qua &amp; Mở nháp tiếp →
+                  </Button>
+                )}
               </CardContent>
             </Card>
           </div>
@@ -2063,7 +2267,12 @@ export default function ApartmentForm({
 
       <DuplicateConfirmDialog
         open={duplicateDialogOpen}
-        onOpenChange={setDuplicateDialogOpen}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !isSubmitting) {
+            publishAndNextRef.current = false;
+          }
+          setDuplicateDialogOpen(nextOpen);
+        }}
         matches={duplicateMatches}
         candidateSummary={
           pendingSubmitValues
@@ -2075,6 +2284,12 @@ export default function ApartmentForm({
                 area: pendingSubmitValues.area,
                 sourceCode:
                   mode === "landlord" ? undefined : pendingSubmitValues.sourceCode,
+                landlordPhoneNumber:
+                  mode === "landlord"
+                    ? undefined
+                    : normalizePhoneListString(
+                        pendingSubmitValues.landlordPhoneNumber,
+                      ) || pendingSubmitValues.landlordPhoneNumber,
               }
             : undefined
         }

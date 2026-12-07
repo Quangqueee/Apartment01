@@ -7,8 +7,13 @@ import {
   buildSafePublicLocation,
   sanitizePublicDetails,
 } from "@/lib/ctv-share-kit";
+import {
+  dedupeApartmentHighlights,
+  stripSensitiveSeoText,
+} from "@/lib/seo-content-cleaner";
 import { getPublicListingCode } from "@/lib/source-code";
 import { ADMIN_PATH } from "@/lib/constants";
+import { getPublicOriginFromRequest } from "@/lib/site";
 import {
   formatViewingPhone,
   localViewingNow,
@@ -172,15 +177,14 @@ export async function GET(
           : sanitizePublicDetails(a.aiContent?.seoTitle || a.title || "") ||
             buildSafePublicLocation(a.title, a.district);
 
-        const rawHighlights: string[] = Array.isArray(a.aiContent?.highlights)
-          ? a.aiContent.highlights
-              .map((h: unknown) => sanitizePublicDetails(String(h || "")))
-              .filter(Boolean)
-              .slice(0, 6)
-          : [];
+        const rawHighlights = dedupeApartmentHighlights(a.aiContent?.highlights, {
+          tags: Array.isArray(a.tags) ? a.tags : [],
+          includeTagLabels: true,
+          maxItems: 6,
+        });
 
         const cleanDescription = sanitizePublicDetails(
-          a.aiContent?.description || a.details || "",
+          stripSensitiveSeoText(a.aiContent?.description || a.details || ""),
         ).slice(0, 900);
 
         // Tuyệt đối KHÔNG trả về sourceCode, address nội bộ, landlordPhoneNumber, contactPhone, commission
@@ -312,7 +316,7 @@ export async function PATCH(
       // để CTV, Admin và Giám đốc đều thấy đầy đủ trong mục Lịch dẫn khách!
       const createdBookingIds: string[] = [];
       try {
-        const origin = new URL(request.url).origin;
+        const origin = getPublicOriginFromRequest(request);
         const advisorUid = String(existing.advisorUid || "");
         const advisorName = String(existing.advisorName || "Cộng tác viên");
         const advisorPhone = String(existing.advisorPhone || "N/A");

@@ -1,18 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
-import { unstable_cache } from "next/cache";
 import { z } from "zod";
 import { adminAuth, adminDb } from "@/firebase/admin-init";
-import { APARTMENTS_CACHE_TAG } from "@/lib/apartment-cache-tag";
 import {
   findDuplicateApartments,
   normalizeSourceCode,
   type ExistingApartmentLite,
 } from "@/lib/apartment-duplicate";
+import {
+  DUPLICATE_LITE_FIELDS,
+  getDuplicateDistrictCandidates,
+  toDuplicateLiteCandidate,
+} from "@/lib/duplicate-candidates-cache";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-const DUPLICATE_DISTRICT_CACHE_REVALIDATE = 300; // 5 phút, tự làm mới qua tag apartments khi thêm/sửa/xóa
 
 const checkSchema = z.object({
   title: z.string().trim().max(300).optional().default(""),
@@ -25,73 +26,6 @@ const checkSchema = z.object({
   area: z.union([z.number(), z.string()]).optional(),
   excludeId: z.string().trim().max(120).optional().default(""),
 });
-
-const LITE_FIELDS = [
-  "title",
-  "address",
-  "district",
-  "sourceCode",
-  "publicNumber",
-  "price",
-  "area",
-  "roomType",
-  "category",
-  "status",
-  "submissionStatus",
-  "imageUrls",
-];
-
-function toLiteCandidate(
-  id: string,
-  data: Record<string, unknown>,
-): ExistingApartmentLite {
-  const firstImage =
-    Array.isArray(data.imageUrls) && typeof data.imageUrls[0] === "string"
-      ? data.imageUrls[0]
-      : undefined;
-
-  return {
-    id,
-    title: typeof data.title === "string" ? data.title : undefined,
-    address: typeof data.address === "string" ? data.address : undefined,
-    district: typeof data.district === "string" ? data.district : undefined,
-    sourceCode: typeof data.sourceCode === "string" ? data.sourceCode : undefined,
-    publicNumber:
-      typeof data.publicNumber === "number" ? data.publicNumber : undefined,
-    price: typeof data.price === "number" ? data.price : Number(data.price) || 0,
-    area: typeof data.area === "number" ? data.area : Number(data.area) || 0,
-    roomType: typeof data.roomType === "string" ? data.roomType : undefined,
-    category: typeof data.category === "string" ? data.category : undefined,
-    status: typeof data.status === "string" ? data.status : undefined,
-    submissionStatus:
-      typeof data.submissionStatus === "string" ? data.submissionStatus : undefined,
-    imageUrls: firstImage ? [firstImage] : [],
-  };
-}
-
-/**
- * Cache danh sách căn hộ rút gọn theo quận để tránh đọc hàng trăm document
- * Firestore lặp lại khi đăng/duyệt nhiều căn cùng quận.
- */
-const getCachedDistrictCandidates = unstable_cache(
-  async (district: string): Promise<ExistingApartmentLite[]> => {
-    const snap = await adminDb
-      .collection("apartments")
-      .where("district", "==", district)
-      .select(...LITE_FIELDS)
-      .limit(800)
-      .get();
-
-    return snap.docs.map((doc) =>
-      toLiteCandidate(doc.id, doc.data() as Record<string, unknown>),
-    );
-  },
-  ["duplicate-district-candidates-v1"],
-  {
-    revalidate: DUPLICATE_DISTRICT_CACHE_REVALIDATE,
-    tags: [APARTMENTS_CACHE_TAG],
-  },
-);
 
 export async function POST(request: NextRequest) {
   try {
@@ -143,14 +77,17 @@ export async function POST(request: NextRequest) {
           adminDb
             .collection("apartments")
             .where("sourceCode", "==", variant)
-            .select(...LITE_FIELDS)
+            .select(...DUPLICATE_LITE_FIELDS)
             .limit(20)
             .get()
             .then((snap) => {
               snap.docs.forEach((doc) => {
                 candidateMap.set(
                   doc.id,
-                  toLiteCandidate(doc.id, doc.data() as Record<string, unknown>),
+                  toDuplicateLiteCandidate(
+                    doc.id,
+                    doc.data() as Record<string, unknown>,
+                  ),
                 );
               });
             })
@@ -159,10 +96,10 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // 2. Tra cứu các căn cùng quận từ cache (tự động xóa cache khi thêm/sửa/xóa căn hộ)
+    // 2. Tra cứu các căn cùng quận từ cache độc lập 15 phút (RAM + Data Cache, không bị bust mỗi khi đăng 1 căn)
     if (body.district) {
       queries.push(
-        getCachedDistrictCandidates(body.district)
+        getDuplicateDistrictCandidates(body.district)
           .then((items) => {
             items.forEach((item) => {
               if (!candidateMap.has(item.id)) {
@@ -196,6 +133,7 @@ export async function POST(request: NextRequest) {
       ...item,
       sourceCode: canSeeInternal ? item.sourceCode : undefined,
       address: canSeeInternal ? item.address : undefined,
+      landlordPhoneNumber: canSeeInternal ? item.landlordPhoneNumber : undefined,
     }));
 
     return NextResponse.json({ matches: safeMatches });

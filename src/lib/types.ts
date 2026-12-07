@@ -77,6 +77,7 @@ export interface Apartment {
   deposit?: string;
   minimumLease?: string;
   availabilityCheckedAt?: string; // yyyy-MM-dd, confirmed by staff
+  manualUnconfirmed?: boolean; // true when Admin/Director manually marks "Cần xác nhận"
   contactPhone?: string; // Landlord-facing contact phone (distinct from admin-only landlordPhoneNumber)
 
   // SỬA: Ép kiểu chặt chẽ toàn bộ nội dung SEO/AI vào object này

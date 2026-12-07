@@ -117,6 +117,7 @@ export async function POST(request: NextRequest) {
         availabilityCheckedAt:
           data.availabilityCheckedAt ||
           (effectiveStatus === "available" ? todayVietnamIso() : ""),
+        manualUnconfirmed: false,
         searchKeywords: generateSearchKeywords(
           `${data.title} ${data.address} ${data.district} ${data.sourceCode} ${normalizedDisplayPhone}`.trim(),
         ),
@@ -146,6 +147,7 @@ export async function POST(request: NextRequest) {
         tags: [],
         availabilityCheckedAt:
           effectiveStatus === "available" ? todayVietnamIso() : "",
+        manualUnconfirmed: false,
         searchKeywords: generateSearchKeywords(`${data.title} ${data.district}`.trim()),
         submissionStatus: "pending",
         landlordId: uid,
@@ -186,6 +188,21 @@ export async function POST(request: NextRequest) {
       }
       return { id: apartmentRef.id, publicNumber, created: true };
     });
+
+    if (result.created) {
+      try {
+        const { toDuplicateLiteCandidate, upsertDuplicateCandidateInCache } =
+          await import("@/lib/duplicate-candidates-cache");
+        upsertDuplicateCandidateInCache(
+          toDuplicateLiteCandidate(result.id, {
+            ...payload,
+            publicNumber: result.publicNumber,
+          }),
+        );
+      } catch {
+        // Không ảnh hưởng luồng tạo căn (hoặc unit test không khởi tạo next/cache)
+      }
+    }
 
     // Chiều gửi đi: chỉ tự động gửi khi Admin/Giám đốc tạo mới căn gốc trực tiếp
     // (không gửi tin từ /submit-apartment và không làm lỗi giao dịch tạo căn nội bộ).

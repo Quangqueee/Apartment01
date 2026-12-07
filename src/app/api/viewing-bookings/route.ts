@@ -7,6 +7,7 @@ import { formatViewingPhone, validViewingDate, validViewingPhone, validateViewin
 import { checkGuestBookingAntiAbuse, recordGuestBookingAttempt } from "@/lib/booking-anti-abuse";
 import { getPublicListingCode } from "@/lib/source-code";
 import { ADMIN_PATH } from "@/lib/constants";
+import { getPublicOriginFromRequest } from "@/lib/site";
 import {
   buildApartmentRawInfo,
   notifyTelegramSafe,
@@ -108,7 +109,7 @@ export async function POST(request: NextRequest) {
       ...(ownerAdminId ? { ownerAdminId } : {}),
       apartmentCode: isCtv || isAdmin ? apartment.sourceCode || input.apartmentId : getPublicListingCode(input.apartmentId, apartment.publicNumber),
       apartmentPublicNumber: apartment.publicNumber || null,
-      apartmentLink: `${new URL(request.url).origin}/apartments/${input.apartmentId}`,
+      apartmentLink: `${getPublicOriginFromRequest(request)}/apartments/${input.apartmentId}`,
       dateTime: `${input.slots[0].date}${input.slots[0].time ? `T${input.slots[0].time}` : ""}`,
       viewingPreferences: {
         mode: input.viewingMode,

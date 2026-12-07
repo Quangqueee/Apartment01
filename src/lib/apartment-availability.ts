@@ -1,6 +1,6 @@
 import type { Apartment } from "@/lib/types";
 
-export const AVAILABILITY_FRESH_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+export const AVAILABILITY_FRESH_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const CLOCK_SKEW_TOLERANCE_MS = 24 * 60 * 60 * 1000;
 
 export type ApartmentAvailabilityState = "available" | "unconfirmed" | "rented";
@@ -56,16 +56,20 @@ function toTimestampMs(value: unknown): number {
 /**
  * Determines the authoritative display status for an apartment:
  * - "rented": explicitly marked rented.
- * - "available" ("Đang trống"): not rented AND either:
- *   1. `availabilityCheckedAt` is within the last 7 days (set on new post, admin push, status toggle, approval), OR
- *   2. `availabilityCheckedAt` is unset AND `updatedAt`/`createdAt` is within the last 7 days
- *      (covers newly posted / recently pushed apartments created before `availabilityCheckedAt` was auto-populated).
- * - "unconfirmed" ("Cần xác nhận còn trống"): not rented and older than 7 days without confirmation/push.
+ * - "unconfirmed": explicitly flagged `manualUnconfirmed: true` by Admin/Director,
+ *   OR not rented and older than 30 days without confirmation/push.
+ * - "available" ("Đang trống"): not rented, not manually unconfirmed, AND either:
+ *   1. `availabilityCheckedAt` is within the last 30 days (set from TP Source post date, new post, admin push, status toggle, approval), OR
+ *   2. `availabilityCheckedAt` is unset AND `updatedAt`/`createdAt` is within the last 30 days.
  */
 export function getApartmentAvailabilityStatus(
   apartment: Pick<
     Apartment,
-    "status" | "availabilityCheckedAt" | "updatedAt" | "createdAt"
+    | "status"
+    | "availabilityCheckedAt"
+    | "manualUnconfirmed"
+    | "updatedAt"
+    | "createdAt"
   >,
   nowMs: number = Date.now(),
 ): ApartmentAvailabilityInfo {
@@ -78,6 +82,15 @@ export function getApartmentAvailabilityStatus(
       state: "rented",
       label: "Đã cho thuê",
       shortLabel: "Đã cho thuê",
+      checkedDate,
+    };
+  }
+
+  if (apartment.manualUnconfirmed === true) {
+    return {
+      state: "unconfirmed",
+      label: "Cần xác nhận còn trống",
+      shortLabel: "Cần xác nhận",
       checkedDate,
     };
   }
