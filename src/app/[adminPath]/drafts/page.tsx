@@ -1788,15 +1788,11 @@ export default function AdminDraftInboxPage() {
                       </div>
                     )}
 
-                    {(a.electricityFee ||
-                      a.waterFee ||
-                      a.internetFee ||
-                      a.notes) && (
+                    {(a.deposit || a.minimumLease || a.notes) && (
                       <p className="line-clamp-2 text-xs text-gray-600">
                         {[
-                          a.electricityFee ? `Điện: ${a.electricityFee}` : "",
-                          a.waterFee ? `Nước: ${a.waterFee}` : "",
-                          a.internetFee ? `Mạng: ${a.internetFee}` : "",
+                          a.deposit ? `Cọc: ${a.deposit}` : "",
+                          a.minimumLease ? `HĐ: ${a.minimumLease}` : "",
                           a.notes ? `Lưu ý: ${a.notes}` : "",
                         ]
                           .filter(Boolean)

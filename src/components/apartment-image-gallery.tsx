@@ -24,7 +24,31 @@ export default function ApartmentImageGallery({
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState(0);
   const [mobileIndex, setMobileIndex] = useState(0);
+  const [hasLoadedAnyImage, setHasLoadedAnyImage] = useState(false);
+  const [readyIndexes, setReadyIndexes] = useState<Set<number>>(() => new Set());
+  const firstMobileImgRef = useRef<HTMLImageElement | null>(null);
   const mobileScrollerRef = useRef<HTMLDivElement>(null);
+
+  const markImageLoaded = (idx: number) => {
+    setHasLoadedAnyImage(true);
+    setReadyIndexes((prev) => {
+      if (prev.has(idx)) return prev;
+      const next = new Set(prev);
+      next.add(idx);
+      return next;
+    });
+  };
+
+  const imageUrlsKey = Array.isArray(imageUrls) ? imageUrls.join("|") : "";
+  useEffect(() => {
+    const cached = Boolean(
+      firstMobileImgRef.current &&
+        firstMobileImgRef.current.complete &&
+        firstMobileImgRef.current.naturalWidth > 0,
+    );
+    setHasLoadedAnyImage(cached);
+    setReadyIndexes(cached ? new Set([0]) : new Set());
+  }, [imageUrlsKey]);
   const touchActiveRef = useRef(false);
   const gestureRef = useRef({
     x: 0,
@@ -96,16 +120,22 @@ export default function ApartmentImageGallery({
   return (
     <>
       <div className="relative group overflow-hidden md:rounded-[2rem]">
-        <div className="md:hidden">
+        <div className="relative md:hidden">
+          {!hasLoadedAnyImage && (
+            <div
+              aria-hidden="true"
+              className="img-shimmer pointer-events-none absolute inset-0 z-[1]"
+            />
+          )}
           <div
             ref={mobileScrollerRef}
             onScroll={handleMobileScroll}
-            className="flex w-full aspect-[4/3] overflow-x-auto snap-x snap-mandatory [-webkit-overflow-scrolling:touch] [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
+            className="flex w-full aspect-[4/3] overflow-x-auto snap-x snap-mandatory bg-gray-200 [-webkit-overflow-scrolling:touch] [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
           >
             {imageUrls.map((url, idx) => (
               <div
                 key={`${url}-${idx}`}
-                className="relative aspect-[4/3] w-full shrink-0 grow-0 basis-full snap-center snap-always"
+                className="relative aspect-[4/3] w-full shrink-0 grow-0 basis-full snap-center snap-always bg-gray-200"
                 onPointerDown={rememberGestureStart}
                 onPointerMove={rememberGestureMove}
                 onPointerUp={endGesture}
@@ -113,11 +143,20 @@ export default function ApartmentImageGallery({
                 onClick={() => handleGalleryActivate(idx)}
               >
                 <img
+                  ref={idx === 0 ? firstMobileImgRef : undefined}
                   src={url}
                   alt={`View ${idx + 1}`}
                   loading={idx === 0 ? "eager" : "lazy"}
+                  fetchPriority={idx === 0 ? "high" : "low"}
                   decoding="async"
-                  className="absolute inset-0 h-full w-full object-cover [-webkit-touch-callout:default]"
+                  onLoad={() => markImageLoaded(idx)}
+                  onError={() => markImageLoaded(idx)}
+                  className={cn(
+                    "absolute inset-0 h-full w-full object-cover transition-opacity duration-200 [-webkit-touch-callout:default]",
+                    readyIndexes.has(idx) || (hasLoadedAnyImage && idx === 0)
+                      ? "opacity-100"
+                      : "opacity-0",
+                  )}
                   style={{ WebkitTouchCallout: "default" }}
                 />
               </div>
@@ -128,12 +167,13 @@ export default function ApartmentImageGallery({
           </div>
         </div>
 
-        <div className="hidden md:grid grid-cols-4 grid-rows-2 gap-2 h-[480px]">
+        <div className="relative hidden md:grid grid-cols-4 grid-rows-2 gap-2 h-[480px]">
           {imageUrls.slice(0, 5).map((url, idx) => (
             <div
               key={`${url}-${idx}`}
               className={cn(
-                "relative cursor-pointer hover:brightness-90 transition-all duration-500",
+                "relative cursor-pointer overflow-hidden bg-gray-200 hover:brightness-90 transition-all duration-500",
+                !hasLoadedAnyImage && "img-shimmer",
                 idx === 0 ? "col-span-2 row-span-2" : "col-span-1 row-span-1",
               )}
               onPointerDown={rememberGestureStart}
@@ -142,9 +182,17 @@ export default function ApartmentImageGallery({
             >
               <Image
                 src={url}
-                alt="Apartment"
+                alt={`Apartment photo ${idx + 1}`}
                 fill
-                className="object-cover [-webkit-touch-callout:default]"
+                sizes={idx === 0 ? "50vw" : "25vw"}
+                quality={60}
+                priority={idx === 0}
+                onLoad={() => markImageLoaded(idx)}
+                onError={() => markImageLoaded(idx)}
+                className={cn(
+                  "object-cover transition-opacity duration-200 [-webkit-touch-callout:default]",
+                  readyIndexes.has(idx) ? "opacity-100" : "opacity-0",
+                )}
                 style={{ WebkitTouchCallout: "default" }}
               />
               {idx === 4 && imageUrls.length > 5 && (

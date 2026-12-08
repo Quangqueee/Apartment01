@@ -915,7 +915,7 @@ export default function DuplicateQuickCompareModal({
   const leftActiveUrl = leftImages[leftIdx] || "";
   const rightActiveUrl = rightImages[rightIdx] || "";
 
-  // Danh sách các trường chi phí/thông số hiển thị bên dưới ảnh (chỉ hiện dòng có dữ liệu ở ít nhất 1 bên)
+  // Danh sách điều kiện thuê & hoa hồng hiển thị bên dưới ảnh (điện/nước/dịch vụ xem trực tiếp trong mô tả gốc)
   const feeRows: Array<{
     key: string;
     label: string;
@@ -929,30 +929,6 @@ export default function DuplicateQuickCompareModal({
       left: readStr(candidate.commission),
       right: readStr(detail?.commission),
       adminOnly: true,
-    },
-    {
-      key: "electricityFee",
-      label: "Tiền điện",
-      left: readStr(candidate.electricityFee),
-      right: readStr(detail?.electricityFee),
-    },
-    {
-      key: "waterFee",
-      label: "Tiền nước",
-      left: readStr(candidate.waterFee),
-      right: readStr(detail?.waterFee),
-    },
-    {
-      key: "internetFee",
-      label: "Mạng / Wifi",
-      left: readStr(candidate.internetFee),
-      right: readStr(detail?.internetFee),
-    },
-    {
-      key: "serviceFees",
-      label: "Phí dịch vụ",
-      left: readStr(candidate.serviceFees),
-      right: readStr(detail?.serviceFees),
     },
     {
       key: "deposit",

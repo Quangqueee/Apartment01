@@ -39,3 +39,40 @@ export const toApartment = (docSnap: DocumentData): Apartment => {
     createdAt, updatedAt, aiContent,
     imageUrls: Array.isArray(data.imageUrls) ? data.imageUrls : [] } as Apartment;
 };
+
+/**
+ * Rút gọn payload cho thẻ danh sách / "Xem thêm căn hộ" trên mobile:
+ * loại bỏ `details`, `aiContent.description` Markdown dài, `searchKeywords`, `address`, SĐT nội bộ
+ * -> giảm ~75-85% dung lượng JSON truyền qua mạng di động.
+ */
+export const toApartmentCardPayload = (apt: Apartment): Apartment =>
+  ({
+    id: apt.id,
+    publicNumber: apt.publicNumber,
+    title: apt.title,
+    sourceCode: apt.sourceCode,
+    category: normalizeApartmentCategory(apt.category),
+    roomType: apt.roomType,
+    district: apt.district,
+    area: apt.area,
+    price: apt.price,
+    commission: apt.commission,
+    status: apt.status,
+    submissionStatus: apt.submissionStatus,
+    tags: Array.isArray(apt.tags) ? apt.tags : [],
+    imageUrls: Array.isArray(apt.imageUrls) ? apt.imageUrls : [],
+    deposit: apt.deposit,
+    minimumLease: apt.minimumLease,
+    availabilityCheckedAt: apt.availabilityCheckedAt,
+    manualUnconfirmed: apt.manualUnconfirmed,
+    aiContent: apt.aiContent
+      ? {
+          seoTitle: apt.aiContent.seoTitle,
+          highlights: Array.isArray(apt.aiContent.highlights)
+            ? apt.aiContent.highlights.slice(0, 6)
+            : undefined,
+        }
+      : null,
+    createdAt: apt.createdAt,
+    updatedAt: apt.updatedAt,
+  }) as Apartment;

@@ -976,10 +976,6 @@ export default function ApartmentsPage() {
           detailedInformation: data.detailedInformation,
           category: data.category,
           tags: Array.isArray(data.tags) ? data.tags : [],
-          electricityFee: data.electricityFee,
-          waterFee: data.waterFee,
-          internetFee: data.internetFee,
-          serviceFees: data.serviceFees,
           deposit: data.deposit,
           minimumLease: data.minimumLease,
         });
@@ -1371,11 +1367,6 @@ export default function ApartmentsPage() {
                   value: "unlabeled",
                   label: "Chưa gán nhãn",
                   count: syncStats?.missingCategory || undefined,
-                },
-                {
-                  value: "missing_lease_terms",
-                  label: "Thiếu chi phí",
-                  count: syncStats?.missingLeaseTerms || undefined,
                 },
               ] as {
                 value: AdminCategoryFilter;

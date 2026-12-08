@@ -24,6 +24,7 @@ type ApartmentListProps = {
     q?: string;
     query?: string;
     district?: string;
+    category?: string;
     price?: string;
     roomType?: string;
     sort?: string;
@@ -32,6 +33,7 @@ type ApartmentListProps = {
 };
 
 const PAGE_SIZE = 12;
+const MOBILE_SKELETON_COUNT = 4;
 
 function subscribeMd(onChange: () => void) {
   const media = window.matchMedia("(min-width: 768px)");
@@ -41,6 +43,30 @@ function subscribeMd(onChange: () => void) {
 
 function getMdSnapshot() {
   return window.matchMedia("(min-width: 768px)").matches;
+}
+
+function ApartmentCardShimmerSkeleton() {
+  return (
+    <div
+      aria-hidden="true"
+      className="flex h-full flex-col overflow-hidden rounded-xl border border-gray-200 bg-white sm:rounded-2xl"
+    >
+      <div className="img-shimmer relative aspect-[4/3] w-full" />
+      <div className="flex flex-1 flex-col gap-3 p-3.5 sm:p-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="img-shimmer relative h-5 w-24 rounded-md" />
+          <div className="img-shimmer relative h-4 w-16 rounded-md" />
+        </div>
+        <div className="img-shimmer relative h-4 w-3/4 rounded-md" />
+        <div className="img-shimmer relative h-3.5 w-1/2 rounded-md" />
+        <div className="mt-1 grid grid-cols-3 gap-2 border-t border-gray-100 pt-2.5">
+          <div className="img-shimmer relative h-3.5 rounded" />
+          <div className="img-shimmer relative h-3.5 rounded" />
+          <div className="img-shimmer relative h-3.5 rounded" />
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export default function ApartmentList({
@@ -59,105 +85,189 @@ export default function ApartmentList({
   const [pageItems, setPageItems] = useState<Record<number, Apartment[]>>({
     1: initialApartments,
   });
+  const [favoriteOverrides, setFavoriteOverrides] = useState<
+    Record<string, boolean>
+  >({});
   const [currentPage, setCurrentPage] = useState(1);
   const [loadedThrough, setLoadedThrough] = useState(1);
   const [isLoading, setIsLoading] = useState(false);
+
   const pageItemsRef = useRef(pageItems);
-  const loadingRef = useRef(false);
+  const inFlightRef = useRef<Map<number, Promise<Apartment[] | undefined>>>(
+    new Map(),
+  );
+  const generationRef = useRef(0);
   const gridRef = useRef<HTMLDivElement>(null);
+  const loadMoreTriggerRef = useRef<HTMLDivElement>(null);
   const gridMinHeightRef = useRef(0);
   const shouldSnapRef = useRef(false);
   pageItemsRef.current = pageItems;
 
   const totalPages = Math.max(1, Math.ceil(totalInitialResults / PAGE_SIZE));
 
-  const applyFavorites = useCallback(
-    (list: Apartment[]) =>
-      list.map((apt) => ({
-        ...apt,
-        isFavorited: favoriteIds.has(apt.id),
-      })),
-    [favoriteIds],
-  );
+  const queryParam = searchParams.query || searchParams.q;
+  const districtParam = searchParams.district;
+  const categoryParam = searchParams.category;
+  const priceParam = searchParams.price;
+  const roomTypeParam = searchParams.roomType;
+  const sortParam = searchParams.sort;
 
   useEffect(() => {
-    setPageItems({ 1: initialApartments });
+    generationRef.current += 1;
+    inFlightRef.current.clear();
+    const initialMap: Record<number, Apartment[]> = { 1: initialApartments };
+    pageItemsRef.current = initialMap;
+    setPageItems(initialMap);
+    setFavoriteOverrides({});
     setCurrentPage(1);
     setLoadedThrough(1);
+    setIsLoading(false);
   }, [initialApartments, totalInitialResults]);
 
-  const handleFavoriteToggle = (apartmentId: string, isFavorited: boolean) => {
-    setPageItems((current) => {
-      const next: Record<number, Apartment[]> = {};
-      for (const [key, list] of Object.entries(current)) {
-        next[Number(key)] = list.map((apt) =>
-          apt.id === apartmentId ? { ...apt, isFavorited } : apt,
-        );
-      }
-      return next;
-    });
-  };
+  const handleFavoriteToggle = useCallback(
+    (apartmentId: string, isFavorited: boolean) => {
+      setFavoriteOverrides((prev) =>
+        prev[apartmentId] === isFavorited
+          ? prev
+          : { ...prev, [apartmentId]: isFavorited },
+      );
+    },
+    [],
+  );
 
-  const loadPage = useCallback(
-    async (page: number) => {
+  /**
+   * Tải 1 trang (dùng chung cho bấm nút & prefetch nền).
+   * - Luôn dùng `cursor` từ phần tử cuối của trang trước -> đọc đúng 12 doc O(1) thay vì O(N²).
+   * - Gộp request trùng qua `inFlightRef` nên bấm khi đang prefetch không bắn 2 lần.
+   */
+  const fetchPage = useCallback(
+    async (
+      page: number,
+      options: { silent?: boolean } = {},
+    ): Promise<Apartment[] | undefined> => {
       if (page < 1 || page > totalPages) return pageItemsRef.current[page];
       const cached = pageItemsRef.current[page];
       if (cached) return cached;
-      if (loadingRef.current) return undefined;
 
-      loadingRef.current = true;
-      setIsLoading(true);
-      try {
-        const previousPage = pageItemsRef.current[page - 1];
-        const cursor = previousPage?.[previousPage.length - 1]?.id;
-        const isHomeDefault =
-          !(searchParams.query || searchParams.q) &&
-          !searchParams.district &&
-          !searchParams.price &&
-          !searchParams.roomType &&
-          (!searchParams.sort || searchParams.sort === "newest");
-
-        const result = await fetchApartmentsAction({
-          query: searchParams.query || searchParams.q,
-          district: searchParams.district,
-          priceRange: searchParams.price,
-          roomType: searchParams.roomType,
-          sortBy: searchParams.sort,
-          page,
-          cursor: isHomeDefault ? undefined : cursor,
-          limit: PAGE_SIZE,
-          skipCount: true,
-          totalHint: totalInitialResults,
-        });
-
-        if ("error" in result && result.error) {
-          toast({
-            variant: "destructive",
-            title: "Không tải được căn hộ",
-            description: result.error,
-          });
-          return undefined;
+      const existing = inFlightRef.current.get(page);
+      if (existing) {
+        if (!options.silent) {
+          setIsLoading(true);
+          try {
+            return await existing;
+          } finally {
+            setIsLoading(false);
+          }
         }
-
-        const fetched = result.apartments ?? [];
-        pageItemsRef.current = { ...pageItemsRef.current, [page]: fetched };
-        setPageItems(pageItemsRef.current);
-        return fetched;
-      } catch (error) {
-        console.error("Lỗi khi tải trang căn hộ:", error);
-        toast({
-          variant: "destructive",
-          title: "Không tải được căn hộ",
-          description: "Vui lòng thử lại sau.",
-        });
-        return undefined;
-      } finally {
-        loadingRef.current = false;
-        setIsLoading(false);
+        return existing;
       }
+
+      const previousPage = pageItemsRef.current[page - 1];
+      const cursor = previousPage?.[previousPage.length - 1]?.id;
+      const gen = generationRef.current;
+
+      const promise = (async (): Promise<Apartment[] | undefined> => {
+        try {
+          const result = await fetchApartmentsAction({
+            query: queryParam,
+            district: districtParam,
+            category: categoryParam,
+            priceRange: priceParam,
+            roomType: roomTypeParam,
+            sortBy: sortParam,
+            page,
+            cursor,
+            limit: PAGE_SIZE,
+            skipCount: true,
+            totalHint: totalInitialResults,
+          });
+
+          if (gen !== generationRef.current) return undefined;
+
+          if ("error" in result && result.error) {
+            if (!options.silent) {
+              toast({
+                variant: "destructive",
+                title: "Không tải được căn hộ",
+                description: result.error,
+              });
+            }
+            return undefined;
+          }
+
+          const fetched = result.apartments ?? [];
+          pageItemsRef.current = { ...pageItemsRef.current, [page]: fetched };
+          if (!options.silent) {
+            setPageItems(pageItemsRef.current);
+          }
+          return fetched;
+        } catch (error) {
+          console.error("Lỗi khi tải trang căn hộ:", error);
+          if (!options.silent && gen === generationRef.current) {
+            toast({
+              variant: "destructive",
+              title: "Không tải được căn hộ",
+              description: "Vui lòng thử lại sau.",
+            });
+          }
+          return undefined;
+        } finally {
+          inFlightRef.current.delete(page);
+        }
+      })();
+
+      inFlightRef.current.set(page, promise);
+
+      if (!options.silent) {
+        setIsLoading(true);
+        try {
+          return await promise;
+        } finally {
+          if (gen === generationRef.current) {
+            setIsLoading(false);
+          }
+        }
+      }
+
+      return promise;
     },
-    [searchParams, toast, totalInitialResults, totalPages],
+    [
+      categoryParam,
+      districtParam,
+      priceParam,
+      queryParam,
+      roomTypeParam,
+      sortParam,
+      toast,
+      totalInitialResults,
+      totalPages,
+    ],
   );
+
+  // Tự prefetch ngầm đúng 1 trang tiếp theo khi người dùng mobile cuộn gần nút "Xem thêm căn hộ"
+  // -> bấm nút là bung danh sách tức thì (0ms chờ server), không tốn read nếu người dùng không cuộn tới cuối.
+  const hasMoreMobile = loadedThrough < totalPages;
+  useEffect(() => {
+    if (isDesktop || !hasMoreMobile) return;
+    const node = loadMoreTriggerRef.current;
+    if (!node || typeof IntersectionObserver === "undefined") return;
+
+    const nextPage = loadedThrough + 1;
+    if (pageItemsRef.current[nextPage]) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          observer.disconnect();
+          void fetchPage(nextPage, { silent: true });
+        }
+      },
+      { rootMargin: "420px 0px" },
+    );
+
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [fetchPage, hasMoreMobile, isDesktop, loadedThrough]);
 
   const snapToListTop = useCallback(() => {
     const heading = document.getElementById("apartments-list");
@@ -176,31 +286,49 @@ export default function ApartmentList({
     async (page: number) => {
       if (page === currentPage) return;
       if (Math.abs(page - currentPage) !== 1) return;
-      const loaded = pageItemsRef.current[page] ?? (await loadPage(page));
+      const loaded =
+        pageItemsRef.current[page] ?? (await fetchPage(page, { silent: false }));
       if (!loaded) return;
+      setPageItems(pageItemsRef.current);
       shouldSnapRef.current = true;
       setCurrentPage(page);
       setLoadedThrough((value) => Math.max(value, page));
     },
-    [currentPage, loadPage],
+    [currentPage, fetchPage],
   );
 
   const loadMoreApartments = useCallback(async () => {
     const nextPage = loadedThrough + 1;
-    const loaded = pageItemsRef.current[nextPage] ?? (await loadPage(nextPage));
+    const prefetched = pageItemsRef.current[nextPage];
+    const loaded = prefetched ?? (await fetchPage(nextPage, { silent: false }));
     if (!loaded) return;
+    // Đồng bộ state từ ref nếu trang đã được prefetch ngầm trước đó
+    setPageItems({ ...pageItemsRef.current });
     setLoadedThrough(nextPage);
     setCurrentPage(nextPage);
-  }, [loadPage, loadedThrough]);
+  }, [fetchPage, loadedThrough]);
 
+  // Giữ nguyên reference của từng object `Apartment` để `React.memo(ApartmentCard)` không re-render các thẻ cũ!
   const apartments = useMemo(() => {
-    const source = isDesktop
-      ? pageItems[currentPage] ?? []
-      : Array.from({ length: loadedThrough }, (_, index) => pageItems[index + 1] ?? []).flat();
-    return applyFavorites(source);
-  }, [applyFavorites, currentPage, isDesktop, loadedThrough, pageItems]);
+    if (isDesktop) {
+      return pageItems[currentPage] ?? [];
+    }
+    const merged: Apartment[] = [];
+    const seen = new Set<string>();
+    for (let p = 1; p <= loadedThrough; p += 1) {
+      const batch = pageItems[p];
+      if (!batch) continue;
+      for (const apt of batch) {
+        if (!seen.has(apt.id)) {
+          seen.add(apt.id);
+          merged.push(apt);
+        }
+      }
+    }
+    return merged;
+  }, [currentPage, isDesktop, loadedThrough, pageItems]);
 
-  const hasMoreMobile = loadedThrough < totalPages;
+  const latestBatchStartIndex = Math.max(0, (loadedThrough - 1) * PAGE_SIZE);
 
   useLayoutEffect(() => {
     const grid = gridRef.current;
@@ -224,26 +352,51 @@ export default function ApartmentList({
             ref={gridRef}
             className="grid grid-cols-1 gap-6 overflow-x-hidden sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 xl:gap-8"
           >
-            {apartments.map((apartment, index) => (
-                <div key={apartment.id}>
+            {apartments.map((apartment, index) => {
+              const favorited =
+                apartment.id in favoriteOverrides
+                  ? favoriteOverrides[apartment.id]
+                  : favoriteIds.has(apartment.id);
+              const isEagerNewBatch =
+                !isDesktop &&
+                loadedThrough > 1 &&
+                index >= latestBatchStartIndex &&
+                index < latestBatchStartIndex + 2;
+              return (
+                <div key={apartment.id} className="apartment-card-cv">
                   <ApartmentCard
                     apartment={apartment}
+                    isFavorited={favorited}
                     onFavoriteToggle={handleFavoriteToggle}
                     imagePriority={index < 2}
+                    eagerImage={isEagerNewBatch}
                   />
                 </div>
-            ))}
+              );
+            })}
+
+            {!isDesktop &&
+              isLoading &&
+              Array.from({ length: MOBILE_SKELETON_COUNT }).map((_, i) => (
+                <ApartmentCardShimmerSkeleton key={`skel-${loadedThrough}-${i}`} />
+              ))}
           </div>
 
           {hasMoreMobile ? (
-            <div className="mt-12 flex justify-center md:hidden">
+            <div
+              ref={loadMoreTriggerRef}
+              className="mt-10 flex justify-center md:hidden"
+            >
               <Button
                 onClick={loadMoreApartments}
                 disabled={isLoading}
-                className="relative min-w-[210px] cursor-pointer rounded-full border-none bg-gradient-to-r from-[#cfb56f] to-[#b88e22] px-10 py-6 font-semibold tracking-wide text-white shadow-[0_10px_30px_rgba(205,165,51,0.3)] transition-all duration-300 ease-out hover:from-[#d6b03f] hover:to-[#d3ac42] hover:scale-105 hover:shadow-[0_15px_35px_rgba(205,165,51,0.45)] active:scale-85"
+                className="relative min-w-[210px] cursor-pointer rounded-full border-none bg-gradient-to-r from-[#cfb56f] to-[#b88e22] px-10 py-6 font-semibold tracking-wide text-white shadow-[0_10px_30px_rgba(205,165,51,0.3)] transition-all duration-300 ease-out hover:from-[#d6b03f] hover:to-[#d3ac42] hover:scale-105 hover:shadow-[0_15px_35px_rgba(205,165,51,0.45)] active:scale-95"
               >
                 {isLoading ? (
-                  <Loader2 className="h-5 w-5 animate-spin" />
+                  <span className="inline-flex items-center gap-2 text-sm font-bold">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Đang tải thêm...
+                  </span>
                 ) : (
                   <span className="text-sm font-bold tracking-wider antialiased drop-shadow-sm">
                     Xem thêm căn hộ
@@ -280,6 +433,11 @@ export default function ApartmentList({
                 type="button"
                 disabled={currentPage >= totalPages || isLoading}
                 onClick={() => goToPage(currentPage + 1)}
+                onMouseEnter={() => {
+                  if (currentPage < totalPages && !pageItemsRef.current[currentPage + 1]) {
+                    void fetchPage(currentPage + 1, { silent: true });
+                  }
+                }}
                 className={cn(
                   "inline-flex h-9 items-center gap-1 rounded-xl border px-3 text-sm font-semibold transition-colors",
                   currentPage >= totalPages || isLoading

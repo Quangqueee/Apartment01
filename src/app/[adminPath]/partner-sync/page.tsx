@@ -854,11 +854,7 @@ export default function AdminPartnerSyncPage() {
                     </strong>
                   </span>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2 border-t border-stone-200/70 text-stone-600">
-                  <span>Điện: <strong>{selectedItem.apartment.electricityFee || "--"}</strong></span>
-                  <span>Nước: <strong>{selectedItem.apartment.waterFee || "--"}</strong></span>
-                  <span>Mạng: <strong>{selectedItem.apartment.internetFee || "--"}</strong></span>
-                  <span>Dịch vụ: <strong>{selectedItem.apartment.serviceFees || "--"}</strong></span>
+                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-stone-200/70 text-stone-600">
                   <span>Cọc: <strong>{selectedItem.apartment.deposit || "--"}</strong></span>
                   <span>HĐ tối thiểu: <strong>{selectedItem.apartment.minimumLease || "--"}</strong></span>
                 </div>

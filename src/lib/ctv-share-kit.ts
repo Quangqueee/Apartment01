@@ -130,14 +130,6 @@ export function buildZaloSharePost(
     : (apartment.title || "").trim() ||
       (apartment.district ? `${apartment.district}, Hà Nội` : "Hà Nội");
 
-  const hasServiceFee = Boolean(apartment.serviceFees?.trim());
-  const electricity = apartment.electricityFee?.trim() || "Theo quy định tòa nhà";
-  const water = apartment.waterFee?.trim() || "Đã bao gồm trong giá thuê";
-  const internet =
-    apartment.internetFee?.trim() ||
-    (hasServiceFee ? "Đã bao gồm trong phí dịch vụ" : "Đã bao gồm trong giá thuê");
-  const serviceFees =
-    apartment.serviceFees?.trim() || "Đã bao gồm trong giá thuê";
   const deposit = apartment.deposit?.trim() || "1 tháng tiền nhà";
   const minimumLease = apartment.minimumLease?.trim() || "1 năm";
 
@@ -147,13 +139,7 @@ export function buildZaloSharePost(
     `📍 Vị trí: ${locationText}`,
     `💰 Giá thuê: ${formatMonthlyVnd(apartment.price)}`,
     `📐 Diện tích: ${apartment.area ? `${apartment.area}m²` : "Liên hệ"} · Thiết kế: ${roomTypeLabel}`,
-    "",
-    "📋 Chi phí & điều kiện thuê:",
-    `• Điện: ${electricity}`,
-    `• Nước: ${water}`,
-    `• Mạng/Wifi: ${internet}`,
-    `• Phí dịch vụ: ${serviceFees}`,
-    `• Đặt cọc: ${deposit} · Hợp đồng tối thiểu: ${minimumLease}`,
+    `📋 Đặt cọc: ${deposit} · Hợp đồng tối thiểu: ${minimumLease}`,
   ];
 
   const highlights = dedupeApartmentHighlights(apartment.aiContent?.highlights, {

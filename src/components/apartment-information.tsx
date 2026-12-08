@@ -7,17 +7,13 @@ import {
   Check,
   Clock,
   Copy,
-  Droplets,
   Hash,
   LayoutGrid,
   MapPin,
   Maximize,
   Phone,
-  ReceiptText,
   ShieldCheck,
   Sparkles,
-  Wifi,
-  Zap,
 } from "lucide-react";
 import { LandlordContact } from "@/components/landlord-contact";
 import { ListingReference } from "@/components/listing-reference";
@@ -90,18 +86,6 @@ export default function ApartmentInformation({
     },
   ];
 
-  const fees = [
-    { label: "Tiền điện", value: apartment.electricityFee, icon: Zap },
-    { label: "Tiền nước", value: apartment.waterFee, icon: Droplets },
-    { label: "Mạng / Wifi", value: apartment.internetFee, icon: Wifi },
-  ] as const;
-
-  const serviceFeeItems =
-    apartment.serviceFees
-      ?.split(/\r?\n/)
-      .map((item) => item.trim())
-      .filter(Boolean) || [];
-
   const terms = [
     { label: "Tiền đặt cọc", value: apartment.deposit, icon: ShieldCheck },
     {
@@ -110,15 +94,6 @@ export default function ApartmentInformation({
       icon: CalendarClock,
     },
   ] as const;
-
-  const hasMissingCostField = [
-    apartment.electricityFee,
-    apartment.waterFee,
-    apartment.internetFee,
-    apartment.serviceFees,
-    apartment.deposit,
-    apartment.minimumLease,
-  ].some((value) => !value?.trim());
 
   const quickNav = isCollaborator
     ? [
@@ -129,7 +104,7 @@ export default function ApartmentInformation({
         ...(SHOW_LOCATION_SECTION ? [{ href: "#vi-tri", label: "Vị trí" }] : []),
       ]
     : [
-        { href: "#chi-phi", label: "Chi phí thực tế" },
+        { href: "#chi-phi", label: "Điều kiện thuê" },
         ...(uniqueHighlights.length > 0
           ? [{ href: "#diem-noi-bat", label: "Điểm nổi bật" }]
           : []),
@@ -266,7 +241,7 @@ export default function ApartmentInformation({
       className="scroll-mt-28 border-b border-stone-200 pb-8 md:pb-10"
     >
       <p className="mb-2 text-xs font-semibold uppercase tracking-[0.18em] text-[#9b8052]">
-        Minh bạch chi phí
+        Minh bạch hợp đồng
       </p>
       <div className="mb-5 flex flex-wrap items-end justify-between gap-2">
         <div>
@@ -274,10 +249,10 @@ export default function ApartmentInformation({
             id="chi-phi-title"
             className="font-airbnb text-2xl font-semibold tracking-tight text-stone-900 md:text-[28px]"
           >
-            Chi phí thực tế &amp; điều kiện thuê
+            Giá thuê &amp; điều kiện hợp đồng
           </h2>
           <p className="mt-1 text-sm leading-6 text-stone-600">
-            Tổng hợp rõ tiền thuê cơ bản, các khoản điện nước, dịch vụ tòa nhà và điều kiện hợp đồng trước khi đặt lịch xem.
+            Chi tiết điện, nước &amp; dịch vụ tòa nhà được nêu trong phần Tổng quan căn hộ và xác nhận lại trực tiếp trước khi đặt cọc.
           </p>
         </div>
       </div>
@@ -301,99 +276,43 @@ export default function ApartmentInformation({
           </div>
         </div>
 
-        <div className="grid gap-6 p-5 md:grid-cols-2 md:gap-8 md:p-6">
-          <div>
-            <h3 className="mb-3 flex items-center gap-2 font-airbnb text-sm font-semibold text-stone-900">
-              <ReceiptText aria-hidden="true" className="h-4 w-4 text-[#9b8052]" />
-              Chi phí hàng tháng khác
-            </h3>
-            <dl className="divide-y divide-stone-100">
-              {fees.map(({ label, value, icon: Icon }) => (
-                <div
-                  key={label}
-                  className="flex items-start justify-between gap-4 py-3 text-sm"
-                >
-                  <dt className="flex shrink-0 items-center gap-2 text-stone-600">
-                    <Icon aria-hidden="true" className="h-4 w-4 text-[#9b8052]" />
-                    {label}
-                  </dt>
-                  <dd className="max-w-[65%] text-right font-semibold leading-6 text-stone-900">
-                    {knownValue(value)}
-                  </dd>
-                </div>
-              ))}
-              <div className="flex items-start justify-between gap-4 py-3 text-sm">
-                <dt className="flex shrink-0 items-center gap-2 text-stone-600">
-                  <ReceiptText aria-hidden="true" className="h-4 w-4 text-[#9b8052]" />
-                  Phí dịch vụ &amp; tiện ích tòa nhà
-                </dt>
-                <dd className="max-w-[60%] text-right font-semibold leading-6 text-stone-900">
-                  {serviceFeeItems.length > 1 ? (
-                    <ul className="space-y-1">
-                      {serviceFeeItems.map((item, index) => (
-                        <li key={`${item}-${index}`}>{item}</li>
-                      ))}
-                    </ul>
-                  ) : serviceFeeItems.length === 1 ? (
-                    serviceFeeItems[0]
-                  ) : (
-                    "Chưa cập nhật"
-                  )}
-                </dd>
-              </div>
-            </dl>
+        <dl className="grid divide-y divide-stone-100 p-5 sm:grid-cols-2 sm:gap-x-8 sm:divide-y-0 md:p-6">
+          {terms.map(({ label, value, icon: Icon }) => (
+            <div
+              key={label}
+              className="flex items-start justify-between gap-4 border-stone-100 py-3 text-sm sm:border-b"
+            >
+              <dt className="flex shrink-0 items-center gap-2 text-stone-600">
+                <Icon aria-hidden="true" className="h-4 w-4 text-[#9b8052]" />
+                {label}
+              </dt>
+              <dd className="max-w-[55%] text-right font-semibold text-stone-900">
+                {knownValue(value)}
+              </dd>
+            </div>
+          ))}
+          <div className="flex items-start justify-between gap-4 py-3 text-sm">
+            <dt className="flex shrink-0 items-center gap-2 text-stone-600">
+              <BadgeCheck aria-hidden="true" className="h-4 w-4 text-emerald-600" />
+              Phí tư vấn &amp; dẫn xem
+            </dt>
+            <dd className="text-right font-semibold text-emerald-700">
+              Miễn phí (0đ)
+            </dd>
           </div>
-
-          <div>
-            <h3 className="mb-3 flex items-center gap-2 font-airbnb text-sm font-semibold text-stone-900">
-              <ShieldCheck aria-hidden="true" className="h-4 w-4 text-[#9b8052]" />
-              Điều kiện hợp đồng &amp; đặt cọc
-            </h3>
-            <dl className="divide-y divide-stone-100">
-              {terms.map(({ label, value, icon: Icon }) => (
-                <div
-                  key={label}
-                  className="flex items-start justify-between gap-4 py-3 text-sm"
-                >
-                  <dt className="flex shrink-0 items-center gap-2 text-stone-600">
-                    <Icon aria-hidden="true" className="h-4 w-4 text-[#9b8052]" />
-                    {label}
-                  </dt>
-                  <dd className="max-w-[55%] text-right font-semibold text-stone-900">
-                    {knownValue(value)}
-                  </dd>
-                </div>
-              ))}
-              <div className="flex items-start justify-between gap-4 py-3 text-sm">
-                <dt className="flex shrink-0 items-center gap-2 text-stone-600">
-                  <BadgeCheck aria-hidden="true" className="h-4 w-4 text-emerald-600" />
-                  Phí tư vấn &amp; dẫn xem
-                </dt>
-                <dd className="text-right font-semibold text-emerald-700">
-                  Miễn phí (0đ)
-                </dd>
-              </div>
-              <div className="flex items-start justify-between gap-4 py-3 text-sm">
-                <dt className="flex shrink-0 items-center gap-2 text-stone-600">
-                  <Clock aria-hidden="true" className="h-4 w-4 text-[#9b8052]" />
-                  Tình trạng phòng
-                </dt>
-                <dd className="text-right font-semibold text-stone-900">
-                  {availability.state === "available" && availability.checkedDate
-                    ? `${availability.label} (${availability.checkedDate})`
-                    : availability.label}
-                </dd>
-              </div>
-            </dl>
+          <div className="flex items-start justify-between gap-4 py-3 text-sm">
+            <dt className="flex shrink-0 items-center gap-2 text-stone-600">
+              <Clock aria-hidden="true" className="h-4 w-4 text-[#9b8052]" />
+              Tình trạng phòng
+            </dt>
+            <dd className="text-right font-semibold text-stone-900">
+              {availability.state === "available" && availability.checkedDate
+                ? `${availability.label} (${availability.checkedDate})`
+                : availability.label}
+            </dd>
           </div>
-        </div>
+        </dl>
       </div>
-
-      {hasMissingCostField && (
-        <p className="mt-3 text-xs leading-5 text-stone-500">
-          Một số khoản phí chưa tách riêng trong bảng trên. Nếu phần mô tả có ghi mức phí cụ thể, nhân viên sẽ xác nhận chính xác với chủ nhà trước khi đặt cọc.
-        </p>
-      )}
     </section>
   );
 

@@ -702,10 +702,10 @@ export default function ApartmentForm({
       status: initialDraft.status || "available",
       tags: initialDraft.tags || [],
       imageUrls: draftImages,
-      serviceFees: autoDraftFees.serviceFees || "",
-      electricityFee: autoDraftFees.electricityFee || "",
-      waterFee: autoDraftFees.waterFee || "",
-      internetFee: autoDraftFees.internetFee || "",
+      serviceFees: "",
+      electricityFee: "",
+      waterFee: "",
+      internetFee: "",
       deposit: autoDraftFees.deposit || DEFAULT_DEPOSIT,
       minimumLease: autoDraftFees.minimumLease || DEFAULT_MINIMUM_LEASE,
       availabilityCheckedAt:
@@ -850,6 +850,7 @@ export default function ApartmentForm({
     applyDefaults = false,
   ) => {
     if (mode !== "admin") return [];
+    const activeLeaseFields = ["deposit", "minimumLease"] as const;
     const current = Object.fromEntries(
       LEASE_TERM_FIELDS.map((field) => [field, form.getValues(field) || ""]),
     ) as Record<(typeof LEASE_TERM_FIELDS)[number], string>;
@@ -862,15 +863,18 @@ export default function ApartmentForm({
     });
     const { values, filled } = fillMissingLeaseTerms(current, extraction, {
       applyDefaults,
-      splitLegacyWifi: true,
+      splitLegacyWifi: false,
     });
-    for (const field of filled) {
+    const keptFilled = filled.filter((field): field is (typeof activeLeaseFields)[number] =>
+      (activeLeaseFields as readonly string[]).includes(field),
+    );
+    for (const field of keptFilled) {
       form.setValue(field, values[field] || "", {
         shouldDirty: true,
         shouldValidate: true,
       });
     }
-    return filled;
+    return keptFilled;
   };
 
   const handleAutoExtractDetails = () => {
@@ -924,7 +928,11 @@ export default function ApartmentForm({
           summaryParts.push(filledLabels.join(", "));
         }
         if (feeFields.length > 0) {
-          summaryParts.push(`${feeFields.length} mục chi phí & điều kiện thuê`);
+          summaryParts.push(
+            feeFields
+              .map((f) => (f === "deposit" ? "Tiền cọc" : "Thời hạn tối thiểu"))
+              .join(", "),
+          );
         }
         toast({
           title: "Điền nhanh thành công",
@@ -935,7 +943,7 @@ export default function ApartmentForm({
         toast({
           title: "Không tìm thấy dữ liệu mới",
           description:
-            "Các trường thông số và chi phí đã có dữ liệu hoặc chưa nhận diện được thêm.",
+            "Các trường thông số và điều kiện thuê đã có dữ liệu hoặc chưa nhận diện được thêm.",
           variant: "destructive",
         });
       }
@@ -994,10 +1002,6 @@ export default function ApartmentForm({
         customPrompt: customAiPrompt.trim() || undefined,
         category: form.getValues("category") || undefined,
         tags: form.getValues("tags") || [],
-        electricityFee: form.getValues("electricityFee") || undefined,
-        waterFee: form.getValues("waterFee") || undefined,
-        internetFee: form.getValues("internetFee") || undefined,
-        serviceFees: form.getValues("serviceFees") || undefined,
         deposit: form.getValues("deposit") || undefined,
         minimumLease: form.getValues("minimumLease") || undefined,
       });
@@ -1433,7 +1437,7 @@ export default function ApartmentForm({
                           className="h-8 text-xs font-semibold text-blue-700 border-blue-200 bg-blue-50/60 hover:bg-blue-100"
                         >
                           <Sparkles className="h-3.5 w-3.5 mr-1.5" />
-                          Điền nhanh thông số, quận &amp; phí
+                          Điền nhanh thông số &amp; điều kiện thuê
                         </Button>
                       </div>
                       <FormControl>
@@ -1588,15 +1592,12 @@ export default function ApartmentForm({
                 <CardHeader className="pb-4">
                   <CardTitle className="flex items-center gap-2 text-base font-bold text-gray-900">
                     <ReceiptText className="h-4 w-4 text-[#cda533]" />
-                    Chi phí &amp; Điều kiện thuê
+                    Điều kiện thuê &amp; Xác minh
                   </CardTitle>
                 </CardHeader>
-                <CardContent className="space-y-4">
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <CardContent className="space-y-3">
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                     {([
-                      ["electricityFee", "Tiền điện", "VD: 4.000đ/số hoặc Giá dân"],
-                      ["waterFee", "Tiền nước", "VD: 100.000đ/người hoặc Đã bao gồm"],
-                      ["internetFee", "Chi phí mạng / Wifi", "VD: 100.000đ/phòng hoặc Đã bao gồm"],
                       ["deposit", "Tiền cọc", "VD: 1 tháng tiền nhà"],
                       ["minimumLease", "Thời hạn tối thiểu", "VD: 1 năm"],
                     ] as const).map(([name, label, placeholder]) => (
@@ -1636,26 +1637,9 @@ export default function ApartmentForm({
                       )}
                     />
                   </div>
-                  <FormField
-                    control={form.control}
-                    name="serviceFees"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>Phí dịch vụ và phụ phí</FormLabel>
-                        <FormControl>
-                          <Textarea
-                            placeholder="Mỗi khoản phí một dòng, ví dụ:&#10;Dịch vụ chung: 150k/người&#10;Gửi xe máy: Miễn phí 1 xe"
-                            className="min-h-[84px] text-sm"
-                            {...field}
-                          />
-                        </FormControl>
-                        <FormDescription className="text-xs">
-                          Nút “Điền nhanh” chỉ gợi ý vào các ô đang trống. Kiểm tra lại trước khi lưu.
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
+                  <p className="text-xs text-muted-foreground">
+                    Các khoản điện, nước, mạng &amp; dịch vụ giữ trực tiếp trong ô Thông tin căn hộ (AI sẽ tự tóm tắt khi tạo nội dung SEO). Nút “Điền nhanh” chỉ gợi ý vào các ô đang trống.
+                  </p>
                 </CardContent>
               </Card>
             )}

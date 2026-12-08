@@ -13,7 +13,6 @@ import {
   ChevronRight,
   ClipboardList,
   Clock,
-  Droplets,
   ExternalLink,
   Home,
   Loader2,
@@ -23,8 +22,6 @@ import {
   Phone,
   ShieldCheck,
   Video,
-  Wifi,
-  Zap,
 } from "lucide-react";
 import Header from "@/components/header";
 import Footer from "@/components/footer";
@@ -98,14 +95,6 @@ function ProposalApartmentCard({
   const categoryMeta = getApartmentCategoryMeta(apt.category);
   const roomTypeLabel =
     ROOM_TYPES.find((r) => r.value === apt.roomType)?.label || apt.roomType;
-
-  const hasService = Boolean(apt.serviceFees?.trim());
-  const electricity = apt.electricityFee?.trim() || "Theo quy định tòa nhà";
-  const water = apt.waterFee?.trim() || "Đã bao gồm";
-  const internet =
-    apt.internetFee?.trim() ||
-    (hasService ? "Gồm trong phí DV" : "Đã bao gồm");
-  const service = apt.serviceFees?.trim() || "Đã bao gồm";
 
   const goPrev = () => {
     if (images.length <= 1) return;
@@ -261,52 +250,16 @@ function ProposalApartmentCard({
           </div>
         </div>
 
-        {/* Bảng chi phí cố định 3 hàng đồng đều trên mọi thẻ */}
-        <div className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-xl border border-stone-200/80 bg-[#faf8f4]/80 p-3 text-xs">
-          <div className="flex items-start gap-1.5 min-w-0">
-            <Zap className="h-3.5 w-3.5 mt-0.5 shrink-0 text-[#9b8052]" />
-            <div className="min-w-0">
-              <p className="text-[10px] text-stone-500 leading-none">Điện</p>
-              <p className="mt-0.5 truncate font-semibold text-stone-800" title={electricity}>
-                {electricity}
-              </p>
-            </div>
-          </div>
-          <div className="flex items-start gap-1.5 min-w-0">
-            <Droplets className="h-3.5 w-3.5 mt-0.5 shrink-0 text-[#9b8052]" />
-            <div className="min-w-0">
-              <p className="text-[10px] text-stone-500 leading-none">Nước</p>
-              <p className="mt-0.5 truncate font-semibold text-stone-800" title={water}>
-                {water}
-              </p>
-            </div>
-          </div>
-          <div className="flex items-start gap-1.5 min-w-0">
-            <Wifi className="h-3.5 w-3.5 mt-0.5 shrink-0 text-[#9b8052]" />
-            <div className="min-w-0">
-              <p className="text-[10px] text-stone-500 leading-none">Mạng / Wifi</p>
-              <p className="mt-0.5 truncate font-semibold text-stone-800" title={internet}>
-                {internet}
-              </p>
-            </div>
-          </div>
-          <div className="flex items-start gap-1.5 min-w-0">
-            <Building2 className="h-3.5 w-3.5 mt-0.5 shrink-0 text-[#9b8052]" />
-            <div className="min-w-0">
-              <p className="text-[10px] text-stone-500 leading-none">Phí dịch vụ</p>
-              <p className="mt-0.5 truncate font-semibold text-stone-800" title={service}>
-                {service}
-              </p>
-            </div>
-          </div>
-          <div className="col-span-2 pt-2 border-t border-stone-200/70 flex items-center justify-between gap-2 text-[11px] text-stone-600">
-            <span className="truncate">
-              Cọc: <strong className="text-stone-900">{apt.deposit?.trim() || "1 tháng"}</strong>
-            </span>
-            <span className="truncate">
-              HĐ: <strong className="text-stone-900">{apt.minimumLease?.trim() || "1 năm"}</strong>
-            </span>
-          </div>
+        {/* Điều kiện hợp đồng gọn (chi tiết điện nước xem trong mô tả chi tiết căn) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-200/80 bg-[#faf8f4]/80 px-3 py-2.5 text-xs text-stone-600">
+          <span className="inline-flex items-center gap-1.5 truncate">
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#9b8052]" />
+            Cọc: <strong className="text-stone-900">{apt.deposit?.trim() || "1 tháng"}</strong>
+          </span>
+          <span className="inline-flex items-center gap-1.5 truncate">
+            <CalendarDays className="h-3.5 w-3.5 shrink-0 text-[#9b8052]" />
+            HĐ tối thiểu: <strong className="text-stone-900">{apt.minimumLease?.trim() || "1 năm"}</strong>
+          </span>
         </div>
 
         {/* Footer cố định đáy */}

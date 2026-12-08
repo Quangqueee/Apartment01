@@ -9,7 +9,6 @@ import {
   Building2,
   Check,
   Clock,
-  Droplets,
   ExternalLink,
   FolderPlus,
   MapPin,
@@ -19,9 +18,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   Trash2,
-  Wifi,
   X,
-  Zap,
 } from "lucide-react";
 import Header from "@/components/header";
 import Footer from "@/components/footer";
@@ -246,27 +243,6 @@ export default function ComparePageClient() {
         ]
       : [
           {
-            key: "electricity",
-            label: "Tiền điện",
-            icon: Zap,
-            render: (apt: Apartment | CompareApartmentSnapshot) =>
-              apt.electricityFee?.trim() || "Chưa cập nhật",
-          },
-          {
-            key: "water",
-            label: "Tiền nước",
-            icon: Droplets,
-            render: (apt: Apartment | CompareApartmentSnapshot) =>
-              apt.waterFee?.trim() || "Chưa cập nhật",
-          },
-          {
-            key: "internet",
-            label: "Mạng / Wifi",
-            icon: Wifi,
-            render: (apt: Apartment | CompareApartmentSnapshot) =>
-              apt.internetFee?.trim() || "Chưa cập nhật",
-          },
-          {
             key: "deposit",
             label: "Tiền đặt cọc",
             icon: ShieldCheck,
@@ -278,18 +254,6 @@ export default function ComparePageClient() {
             label: "Thời hạn tối thiểu",
             render: (apt: Apartment | CompareApartmentSnapshot) =>
               apt.minimumLease?.trim() || "Chưa cập nhật",
-          },
-          {
-            key: "serviceFees",
-            label: "Phí dịch vụ",
-            render: (apt: Apartment | CompareApartmentSnapshot) =>
-              apt.serviceFees?.trim() ? (
-                <span className="whitespace-pre-line text-xs leading-5 text-stone-700">
-                  {apt.serviceFees.trim()}
-                </span>
-              ) : (
-                "Chưa cập nhật"
-              ),
           },
         ]),
     {
@@ -338,7 +302,7 @@ export default function ComparePageClient() {
               So sánh bất động sản
             </h1>
             <p className="mt-1.5 text-sm text-stone-600">
-              Đối chiếu trực tiếp giá thuê, diện tích, chi phí và tiện ích (tối đa{" "}
+              Đối chiếu trực tiếp giá thuê, diện tích, điều kiện thuê và tiện ích (tối đa{" "}
               {maxItems} căn cùng lúc).
             </p>
           </div>

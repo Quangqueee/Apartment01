@@ -13,11 +13,13 @@ import {
   getApartmentById,
   getApartments,
   getCachedHomeApartmentsPage,
+  getCachedLoadMoreApartments,
   addFavorite,
   removeFavorite,
   isApartmentFavorited,
   updateUserProfile as updateUserProfileInDb,
 } from "@/lib/data";
+import { toApartmentCardPayload } from "@/lib/apartment-mapper";
 import { generateListingSummary } from "@/ai/flows/generate-listing-summary";
 import { firebaseApp } from "@/firebase/server-init";
 import { Apartment } from "@/lib/types";
@@ -318,6 +320,7 @@ export async function generateSummaryAction(
 export async function fetchApartmentsAction(options: {
   query?: string;
   district?: string;
+  category?: string;
   priceRange?: string;
   roomType?: string;
   page?: number;
@@ -329,30 +332,60 @@ export async function fetchApartmentsAction(options: {
 }) {
   try {
     const page = options.page ?? 1;
+    const pageSize = options.limit ?? 12;
     const isHomeDefault =
       !options.query &&
       !options.district &&
+      !options.category &&
       !options.priceRange &&
       !options.roomType &&
       (!options.sortBy || options.sortBy === "newest");
 
-    const result =
-      isHomeDefault && !options.cursor && page > 1
-        ? await getCachedHomeApartmentsPage(page, options.limit ?? 12)
-        : await getApartments({
-            query: options.query,
-            district: options.district,
-            priceRange: options.priceRange,
-            roomType: options.roomType,
-            page,
-            limit: options.limit,
-            sortBy: options.sortBy,
-            cursor: options.cursor,
-            skipCount: options.skipCount,
-            totalHint: options.totalHint,
-          });
+    let result;
+    if (options.cursor && options.skipCount !== false) {
+      // Đường nhanh O(1) có cache server + rút gọn payload cho nút "Xem thêm căn hộ" (kể cả trang chủ & lọc)
+      result = await getCachedLoadMoreApartments(
+        (options.query || "").trim(),
+        (options.district || "").trim(),
+        (options.priceRange || "").trim(),
+        (options.roomType || "").trim(),
+        page,
+        pageSize,
+        options.sortBy || "newest",
+        options.cursor.trim(),
+        (options.category || "").trim(),
+      );
+    } else if (isHomeDefault && !options.cursor && page > 1) {
+      const homePage = await getCachedHomeApartmentsPage(page, pageSize);
+      result = {
+        ...homePage,
+        apartments: homePage.apartments.map(toApartmentCardPayload),
+      };
+    } else {
+      const raw = await getApartments({
+        query: options.query,
+        district: options.district,
+        category: options.category,
+        priceRange: options.priceRange,
+        roomType: options.roomType,
+        page,
+        limit: pageSize,
+        sortBy: options.sortBy,
+        cursor: options.cursor,
+        skipCount: options.skipCount,
+        totalHint: options.totalHint,
+      });
+      result = {
+        ...raw,
+        apartments: raw.apartments.map(toApartmentCardPayload),
+      };
+    }
 
-    const { apartments, totalResults, nextCursor } = result;
+    const totalResults =
+      result.totalResults > 0
+        ? result.totalResults
+        : (options.totalHint ?? result.totalResults);
+    const { apartments, nextCursor } = result;
 
     return JSON.parse(
       JSON.stringify({ apartments, totalResults, nextCursor }),

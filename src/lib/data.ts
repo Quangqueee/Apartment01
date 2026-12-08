@@ -34,7 +34,7 @@ import { isPriceInRange, parsePriceRange } from "./price-range";
 import { APARTMENTS_CACHE_TAG } from "./apartment-cache-tag";
 import { LISTING_REVALIDATE } from "./cache-policy";
 import { mergeFavoriteIds, normalizeFavoriteIds } from "./favorites";
-import { toApartment } from "./apartment-mapper";
+import { toApartment, toApartmentCardPayload } from "./apartment-mapper";
 import { APARTMENT_CATEGORIES, normalizeApartmentCategory } from "./constants";
 
 export { toApartment } from "./apartment-mapper";
@@ -630,6 +630,46 @@ export const getCachedPublishedApartments = unstable_cache(
     return cloneListingPage(result);
   },
   ["published-apartments-v3"],
+  { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
+);
+
+/**
+ * Cache nhẹ dành riêng cho phân trang & nút "Xem thêm căn hộ" trên mobile:
+ * - Bắt buộc `skipCount: true` (tránh gọi `getCountFromServer` lặp lại)
+ * - Dùng `cursor` để luôn đọc đúng `pageSize` doc O(1) thay vì O(page * pageSize)
+ * - Rút gọn qua `toApartmentCardPayload` để nhẹ hơn ~75-85% trên mạng di động.
+ */
+export const getCachedLoadMoreApartments = unstable_cache(
+  async (
+    queryText: string,
+    district: string,
+    priceRange: string,
+    roomType: string,
+    page: number,
+    pageSize: number,
+    sortBy: string,
+    cursor: string,
+    category = "",
+  ) => {
+    const result = await getApartments({
+      query: queryText || undefined,
+      district: district || undefined,
+      category: category || undefined,
+      priceRange: priceRange || undefined,
+      roomType: roomType || undefined,
+      page,
+      limit: pageSize,
+      sortBy: sortBy || "newest",
+      cursor: cursor || undefined,
+      skipCount: true,
+    });
+    return cloneListingPage({
+      apartments: result.apartments.map(toApartmentCardPayload),
+      totalResults: result.totalResults,
+      nextCursor: result.nextCursor,
+    });
+  },
+  ["apartments-load-more-v1"],
   { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
 );
 

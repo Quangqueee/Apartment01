@@ -33,15 +33,21 @@ import { useIsMobile } from "@/hooks/use-mobile";
 
 export default memo(function ApartmentCard({
   apartment,
+  isFavorited: isFavoritedProp,
   onFavoriteToggle,
   isCompact = false,
   imagePriority = false,
+  eagerImage = false,
 }: {
   apartment: Apartment;
+  /** Truyền trực tiếp boolean để không phải clone `{ ...apartment }` làm vỡ React.memo. */
+  isFavorited?: boolean;
   onFavoriteToggle?: (apartmentId: string, isFavorited: boolean) => void;
   isCompact?: boolean;
   /** Only the first visible card(s) should set this to protect LCP. */
   imagePriority?: boolean;
+  /** Tải ngay ảnh đầu (VD 2 thẻ đầu của đợt "Xem thêm" trên mobile), các thẻ dưới lazy. */
+  eagerImage?: boolean;
 }) {
   const { user, userData, favoriteIds } = useAuth();
   const { toast } = useToast();
@@ -107,13 +113,27 @@ export default memo(function ApartmentCard({
 
   const [currentImageIndex, setCurrentImageIndex] = useState(0);
   const [loadAllImages, setLoadAllImages] = useState(false);
+  // Chỉ mount ảnh đại diện (index 0) lúc đầu để giảm 50% request ảnh trên mobile;
+  // ảnh kế tiếp tự mở khi người dùng chạm/di chuột/vuốt slider.
   const [mountedImageIndexes, setMountedImageIndexes] = useState<Set<number>>(
-    () => new Set([0, 1]),
+    () => new Set([0]),
   );
   const [readyImageIndexes, setReadyImageIndexes] = useState<Set<number>>(
     () => new Set(),
   );
+  const [hasLoadedAnyImage, setHasLoadedAnyImage] = useState(false);
+  const firstImgRef = useRef<HTMLImageElement | null>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
+
+  const markImageReady = (idx: number) => {
+    setHasLoadedAnyImage(true);
+    setReadyImageIndexes((prev) => {
+      if (prev.has(idx)) return prev;
+      const next = new Set(prev);
+      next.add(idx);
+      return next;
+    });
+  };
   const [hasDragged, setHasDragged] = useState(false);
   const hasDraggedRef = useRef(false);
   const mouseDragRef = useRef<{ x: number; left: number } | null>(null);
@@ -188,18 +208,22 @@ export default memo(function ApartmentCard({
   const canViewCommission = isCollaborator;
 
   const initialFavoriteState =
-    typeof apartment.isFavorited === "boolean"
-      ? apartment.isFavorited
-      : favoriteIds.includes(apartment.id);
+    typeof isFavoritedProp === "boolean"
+      ? isFavoritedProp
+      : typeof apartment.isFavorited === "boolean"
+        ? apartment.isFavorited
+        : favoriteIds.includes(apartment.id);
   const [isFavorite, setIsFavorite] = useState(initialFavoriteState);
 
   useEffect(() => {
     const nextFavoriteState =
-      typeof apartment.isFavorited === "boolean"
-        ? apartment.isFavorited
-        : favoriteIds.includes(apartment.id);
+      typeof isFavoritedProp === "boolean"
+        ? isFavoritedProp
+        : typeof apartment.isFavorited === "boolean"
+          ? apartment.isFavorited
+          : favoriteIds.includes(apartment.id);
     setIsFavorite(nextFavoriteState);
-  }, [apartment.id, apartment.isFavorited, favoriteIds]);
+  }, [apartment.id, apartment.isFavorited, favoriteIds, isFavoritedProp]);
 
   const formatCommission = (commissionValue: Apartment["commission"]) => {
     if (
@@ -261,6 +285,9 @@ export default memo(function ApartmentCard({
   };
 
   const rememberGestureStart = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (imageUrls.length > 1) {
+      keepImageMounted(Math.min(imageUrls.length - 1, currentImageIndex + 1));
+    }
     markDragged(false);
     gestureRef.current = {
       x: event.clientX,
@@ -303,8 +330,17 @@ export default memo(function ApartmentCard({
   useEffect(() => {
     setCurrentImageIndex(0);
     setLoadAllImages(false);
-    setMountedImageIndexes(new Set([0, 1]));
+    setMountedImageIndexes(new Set([0]));
     setReadyImageIndexes(new Set());
+    const alreadyCached = Boolean(
+      firstImgRef.current &&
+        firstImgRef.current.complete &&
+        firstImgRef.current.naturalWidth > 0,
+    );
+    setHasLoadedAnyImage(alreadyCached);
+    if (alreadyCached) {
+      setReadyImageIndexes(new Set([0]));
+    }
     scrollerRef.current?.scrollTo({ left: 0, behavior: "auto" });
   }, [apartment.id]);
 
@@ -472,9 +508,18 @@ export default memo(function ApartmentCard({
               }
             }}
           >
+            {imageUrls.length > 0 && !hasLoadedAnyImage && (
+              <div
+                aria-hidden="true"
+                className="img-shimmer pointer-events-none absolute inset-0 z-[1]"
+              />
+            )}
             <div
               ref={scrollerRef}
               onScroll={handleSliderScroll}
+              onMouseEnter={() => {
+                if (imageUrls.length > 1) keepImageMounted(1);
+              }}
               onPointerDown={rememberGestureStart}
               onPointerMove={rememberGestureMove}
               onPointerUp={endGesture}
@@ -484,10 +529,11 @@ export default memo(function ApartmentCard({
             >
               {imageUrls.map((url, idx) => {
                 const shouldLoadImage =
+                  idx === 0 ||
                   loadAllImages ||
                   mountedImageIndexes.has(idx) ||
-                  Math.abs(idx - currentImageIndex) <= 1;
-                const imageReady = idx === 0 || readyImageIndexes.has(idx);
+                  (currentImageIndex > 0 && Math.abs(idx - currentImageIndex) <= 1);
+                const imageReady = readyImageIndexes.has(idx);
                 return (
                   <div
                     key={idx}
@@ -495,31 +541,32 @@ export default memo(function ApartmentCard({
                   >
                     {shouldLoadImage ? (
                       <Image
+                        ref={idx === 0 ? firstImgRef : undefined}
                         src={url}
                         alt={`${displayTitle} - ảnh ${idx + 1}`}
                         fill
                         sizes={
                           isCompact
-                            ? "(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 28vw"
-                            : "(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 25vw"
+                            ? "(max-width: 640px) 92vw, (max-width: 1024px) 46vw, 26vw"
+                            : "(max-width: 640px) 94vw, (max-width: 1024px) 48vw, 24vw"
                         }
-                        quality={60}
+                        quality={50}
                         priority={imagePriority && idx === 0}
                         loading={
-                          loadAllImages || idx === 0 ? "eager" : "lazy"
+                          (idx === 0 && (imagePriority || eagerImage)) ||
+                          loadAllImages
+                            ? "eager"
+                            : "lazy"
                         }
+                        decoding="async"
                         draggable={false}
-                        onLoad={() => {
-                          setReadyImageIndexes((prev) => {
-                            if (prev.has(idx)) return prev;
-                            const next = new Set(prev);
-                            next.add(idx);
-                            return next;
-                          });
-                        }}
+                        onLoad={() => markImageReady(idx)}
+                        onError={() => markImageReady(idx)}
                         className={cn(
                           "object-cover pointer-events-none select-none [-webkit-touch-callout:none] transition-opacity duration-200",
-                          imageReady ? "opacity-100" : "opacity-0",
+                          imageReady || hasLoadedAnyImage && idx === 0
+                            ? "opacity-100"
+                            : "opacity-0",
                         )}
                       />
                     ) : null}
