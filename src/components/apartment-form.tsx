@@ -2278,6 +2278,7 @@ export default function ApartmentForm({
           pendingSubmitValues
             ? {
                 title: pendingSubmitValues.title,
+                address: pendingSubmitValues.address,
                 district: pendingSubmitValues.district,
                 roomType: pendingSubmitValues.roomType,
                 price: pendingSubmitValues.price,
@@ -2290,6 +2291,16 @@ export default function ApartmentForm({
                     : normalizePhoneListString(
                         pendingSubmitValues.landlordPhoneNumber,
                       ) || pendingSubmitValues.landlordPhoneNumber,
+                imageUrls: previewItems.map((it) => it.src).filter(Boolean),
+                details: pendingSubmitValues.details,
+                commission:
+                  mode === "landlord" ? undefined : pendingSubmitValues.commission,
+                electricityFee: pendingSubmitValues.electricityFee,
+                waterFee: pendingSubmitValues.waterFee,
+                internetFee: pendingSubmitValues.internetFee,
+                serviceFees: pendingSubmitValues.serviceFees,
+                deposit: pendingSubmitValues.deposit,
+                minimumLease: pendingSubmitValues.minimumLease,
               }
             : undefined
         }

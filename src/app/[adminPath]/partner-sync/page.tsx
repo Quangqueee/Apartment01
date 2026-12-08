@@ -784,6 +784,9 @@ export default function AdminPartnerSyncPage() {
                 category={editCategory || selectedItem.apartment.category}
                 price={selectedItem.apartment.price}
                 area={selectedItem.apartment.area}
+                candidateImages={selectedItem.apartment.imageUrls}
+                candidateDetails={selectedItem.apartment.details}
+                candidateLabel="Tin đối tác gửi"
               />
 
               {/* Gallery xem trước ảnh */}

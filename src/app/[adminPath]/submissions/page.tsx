@@ -379,6 +379,9 @@ export default function AdminSubmissionsPage() {
                 category={selectedSubmission.category}
                 price={selectedSubmission.price}
                 area={selectedSubmission.area}
+                candidateImages={selectedSubmission.imageUrls}
+                candidateDetails={selectedSubmission.details}
+                candidateLabel="Tin gửi duyệt"
                 excludeId={selectedSubmission.id}
               />
               <div className="p-4 bg-gray-50 rounded-xl space-y-2 text-sm border">

@@ -38,7 +38,7 @@ export async function consumeApartmentDeleteQuota(
       const retryMinutes = Math.max(1, Math.ceil(retryMs / 60000));
       return {
         ok: false as const,
-        error: `Đã đạt giới hạn xóa (${APARTMENT_DELETE_LIMIT_PER_HOUR} trong 1 giờ. Vui lòng thử lại sau ${retryMinutes} phút.`,
+        error: `Đã đạt giới hạn xóa (${APARTMENT_DELETE_LIMIT_PER_HOUR} căn/giờ). Vui lòng thử lại sau ${retryMinutes} phút.`,
       };
     }
 

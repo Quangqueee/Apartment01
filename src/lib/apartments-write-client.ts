@@ -336,12 +336,21 @@ export async function pushApartmentClient(apartmentId: string) {
   }
 }
 
-/** Cập nhật nhanh SĐT hiển thị (landlordPhoneNumber), giá thuê và/hoặc đẩy căn hộ lên đầu (1-click từ cảnh báo trùng). */
+/** Cập nhật nhanh SĐT hiển thị (landlordPhoneNumber), địa chỉ (title/address), giá thuê và/hoặc đẩy căn hộ lên đầu (1-click từ cảnh báo trùng). */
 export async function syncDuplicateApartmentQuickClient(
   apartmentId: string,
   options: {
     landlordPhoneNumber?: string;
     price?: number;
+    title?: string;
+    address?: string;
+    searchContext?: {
+      title?: string;
+      address?: string;
+      district?: string;
+      sourceCode?: string;
+      landlordPhoneNumber?: string;
+    };
     pushToTop?: boolean;
   },
 ) {
@@ -352,6 +361,31 @@ export async function syncDuplicateApartmentQuickClient(
       const cleaned = options.landlordPhoneNumber.trim();
       if (!cleaned) return { error: "Số liên hệ mới đang trống." };
       payload.landlordPhoneNumber = cleaned;
+    }
+    if (typeof options.title === "string") {
+      const cleanedTitle = options.title.trim();
+      if (!cleanedTitle) return { error: "Địa chỉ hiển thị (tiêu đề) đang trống." };
+      payload.title = cleanedTitle;
+    }
+    if (typeof options.address === "string") {
+      const cleanedAddress = options.address.trim();
+      if (!cleanedAddress) return { error: "Địa chỉ chính xác đang trống." };
+      payload.address = cleanedAddress;
+    }
+    if (
+      (typeof payload.title === "string" ||
+        typeof payload.address === "string" ||
+        typeof payload.landlordPhoneNumber === "string") &&
+      options.searchContext
+    ) {
+      payload.searchKeywords = searchText([
+        (payload.title as string | undefined) ?? options.searchContext.title,
+        (payload.address as string | undefined) ?? options.searchContext.address,
+        options.searchContext.district,
+        options.searchContext.sourceCode,
+        (payload.landlordPhoneNumber as string | undefined) ??
+          options.searchContext.landlordPhoneNumber,
+      ]);
     }
     if (
       typeof options.price === "number" &&

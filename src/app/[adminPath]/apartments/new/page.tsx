@@ -491,6 +491,25 @@ function NewApartmentPageContent() {
           price={draft.apartment.price}
           area={draft.apartment.area}
           landlordPhoneNumber={draft.apartment.landlordPhoneNumber}
+          candidateImages={draft.apartment.imageUrls}
+          candidateDetails={draft.apartment.details || draft.rawText}
+          candidateRoomName={draft.apartment.roomName}
+          candidatePostedAt={draft.sourcePostedAt}
+          candidateLabel="Tin nháp TP Source"
+          candidateMeta={{
+            commission: draft.apartment.commission,
+            electricityFee: draft.apartment.electricityFee,
+            waterFee: draft.apartment.waterFee,
+            internetFee: draft.apartment.internetFee,
+            serviceFees: draft.apartment.serviceFees,
+            deposit: draft.apartment.deposit,
+            minimumLease: draft.apartment.minimumLease,
+          }}
+          onDismissDraftAndNext={
+            draft.reviewStatus === "pending"
+              ? () => void handleDismissAndNextDraft()
+              : undefined
+          }
           initialMatches={initialToolDuplicates}
           debounceMs={150}
           showStatusBar

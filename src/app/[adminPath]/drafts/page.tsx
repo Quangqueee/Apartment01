@@ -10,6 +10,7 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  Columns2,
   Copy,
   ExternalLink,
   Eye,
@@ -74,6 +75,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import DuplicateWarningPanel from "@/components/duplicate-warning-panel";
+import DuplicateQuickCompareModal from "@/components/duplicate-quick-compare-modal";
+import type { DuplicateMatchItem } from "@/lib/apartment-duplicate";
 import { ADMIN_PATH, HANOI_DISTRICTS, ROOM_TYPES } from "@/lib/constants";
 import {
   formatBytesReadable,
@@ -245,6 +248,10 @@ export default function AdminDraftInboxPage() {
 
   const [previewItem, setPreviewItem] = useState<DraftInboxItem | null>(null);
   const [activePhoto, setActivePhoto] = useState<string | null>(null);
+  const [compareTarget, setCompareTarget] = useState<{
+    draftItem: DraftInboxItem;
+    initialMatchId: string;
+  } | null>(null);
 
   const [deleteTarget, setDeleteTarget] = useState<DraftInboxItem | null>(null);
   const [alsoDeleteApartment, setAlsoDeleteApartment] = useState(false);
@@ -1600,6 +1607,20 @@ export default function AdminDraftInboxPage() {
                                     </span>
                                   ) : (
                                   <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setCompareTarget({
+                                          draftItem: item,
+                                          initialMatchId: d.id,
+                                        })
+                                      }
+                                      title="So sánh nhanh toàn bộ ảnh nháp và căn cũ cạnh nhau"
+                                      className="inline-flex h-6 items-center gap-1 rounded border border-indigo-300 bg-indigo-50 px-2 text-[11px] font-semibold text-indigo-800 transition-colors hover:bg-indigo-600 hover:text-white"
+                                    >
+                                      <Columns2 className="h-2.5 w-2.5" />
+                                      So sánh ảnh
+                                    </button>
                                     <Link
                                       href={`/apartments/${d.id}`}
                                       target="_blank"
@@ -2009,6 +2030,23 @@ export default function AdminDraftInboxPage() {
                   category={previewItem.apartment.category}
                   price={previewItem.apartment.price}
                   area={previewItem.apartment.area}
+                  landlordPhoneNumber={previewItem.apartment.landlordPhoneNumber}
+                  candidateImages={previewItem.apartment.imageUrls}
+                  candidateDetails={
+                    previewItem.apartment.details || previewItem.rawText
+                  }
+                  candidateRoomName={previewItem.apartment.roomName}
+                  candidatePostedAt={previewItem.sourcePostedAt}
+                  candidateLabel="Tin nháp TP Source"
+                  candidateMeta={{
+                    commission: previewItem.apartment.commission,
+                    electricityFee: previewItem.apartment.electricityFee,
+                    waterFee: previewItem.apartment.waterFee,
+                    internetFee: previewItem.apartment.internetFee,
+                    serviceFees: previewItem.apartment.serviceFees,
+                    deposit: previewItem.apartment.deposit,
+                    minimumLease: previewItem.apartment.minimumLease,
+                  }}
                 />
 
                 {previewItem.apartment.imageUrls.length > 0 && (
@@ -2318,6 +2356,71 @@ export default function AdminDraftInboxPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      {compareTarget && (
+        <DuplicateQuickCompareModal
+          open={Boolean(compareTarget)}
+          onOpenChange={(next) => {
+            if (!next) setCompareTarget(null);
+          }}
+          candidate={{
+            label: "Tin nháp TP Source",
+            title: compareTarget.draftItem.apartment.title,
+            address: compareTarget.draftItem.apartment.address,
+            district: compareTarget.draftItem.apartment.district,
+            sourceCode: compareTarget.draftItem.apartment.sourceCode,
+            roomType: compareTarget.draftItem.apartment.roomType,
+            roomName: compareTarget.draftItem.apartment.roomName,
+            price: compareTarget.draftItem.apartment.price,
+            area: compareTarget.draftItem.apartment.area,
+            landlordPhoneNumber:
+              compareTarget.draftItem.apartment.landlordPhoneNumber,
+            imageUrls: compareTarget.draftItem.apartment.imageUrls,
+            details:
+              compareTarget.draftItem.apartment.details ||
+              compareTarget.draftItem.rawText,
+            postedAt: compareTarget.draftItem.sourcePostedAt,
+            commission: compareTarget.draftItem.apartment.commission,
+            electricityFee: compareTarget.draftItem.apartment.electricityFee,
+            waterFee: compareTarget.draftItem.apartment.waterFee,
+            internetFee: compareTarget.draftItem.apartment.internetFee,
+            serviceFees: compareTarget.draftItem.apartment.serviceFees,
+            deposit: compareTarget.draftItem.apartment.deposit,
+            minimumLease: compareTarget.draftItem.apartment.minimumLease,
+          }}
+          matches={(compareTarget.draftItem.duplicateWarnings || [])
+            .filter((w) => w.id && !w.id.startsWith("tp_"))
+            .map<DuplicateMatchItem>((w) => ({
+              id: w.id,
+              title: w.title || "Căn hộ đã đăng",
+              district: compareTarget.draftItem.apartment.district || "",
+              sourceCode: w.sourceCode || undefined,
+              publicNumber:
+                typeof w.publicNumber === "number" ? w.publicNumber : undefined,
+              price: Number(w.price) || 0,
+              area: Number(w.area) || 0,
+              roomType: w.roomType || undefined,
+              landlordPhoneNumber: w.landlordPhoneNumber || undefined,
+              confidence: w.confidence === "high" ? "high" : "medium",
+              score: w.confidence === "high" ? 95 : 70,
+              reasons: w.reason
+                ? [w.reason]
+                : ["Phát hiện nghi trùng khi đồng bộ"],
+            }))}
+          initialMatchId={compareTarget.initialMatchId}
+          isAdmin={isAdmin}
+          deletedIds={deletedAptIds}
+          pushedIds={pushedAptIds}
+          onApartmentDeleted={(aptId) =>
+            setDeletedAptIds((prev) => new Set(prev).add(aptId))
+          }
+          onApartmentPushed={(aptId) =>
+            setPushedAptIds((prev) => new Set(prev).add(aptId))
+          }
+          onApartmentPhoneUpdated={(aptId) =>
+            setSyncedPhoneAptIds((prev) => new Set(prev).add(aptId))
+          }
+        />
+      )}
     </div>
   );
 }

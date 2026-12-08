@@ -63,6 +63,15 @@ export function invalidateAdminApartmentsCache() {
   adminBroadCache = null;
 }
 
+/** Đọc nhanh 1 căn hộ từ RAM cache phiên admin (0 Firestore reads nếu đã tải kho trong 15 phút). */
+export function findAdminBroadCacheItem(apartmentId: string): Apartment | null {
+  if (!adminBroadCache) return null;
+  if (Date.now() - adminBroadCache.fetchedAt >= ADMIN_BROAD_CACHE_TTL_MS) {
+    return null;
+  }
+  return adminBroadCache.items.find((item) => item.id === apartmentId) ?? null;
+}
+
 /** Cập nhật in-place 1 căn hộ trong RAM cache thay vì xóa toàn bộ cache (tiết kiệm >1.300 reads/lần). */
 export function patchAdminBroadCacheItem(
   apartmentId: string,

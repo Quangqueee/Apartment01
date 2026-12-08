@@ -13,6 +13,7 @@ import {
   AlertTriangle,
   ArrowUpToLine,
   CheckCircle2,
+  Columns2,
   ExternalLink,
   Loader2,
   Pencil,
@@ -21,6 +22,11 @@ import {
   ShieldAlert,
   Trash2,
 } from "lucide-react";
+import DuplicateQuickCompareModal, {
+  type AddressOverride,
+  type DuplicateCompareCandidate,
+  type DuplicateCompareExtraMeta,
+} from "@/components/duplicate-quick-compare-modal";
 import { useAuth } from "@/context/auth-context";
 import { useToast } from "@/hooks/use-toast";
 import { revalidateApartmentCacheAction } from "@/app/actions";
@@ -44,16 +50,6 @@ import type {
 } from "@/lib/apartment-duplicate";
 import { Button } from "@/components/ui/button";
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -73,6 +69,13 @@ interface DuplicateWarningPanelProps {
   price?: number | string;
   area?: number | string;
   landlordPhoneNumber?: string;
+  candidateImages?: string[];
+  candidateDetails?: string;
+  candidateRoomName?: string;
+  candidatePostedAt?: string;
+  candidateLabel?: string;
+  candidateMeta?: DuplicateCompareExtraMeta;
+  onDismissDraftAndNext?: () => void;
   excludeId?: string;
   initialMatches?: DuplicateMatchItem[];
   debounceMs?: number;
@@ -153,12 +156,26 @@ function DuplicateMatchCard({
   match,
   isAdmin,
   candidatePhone = "",
+  externalDeleted = false,
+  externalPushed = false,
+  externalPhone,
+  externalAddress,
+  onCompare,
   onDeleted,
+  onPushed,
+  onPhoneUpdated,
 }: {
   match: DuplicateMatchItem;
   isAdmin: boolean;
   candidatePhone?: string;
+  externalDeleted?: boolean;
+  externalPushed?: boolean;
+  externalPhone?: string;
+  externalAddress?: AddressOverride;
+  onCompare?: (matchId: string) => void;
   onDeleted?: (id: string) => void;
+  onPushed?: (id: string) => void;
+  onPhoneUpdated?: (id: string, phone: string) => void;
 }) {
   const { user } = useAuth();
   const { toast } = useToast();
@@ -187,6 +204,21 @@ function DuplicateMatchCard({
     setDeleting(false);
     setDeleted(false);
   }, [match.id, match.landlordPhoneNumber]);
+
+  useEffect(() => {
+    if (externalDeleted) setDeleted(true);
+  }, [externalDeleted]);
+
+  useEffect(() => {
+    if (externalPushed) setPushed(true);
+  }, [externalPushed]);
+
+  useEffect(() => {
+    if (typeof externalPhone === "string" && externalPhone.trim()) {
+      setCurrentPhone(externalPhone.trim());
+      setPhoneSynced(true);
+    }
+  }, [externalPhone]);
 
   const cleanCandidatePhone = (
     normalizePhoneListString(candidatePhone) || candidatePhone
@@ -225,6 +257,7 @@ function DuplicateMatchCard({
       }
       await revalidateApartmentCacheAction(match.id).catch(() => {});
       setPushed(true);
+      onPushed?.(match.id);
       toast({
         title: `Đã push ${codeLabel} lên đầu`,
         description:
@@ -282,8 +315,12 @@ function DuplicateMatchCard({
       await revalidateApartmentCacheAction(match.id).catch(() => {});
       setCurrentPhone(normalized);
       setPhoneSynced(true);
+      onPhoneUpdated?.(match.id, normalized);
       setEditingPhone(false);
-      if (alsoPush) setPushed(true);
+      if (alsoPush) {
+        setPushed(true);
+        onPushed?.(match.id);
+      }
       toast({
         title: alsoPush
           ? `Đã push & cập nhật SĐT ${codeLabel}`
@@ -351,15 +388,39 @@ function DuplicateMatchCard({
         )}
       >
       <div className="flex items-start gap-3 min-w-0">
-        <div className="h-14 w-14 shrink-0 overflow-hidden rounded-lg bg-stone-100 border border-stone-200">
-          {match.imageUrl ? (
-            <img
-              src={match.imageUrl}
-              alt={match.title}
-              className="h-full w-full object-cover"
-            />
-          ) : null}
-        </div>
+        {onCompare && !deleted ? (
+          <button
+            type="button"
+            onClick={() => onCompare(match.id)}
+            title="Bấm để so sánh nhanh ảnh 2 căn"
+            className="group relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-stone-200 bg-stone-100 transition-all hover:border-indigo-500 hover:ring-2 hover:ring-indigo-400/40"
+          >
+            {match.imageUrl ? (
+              <img
+                src={match.imageUrl}
+                alt={match.title}
+                className="h-full w-full object-cover transition-transform group-hover:scale-105"
+              />
+            ) : (
+              <span className="flex h-full w-full items-center justify-center text-stone-400">
+                <Columns2 className="h-4 w-4" />
+              </span>
+            )}
+            <span className="absolute inset-0 flex items-center justify-center bg-black/45 text-white opacity-0 transition-opacity group-hover:opacity-100">
+              <Columns2 className="h-4 w-4" />
+            </span>
+          </button>
+        ) : (
+          <div className="h-14 w-14 shrink-0 overflow-hidden rounded-lg bg-stone-100 border border-stone-200">
+            {match.imageUrl ? (
+              <img
+                src={match.imageUrl}
+                alt={match.title}
+                className="h-full w-full object-cover"
+              />
+            ) : null}
+          </div>
+        )}
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span
@@ -387,7 +448,7 @@ function DuplicateMatchCard({
             )}
           </div>
           <p className="truncate text-xs sm:text-sm font-bold text-stone-900">
-            {match.title}
+            {externalAddress?.title || match.title}
           </p>
           <p className="text-[11px] text-stone-600">
             {match.district}
@@ -396,9 +457,13 @@ function DuplicateMatchCard({
               : ""}{" "}
             · <strong className="text-stone-900">{match.price} tr</strong> ·{" "}
             {match.area}m²
-            {match.address && match.address !== match.title
-              ? ` · ĐC: ${match.address}`
-              : ""}
+            {(() => {
+              const shownTitle = externalAddress?.title || match.title;
+              const shownAddr = externalAddress?.address || match.address;
+              return shownAddr && shownAddr !== shownTitle
+                ? ` · ĐC: ${shownAddr}`
+                : "";
+            })()}
           </p>
           <p className="text-[11px] font-medium text-rose-700">
             Lý do: {match.reasons.join(" · ")}
@@ -483,6 +548,16 @@ function DuplicateMatchCard({
           </span>
         ) : (
           <>
+            {onCompare && (
+              <button
+                type="button"
+                onClick={() => onCompare(match.id)}
+                title="Mở bảng so sánh nhanh toàn bộ ảnh 2 căn cạnh nhau"
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 text-xs font-semibold text-indigo-800 transition-colors hover:bg-indigo-600 hover:text-white"
+              >
+                <Columns2 className="h-3 w-3" /> So sánh ảnh
+              </button>
+            )}
             <Link
               href={`/apartments/${match.id}`}
               target="_blank"
@@ -542,6 +617,7 @@ function DuplicateMatchCard({
                 type="button"
                 disabled={savingPhone || pushing || deleting}
                 onClick={() => {
+                  setConfirmDeleteOpen(false);
                   setPhoneDraft(cleanCandidatePhone || currentPhone);
                   setEditingPhone(true);
                 }}
@@ -582,8 +658,16 @@ function DuplicateMatchCard({
               <button
                 type="button"
                 disabled={deleting || pushing || savingPhone}
-                onClick={() => setConfirmDeleteOpen(true)}
-                className="ml-auto inline-flex h-7 items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 text-xs font-semibold text-rose-700 transition-colors hover:border-rose-600 hover:bg-rose-600 hover:text-white disabled:opacity-60"
+                onClick={() => {
+                  setEditingPhone(false);
+                  setConfirmDeleteOpen((v) => !v);
+                }}
+                className={cn(
+                  "ml-auto inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-colors disabled:opacity-60",
+                  confirmDeleteOpen
+                    ? "border-rose-600 bg-rose-600 text-white"
+                    : "border-rose-200 bg-rose-50 text-rose-700 hover:border-rose-600 hover:bg-rose-600 hover:text-white",
+                )}
                 title="Xóa vĩnh viễn căn hộ cũ này (kèm ảnh Storage & landlordContacts)"
               >
                 {deleting ? (
@@ -597,50 +681,51 @@ function DuplicateMatchCard({
           </>
         )}
       </div>
-    </div>
 
-      <AlertDialog
-        open={confirmDeleteOpen}
-        onOpenChange={(open) => {
-          if (!deleting) setConfirmDeleteOpen(open);
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Xóa vĩnh viễn căn hộ cũ?</AlertDialogTitle>
-            <AlertDialogDescription asChild>
-              <div className="space-y-2 text-sm text-stone-600">
-                <p>
-                  Thao tác này sẽ xóa sạch căn hộ khỏi website,{" "}
-                  <strong className="text-stone-900">toàn bộ ảnh trên Firebase Storage</strong>{" "}
-                  và thông tin <code className="rounded bg-stone-100 px-1 py-0.5 text-xs">landlordContacts</code>. Không thể hoàn tác.
-                </p>
-                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-950">
-                  <div className="font-mono font-bold">{codeLabel}</div>
-                  <div className="mt-0.5 font-semibold">{match.title}</div>
-                  <div className="mt-0.5 text-rose-800">
-                    {match.district} · {match.price} tr · {match.area}m²
-                  </div>
-                </div>
-              </div>
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>Hủy</AlertDialogCancel>
-            <AlertDialogAction
+      {isAdmin && !deleted && confirmDeleteOpen && (
+        <div
+          role="alertdialog"
+          aria-label={`Xác nhận xóa ${codeLabel}`}
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-950"
+        >
+          <div className="min-w-0 space-y-0.5">
+            <p className="font-bold text-rose-900">
+              Xóa vĩnh viễn <span className="font-mono">{codeLabel}</span>?
+            </p>
+            <p className="text-[11px] text-rose-800">
+              Xóa sạch tin đăng, <strong>toàn bộ ảnh Storage</strong> &amp;{" "}
+              <code className="rounded bg-white/80 px-1 py-0.5 text-[10px]">
+                landlordContacts
+              </code>
+              . Không thể hoàn tác.
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
               disabled={deleting}
-              onClick={(e) => {
-                e.preventDefault();
-                void handleConfirmDelete();
-              }}
-              className="bg-rose-600 text-white hover:bg-rose-700"
+              onClick={() => setConfirmDeleteOpen(false)}
+              className="inline-flex h-7 items-center rounded-md border border-stone-300 bg-white px-2.5 text-xs font-medium text-stone-700 hover:bg-stone-50 disabled:opacity-60"
             >
-              {deleting && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
-              Xác nhận xóa vĩnh viễn
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+              Hủy
+            </button>
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => void handleConfirmDelete()}
+              className="inline-flex h-7 items-center gap-1 rounded-md bg-rose-600 px-3 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-60"
+            >
+              {deleting ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Trash2 className="h-3 w-3" />
+              )}
+              {deleting ? "Đang xóa..." : "Xác nhận xóa"}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
     </>
   );
 }
@@ -651,13 +736,16 @@ interface DuplicateConfirmDialogProps {
   matches: DuplicateMatchItem[];
   candidateSummary?: {
     title?: string;
+    address?: string;
     district?: string;
     roomType?: string;
     price?: number | string;
     area?: number | string;
     sourceCode?: string;
     landlordPhoneNumber?: string;
-  };
+    imageUrls?: string[];
+    details?: string;
+  } & DuplicateCompareExtraMeta;
   isAdmin: boolean;
   isSaving?: boolean;
   confirmLabel?: string;
@@ -676,10 +764,48 @@ export function DuplicateConfirmDialog({
   onConfirmSave,
 }: DuplicateConfirmDialogProps) {
   const [activeTab, setActiveTab] = useState<"all" | "high" | "medium">("all");
+  const [compareMatchId, setCompareMatchId] = useState<string | null>(null);
+  const [syncedDeleted, setSyncedDeleted] = useState<Set<string>>(new Set());
+  const [syncedPushed, setSyncedPushed] = useState<Set<string>>(new Set());
+  const [syncedPhones, setSyncedPhones] = useState<Record<string, string>>({});
+  const [syncedAddresses, setSyncedAddresses] = useState<
+    Record<string, AddressOverride>
+  >({});
 
   useEffect(() => {
-    if (open) setActiveTab("all");
+    if (open) {
+      setActiveTab("all");
+      setCompareMatchId(null);
+      setSyncedDeleted(new Set());
+      setSyncedPushed(new Set());
+      setSyncedPhones({});
+      setSyncedAddresses({});
+    }
   }, [open, matches]);
+
+  const compareCandidate = useMemo<DuplicateCompareCandidate>(
+    () => ({
+      label: "Căn chuẩn bị lưu",
+      title: candidateSummary?.title,
+      address: candidateSummary?.address,
+      district: candidateSummary?.district,
+      roomType: candidateSummary?.roomType,
+      price: candidateSummary?.price,
+      area: candidateSummary?.area,
+      sourceCode: candidateSummary?.sourceCode,
+      landlordPhoneNumber: candidateSummary?.landlordPhoneNumber,
+      imageUrls: candidateSummary?.imageUrls,
+      details: candidateSummary?.details,
+      commission: candidateSummary?.commission,
+      electricityFee: candidateSummary?.electricityFee,
+      waterFee: candidateSummary?.waterFee,
+      internetFee: candidateSummary?.internetFee,
+      serviceFees: candidateSummary?.serviceFees,
+      deposit: candidateSummary?.deposit,
+      minimumLease: candidateSummary?.minimumLease,
+    }),
+    [candidateSummary],
+  );
 
   const highMatches = useMemo(
     () => matches.filter((m) => m.confidence === "high"),
@@ -700,10 +826,11 @@ export function DuplicateConfirmDialog({
   const showFilterTabs = highMatches.length > 0 && mediumMatches.length > 0;
 
   return (
+    <>
     <Dialog
-      open={open}
+      open={open && !compareMatchId}
       onOpenChange={(nextOpen) => {
-        if (isSaving) return;
+        if (isSaving || compareMatchId) return;
         onOpenChange(nextOpen);
       }}
     >
@@ -816,6 +943,20 @@ export function DuplicateConfirmDialog({
                 match={match}
                 isAdmin={isAdmin}
                 candidatePhone={candidateSummary?.landlordPhoneNumber}
+                externalDeleted={syncedDeleted.has(match.id)}
+                externalPushed={syncedPushed.has(match.id)}
+                externalPhone={syncedPhones[match.id]}
+                externalAddress={syncedAddresses[match.id]}
+                onCompare={(id) => setCompareMatchId(id)}
+                onDeleted={(id) =>
+                  setSyncedDeleted((prev) => new Set(prev).add(id))
+                }
+                onPushed={(id) =>
+                  setSyncedPushed((prev) => new Set(prev).add(id))
+                }
+                onPhoneUpdated={(id, phone) =>
+                  setSyncedPhones((prev) => ({ ...prev, [id]: phone }))
+                }
               />
             ))}
           </div>
@@ -846,6 +987,37 @@ export function DuplicateConfirmDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+
+    <DuplicateQuickCompareModal
+      open={Boolean(compareMatchId)}
+      onOpenChange={(next) => {
+        if (!next) setCompareMatchId(null);
+      }}
+      candidate={compareCandidate}
+      matches={matches}
+      initialMatchId={compareMatchId || undefined}
+      isAdmin={isAdmin}
+      deletedIds={syncedDeleted}
+      pushedIds={syncedPushed}
+      phoneOverrides={syncedPhones}
+      addressOverrides={syncedAddresses}
+      onApartmentDeleted={(id) =>
+        setSyncedDeleted((prev) => new Set(prev).add(id))
+      }
+      onApartmentPushed={(id) =>
+        setSyncedPushed((prev) => new Set(prev).add(id))
+      }
+      onApartmentPhoneUpdated={(id, phone) =>
+        setSyncedPhones((prev) => ({ ...prev, [id]: phone }))
+      }
+      onApartmentAddressUpdated={(id, next) =>
+        setSyncedAddresses((prev) => ({
+          ...prev,
+          [id]: { ...prev[id], ...next },
+        }))
+      }
+    />
+    </>
   );
 }
 
@@ -863,6 +1035,13 @@ export default function DuplicateWarningPanel({
   price,
   area,
   landlordPhoneNumber = "",
+  candidateImages,
+  candidateDetails = "",
+  candidateRoomName = "",
+  candidatePostedAt = "",
+  candidateLabel,
+  candidateMeta,
+  onDismissDraftAndNext,
   excludeId = "",
   initialMatches,
   debounceMs = 1200,
@@ -876,8 +1055,62 @@ export default function DuplicateWarningPanel({
   );
   const [checking, setChecking] = useState(false);
   const [hasChecked, setHasChecked] = useState(false);
+  const [compareMatchId, setCompareMatchId] = useState<string | null>(null);
+  const [syncedDeleted, setSyncedDeleted] = useState<Set<string>>(new Set());
+  const [syncedPushed, setSyncedPushed] = useState<Set<string>>(new Set());
+  const [syncedPhones, setSyncedPhones] = useState<Record<string, string>>({});
+  const [syncedAddresses, setSyncedAddresses] = useState<
+    Record<string, AddressOverride>
+  >({});
   const lastSignatureRef = useRef("");
   const abortRef = useRef<AbortController | null>(null);
+
+  const compareCandidate = useMemo<DuplicateCompareCandidate>(
+    () => ({
+      label: candidateLabel || "Tin đang duyệt",
+      title,
+      address,
+      district,
+      sourceCode,
+      roomType,
+      roomName: candidateRoomName,
+      price,
+      area,
+      landlordPhoneNumber,
+      imageUrls: candidateImages,
+      details: candidateDetails,
+      postedAt: candidatePostedAt,
+      commission: candidateMeta?.commission,
+      electricityFee: candidateMeta?.electricityFee,
+      waterFee: candidateMeta?.waterFee,
+      internetFee: candidateMeta?.internetFee,
+      serviceFees: candidateMeta?.serviceFees,
+      deposit: candidateMeta?.deposit,
+      minimumLease: candidateMeta?.minimumLease,
+    }),
+    [
+      candidateLabel,
+      title,
+      address,
+      district,
+      sourceCode,
+      roomType,
+      candidateRoomName,
+      price,
+      area,
+      landlordPhoneNumber,
+      candidateImages,
+      candidateDetails,
+      candidatePostedAt,
+      candidateMeta?.commission,
+      candidateMeta?.electricityFee,
+      candidateMeta?.waterFee,
+      candidateMeta?.internetFee,
+      candidateMeta?.serviceFees,
+      candidateMeta?.deposit,
+      candidateMeta?.minimumLease,
+    ],
+  );
 
   const role = (userData?.role || "").toLowerCase();
   const isAdmin = role === "admin" || role === "director";
@@ -1128,9 +1361,54 @@ export default function DuplicateWarningPanel({
             match={match}
             isAdmin={isAdmin}
             candidatePhone={landlordPhoneNumber}
+            externalDeleted={syncedDeleted.has(match.id)}
+            externalPushed={syncedPushed.has(match.id)}
+            externalPhone={syncedPhones[match.id]}
+            externalAddress={syncedAddresses[match.id]}
+            onCompare={(id) => setCompareMatchId(id)}
+            onDeleted={(id) =>
+              setSyncedDeleted((prev) => new Set(prev).add(id))
+            }
+            onPushed={(id) =>
+              setSyncedPushed((prev) => new Set(prev).add(id))
+            }
+            onPhoneUpdated={(id, phone) =>
+              setSyncedPhones((prev) => ({ ...prev, [id]: phone }))
+            }
           />
         ))}
       </div>
+
+      <DuplicateQuickCompareModal
+        open={Boolean(compareMatchId)}
+        onOpenChange={(next) => {
+          if (!next) setCompareMatchId(null);
+        }}
+        candidate={compareCandidate}
+        matches={matches}
+        initialMatchId={compareMatchId || undefined}
+        isAdmin={isAdmin}
+        deletedIds={syncedDeleted}
+        pushedIds={syncedPushed}
+        phoneOverrides={syncedPhones}
+        addressOverrides={syncedAddresses}
+        onApartmentDeleted={(id) =>
+          setSyncedDeleted((prev) => new Set(prev).add(id))
+        }
+        onApartmentPushed={(id) =>
+          setSyncedPushed((prev) => new Set(prev).add(id))
+        }
+        onApartmentPhoneUpdated={(id, phone) =>
+          setSyncedPhones((prev) => ({ ...prev, [id]: phone }))
+        }
+        onApartmentAddressUpdated={(id, next) =>
+          setSyncedAddresses((prev) => ({
+            ...prev,
+            [id]: { ...prev[id], ...next },
+          }))
+        }
+        onDismissDraftAndNext={onDismissDraftAndNext}
+      />
     </div>
   );
 }

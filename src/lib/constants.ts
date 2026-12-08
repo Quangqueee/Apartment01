@@ -113,7 +113,7 @@ export const NIGHTLY_PRICE_RANGES = [
   { label: "Trên 2tr", value: "2000000-" },
 ];
 
-export const APARTMENT_DELETE_LIMIT_PER_HOUR = 10;
+export const APARTMENT_DELETE_LIMIT_PER_HOUR = 50;
 export const APARTMENT_DELETE_WINDOW_MS = 60 * 60 * 1000;
 
 // This path is now dynamic and controlled by an environment variable.
