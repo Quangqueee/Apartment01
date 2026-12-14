@@ -6,12 +6,17 @@ import {
 } from "@/firebase/admin-init";
 import {
   PARTNER_SYNC_HEADERS,
+  PARTNER_SYNC_STATUS_ENDPOINT_PATH,
+  derivePartnerSyncEndpointUrls,
   getPartnerSyncConfig,
   isEligibleForOutboundPartnerSync,
   isSafePartnerImageUrl,
   signPartnerSyncPayload,
+  type PartnerStatusReminderAction,
+  type PartnerStatusReminderState,
   type PartnerSyncApartmentPayload,
   type PartnerSyncOutboxItem,
+  type PartnerSyncStatusEventPayload,
 } from "@/lib/partner-sync";
 import { fitPhoneListToLength } from "@/lib/phone-list";
 
@@ -473,5 +478,158 @@ export async function mirrorPartnerImagesToLocalStorage(params: {
     mirroredUrls: results.filter((u): u is string => Boolean(u)),
     failedCount,
     totalSourceCount: cleanUrls.length,
+  };
+}
+
+function sanitizeOutboundActorName(raw?: string): string {
+  const cleaned = String(raw || "")
+    .replace(/\S+@\S+\.\S+/g, "")
+    .replace(/\+?\d[\d .-]{6,}\d/g, "")
+    .trim();
+  return cleaned || "Nhân sự đối tác";
+}
+
+/**
+ * Gửi thông báo nhắc đối tác đồng bộ trạng thái phòng hoặc Push căn hộ lên đầu (chunk 200 item/request, không giới hạn tổng số lượng).
+ */
+export async function dispatchStatusReminderToPartner(params: {
+  action: PartnerStatusReminderAction;
+  nextState: PartnerStatusReminderState;
+  actorName?: string;
+  triggerSource?: "telesale" | "admin" | "detail" | "unknown";
+  suggestedPush?: boolean;
+  syncHop?: number;
+  skipPartnerSync?: boolean;
+  items: PartnerSyncStatusEventPayload["items"];
+}): Promise<{
+  status: "sent" | "failed" | "skipped";
+  sentCount: number;
+  failedCount: number;
+  targetUrl?: string;
+  error?: string;
+}> {
+  const {
+    action,
+    nextState,
+    actorName = "",
+    triggerSource = "unknown",
+    suggestedPush = action === "push",
+    syncHop = 0,
+    skipPartnerSync = false,
+    items,
+  } = params;
+
+  // Loop Guard #1: không bao giờ bắn tiếp sự kiện xuất phát từ đối tác hoặc được đánh dấu bỏ qua
+  if (skipPartnerSync || syncHop > 0 || items.length === 0) {
+    return { status: "skipped", sentCount: 0, failedCount: 0 };
+  }
+
+  const config = getPartnerSyncConfig();
+  const targetUrls = derivePartnerSyncEndpointUrls(
+    config.targetUrls,
+    PARTNER_SYNC_STATUS_ENDPOINT_PATH,
+  );
+  if (!config.enabled || targetUrls.length === 0 || !config.secret) {
+    return {
+      status: "skipped",
+      sentCount: 0,
+      failedCount: 0,
+      error: "Chưa bật PARTNER_SYNC_ENABLED hoặc thiếu URL/Secret đồng bộ đối tác.",
+    };
+  }
+
+  const CHUNK_SIZE = 200;
+  let sentCount = 0;
+  let failedCount = 0;
+  let lastTargetUrl = targetUrls[0];
+  let lastError = "";
+  const safeActor = sanitizeOutboundActorName(actorName);
+
+  for (let i = 0; i < items.length; i += CHUNK_SIZE) {
+    const chunk = items.slice(i, i + CHUNK_SIZE);
+    const eventId = randomUUID();
+    const payload: PartnerSyncStatusEventPayload = {
+      originSiteId: config.siteId,
+      sentAt: new Date().toISOString(),
+      action,
+      nextState,
+      actorName: safeActor,
+      eventId,
+      syncHop: 0,
+      triggerSource,
+      suggestedPush: Boolean(suggestedPush || action === "push"),
+      items: chunk,
+    };
+    const rawBody = JSON.stringify(payload);
+    const deliveryId = randomUUID();
+    let chunkSent = false;
+
+    for (const targetUrl of targetUrls) {
+      const timestamp = String(Date.now());
+      const signature = signPartnerSyncPayload(rawBody, timestamp, config.secret);
+
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(
+          () => controller.abort(),
+          OUTBOUND_FETCH_TIMEOUT_MS,
+        );
+
+        try {
+          const response = await fetch(targetUrl, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              [PARTNER_SYNC_HEADERS.siteId]: config.siteId,
+              [PARTNER_SYNC_HEADERS.timestamp]: timestamp,
+              [PARTNER_SYNC_HEADERS.signature]: signature,
+              [PARTNER_SYNC_HEADERS.deliveryId]: deliveryId,
+            },
+            body: rawBody,
+            signal: controller.signal,
+          });
+          const bodyJson = (await response.json().catch(() => ({}))) as Record<
+            string,
+            unknown
+          >;
+          if (response.ok) {
+            chunkSent = true;
+            lastTargetUrl = targetUrl;
+            break;
+          }
+          const errText =
+            typeof bodyJson.error === "string"
+              ? bodyJson.error
+              : `HTTP ${response.status}`;
+          lastError = errText;
+          if (!shouldFallbackToNextTarget(response.status, bodyJson)) {
+            break;
+          }
+        } finally {
+          clearTimeout(timeout);
+        }
+      } catch (err) {
+        lastError =
+          err instanceof Error
+            ? err.name === "AbortError"
+              ? "timeout"
+              : err.message
+            : "lỗi mạng";
+      }
+    }
+
+    if (chunkSent) {
+      sentCount += chunk.length;
+    } else {
+      failedCount += chunk.length;
+    }
+  }
+
+  return {
+    status: sentCount > 0 ? "sent" : "failed",
+    sentCount,
+    failedCount,
+    targetUrl: lastTargetUrl,
+    ...(lastError ? { error: lastError } : {}),
   };
 }

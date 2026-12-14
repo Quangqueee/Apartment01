@@ -1,0 +1,280 @@
+import { NextRequest, NextResponse, after } from "next/server";
+import { FieldValue } from "firebase-admin/firestore";
+import { z } from "zod";
+import { adminDb } from "@/firebase/admin-init";
+import { todayVietnamIso } from "@/lib/apartment-availability";
+import { revalidateApartmentListings } from "@/lib/apartment-cache";
+import type {
+  PartnerStatusReminderAction,
+  PartnerStatusReminderState,
+  PartnerSyncStatusEventPayload,
+} from "@/lib/partner-sync";
+import { dispatchStatusReminderToPartner } from "@/lib/partner-sync-server";
+import {
+  patchCachedTelesaleApartments,
+  requireTelesaleAdmin,
+} from "@/lib/telesale-server";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const statusSchema = z.object({
+  apartmentIds: z.array(z.string().trim().min(1).max(128)).min(1).max(200),
+  action: z.enum([
+    "push_available",
+    "available",
+    "unconfirmed",
+    "rented",
+    "update_price",
+  ]),
+  price: z.number().finite().positive().max(10000).optional(),
+  groupKey: z.string().trim().max(200).optional().default(""),
+  displayPhone: z.string().trim().max(150).optional().default(""),
+});
+
+export async function POST(request: NextRequest) {
+  try {
+    const auth = await requireTelesaleAdmin(request);
+    if ("error" in auth) return auth.error;
+    const { uid: actorUid, displayName: actorDisplayName } = auth;
+
+    const body = statusSchema.parse(await request.json());
+    if (body.action === "update_price" && typeof body.price !== "number") {
+      return NextResponse.json(
+        { error: "Vui lòng nhập mức giá hợp lệ." },
+        { status: 400 },
+      );
+    }
+
+    const uniqueIds = Array.from(new Set(body.apartmentIds));
+    const today = todayVietnamIso();
+    const nowIso = new Date().toISOString();
+
+    const fetchedSnaps = [];
+    for (let i = 0; i < uniqueIds.length; i += 100) {
+      const refs = uniqueIds
+        .slice(i, i + 100)
+        .map((id) => adminDb.doc(`apartments/${id}`));
+      const chunk = await adminDb.getAll(...refs);
+      fetchedSnaps.push(...chunk);
+    }
+
+    const existingSnaps = fetchedSnaps.filter((snap) => snap.exists);
+    if (existingSnaps.length === 0) {
+      return NextResponse.json(
+        { error: "Không tìm thấy căn hộ nào để cập nhật." },
+        { status: 404 },
+      );
+    }
+
+    const patchData: Record<string, unknown> =
+      body.action === "push_available"
+        ? {
+            status: "available",
+            manualUnconfirmed: false,
+            availabilityCheckedAt: today,
+            createdAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          }
+        : body.action === "available"
+          ? {
+              status: "available",
+              manualUnconfirmed: false,
+              availabilityCheckedAt: today,
+              updatedAt: FieldValue.serverTimestamp(),
+            }
+          : body.action === "unconfirmed"
+            ? {
+                status: "available",
+                manualUnconfirmed: true,
+                updatedAt: FieldValue.serverTimestamp(),
+              }
+            : body.action === "rented"
+              ? {
+                  status: "rented",
+                  manualUnconfirmed: false,
+                  updatedAt: FieldValue.serverTimestamp(),
+                }
+              : {
+                  price: body.price,
+                  updatedAt: FieldValue.serverTimestamp(),
+                };
+
+    for (let i = 0; i < existingSnaps.length; i += 400) {
+      const batch = adminDb.batch();
+      for (const snap of existingSnaps.slice(i, i + 400)) {
+        batch.update(snap.ref, patchData);
+      }
+      await batch.commit();
+    }
+
+    const updatedIds = existingSnaps.map((s) => s.id);
+
+    // Patch in-memory cache immediately (<1ms) instead of re-reading 5,200+ docs
+    patchCachedTelesaleApartments(updatedIds, (apt) => {
+      if (body.action === "update_price" && typeof body.price === "number") {
+        return { ...apt, price: body.price };
+      }
+      const nextAvailabilityState =
+        body.action === "rented"
+          ? "rented"
+          : body.action === "unconfirmed"
+            ? "unconfirmed"
+            : "available";
+      return {
+        ...apt,
+        status: body.action === "rented" ? "rented" : "available",
+        manualUnconfirmed: body.action === "unconfirmed",
+        availabilityCheckedAt:
+          body.action === "push_available" || body.action === "available"
+            ? today
+            : apt.availabilityCheckedAt,
+        availabilityState: nextAvailabilityState,
+        daysSinceCheck:
+          body.action === "push_available" || body.action === "available"
+            ? 0
+            : apt.daysSinceCheck,
+      };
+    });
+
+    const reminderAction: PartnerStatusReminderAction =
+      body.action === "push_available"
+        ? "push"
+        : body.action === "update_price"
+          ? "price_change"
+          : "status_change";
+
+    const firstSnapData = existingSnaps[0]?.data() || {};
+    const fallbackState: PartnerStatusReminderState =
+      firstSnapData.status === "rented"
+        ? "rented"
+        : firstSnapData.manualUnconfirmed
+          ? "unconfirmed"
+          : "available";
+
+    const nextState: PartnerStatusReminderState =
+      body.action === "update_price"
+        ? fallbackState
+        : body.action === "rented"
+          ? "rented"
+          : body.action === "unconfirmed"
+            ? "unconfirmed"
+            : "available";
+
+    const partnerItems: PartnerSyncStatusEventPayload["items"] =
+      existingSnaps.map((snap) => {
+        const data = snap.data() || {};
+        const syncMeta = (data.syncMeta || {}) as {
+          originSiteId?: string;
+          originApartmentId?: string;
+        };
+        const pubNum = Number(data.publicNumber);
+        const itemPrice =
+          body.action === "update_price" && typeof body.price === "number"
+            ? body.price
+            : Math.max(0, Number(data.price) || 0);
+        return {
+          apartmentId: snap.id,
+          publicNumber:
+            Number.isSafeInteger(pubNum) && pubNum > 0 ? pubNum : null,
+          title: String(data.title || "").slice(0, 300),
+          sourceCode: String(data.sourceCode || "").slice(0, 100),
+          address: String(data.address || "").slice(0, 500),
+          district: String(data.district || "").slice(0, 150),
+          price: itemPrice,
+          availabilityCheckedAt:
+            body.action === "push_available" || body.action === "available"
+              ? today
+              : String(data.availabilityCheckedAt || "").slice(0, 20),
+          linkedOriginSiteId: String(syncMeta.originSiteId || "").slice(0, 80),
+          linkedOriginApartmentId: String(syncMeta.originApartmentId || "").slice(
+            0,
+            128,
+          ),
+        };
+      });
+
+    // Run webhook dispatch, listing revalidation, telemetry log, and local reminder resolution AFTER returning HTTP 200
+    after(async () => {
+      await Promise.allSettled([
+        adminDb.collection("telesale_call_logs").add({
+          type: "status_update",
+          action: body.action,
+          groupKey: body.groupKey,
+          displayPhone: body.displayPhone,
+          disposition: "uncalled",
+          note: "",
+          nextCallbackAt: null,
+          calledAt: nowIso,
+          calledDate: today,
+          actorUid,
+          actorName: actorDisplayName,
+          apartmentCount: updatedIds.length,
+          statusChangesCount: updatedIds.length,
+        }),
+        revalidateApartmentListings(updatedIds).catch((err) => {
+          console.error("[telesale/apartment-status] Revalidate error:", err);
+        }),
+        dispatchStatusReminderToPartner({
+          action: reminderAction,
+          nextState,
+          actorName: actorDisplayName,
+          triggerSource: "telesale",
+          suggestedPush: body.action === "push_available",
+          syncHop: 0,
+          items: partnerItems,
+        }).catch((err) => {
+          console.error("[telesale/apartment-status] Partner notify error:", err);
+        }),
+        (async () => {
+          for (let i = 0; i < updatedIds.length; i += 30) {
+            const chunk = updatedIds.slice(i, i + 30);
+            const pendingSnap = await adminDb
+              .collection("partner_status_reminders")
+              .where("matchedApartmentId", "in", chunk)
+              .get();
+            const pendingDocs = pendingSnap.docs.filter(
+              (d) => d.data()?.reminderStatus === "pending",
+            );
+            if (pendingDocs.length > 0) {
+              const remBatch = adminDb.batch();
+              for (const docSnap of pendingDocs) {
+                remBatch.update(docSnap.ref, {
+                  reminderStatus: "applied",
+                  resolvedAt: nowIso,
+                  resolvedByUid: actorUid,
+                  resolvedByName: actorDisplayName,
+                  updatedAt: nowIso,
+                });
+              }
+              await remBatch.commit();
+            }
+          }
+        })().catch((err) => {
+          console.warn("[telesale/apartment-status] Auto-resolve warning:", err);
+        }),
+      ]);
+    });
+
+    return NextResponse.json({
+      ok: true,
+      updatedIds,
+      action: body.action,
+      today,
+      ...(typeof body.price === "number" ? { price: body.price } : {}),
+      partnerReminderStatus: "queued",
+    });
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      return NextResponse.json(
+        { error: error.issues[0]?.message || "Dữ liệu không hợp lệ." },
+        { status: 400 },
+      );
+    }
+    console.error("[POST /api/telesale/apartment-status] Error:", error);
+    return NextResponse.json(
+      { error: "Không thể cập nhật trạng thái căn hộ." },
+      { status: 500 },
+    );
+  }
+}

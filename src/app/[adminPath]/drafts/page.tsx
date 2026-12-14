@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -31,13 +31,31 @@ import {
   Sparkles,
   Trash2,
   XCircle,
+  Zap,
 } from "lucide-react";
 import { useAuth } from "@/context/auth-context";
 import { useToast } from "@/hooks/use-toast";
-import { revalidateApartmentCacheAction } from "@/app/actions";
 import {
+  generateSummaryAction,
+  revalidateApartmentCacheAction,
+} from "@/app/actions";
+import {
+  saveAdminApartmentClient,
   syncDuplicateApartmentQuickClient,
 } from "@/lib/apartments-write-client";
+import { todayVietnamIso } from "@/lib/apartment-availability";
+import {
+  DEFAULT_DEPOSIT,
+  DEFAULT_MINIMUM_LEASE,
+} from "@/lib/lease-terms-extractor";
+import { normalizePhoneListString } from "@/lib/phone-list";
+import { sanitizeDisplayAddressFromExact } from "@/lib/seo-content-cleaner";
+import type {
+  AiContent,
+  ApartmentCategory,
+  FeatureTag,
+  RoomType,
+} from "@/lib/types";
 import { removeAdminBroadCacheItem } from "@/lib/admin-apartments-client";
 import {
   readDraftInboxClientCache,
@@ -179,6 +197,69 @@ function StatusBadge({ status }: { status: DraftInboxStatus }) {
 }
 
 const DRAFT_PAGE_SIZE = 50;
+const MAX_BATCH_QUICK_APPROVE = 50;
+const VALID_QUICK_ROOM_TYPES = new Set<RoomType>([
+  "studio",
+  "1n1k",
+  "2n1k",
+  "3n1k",
+  "4n1k",
+  "duplex",
+  "penthouse",
+  "other",
+]);
+const VALID_QUICK_CATEGORIES = new Set<ApartmentCategory>([
+  "serviced_apartment",
+  "condo",
+  "whole_house",
+  "office",
+]);
+
+function isQuickApprovable(item: DraftInboxItem): boolean {
+  const a = item.apartment;
+  const hasTitleOrAddr = Boolean((a.title || a.address || "").trim());
+  const hasSourceCode = Boolean((a.sourceCode || "").trim());
+  const hasDistrict = Boolean((a.district || "").trim());
+  const hasAddress = Boolean((a.address || "").trim());
+  const hasImages =
+    Array.isArray(a.imageUrls) &&
+    a.imageUrls.some((u) => String(u || "").trim().length > 0);
+  return (
+    item.reviewStatus === "pending" &&
+    item.entryType !== "push_suggestion" &&
+    (!Array.isArray(item.duplicateWarnings) || item.duplicateWarnings.length === 0) &&
+    hasTitleOrAddr &&
+    hasSourceCode &&
+    hasDistrict &&
+    hasAddress &&
+    hasImages
+  );
+}
+
+type QuickApproveSkipInfo = {
+  reason: string;
+  matchedLabel?: string;
+  duplicateDetected?: boolean;
+};
+
+type BatchQuickApproveState = {
+  open: boolean;
+  running: boolean;
+  finished: boolean;
+  stopped: boolean;
+  targets: DraftInboxItem[];
+  done: number;
+  succeeded: number;
+  failed: Array<{
+    draftId: string;
+    code: string;
+    roomName?: string;
+    title: string;
+    reason: string;
+    matchedLabel?: string;
+  }>;
+  currentLabel: string;
+} | null;
 
 type DeleteDuplicateTarget = {
   aptId: string;
@@ -261,6 +342,16 @@ export default function AdminDraftInboxPage() {
   const [bulkDeleteLive, setBulkDeleteLive] = useState(false);
   const [bulkConfirmText, setBulkConfirmText] = useState("");
 
+  const [quickApproveWithAi, setQuickApproveWithAi] = useState(true);
+  const [quickApproveCheckLiveDup, setQuickApproveCheckLiveDup] = useState(true);
+  const [quickApproveSkippedMap, setQuickApproveSkippedMap] = useState<
+    Record<string, QuickApproveSkipInfo>
+  >({});
+  const [quickApprovingId, setQuickApprovingId] = useState<string | null>(null);
+  const [batchQuickApproveState, setBatchQuickApproveState] =
+    useState<BatchQuickApproveState>(null);
+  const batchQuickApproveStopRef = useRef(false);
+
   const isAdmin =
     userData?.role === "admin" || userData?.role === "director";
 
@@ -298,8 +389,8 @@ export default function AdminDraftInboxPage() {
       try {
         const token = await user.getIdToken();
         const qs = forceFresh
-          ? "?status=all&limit=1200&fresh=1"
-          : "?status=all&limit=1200";
+          ? "?status=all&limit=2000&fresh=1"
+          : "?status=all&limit=2000";
         const res = await fetch(`/api/draft-inbox${qs}`, {
           headers: { Authorization: `Bearer ${token}` },
         });
@@ -882,10 +973,572 @@ export default function AdminDraftInboxPage() {
     () => items.filter((i) => selectedIds.has(i.id)),
     [items, selectedIds],
   );
+  const quickApprovableSelected = useMemo(
+    () => selectedItems.filter(isQuickApprovable),
+    [selectedItems],
+  );
+  const quickApprovableVisible = useMemo(
+    () =>
+      filteredItems.filter(
+        (item) => isQuickApprovable(item) && !quickApproveSkippedMap[item.id],
+      ),
+    [filteredItems, quickApproveSkippedMap],
+  );
+  const skippedQuickApproveCount = useMemo(
+    () =>
+      items.filter(
+        (item) =>
+          item.reviewStatus === "pending" && Boolean(quickApproveSkippedMap[item.id]),
+      ).length,
+    [items, quickApproveSkippedMap],
+  );
   const selectedBatchMeta = useMemo(
     () => batches.find((b) => b.batchId === batchFilter) || null,
     [batches, batchFilter],
   );
+
+  const publishDraftQuick = useCallback(
+    async (
+      item: DraftInboxItem,
+      options: {
+        withAi: boolean;
+        token: string;
+        checkLiveDuplicate?: boolean;
+        excludeApartmentIds?: Set<string>;
+      },
+    ): Promise<{
+      ok: boolean;
+      id?: string;
+      publicNumber?: number;
+      partnerSyncStatus?: string;
+      aiSkipped?: boolean;
+      duplicateDetected?: boolean;
+      matchedLabel?: string;
+      reason?: string;
+    }> => {
+      const a = item.apartment;
+      const rawTitle = (a.title || "").trim();
+      const cleanedSlashTitle =
+        rawTitle &&
+        /^\s*(?:(?:s[oố]\s*nh[aà]|s[oố]|sn)\s*\.?\s*)?\d+[a-zA-Z]?\s*\//i.test(
+          rawTitle,
+        )
+          ? sanitizeDisplayAddressFromExact(rawTitle)
+          : rawTitle;
+      const title = (
+        cleanedSlashTitle || sanitizeDisplayAddressFromExact(a.address || "")
+      ).trim();
+      const sourceCode = (a.sourceCode || "").trim();
+      const district = (a.district || "").trim();
+      const address = (a.address || "").trim();
+      const imageUrls = Array.isArray(a.imageUrls)
+        ? a.imageUrls.map((u) => String(u || "").trim()).filter(Boolean)
+        : [];
+
+      const missingParts: string[] = [];
+      if (!title) missingParts.push("Địa chỉ hiển thị");
+      if (!sourceCode) missingParts.push("Mã nguồn");
+      if (!district) missingParts.push("Quận");
+      if (!address) missingParts.push("Địa chỉ chính xác");
+      if (imageUrls.length === 0) missingParts.push("Ảnh căn hộ");
+      if (missingParts.length > 0) {
+        return {
+          ok: false,
+          reason: `Thiếu thông tin bắt buộc (${missingParts.join(", ")})`,
+        };
+      }
+
+      const roomType: RoomType = VALID_QUICK_ROOM_TYPES.has(a.roomType)
+        ? a.roomType
+        : "studio";
+      const category: ApartmentCategory = VALID_QUICK_CATEGORIES.has(a.category)
+        ? a.category
+        : "serviced_apartment";
+      const area = Number.isFinite(Number(a.area)) && Number(a.area) >= 0 ? Number(a.area) : 0;
+      const price = Number.isFinite(Number(a.price)) && Number(a.price) >= 0 ? Number(a.price) : 0;
+
+      // 1. Kiểm tra chéo nghi trùng live trên kho (nếu bật)
+      //    - Bỏ qua các căn vừa tạo trong cùng 1 lượt duyệt (excludeApartmentIds) để nhiều phòng cùng tòa không tự chặn nhau.
+      //    - Chỉ chặn khi TRÙNG CAO và khớp sát cả giá (<= 0.1tr) & diện tích (<= 1m²);
+      //      các phòng khác giá/diện tích trong cùng tòa hoặc chỉ trùng tuyến phố (medium) sẽ không bị chặn oan.
+      if (options.checkLiveDuplicate !== false) {
+        try {
+          const dupRes = await fetch("/api/apartments/check-duplicate", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${options.token}`,
+            },
+            body: JSON.stringify({
+              title,
+              address,
+              district,
+              sourceCode,
+              roomType,
+              category,
+              price,
+              area,
+            }),
+          });
+          if (dupRes.ok) {
+            const dupData = await dupRes.json();
+            const rawMatches: DuplicateMatchItem[] = Array.isArray(dupData.matches)
+              ? dupData.matches
+              : [];
+            const strictDup = rawMatches.find((m) => {
+              if (!m?.id) return false;
+              if (options.excludeApartmentIds?.has(m.id)) return false;
+              if (m.confidence !== "high") return false;
+              const mPrice = Number(m.price) || 0;
+              const mArea = Number(m.area) || 0;
+              const exactPrice =
+                price > 0 && mPrice > 0 && Math.abs(price - mPrice) <= 0.1;
+              const exactArea =
+                area > 0 && mArea > 0 && Math.abs(area - mArea) <= 1;
+              return exactPrice && exactArea;
+            });
+            if (strictDup) {
+              const hrCode = strictDup.publicNumber
+                ? getPublicListingCode(strictDup.id, strictDup.publicNumber)
+                : strictDup.sourceCode || strictDup.id;
+              const matchedLabel = `${hrCode} · ${strictDup.price}tr · ${strictDup.area}m²`;
+              return {
+                ok: false,
+                duplicateDetected: true,
+                matchedLabel,
+                reason: `Trùng khít căn đã có trên kho (${matchedLabel}) — tạm bỏ qua để kiểm tra sau`,
+              };
+            }
+          }
+        } catch {
+          // Nếu check-duplicate lỗi mạng nhẹ, vẫn tiếp tục tạo để không kẹt quy trình
+        }
+      }
+
+      // 2. Tạo AI SEO nếu bật (tối đa 1 lần retry nếu lỗi tạm thời, thất bại vẫn cho đăng)
+      let aiContent: AiContent | null = null;
+      let aiSkipped = false;
+      const cleanDetails = (a.details || "").trim();
+      if (options.withAi && cleanDetails.length >= 10) {
+        const tagsList = Array.isArray(a.tags)
+          ? a.tags.filter(
+              (t): t is FeatureTag => t === "pet_friendly" || t === "lake_view",
+            )
+          : [];
+        const aiPayload = {
+          title,
+          roomType,
+          district,
+          address: "",
+          area,
+          price,
+          detailedInformation: cleanDetails,
+          category,
+          tags: tagsList,
+          deposit: DEFAULT_DEPOSIT,
+          minimumLease: DEFAULT_MINIMUM_LEASE,
+        };
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (attempt > 0) {
+            await new Promise((resolve) => setTimeout(resolve, 1200));
+          }
+          try {
+            const aiRes = await generateSummaryAction(aiPayload);
+            if (!("error" in aiRes) || !aiRes.error) {
+              const hlRaw = aiRes.highlights as unknown;
+              const highlights = Array.isArray(hlRaw)
+                ? hlRaw.map((h) => String(h || "").trim()).filter(Boolean)
+                : typeof hlRaw === "string"
+                  ? hlRaw
+                      .split(/\r?\n/)
+                      .map((h) => h.trim())
+                      .filter(Boolean)
+                  : [];
+              aiContent = {
+                seoTitle: String(aiRes.seoTitle || ""),
+                seoDescription: String(aiRes.seoDescription || ""),
+                description: String(aiRes.description || ""),
+                highlights,
+              };
+              break;
+            }
+          } catch {
+            // thử lại nếu lần đầu
+          }
+        }
+        if (!aiContent) {
+          aiSkipped = true;
+        }
+      }
+
+      // 3. Tạo căn hộ live trên Firestore (cấp mã HR + đồng bộ đối tác tự động)
+      const tags = Array.isArray(a.tags)
+        ? a.tags
+            .filter(
+              (t): t is FeatureTag => t === "pet_friendly" || t === "lake_view",
+            )
+            .slice(0, 2)
+        : [];
+      const created = await saveAdminApartmentClient({
+        title,
+        sourceCode,
+        category,
+        roomType,
+        district,
+        area,
+        price,
+        commission: a.commission ?? "",
+        details: a.details || "",
+        aiContent,
+        address,
+        landlordPhoneNumber:
+          normalizePhoneListString(a.landlordPhoneNumber) ||
+          (a.landlordPhoneNumber || "").trim(),
+        status: "available",
+        tags,
+        imageUrls,
+        serviceFees: "",
+        electricityFee: "",
+        waterFee: "",
+        internetFee: "",
+        deposit: DEFAULT_DEPOSIT,
+        minimumLease: DEFAULT_MINIMUM_LEASE,
+        availabilityCheckedAt: a.availabilityCheckedAt || todayVietnamIso(),
+      });
+
+      const partnerSyncStatus = created.partnerSync?.status || "";
+
+      // 4. Đánh dấu bản nháp đã đăng
+      const patchRes = await fetch(
+        `/api/draft-inbox/${encodeURIComponent(item.id)}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${options.token}`,
+          },
+          body: JSON.stringify({
+            action: "mark_published",
+            publishedApartmentId: created.id,
+            publishedPublicNumber: created.publicNumber ?? null,
+            partnerSyncStatus,
+            keptImageUrls: imageUrls,
+          }),
+        },
+      );
+      if (!patchRes.ok) {
+        const patchErr = await patchRes.json().catch(() => ({}));
+        throw new Error(
+          patchErr.error || "Căn hộ đã tạo nhưng chưa đánh dấu được bản nháp.",
+        );
+      }
+
+      return {
+        ok: true,
+        id: created.id,
+        publicNumber: created.publicNumber,
+        partnerSyncStatus,
+        aiSkipped,
+      };
+    },
+    [],
+  );
+
+  const handleSingleQuickApprove = useCallback(
+    async (item: DraftInboxItem) => {
+      if (!user || quickApprovingId || batchQuickApproveState?.running) return;
+      setQuickApprovingId(item.id);
+      try {
+        const token = await user.getIdToken();
+        const res = await publishDraftQuick(item, {
+          withAi: quickApproveWithAi,
+          token,
+          checkLiveDuplicate: quickApproveCheckLiveDup,
+        });
+        if (!res.ok) {
+          const reason = res.reason || "Vui lòng mở form duyệt đăng để kiểm tra.";
+          setQuickApproveSkippedMap((prev) => ({
+            ...prev,
+            [item.id]: {
+              reason,
+              matchedLabel: res.matchedLabel,
+              duplicateDetected: res.duplicateDetected,
+            },
+          }));
+          toast({
+            variant: "destructive",
+            title: res.duplicateDetected
+              ? "Trùng khít căn trên kho (đã tạm bỏ qua)"
+              : "Không thể duyệt nhanh (đã tạm bỏ qua)",
+            description: reason,
+            duration: 3800,
+          });
+          return;
+        }
+        setQuickApproveSkippedMap((prev) => {
+          if (!prev[item.id]) return prev;
+          const next = { ...prev };
+          delete next[item.id];
+          return next;
+        });
+        const nextItems = items.map((it) =>
+          it.id === item.id
+            ? {
+                ...it,
+                reviewStatus: "published" as const,
+                publishedApartmentId: res.id,
+                publishedPublicNumber: res.publicNumber ?? null,
+                partnerSyncStatus: res.partnerSyncStatus || "",
+              }
+            : it,
+        );
+        applyItemsAndSyncCache(nextItems);
+        setSelectedIds((prev) => {
+          if (!prev.has(item.id)) return prev;
+          const next = new Set(prev);
+          next.delete(item.id);
+          return next;
+        });
+        if (res.id) {
+          void revalidateApartmentCacheAction(res.id).catch(() => {});
+        }
+        const hrLabel = res.publicNumber
+          ? getPublicListingCode(res.id || "", res.publicNumber)
+          : res.id || "";
+        const syncNote =
+          res.partnerSyncStatus === "sent"
+            ? " · Đã bắn đối tác"
+            : res.partnerSyncStatus === "failed"
+              ? " · Gửi đối tác thất bại"
+              : "";
+        const aiNote = res.aiSkipped ? " (Bỏ qua AI do quá tải)" : "";
+        toast({
+          title: `⚡ Đã duyệt nhanh ${item.apartment.sourceCode || ""} (${hrLabel})`,
+          description: `${item.apartment.title}${syncNote}${aiNote}`,
+          duration: 3000,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Vui lòng thử lại.";
+        setQuickApproveSkippedMap((prev) => ({
+          ...prev,
+          [item.id]: { reason: msg },
+        }));
+        toast({
+          variant: "destructive",
+          title: "Duyệt nhanh thất bại (đã tạm bỏ qua)",
+          description: msg,
+        });
+      } finally {
+        setQuickApprovingId(null);
+      }
+    },
+    [
+      user,
+      quickApprovingId,
+      batchQuickApproveState?.running,
+      quickApproveWithAi,
+      quickApproveCheckLiveDup,
+      publishDraftQuick,
+      items,
+      applyItemsAndSyncCache,
+      toast,
+    ],
+  );
+
+  const openBatchQuickApprove = useCallback((candidates: DraftInboxItem[]) => {
+    const clean = candidates.filter(isQuickApprovable).slice(0, MAX_BATCH_QUICK_APPROVE);
+    if (clean.length === 0) return;
+    batchQuickApproveStopRef.current = false;
+    setBatchQuickApproveState({
+      open: true,
+      running: false,
+      finished: false,
+      stopped: false,
+      targets: clean,
+      done: 0,
+      succeeded: 0,
+      failed: [],
+      currentLabel: "",
+    });
+  }, []);
+
+  const runBatchQuickApprove = useCallback(async () => {
+    if (!user || !batchQuickApproveState || batchQuickApproveState.running) return;
+    const targets = batchQuickApproveState.targets;
+    if (targets.length === 0) return;
+
+    batchQuickApproveStopRef.current = false;
+    setBatchQuickApproveState((prev) =>
+      prev
+        ? {
+            ...prev,
+            running: true,
+            finished: false,
+            stopped: false,
+            done: 0,
+            succeeded: 0,
+            failed: [],
+            currentLabel: `${targets[0].apartment.sourceCode || ""} — ${targets[0].apartment.title || ""}`,
+          }
+        : prev,
+    );
+
+    let workingItems = items;
+    const publishedIdsSet = new Set<string>();
+    const skippedDraftIdsSet = new Set<string>();
+    const createdLiveIdsThisRun = new Set<string>();
+    const failures: Array<{
+      draftId: string;
+      code: string;
+      roomName?: string;
+      title: string;
+      reason: string;
+      matchedLabel?: string;
+    }> = [];
+    let succeededCount = 0;
+
+    try {
+      const token = await user.getIdToken();
+      for (let idx = 0; idx < targets.length; idx++) {
+        if (batchQuickApproveStopRef.current) {
+          setBatchQuickApproveState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  running: false,
+                  finished: true,
+                  stopped: true,
+                  currentLabel: "Đã dừng theo yêu cầu",
+                }
+              : prev,
+          );
+          break;
+        }
+        const cur = targets[idx];
+        const label = `${cur.apartment.sourceCode || "(Không mã)"} — ${cur.apartment.title || ""}`;
+        setBatchQuickApproveState((prev) =>
+          prev ? { ...prev, currentLabel: label } : prev,
+        );
+
+        try {
+          const res = await publishDraftQuick(cur, {
+            withAi: quickApproveWithAi,
+            token,
+            checkLiveDuplicate: quickApproveCheckLiveDup,
+            excludeApartmentIds: createdLiveIdsThisRun,
+          });
+          if (res.ok) {
+            succeededCount += 1;
+            publishedIdsSet.add(cur.id);
+            if (res.id) createdLiveIdsThisRun.add(res.id);
+            setQuickApproveSkippedMap((prev) => {
+              if (!prev[cur.id]) return prev;
+              const next = { ...prev };
+              delete next[cur.id];
+              return next;
+            });
+            workingItems = workingItems.map((it) =>
+              it.id === cur.id
+                ? {
+                    ...it,
+                    reviewStatus: "published" as const,
+                    publishedApartmentId: res.id,
+                    publishedPublicNumber: res.publicNumber ?? null,
+                    partnerSyncStatus: res.partnerSyncStatus || "",
+                  }
+                : it,
+            );
+            applyItemsAndSyncCache(workingItems);
+          } else {
+            const reason = res.reason || "Không đủ điều kiện duyệt nhanh";
+            skippedDraftIdsSet.add(cur.id);
+            setQuickApproveSkippedMap((prev) => ({
+              ...prev,
+              [cur.id]: {
+                reason,
+                matchedLabel: res.matchedLabel,
+                duplicateDetected: res.duplicateDetected,
+              },
+            }));
+            failures.push({
+              draftId: cur.id,
+              code: cur.apartment.sourceCode || cur.id,
+              roomName: cur.apartment.roomName || "",
+              title: cur.apartment.title || "",
+              reason,
+              matchedLabel: res.matchedLabel,
+            });
+          }
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : "Lỗi khi đăng căn";
+          skippedDraftIdsSet.add(cur.id);
+          setQuickApproveSkippedMap((prev) => ({
+            ...prev,
+            [cur.id]: { reason },
+          }));
+          failures.push({
+            draftId: cur.id,
+            code: cur.apartment.sourceCode || cur.id,
+            roomName: cur.apartment.roomName || "",
+            title: cur.apartment.title || "",
+            reason,
+          });
+        }
+
+        setBatchQuickApproveState((prev) =>
+          prev
+            ? {
+                ...prev,
+                done: idx + 1,
+                succeeded: succeededCount,
+                failed: [...failures],
+              }
+            : prev,
+        );
+      }
+
+      if (publishedIdsSet.size > 0 || skippedDraftIdsSet.size > 0) {
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          publishedIdsSet.forEach((id) => next.delete(id));
+          skippedDraftIdsSet.forEach((id) => next.delete(id));
+          return next;
+        });
+      }
+      if (publishedIdsSet.size > 0) {
+        void revalidateApartmentCacheAction().catch(() => {});
+      }
+
+      setBatchQuickApproveState((prev) =>
+        prev
+          ? {
+              ...prev,
+              running: false,
+              finished: true,
+              currentLabel: prev.stopped ? "Đã dừng theo yêu cầu" : "Hoàn tất",
+            }
+          : prev,
+      );
+    } catch (err) {
+      toast({
+        variant: "destructive",
+        title: "Duyệt nhanh hàng loạt gặp lỗi",
+        description: err instanceof Error ? err.message : "Vui lòng thử lại.",
+      });
+      setBatchQuickApproveState((prev) =>
+        prev ? { ...prev, running: false, finished: true } : prev,
+      );
+    }
+  }, [
+    user,
+    batchQuickApproveState,
+    items,
+    quickApproveWithAi,
+    quickApproveCheckLiveDup,
+    publishDraftQuick,
+    applyItemsAndSyncCache,
+    toast,
+  ]);
 
   if (!loading && !isAdmin) {
     return (
@@ -1188,9 +1841,65 @@ export default function AdminDraftInboxPage() {
               />
               <span>Chỉ hiện nghi trùng</span>
             </label>
+            <label
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50/70 px-2.5 py-1 text-emerald-900 hover:bg-emerald-100/70"
+              title="Khi bấm Duyệt nhanh, tự động gọi AI viết tiêu đề & mô tả SEO chuẩn trước khi đăng."
+            >
+              <Checkbox
+                checked={quickApproveWithAi}
+                onCheckedChange={(v) => setQuickApproveWithAi(Boolean(v))}
+              />
+              <Zap className="h-3.5 w-3.5 text-emerald-600" />
+              <span>Tự viết AI SEO khi duyệt nhanh</span>
+            </label>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {quickApprovableSelected.length > 0 && (
+              <Button
+                type="button"
+                size="sm"
+                className="h-8 bg-emerald-600 text-xs font-semibold text-white hover:bg-emerald-700"
+                disabled={Boolean(batchQuickApproveState?.running)}
+                onClick={() => openBatchQuickApprove(quickApprovableSelected)}
+              >
+                <Zap className="mr-1 h-3.5 w-3.5" />
+                Duyệt nhanh đã chọn ({quickApprovableSelected.length})
+              </Button>
+            )}
+            {selectedIds.size === 0 &&
+              statusFilter === "pending" &&
+              quickApprovableVisible.length > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-8 border-emerald-300 bg-emerald-50 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                  disabled={Boolean(batchQuickApproveState?.running)}
+                  onClick={() => openBatchQuickApprove(quickApprovableVisible)}
+                >
+                  <Zap className="mr-1 h-3.5 w-3.5 text-emerald-600" />
+                  Duyệt nhanh không trùng (
+                  {Math.min(quickApprovableVisible.length, MAX_BATCH_QUICK_APPROVE)}
+                  {quickApprovableVisible.length > MAX_BATCH_QUICK_APPROVE
+                    ? `/${quickApprovableVisible.length}`
+                    : ""}
+                  )
+                </Button>
+              )}
+            {skippedQuickApproveCount > 0 && statusFilter === "pending" && (
+              <div className="inline-flex h-8 items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2.5 text-xs text-amber-900">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                <span>Đang tạm bỏ qua {skippedQuickApproveCount} căn lỗi/trùng</span>
+                <button
+                  type="button"
+                  onClick={() => setQuickApproveSkippedMap({})}
+                  className="ml-1 rounded bg-amber-200/70 px-1.5 py-0.5 text-[11px] font-semibold text-amber-950 hover:bg-amber-300"
+                >
+                  Đặt lại
+                </button>
+              </div>
+            )}
             {selectedBatchMeta && (
               <Button
                 type="button"
@@ -1818,6 +2527,32 @@ export default function AdminDraftInboxPage() {
                         )}
                       </div>
                     )}
+
+                    {item.reviewStatus === "pending" &&
+                      quickApproveSkippedMap[item.id] && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-950">
+                          <span className="flex items-center gap-1.5">
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                            <span>
+                              <strong>Tạm bỏ qua duyệt nhanh:</strong>{" "}
+                              {quickApproveSkippedMap[item.id].reason}
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setQuickApproveSkippedMap((prev) => {
+                                const next = { ...prev };
+                                delete next[item.id];
+                                return next;
+                              })
+                            }
+                            className="shrink-0 rounded bg-amber-200/80 px-2 py-0.5 text-[11px] font-semibold text-amber-950 hover:bg-amber-300"
+                          >
+                            Thử lại sau (bỏ đánh dấu)
+                          </button>
+                        </div>
+                      )}
                   </div>
 
                   {/* Footer meta & actions */}
@@ -1860,6 +2595,26 @@ export default function AdminDraftInboxPage() {
 
                       {item.reviewStatus === "pending" && (
                         <>
+                          {isQuickApprovable(item) && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="h-8 bg-emerald-600 text-xs font-semibold text-white hover:bg-emerald-700"
+                              disabled={
+                                isBusy ||
+                                Boolean(quickApprovingId) ||
+                                Boolean(batchQuickApproveState?.running)
+                              }
+                              onClick={() => void handleSingleQuickApprove(item)}
+                            >
+                              {quickApprovingId === item.id ? (
+                                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Zap className="mr-1 h-3.5 w-3.5" />
+                              )}
+                              Duyệt nhanh
+                            </Button>
+                          )}
                           <Button
                             size="sm"
                             className="h-8 bg-[#cda533] text-xs font-semibold text-white hover:bg-[#b89228]"
@@ -2416,6 +3171,185 @@ export default function AdminDraftInboxPage() {
             setSyncedPhoneAptIds((prev) => new Set(prev).add(aptId))
           }
         />
+      )}
+
+      {/* Dialog Duyệt nhanh hàng loạt */}
+      {batchQuickApproveState && (
+        <Dialog
+          open={batchQuickApproveState.open}
+          onOpenChange={(next) => {
+            if (!next && !batchQuickApproveState.running) {
+              setBatchQuickApproveState(null);
+            }
+          }}
+        >
+          <DialogContent className="sm:max-w-lg">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <Zap className="h-5 w-5 text-emerald-600" />
+                {batchQuickApproveState.running
+                  ? "Đang duyệt nhanh căn hộ..."
+                  : batchQuickApproveState.finished
+                    ? "Kết quả duyệt nhanh hàng loạt"
+                    : `Duyệt nhanh ${batchQuickApproveState.targets.length} căn không nghi trùng`}
+              </DialogTitle>
+              <DialogDescription>
+                Các căn khác phòng/giá/diện tích trong cùng 1 lượt duyệt sẽ{" "}
+                <strong>không tự chặn lẫn nhau</strong>. Căn bị lỗi hoặc trùng sẽ tự động{" "}
+                <strong>tạm bỏ qua</strong> để lượt sau duyệt tiếp không bị lặp lại, gán sẵn{" "}
+                <strong>Cọc: {DEFAULT_DEPOSIT}</strong> &{" "}
+                <strong>HĐ tối thiểu: {DEFAULT_MINIMUM_LEASE}</strong>.
+              </DialogDescription>
+            </DialogHeader>
+
+            <div className="space-y-3 text-sm">
+              {!batchQuickApproveState.running && !batchQuickApproveState.finished && (
+                <div className="space-y-2">
+                  <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-xs text-emerald-900">
+                    <Checkbox
+                      checked={quickApproveWithAi}
+                      onCheckedChange={(v) => setQuickApproveWithAi(Boolean(v))}
+                    />
+                    <span>
+                      Tự động gọi <strong>AI SEO</strong> viết tiêu đề & mô tả cho từng căn (chậm hơn ~1–2s/căn; nếu tắt có thể bổ sung AI sau).
+                    </span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-amber-200 bg-amber-50/60 p-3 text-xs text-amber-950">
+                    <Checkbox
+                      checked={quickApproveCheckLiveDup}
+                      onCheckedChange={(v) => setQuickApproveCheckLiveDup(Boolean(v))}
+                    />
+                    <span>
+                      Chặn nếu <strong>trùng khít</strong> căn đã có trên kho (cùng tòa, cùng dạng phòng, trùng giá & diện tích; các căn trong cùng 1 lượt duyệt không tự chặn nhau).
+                    </span>
+                  </label>
+                </div>
+              )}
+
+              {(batchQuickApproveState.running || batchQuickApproveState.finished) && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs text-gray-600">
+                    <span className="truncate font-medium">
+                      {batchQuickApproveState.currentLabel}
+                    </span>
+                    <span className="shrink-0 font-mono font-semibold">
+                      {batchQuickApproveState.done} / {batchQuickApproveState.targets.length}
+                    </span>
+                  </div>
+                  <div className="h-2.5 w-full overflow-hidden rounded-full bg-gray-100">
+                    <div
+                      className="h-full bg-emerald-600 transition-all duration-300"
+                      style={{
+                        width: `${Math.round(
+                          (batchQuickApproveState.done /
+                            Math.max(1, batchQuickApproveState.targets.length)) *
+                            100,
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-3 text-xs">
+                    <span className="font-semibold text-emerald-700">
+                      ✅ Thành công: {batchQuickApproveState.succeeded}
+                    </span>
+                    {batchQuickApproveState.failed.length > 0 && (
+                      <span className="font-semibold text-amber-700">
+                        ⚠ Bỏ qua / Lỗi: {batchQuickApproveState.failed.length}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {batchQuickApproveState.failed.length > 0 && (
+                <div className="max-h-48 space-y-1.5 overflow-y-auto rounded-lg border border-amber-200 bg-amber-50/70 p-2.5 text-xs text-amber-950">
+                  {batchQuickApproveState.failed.map((f, idx) => (
+                    <div
+                      key={`${f.draftId}-${idx}`}
+                      className="flex items-start justify-between gap-2 border-b border-amber-200/70 pb-1 last:border-b-0 last:pb-0"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-mono font-semibold">{f.code}</span>
+                        {f.roomName ? (
+                          <span className="ml-1 rounded bg-amber-200/60 px-1 py-0.2 font-mono text-[10px]">
+                            P.{f.roomName}
+                          </span>
+                        ) : null}
+                        {f.title ? ` — ${f.title}` : ""}:{" "}
+                        <span className="text-amber-800">{f.reason}</span>
+                      </div>
+                      <a
+                        href={`/${ADMIN_PATH}/apartments/new?draftId=${encodeURIComponent(f.draftId)}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="shrink-0 rounded border border-amber-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 hover:bg-amber-100"
+                      >
+                        Mở form ↗
+                      </a>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <DialogFooter className="gap-2 sm:gap-2">
+              {batchQuickApproveState.running ? (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  onClick={() => {
+                    batchQuickApproveStopRef.current = true;
+                  }}
+                >
+                  Dừng lại
+                </Button>
+              ) : batchQuickApproveState.finished ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setBatchQuickApproveState(null)}
+                  >
+                    Đóng
+                  </Button>
+                  {quickApprovableVisible.length > 0 && (
+                    <Button
+                      type="button"
+                      className="bg-emerald-600 text-white hover:bg-emerald-700"
+                      onClick={() => openBatchQuickApprove(quickApprovableVisible)}
+                    >
+                      <Zap className="mr-1.5 h-4 w-4" />
+                      Duyệt tiếp{" "}
+                      {Math.min(
+                        quickApprovableVisible.length,
+                        MAX_BATCH_QUICK_APPROVE,
+                      )}{" "}
+                      căn kế tiếp
+                    </Button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setBatchQuickApproveState(null)}
+                  >
+                    Hủy
+                  </Button>
+                  <Button
+                    type="button"
+                    className="bg-emerald-600 text-white hover:bg-emerald-700"
+                    onClick={() => void runBatchQuickApprove()}
+                  >
+                    <Zap className="mr-1.5 h-4 w-4" />
+                    Bắt đầu duyệt {batchQuickApproveState.targets.length} căn
+                  </Button>
+                </>
+              )}
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       )}
     </div>
   );

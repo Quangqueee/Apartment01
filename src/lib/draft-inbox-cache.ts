@@ -5,7 +5,7 @@ import {
 } from "@/lib/draft-inbox";
 
 const DRAFT_CACHE_TTL_MS = 5 * 60 * 1000; // 5 phút; cập nhật in-place trên PATCH/DELETE -> 0 reads khi duyệt liên tiếp
-const DRAFT_CACHE_FETCH_LIMIT = 1200;
+const DRAFT_CACHE_FETCH_LIMIT = 2000;
 
 type DraftCacheEntry = {
   fetchedAt: number;

@@ -30,10 +30,10 @@ export async function GET(request: NextRequest) {
       : "all";
 
     const forceFresh = sp.get("fresh") === "1";
-    const rawLimit = Number(sp.get("limit") || "1200");
+    const rawLimit = Number(sp.get("limit") || "2000");
     const limit = Number.isFinite(rawLimit)
-      ? Math.max(1, Math.min(1200, Math.floor(rawLimit)))
-      : 1200;
+      ? Math.max(1, Math.min(2000, Math.floor(rawLimit)))
+      : 2000;
     const rawOffset = Number(sp.get("offset") || "0");
     const offset = Number.isFinite(rawOffset)
       ? Math.max(0, Math.floor(rawOffset))

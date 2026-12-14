@@ -50,6 +50,8 @@ import {
   AlertTriangle,
   ExternalLink,
   ReceiptText,
+  MapPin,
+  LayoutGrid,
 } from "lucide-react";
 import Link from "next/link";
 import {
@@ -66,8 +68,10 @@ import {
   listUnmigratedAiApartmentsClient,
   applyAiMigrationClient,
   updateAdminApartmentStatusClient,
+  updateApartmentsStatusBatchClient,
   updateAdminApartmentCategoryClient,
   updateApartmentsCategoryBatchClient,
+  notifyPartnerStatusChangeClient,
 } from "@/lib/apartments-write-client";
 import {
   ADMIN_APARTMENTS_PAGE_SIZE,
@@ -76,6 +80,7 @@ import {
   listAdminApartmentsPage,
   patchAdminBroadCacheItem,
   removeAdminBroadCacheItem,
+  type AdminAvailabilityFilter,
   type AdminCategoryFilter,
   type AdminSortOption,
   type CategoryCountMap,
@@ -107,6 +112,7 @@ import {
 import {
   ADMIN_PATH,
   APARTMENT_CATEGORIES,
+  HANOI_DISTRICTS,
   ROOM_TYPES,
 } from "@/lib/constants";
 import { isMissingLeaseTerms } from "@/lib/lease-terms-extractor";
@@ -132,7 +138,10 @@ export default function ApartmentsPage() {
     null,
   );
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [bulkDialogOpen, setBulkDialogOpen] = useState(false);
+  const [bulkAction, setBulkAction] = useState<
+    null | "push" | "available" | "unconfirmed" | "rented"
+  >(null);
+  const bulkDialogOpen = bulkAction !== null;
   const [listTotal, setListTotal] = useState(0);
   const [allCount, setAllCount] = useState(0);
   const [publishedCount, setPublishedCount] = useState(0);
@@ -141,10 +150,14 @@ export default function ApartmentsPage() {
     null,
   );
 
-  // Quản lý Tab hiển thị ("all" hoặc "push_requests"), lọc hạng mục & sắp xếp
+  // Quản lý Tab hiển thị ("all" hoặc "push_requests"), lọc hạng mục, quận, trạng thái, loại phòng & sắp xếp
   const [activeTab, setActiveTab] = useState<"all" | "push_requests">("all");
   const [categoryFilter, setCategoryFilter] =
     useState<AdminCategoryFilter>("all");
+  const [districtFilter, setDistrictFilter] = useState<string>("all");
+  const [availabilityFilter, setAvailabilityFilter] =
+    useState<AdminAvailabilityFilter>("all");
+  const [roomTypeFilter, setRoomTypeFilter] = useState<string>("all");
   const [sortBy, setSortBy] = useState<AdminSortOption>("newest");
   const [savingCategoryId, setSavingCategoryId] = useState<string | null>(null);
   const [bulkCategoryRunning, setBulkCategoryRunning] =
@@ -231,6 +244,9 @@ export default function ApartmentsPage() {
           searchQuery: appliedQuery,
           pushRequestedOnly: activeTab === "push_requests",
           categoryFilter,
+          districtFilter,
+          availabilityFilter,
+          roomTypeFilter,
           sortBy,
         });
         if (seq !== requestSeqRef.current) return;
@@ -253,7 +269,18 @@ export default function ApartmentsPage() {
         }
       }
     },
-    [activeTab, appliedQuery, categoryFilter, sortBy, pathname, router, toast],
+    [
+      activeTab,
+      appliedQuery,
+      categoryFilter,
+      districtFilter,
+      availabilityFilter,
+      roomTypeFilter,
+      sortBy,
+      pathname,
+      router,
+      toast,
+    ],
   );
 
   const refetchCurrent = useCallback(async () => {
@@ -267,7 +294,15 @@ export default function ApartmentsPage() {
   useEffect(() => {
     cursorByPageRef.current = { 1: null };
     hasRowsRef.current = false;
-  }, [appliedQuery, activeTab, categoryFilter, sortBy]);
+  }, [
+    appliedQuery,
+    activeTab,
+    categoryFilter,
+    districtFilter,
+    availabilityFilter,
+    roomTypeFilter,
+    sortBy,
+  ]);
 
   useEffect(() => {
     void loadCounts();
@@ -275,7 +310,17 @@ export default function ApartmentsPage() {
 
   useEffect(() => {
     void loadPage(effectivePage);
-  }, [effectivePage, appliedQuery, activeTab, categoryFilter, sortBy, loadPage]);
+  }, [
+    effectivePage,
+    appliedQuery,
+    activeTab,
+    categoryFilter,
+    districtFilter,
+    availabilityFilter,
+    roomTypeFilter,
+    sortBy,
+    loadPage,
+  ]);
 
   useEffect(() => {
     const maybeReload = () => {
@@ -339,6 +384,47 @@ export default function ApartmentsPage() {
       params.set("page", "1");
       router.push(`${pathname}?${params.toString()}`);
     }
+  };
+
+  const resetPageToOneIfNeeded = () => {
+    if (effectivePage !== 1) {
+      const params = new URLSearchParams(searchParams.toString());
+      params.set("page", "1");
+      router.push(`${pathname}?${params.toString()}`);
+    }
+  };
+
+  const handleDistrictFilterChange = (nextDistrict: string) => {
+    setDistrictFilter(nextDistrict);
+    setSelectedIds(new Set());
+    resetPageToOneIfNeeded();
+  };
+
+  const handleAvailabilityFilterChange = (
+    nextAvailability: AdminAvailabilityFilter,
+  ) => {
+    setAvailabilityFilter(nextAvailability);
+    setSelectedIds(new Set());
+    resetPageToOneIfNeeded();
+  };
+
+  const handleRoomTypeFilterChange = (nextRoomType: string) => {
+    setRoomTypeFilter(nextRoomType);
+    setSelectedIds(new Set());
+    resetPageToOneIfNeeded();
+  };
+
+  const handleResetAllFilters = () => {
+    setQueryVal("");
+    setCategoryFilter("all");
+    setDistrictFilter("all");
+    setAvailabilityFilter("all");
+    setRoomTypeFilter("all");
+    setSelectedIds(new Set());
+    const params = new URLSearchParams(searchParams.toString());
+    params.delete("q");
+    params.set("page", "1");
+    router.push(`${pathname}?${params.toString()}`);
   };
 
   const handleSortChange = (nextSort: AdminSortOption) => {
@@ -560,6 +646,11 @@ export default function ApartmentsPage() {
           return prev.map((item) => (item.id === id ? updated : item));
         });
         void revalidateApartmentCacheAction(id);
+        void notifyPartnerStatusChangeClient({
+          apartmentIds: [id],
+          action: "push",
+          nextState: "available",
+        });
       }
       if (result?.error) {
         toast({
@@ -625,6 +716,11 @@ export default function ApartmentsPage() {
       }
       patchAdminBroadCacheItem(apt.id, optimisticPatch);
       void revalidateApartmentCacheAction(apt.id);
+      void notifyPartnerStatusChangeClient({
+        apartmentIds: [apt.id],
+        action: "status_change",
+        nextState,
+      });
       const label =
         nextState === "available"
           ? "Đã chuyển sang Còn trống (hạn 30 ngày)"
@@ -646,6 +742,11 @@ export default function ApartmentsPage() {
       if (!result.error) {
         await revalidateApartmentCacheAction(id);
         await refetchCurrent();
+        void notifyPartnerStatusChangeClient({
+          apartmentIds: [id],
+          action: "push",
+          nextState: "available",
+        });
       }
       if (result?.error) {
         toast({
@@ -664,35 +765,63 @@ export default function ApartmentsPage() {
 
   const handleBulkConfirm = async () => {
     const ids = orderedSelectedIds();
-    if (ids.length === 0) return;
+    const action = bulkAction;
+    if (ids.length === 0 || !action) return;
 
     startTransition(async () => {
-      if (activeTab === "push_requests") {
-        if (!authUser) return;
-        const result = await approveAndResolvePushBatchClient(ids);
-        if (!result.error) {
-          await revalidateApartmentCacheAction(ids);
-          await refetchCurrent();
-        }
-        if (result?.error) {
-          toast({
-            variant: "destructive",
-            title: "Lỗi",
-            description: result.error,
-          });
+      if (action === "push") {
+        if (activeTab === "push_requests") {
+          if (!authUser) return;
+          const result = await approveAndResolvePushBatchClient(ids);
+          if (!result.error) {
+            await revalidateApartmentCacheAction(ids);
+            await refetchCurrent();
+            void notifyPartnerStatusChangeClient({
+              apartmentIds: ids,
+              action: "push",
+              nextState: "available",
+            });
+          }
+          if (result?.error) {
+            toast({
+              variant: "destructive",
+              title: "Lỗi",
+              description: result.error,
+            });
+          } else {
+            toast({
+              title: "Đã duyệt, đẩy top & đánh dấu Còn trống! 🚀",
+              description: `Đã chấp nhận đẩy ${result.pushedCount || ids.length} căn hộ lên đầu (trạng thái Còn trống).`,
+            });
+            clearSelection();
+          }
         } else {
-          toast({
-            title: "Đã duyệt, đẩy top & đánh dấu Còn trống! 🚀",
-            description: `Đã chấp nhận đẩy ${result.pushedCount || ids.length} căn hộ lên đầu (trạng thái Còn trống).`,
-          });
-          clearSelection();
+          const result = await pushApartmentsBatchClient(ids);
+          if (!result.error) {
+            await revalidateApartmentCacheAction(ids);
+            await refetchCurrent();
+            void notifyPartnerStatusChangeClient({
+              apartmentIds: ids,
+              action: "push",
+              nextState: "available",
+            });
+          }
+          if (result?.error) {
+            toast({
+              variant: "destructive",
+              title: "Lỗi!",
+              description: result.error,
+            });
+          } else {
+            toast({
+              title: "Đẩy nhanh thành công!",
+              description: `Đã đẩy ${result.pushedCount || ids.length} căn hộ lên đầu và chuyển sang Còn trống.`,
+            });
+            clearSelection();
+          }
         }
       } else {
-        const result = await pushApartmentsBatchClient(ids);
-        if (!result.error) {
-          await revalidateApartmentCacheAction(ids);
-          await refetchCurrent();
-        }
+        const result = await updateApartmentsStatusBatchClient(ids, action);
         if (result?.error) {
           toast({
             variant: "destructive",
@@ -700,14 +829,39 @@ export default function ApartmentsPage() {
             description: result.error,
           });
         } else {
+          const today = todayVietnamIso();
+          const patch =
+            action === "unconfirmed"
+              ? { status: "available" as const, manualUnconfirmed: true }
+              : action === "available"
+                ? {
+                    status: "available" as const,
+                    manualUnconfirmed: false,
+                    availabilityCheckedAt: today,
+                  }
+                : { status: "rented" as const, manualUnconfirmed: false };
+          ids.forEach((id) => patchAdminBroadCacheItem(id, patch));
+          await revalidateApartmentCacheAction(ids.length <= 50 ? ids : undefined);
+          await refetchCurrent();
+          void notifyPartnerStatusChangeClient({
+            apartmentIds: ids,
+            action: "status_change",
+            nextState: action,
+          });
+          const statusTitle =
+            action === "available"
+              ? "Đã chuyển hàng loạt sang Còn trống!"
+              : action === "unconfirmed"
+                ? "Đã gắn nhãn Cần xác nhận hàng loạt!"
+                : "Đã chuyển hàng loạt sang Tạm hết!";
           toast({
-            title: "Đẩy nhanh thành công!",
-            description: `Đã đẩy ${result.pushedCount || ids.length} căn hộ lên đầu và chuyển sang Còn trống.`,
+            title: statusTitle,
+            description: `Đã cập nhật trạng thái cho ${result.updatedCount || ids.length} căn hộ.`,
           });
           clearSelection();
         }
       }
-      setBulkDialogOpen(false);
+      setBulkAction(null);
     });
   };
 
@@ -1283,7 +1437,41 @@ export default function ApartmentsPage() {
                 </Button>
               </form>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1.5 text-xs font-medium text-stone-700">
+                  <MapPin className="h-3.5 w-3.5 text-stone-400 shrink-0" />
+                  <select
+                    aria-label="Lọc theo quận"
+                    value={districtFilter}
+                    onChange={(e) => handleDistrictFilterChange(e.target.value)}
+                    className="bg-transparent font-semibold text-stone-800 outline-none cursor-pointer"
+                  >
+                    <option value="all">Tất cả quận</option>
+                    {HANOI_DISTRICTS.map((dist) => (
+                      <option key={dist} value={dist}>
+                        {dist}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1.5 text-xs font-medium text-stone-700">
+                  <LayoutGrid className="h-3.5 w-3.5 text-stone-400 shrink-0" />
+                  <select
+                    aria-label="Lọc theo loại phòng"
+                    value={roomTypeFilter}
+                    onChange={(e) => handleRoomTypeFilterChange(e.target.value)}
+                    className="bg-transparent font-semibold text-stone-800 outline-none cursor-pointer"
+                  >
+                    <option value="all">Mọi loại phòng</option>
+                    {ROOM_TYPES.map((rt) => (
+                      <option key={rt.value} value={rt.value}>
+                        {rt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
                 <label className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1.5 text-xs font-medium text-stone-700">
                   <ArrowUpDown className="h-3.5 w-3.5 text-stone-400 shrink-0" />
                   <select
@@ -1413,8 +1601,67 @@ export default function ApartmentsPage() {
             })}
           </div>
 
-          {/* Thanh tóm tắt số lượng khi đang lọc hạng mục hoặc tìm kiếm */}
-          {(categoryFilter !== "all" || appliedQuery) && (
+          {/* Bộ lọc nhanh theo trạng thái phòng (Còn trống / Cần xác nhận / Tạm hết) */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                {
+                  value: "all" as const,
+                  label: "Tất cả trạng thái",
+                  dotClass: "",
+                },
+                {
+                  value: "available" as const,
+                  label: "Đang trống",
+                  dotClass: "bg-emerald-500",
+                },
+                {
+                  value: "unconfirmed" as const,
+                  label: "Cần xác nhận",
+                  dotClass: "bg-amber-500",
+                },
+                {
+                  value: "rented" as const,
+                  label: "Tạm hết",
+                  dotClass: "bg-stone-400",
+                },
+              ] as const
+            ).map((opt) => {
+              const active = availabilityFilter === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => handleAvailabilityFilterChange(opt.value)}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-all ${
+                    active
+                      ? opt.value === "available"
+                        ? "border-emerald-600 bg-emerald-600 text-white"
+                        : opt.value === "unconfirmed"
+                          ? "border-amber-600 bg-amber-600 text-white"
+                          : "border-stone-900 bg-stone-900 text-white"
+                      : "border-stone-200 bg-white text-stone-600 hover:border-stone-300 hover:bg-stone-50"
+                  }`}
+                >
+                  {opt.dotClass && (
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        active ? "bg-white" : opt.dotClass
+                      }`}
+                    />
+                  )}
+                  <span>{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Thanh tóm tắt số lượng khi đang lọc hạng mục, quận, trạng thái hoặc tìm kiếm */}
+          {(categoryFilter !== "all" ||
+            districtFilter !== "all" ||
+            availabilityFilter !== "all" ||
+            roomTypeFilter !== "all" ||
+            appliedQuery) && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-200/80 bg-stone-50/80 px-3 py-2 text-xs text-stone-700">
               <div className="flex flex-wrap items-center gap-1.5">
                 {appliedQuery && (
@@ -1423,11 +1670,9 @@ export default function ApartmentsPage() {
                     <strong className="text-stone-950">&ldquo;{appliedQuery}&rdquo;</strong>
                   </span>
                 )}
-                {appliedQuery && categoryFilter !== "all" && (
-                  <span className="text-stone-400">·</span>
-                )}
                 {categoryFilter !== "all" && (
                   <span>
+                    {appliedQuery && <span className="text-stone-400 mr-1.5">·</span>}
                     Hạng mục:{" "}
                     <strong className="text-stone-950">
                       {APARTMENT_CATEGORIES.find((c) => c.value === categoryFilter)
@@ -1437,6 +1682,35 @@ export default function ApartmentsPage() {
                           : categoryFilter === "unlabeled"
                             ? "Chưa gán nhãn"
                             : "Thiếu chi phí")}
+                    </strong>
+                  </span>
+                )}
+                {districtFilter !== "all" && (
+                  <span>
+                    <span className="text-stone-400 mr-1.5">·</span>
+                    Quận: <strong className="text-stone-950">{districtFilter}</strong>
+                  </span>
+                )}
+                {availabilityFilter !== "all" && (
+                  <span>
+                    <span className="text-stone-400 mr-1.5">·</span>
+                    Trạng thái:{" "}
+                    <strong className="text-stone-950">
+                      {availabilityFilter === "available"
+                        ? "Đang trống"
+                        : availabilityFilter === "unconfirmed"
+                          ? "Cần xác nhận"
+                          : "Tạm hết"}
+                    </strong>
+                  </span>
+                )}
+                {roomTypeFilter !== "all" && (
+                  <span>
+                    <span className="text-stone-400 mr-1.5">·</span>
+                    Loại phòng:{" "}
+                    <strong className="text-stone-950">
+                      {ROOM_TYPES.find((r) => r.value === roomTypeFilter)?.label ||
+                        roomTypeFilter}
                     </strong>
                   </span>
                 )}
@@ -1459,13 +1733,16 @@ export default function ApartmentsPage() {
                     Xóa từ khóa
                   </button>
                 )}
-                {categoryFilter !== "all" && (
+                {(categoryFilter !== "all" ||
+                  districtFilter !== "all" ||
+                  availabilityFilter !== "all" ||
+                  roomTypeFilter !== "all") && (
                   <button
                     type="button"
-                    onClick={() => handleCategoryFilterChange("all")}
+                    onClick={handleResetAllFilters}
                     className="font-semibold text-stone-600 underline-offset-2 hover:text-stone-950 hover:underline"
                   >
-                    Xem tất cả
+                    Xóa tất cả bộ lọc
                   </button>
                 )}
               </div>
@@ -1511,26 +1788,50 @@ export default function ApartmentsPage() {
                 ))}
               </div>
 
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => setBulkDialogOpen(true)}
-                disabled={isPending || !!bulkCategoryRunning}
-                className={
-                  activeTab === "push_requests"
-                    ? "h-8 bg-green-600 hover:bg-green-700 text-white text-xs font-bold"
-                    : "h-8 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold"
-                }
-              >
-                {isPending ? (
-                  <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                ) : activeTab === "push_requests" ? (
-                  <CheckCircle className="mr-1.5 h-3.5 w-3.5" />
-                ) : (
-                  <ArrowUpCircle className="mr-1.5 h-3.5 w-3.5" />
-                )}
-                {activeTab === "push_requests" ? "Duyệt & Đẩy" : "Đẩy nhanh"}
-              </Button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setBulkAction("unconfirmed")}
+                  disabled={isPending || !!bulkCategoryRunning}
+                  className="h-8 border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 text-xs font-bold"
+                >
+                  Cần xác nhận
+                </Button>
+
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setBulkAction("rented")}
+                  disabled={isPending || !!bulkCategoryRunning}
+                  className="h-8 border-stone-300 bg-stone-100 text-stone-800 hover:bg-stone-200 text-xs font-bold"
+                >
+                  Tạm hết
+                </Button>
+
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => setBulkAction("push")}
+                  disabled={isPending || !!bulkCategoryRunning}
+                  className={
+                    activeTab === "push_requests"
+                      ? "h-8 bg-green-600 hover:bg-green-700 text-white text-xs font-bold"
+                      : "h-8 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold"
+                  }
+                >
+                  {isPending ? (
+                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                  ) : activeTab === "push_requests" ? (
+                    <CheckCircle className="mr-1.5 h-3.5 w-3.5" />
+                  ) : (
+                    <ArrowUpCircle className="mr-1.5 h-3.5 w-3.5" />
+                  )}
+                  {activeTab === "push_requests" ? "Duyệt & Đẩy" : "Đẩy nhanh"}
+                </Button>
+              </div>
             </div>
           )}
         </div>
@@ -1723,33 +2024,36 @@ export default function ApartmentsPage() {
                                       <ChevronDown className="h-3 w-3 opacity-70" />
                                     </button>
                                   </DropdownMenuTrigger>
-                                  <DropdownMenuContent align="start" className="w-48">
+                                  <DropdownMenuContent
+                                    align="start"
+                                    className="z-[100] w-60 rounded-xl border border-stone-200 bg-white p-1.5 shadow-xl"
+                                  >
                                     <DropdownMenuItem
                                       onClick={() => void handleChangeStatus(apt, "available")}
-                                      className="flex items-center gap-2 text-xs font-medium cursor-pointer"
+                                      className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium cursor-pointer hover:bg-stone-100 focus:bg-stone-100"
                                     >
-                                      <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                                      <span className="flex-1">Đang trống (làm mới 30 ngày)</span>
+                                      <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
+                                      <span className="flex-1 whitespace-nowrap">Đang trống (làm mới 30 ngày)</span>
                                       {availability.state === "available" && (
                                         <span className="text-emerald-600 font-bold">✓</span>
                                       )}
                                     </DropdownMenuItem>
                                     <DropdownMenuItem
                                       onClick={() => void handleChangeStatus(apt, "unconfirmed")}
-                                      className="flex items-center gap-2 text-xs font-medium cursor-pointer"
+                                      className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium cursor-pointer hover:bg-stone-100 focus:bg-stone-100"
                                     >
-                                      <span className="h-2 w-2 rounded-full bg-amber-500" />
-                                      <span className="flex-1">Cần xác nhận</span>
+                                      <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
+                                      <span className="flex-1 whitespace-nowrap">Cần xác nhận</span>
                                       {availability.state === "unconfirmed" && (
                                         <span className="text-amber-600 font-bold">✓</span>
                                       )}
                                     </DropdownMenuItem>
                                     <DropdownMenuItem
                                       onClick={() => void handleChangeStatus(apt, "rented")}
-                                      className="flex items-center gap-2 text-xs font-medium cursor-pointer"
+                                      className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium cursor-pointer hover:bg-stone-100 focus:bg-stone-100"
                                     >
-                                      <span className="h-2 w-2 rounded-full bg-stone-400" />
-                                      <span className="flex-1">Tạm hết (Đã thuê)</span>
+                                      <span className="h-2 w-2 shrink-0 rounded-full bg-stone-400" />
+                                      <span className="flex-1 whitespace-nowrap">Tạm hết (Đã thuê)</span>
                                       {availability.state === "rented" && (
                                         <span className="text-stone-600 font-bold">✓</span>
                                       )}
@@ -2129,18 +2433,35 @@ export default function ApartmentsPage() {
         </DialogContent>
       </Dialog>
 
-      <AlertDialog open={bulkDialogOpen} onOpenChange={setBulkDialogOpen}>
+      <AlertDialog
+        open={bulkDialogOpen}
+        onOpenChange={(open) => {
+          if (!open) setBulkAction(null);
+        }}
+      >
         <AlertDialogContent className="bg-white z-[100] shadow-2xl">
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {activeTab === "push_requests"
-                ? `Duyệt và đẩy ${selectedCount} căn hộ?`
-                : `Đẩy nhanh ${selectedCount} căn hộ?`}
+              {bulkAction === "unconfirmed"
+                ? `Gắn nhãn Cần xác nhận cho ${selectedCount} căn hộ?`
+                : bulkAction === "rented"
+                  ? `Chuyển ${selectedCount} căn hộ sang Tạm hết?`
+                  : bulkAction === "available"
+                    ? `Chuyển ${selectedCount} căn hộ sang Còn trống?`
+                    : activeTab === "push_requests"
+                      ? `Duyệt và đẩy ${selectedCount} căn hộ?`
+                      : `Đẩy nhanh ${selectedCount} căn hộ?`}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {activeTab === "push_requests"
-                ? "Các căn đã chọn sẽ được chấp nhận, đẩy lên đầu trang chủ và chuyển sang trạng thái Còn trống."
-                : "Các căn đã chọn sẽ được đẩy lên đầu trang chủ và tự động cập nhật sang trạng thái Còn trống."}
+              {bulkAction === "unconfirmed"
+                ? "Các căn đã chọn sẽ được gắn nhãn Cần xác nhận còn trống trên website và gửi nhắc đồng bộ sang website đối tác."
+                : bulkAction === "rented"
+                  ? "Các căn đã chọn sẽ được chuyển sang trạng thái Tạm hết (Đã thuê) và gửi nhắc đồng bộ sang website đối tác."
+                  : bulkAction === "available"
+                    ? "Các căn đã chọn sẽ được chuyển sang trạng thái Còn trống (làm mới hạn 30 ngày) và gửi nhắc đồng bộ sang website đối tác."
+                    : activeTab === "push_requests"
+                      ? "Các căn đã chọn sẽ được chấp nhận, đẩy lên đầu trang chủ, chuyển sang Còn trống và gửi nhắc đối tác."
+                      : "Các căn đã chọn sẽ được đẩy lên đầu trang chủ, chuyển sang Còn trống và gửi nhắc đối tác."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -2149,16 +2470,26 @@ export default function ApartmentsPage() {
               onClick={handleBulkConfirm}
               disabled={isPending}
               className={
-                activeTab === "push_requests"
-                  ? "bg-green-600 hover:bg-green-700 text-white border-none"
-                  : "bg-blue-600 hover:bg-blue-700 text-white border-none"
+                bulkAction === "unconfirmed"
+                  ? "bg-amber-600 hover:bg-amber-700 text-white border-none"
+                  : bulkAction === "rented"
+                    ? "bg-stone-800 hover:bg-stone-900 text-white border-none"
+                    : activeTab === "push_requests"
+                      ? "bg-green-600 hover:bg-green-700 text-white border-none"
+                      : "bg-blue-600 hover:bg-blue-700 text-white border-none"
               }
             >
               {isPending
                 ? "Đang xử lý..."
-                : activeTab === "push_requests"
-                  ? "Chấp nhận & Đẩy"
-                  : "Đẩy nhanh"}
+                : bulkAction === "unconfirmed"
+                  ? "Xác nhận gắn nhãn"
+                  : bulkAction === "rented"
+                    ? "Chuyển Tạm hết"
+                    : bulkAction === "available"
+                      ? "Chuyển Còn trống"
+                      : activeTab === "push_requests"
+                        ? "Chấp nhận & Đẩy"
+                        : "Đẩy nhanh"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

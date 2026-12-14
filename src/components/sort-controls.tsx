@@ -16,7 +16,7 @@ function SortControlsFallback() {
   return (
     <div className="flex items-center gap-2">
       <Label className="hidden text-sm text-gray-500 sm:inline">Sắp xếp:</Label>
-      <div className="h-10 w-[160px] animate-pulse rounded-md bg-gray-100"></div>
+      <div className="h-10 w-[180px] animate-pulse rounded-md bg-gray-100"></div>
     </div>
   );
 }
@@ -59,7 +59,7 @@ function SortControlsInner() {
     return (
       <div className="flex items-center gap-2">
         <Label className="hidden text-sm text-gray-500 sm:inline">Sắp xếp:</Label>
-        <div className="h-10 w-[160px] animate-pulse rounded-md bg-gray-100"></div>
+        <div className="h-10 w-[180px] animate-pulse rounded-md bg-gray-100"></div>
       </div>
     );
   }
@@ -70,10 +70,10 @@ function SortControlsInner() {
         Sắp xếp:
       </Label>
       <Select value={currentSort} onValueChange={handleSortChange}>
-        <SelectTrigger id="sort-by" className="h-10 w-[160px]">
+        <SelectTrigger id="sort-by" className="h-10 w-[180px]">
           <SelectValue placeholder="Sắp xếp theo" />
         </SelectTrigger>
-        <SelectContent className="bg-white">
+        <SelectContent className="z-[100] border-stone-200 bg-white shadow-lg">
           {SORT_OPTIONS.map((opt) => (
             <SelectItem key={opt.value} value={opt.value}>
               {opt.label}

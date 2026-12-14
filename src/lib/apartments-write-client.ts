@@ -281,6 +281,83 @@ export async function updateAdminApartmentStatusClient(
   }
 }
 
+/** Admin cập nhật trạng thái hàng loạt (Còn trống / Cần xác nhận / Tạm hết) cho nhiều căn hộ đã chọn. */
+export async function updateApartmentsStatusBatchClient(
+  apartmentIds: string[],
+  newStatus: "available" | "unconfirmed" | "rented",
+) {
+  try {
+    const uniqueIds = Array.from(new Set(apartmentIds.filter(Boolean)));
+    if (uniqueIds.length === 0) return { error: "Chưa chọn căn hộ nào." };
+    const now = Timestamp.now();
+    const today = todayVietnamIso();
+    await commitChunkedUpdates(uniqueIds, () =>
+      newStatus === "unconfirmed"
+        ? {
+            status: "available" as const,
+            manualUnconfirmed: true,
+            updatedAt: now,
+          }
+        : newStatus === "available"
+          ? {
+              status: "available" as const,
+              manualUnconfirmed: false,
+              availabilityCheckedAt: today,
+              updatedAt: now,
+            }
+          : {
+              status: "rented" as const,
+              manualUnconfirmed: false,
+              updatedAt: now,
+            },
+    );
+    return {
+      success: true as const,
+      updatedCount: uniqueIds.length,
+      availabilityCheckedAt: newStatus === "available" ? today : undefined,
+    };
+  } catch (error) {
+    console.error("updateApartmentsStatusBatchClient:", error);
+    return { error: "Không thể cập nhật trạng thái hàng loạt." };
+  }
+}
+
+/** Gửi thông báo nhắc đối tác đồng bộ trạng thái / Push lên đầu (best-effort, không chặn thao tác lưu chính). */
+export async function notifyPartnerStatusChangeClient(params: {
+  apartmentIds: string[];
+  action: "push" | "status_change";
+  nextState: "available" | "unconfirmed" | "rented";
+}) {
+  try {
+    const user = auth.currentUser;
+    const uniqueIds = Array.from(new Set(params.apartmentIds.filter(Boolean)));
+    if (!user || uniqueIds.length === 0) return { skipped: true as const };
+
+    const token = await user.getIdToken();
+    const res = await fetch("/api/partner-sync/status-notify", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        apartmentIds: uniqueIds,
+        action: params.action,
+        nextState: params.nextState,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      console.warn("notifyPartnerStatusChangeClient:", data?.error || res.status);
+      return { error: data?.error || "Không gửi được nhắc đồng bộ đối tác." };
+    }
+    return data;
+  } catch (error) {
+    console.warn("notifyPartnerStatusChangeClient warning:", error);
+    return { error: "Không gửi được nhắc đồng bộ đối tác." };
+  }
+}
+
 /** Admin gán nhanh hạng mục (CHDV / Chung cư / Nhà nguyên căn / Sàn văn phòng) cho 1 căn. */
 export async function updateAdminApartmentCategoryClient(
   apartmentId: string,

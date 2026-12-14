@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useMemo } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { signOut } from "firebase/auth";
@@ -20,8 +20,8 @@ import {
   Inbox,
   LayoutGrid,
   LogOut,
+  PhoneCall,
   PlusCircle,
-  Search,
   ShieldCheck,
   UserCheck,
   Users,
@@ -39,17 +39,16 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarRail,
-  useSidebar,
 } from "@/components/ui/sidebar";
 import { useAuth as useFirebaseAuth } from "@/firebase/provider";
 import { useToast } from "@/hooks/use-toast";
 import { ADMIN_PATH } from "@/lib/constants";
-import { cn, normalizeSearchText } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 import { useAuth as useAccountAuth } from "@/context/auth-context";
 import { showAccessManagement } from "@/lib/customer-access-policy";
 
 const NAV_BUTTON_CLASS =
-  "h-auto min-h-9 rounded-[6px] px-2.5 py-2 text-sm text-[#2e3033] hover:bg-[#f2f2f3] data-[active=true]:bg-[#f2f2f3] data-[active=true]:font-medium [&>svg]:size-4 group-data-[collapsible=icon]:!size-10 group-data-[collapsible=icon]:!p-2.5";
+  "h-auto min-h-9 rounded-lg px-2.5 py-2 text-sm text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-950 [&>svg]:size-4 [&>svg]:text-slate-500 hover:[&>svg]:text-slate-800 data-[active=true]:bg-slate-900 data-[active=true]:font-medium data-[active=true]:text-white data-[active=true]:[&>svg]:text-white group-data-[collapsible=icon]:!size-10 group-data-[collapsible=icon]:!p-2.5";
 
 type NavItemConfig = {
   href: string;
@@ -58,7 +57,7 @@ type NavItemConfig = {
   icon: LucideIcon;
   isActive?: (pathname: string) => boolean;
   disabled?: boolean;
-  accent?: boolean;
+  primaryCta?: boolean;
 };
 
 type NavSectionConfig = {
@@ -119,7 +118,6 @@ const ADMIN_SECTIONS: NavSectionConfig[] = [
         label: "Deal & Hoa hồng",
         tooltip: "Phễu Deal, Tiến độ thanh toán HH, Doanh thu & Nhắc tái ký",
         icon: Wallet,
-        accent: true,
         isActive: (pathname) => pathname.includes("/deals"),
       },
     ],
@@ -137,11 +135,17 @@ const ADMIN_SECTIONS: NavSectionConfig[] = [
           pathname.includes("/apartments") && !pathname.includes("/new"),
       },
       {
+        href: `/${ADMIN_PATH}/telesale`,
+        label: "Telesale kiểm phòng",
+        tooltip: "Gọi chủ nhà kiểm tra phòng trống & theo dõi tiến độ ngày",
+        icon: PhoneCall,
+        isActive: (pathname) => pathname.includes("/telesale"),
+      },
+      {
         href: `/${ADMIN_PATH}/drafts`,
         label: "Hộp thư nháp",
         tooltip: "Căn hộ kéo tự động từ LDPlayer chờ mở form duyệt đăng",
         icon: Inbox,
-        accent: true,
         isActive: (pathname) => pathname.includes("/drafts"),
       },
       {
@@ -197,7 +201,7 @@ const ADMIN_SECTIONS: NavSectionConfig[] = [
         label: "Thêm căn hộ mới",
         tooltip: "Thêm căn hộ dài hạn",
         icon: PlusCircle,
-        accent: true,
+        primaryCta: true,
         isActive: (pathname) => pathname.includes("/apartments/new"),
       },
       {
@@ -271,11 +275,6 @@ const AGENT_SECTIONS: NavSectionConfig[] = [
     ],
   },
 ];
-
-function matchesNavQuery(label: string, query: string) {
-  if (!query.trim()) return true;
-  return normalizeSearchText(label).includes(normalizeSearchText(query));
-}
 
 function BrandMark() {
   return (
@@ -357,14 +356,13 @@ function NavItem({
         isActive={isActive}
         className={cn(
           NAV_BUTTON_CLASS,
-          item.accent && "text-[#cda533] hover:text-[#cda533]",
+          item.primaryCta &&
+            "bg-[#cda533] font-semibold text-white shadow-sm hover:bg-[#b89127] hover:text-white [&>svg]:text-white hover:[&>svg]:text-white data-[active=true]:bg-[#b89127] data-[active=true]:text-white data-[active=true]:[&>svg]:text-white",
         )}
       >
         <Link href={item.href}>
-          <Icon className={item.accent ? "text-[#cda533]" : undefined} />
-          <span className={item.accent ? "font-semibold text-[#cda533]" : undefined}>
-            {item.label}
-          </span>
+          <Icon />
+          <span>{item.label}</span>
         </Link>
       </SidebarMenuButton>
     </SidebarMenuItem>
@@ -388,10 +386,10 @@ function NavSection({
     <SidebarGroup
       className={cn(
         "p-0",
-        bordered && "border-t border-gray-100 pt-2.5",
+        bordered && "border-t border-slate-100 pt-2.5",
       )}
     >
-      <SidebarGroupLabel className="h-auto px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-[#9ea1a8]">
+      <SidebarGroupLabel className="h-auto px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
         {title}
       </SidebarGroupLabel>
       <SidebarGroupContent>
@@ -411,10 +409,6 @@ export function AdminSidebar() {
   const router = useRouter();
   const pathname = usePathname();
   const { toast } = useToast();
-  const { state, setOpen } = useSidebar();
-  const searchRef = useRef<HTMLInputElement>(null);
-  const [query, setQuery] = useState("");
-  const collapsed = state === "collapsed";
 
   const isAgentRole = userData?.role === "agent";
 
@@ -424,7 +418,6 @@ export function AdminSidebar() {
       .map((section) => ({
         ...section,
         items: section.items.filter((item) => {
-          if (!matchesNavQuery(item.label, query)) return false;
           if (!isAgentRole) {
             if (item.href === `/${ADMIN_PATH}/access` && !showAccessManagement(userData?.role)) {
               return false;
@@ -434,9 +427,7 @@ export function AdminSidebar() {
         }),
       }))
       .filter((section) => section.items.length > 0);
-  }, [query, userData?.role, isAgentRole]);
-
-  const hasResults = sections.length > 0;
+  }, [userData?.role, isAgentRole]);
 
   const handleLogout = async () => {
     try {
@@ -451,28 +442,22 @@ export function AdminSidebar() {
     }
   };
 
-  const handleSearchFocus = () => {
-    if (!collapsed) return;
-    setOpen(true);
-    requestAnimationFrame(() => searchRef.current?.focus());
-  };
-
   return (
     <Sidebar
       collapsible="icon"
-      className="overflow-x-hidden border-r border-gray-200 bg-white [&_[data-sidebar=sidebar]]:bg-white"
+      className="overflow-x-hidden border-r border-slate-200 bg-white [&_[data-sidebar=sidebar]]:bg-white"
     >
-      <SidebarHeader className="gap-3 p-4 pb-2">
+      <SidebarHeader className="border-b border-slate-100 bg-white px-4 py-3.5">
         <Link
           href={`/${ADMIN_PATH}`}
-          className="flex items-center gap-3 overflow-hidden py-1"
+          className="flex items-center gap-3 overflow-hidden"
         >
           <BrandMark />
           <div className="min-w-0 group-data-[collapsible=icon]:hidden">
-            <span className="block truncate text-[15px] font-bold leading-tight text-[#2e3033]">
+            <span className="block truncate text-[15px] font-bold leading-tight text-slate-900">
               Hanoi Residences
             </span>
-            <span className="mt-0.5 inline-flex items-center rounded-full bg-stone-100 px-2 py-0.5 text-[10px] font-bold text-stone-700">
+            <span className="mt-0.5 block truncate text-[11px] font-medium text-slate-500">
               {userData?.role === "director"
                 ? "Tài khoản Giám đốc"
                 : userData?.role === "agent"
@@ -481,23 +466,9 @@ export function AdminSidebar() {
             </span>
           </div>
         </Link>
-
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-[#b9bbc1] group-data-[collapsible=icon]:left-1/2 group-data-[collapsible=icon]:size-6 group-data-[collapsible=icon]:-translate-x-1/2" />
-          <input
-            ref={searchRef}
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onFocus={handleSearchFocus}
-            onClick={handleSearchFocus}
-            placeholder="Tìm menu"
-            className="h-9 w-full rounded-[6px] bg-[#f2f2f3] px-3 pl-9 text-sm text-[#2e3033] outline-none placeholder:text-[13px] placeholder:text-[#b9bbc1] group-data-[collapsible=icon]:h-12 group-data-[collapsible=icon]:cursor-pointer group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:pl-0 group-data-[collapsible=icon]:text-transparent group-data-[collapsible=icon]:placeholder:text-transparent"
-          />
-        </div>
       </SidebarHeader>
 
-      <SidebarContent className="gap-3.5 overflow-x-hidden px-4 py-2">
+      <SidebarContent className="gap-3.5 overflow-x-hidden bg-white px-4 py-3">
         {sections.map((section, idx) => (
           <NavSection
             key={section.id}
@@ -507,14 +478,9 @@ export function AdminSidebar() {
             bordered={idx > 0}
           />
         ))}
-        {!hasResults && (
-          <p className="px-3 text-sm text-[#b9bbc1] group-data-[collapsible=icon]:hidden">
-            Không tìm thấy
-          </p>
-        )}
       </SidebarContent>
 
-      <SidebarFooter className="gap-1 border-t border-gray-100 p-3">
+      <SidebarFooter className="gap-1 border-t border-slate-100 bg-white p-3">
         <SidebarMenu className="gap-1">
           <SidebarMenuItem>
             <SidebarMenuButton
@@ -534,7 +500,7 @@ export function AdminSidebar() {
               onClick={handleLogout}
               className={cn(
                 NAV_BUTTON_CLASS,
-                "text-red-500 hover:bg-red-50 hover:text-red-600",
+                "text-slate-600 [&>svg]:text-slate-500 hover:bg-red-50 hover:text-red-600 hover:[&>svg]:text-red-600",
               )}
             >
               <LogOut />

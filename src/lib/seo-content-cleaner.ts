@@ -175,6 +175,77 @@ export function sanitizeInputForSeoAi(rawText?: string | null): string {
 }
 
 /**
+ * Chuẩn hóa địa chỉ hiển thị công khai từ địa chỉ chính xác:
+ *  - Nếu không có 'ngõ'/'ngách' và bắt đầu bằng chuỗi xoẹt (VD: "92/31/2D Nguyễn Khánh Toàn", "28B/14 Đê La Thành", "88/61/? Giáp Nhị"):
+ *    đoạn xoẹt cuối là số nhà chính xác -> bỏ đoạn cuối, phần còn lại ghi "Ngõ <...> <Tên phố>".
+ *  - Nếu đã có 'ngõ' không kèm số nhà đứng trước và có >= 3 tầng xoẹt (VD: "Ngõ 92/31/2D Nguyễn Khánh Toàn") -> "Ngõ 92/31 Nguyễn Khánh Toàn".
+ *  - Nếu chỉ có 1 số nhà đơn ở đầu (VD: "273 Tôn Đức Thắng") -> "Tôn Đức Thắng".
+ */
+export function sanitizeDisplayAddressFromExact(rawAddress?: string | null): string {
+  const raw = String(rawAddress || "")
+    .replace(/[⁄∕]/g, "/")
+    .replace(VN_PHONE_RE, "")
+    .replace(/\s*[-–—,:|]\s*(?:p\.?\s*|ph[oò]ng\s+|t[aầ]ng\s+)[a-z0-9,/\s]+$/i, "")
+    .trim();
+  if (!raw) return "";
+
+  let work = raw;
+  const ngoIdx = work.search(/(?:^|\s)ng[oõ](?![a-zA-ZÀ-ỹĐđ0-9])/i);
+  const ngachIdx = work.search(/(?:^|\s)(?:ng[aá]ch|h[eẻ]m|ki[eệ]t)(?![a-zA-ZÀ-ỹĐđ0-9])/i);
+
+  if (ngoIdx >= 0 && (ngachIdx < 0 || ngoIdx <= ngachIdx)) {
+    const before = work.slice(0, ngoIdx).trim();
+    const hasPrefixNum = Boolean(before) && /^(?:s[oố]\s*nh[aà]|s[oố]|sn|nh[aà]|\d|\?)/i.test(before);
+    if (!before || hasPrefixNum) {
+      work = work.slice(ngoIdx).trim();
+      if (!hasPrefixNum) {
+        const mChain = work.match(
+          /^(?:ng[oõ])\s+([0-9]+[a-zA-Z]?(?:\s*\/\s*[0-9a-zA-Z?]+){2,})(?:\s*,\s*|\s+)(.+)$/i,
+        );
+        if (mChain) {
+          const segs = mChain[1].split("/").map((s) => s.trim()).filter(Boolean);
+          const tail = mChain[2].replace(/\/\?+/g, "").replace(/^\?+\s*/, "").trim();
+          const kept = segs.slice(0, -1).filter((s) => s !== "?");
+          if (kept.length > 0 && tail.replace(/[^a-zA-ZÀ-ỹĐđ]/g, "").length >= 4) {
+            work = `Ngõ ${kept.join("/")} ${tail}`;
+          }
+        }
+      }
+    }
+  } else if (
+    !/^(?:m[aặ]t\s*ph[oố]|ng[aá]ch|h[eẻ]m|ki[eệ]t|khu|chung\s*c[uư]|vinhomes|t[oò]a)/i.test(work)
+  ) {
+    const mSlash = work.match(
+      /^(?:(?:s[oố]\s*nh[aà]|s[oố]|sn)\s*\.?\s*)?([0-9]+[a-zA-Z]?(?:\s*\/\s*[0-9a-zA-Z?]+)+)(?:\s*,\s*|\s+)(.+)$/i,
+    );
+    if (mSlash) {
+      const segs = mSlash[1].split("/").map((s) => s.trim()).filter(Boolean);
+      const tail = mSlash[2].replace(/\/\?+/g, "").replace(/^\?+\s*/, "").trim();
+      const kept = segs.slice(0, -1).filter((s) => s !== "?");
+      if (kept.length > 0 && tail.replace(/[^a-zA-ZÀ-ỹĐđ]/g, "").length >= 4) {
+        work = `Ngõ ${kept.join("/")} ${tail}`;
+      }
+    } else {
+      const stripped = work
+        .replace(
+          /^(?:(?:s[oố]\s*nh[aà]|s[oố]|sn)\s*\.?\s*)?\d+[a-zA-Z]?(?:[\/\-][\da-zA-Z?]+)*\s*(?:,\s*|\s+)/i,
+          "",
+        )
+        .trim();
+      if (stripped.replace(/[^a-zA-ZÀ-ỹĐđ]/g, "").length >= 4) {
+        work = stripped;
+      }
+    }
+  }
+
+  return work
+    .replace(/\/\?+/g, "")
+    .replace(/^\?+\s*/, "")
+    .replace(/\s{2,}/g, " ")
+    .replace(/^[,.\-\s]+|[,.\-\s]+$/g, "");
+}
+
+/**
  * Tạo chuỗi vị trí công khai an toàn cho prompt AI (KHÔNG lộ số nhà cụ thể hay tên phòng).
  * Ưu tiên `title` (địa chỉ hiển thị đã làm sạch) thay vì `address` nội bộ.
  */
@@ -187,36 +258,7 @@ export function buildPublicLocationForSeo(
   const base = String(title || "").trim() || String(address || "").trim();
   if (!base) return cleanDistrict ? `${cleanDistrict}, Hà Nội` : "Hà Nội";
 
-  let work = base
-    .replace(VN_PHONE_RE, "")
-    // Bỏ phòng/tầng lạc ở cuối hoặc đầu
-    .replace(/\s*[-–—,:|]\s*(?:p\.?\s*|ph[oò]ng\s+|t[aầ]ng\s+)[a-z0-9,/\s]+$/i, "")
-    // Bỏ dấu '?' lạc
-    .replace(/\/\?+/g, "")
-    .replace(/^\?+\s*/, "")
-    .trim();
-
-  // Nếu có 'ngõ' / 'ngo' sau số nhà -> cắt số nhà đứng trước 'ngõ' (không dùng `\b` sau `õ` vì JS `\b` là ASCII)
-  const ngoIdx = work.search(/(?:^|\s)ng[oõ](?![a-zA-ZÀ-ỹĐđ0-9])/i);
-  if (ngoIdx > 0) {
-    const before = work.slice(0, ngoIdx).trim();
-    if (/^(?:s[oố]\s*nh[aà]|s[oố]|sn|nh[aà]|\d|\?)/i.test(before)) {
-      work = work.slice(ngoIdx).trim();
-    }
-  } else if (!/^(?:m[aặ]t\s*ph[oố]|ng[oõ]|ng[aá]ch|khu|chung\s*c[uư]|vinhomes|t[oò]a)/i.test(work)) {
-    // Không có ngõ -> bỏ số nhà đầu dòng (VD: "273 Tôn Đức Thắng" -> "Tôn Đức Thắng", "96/? Đê La Thành" -> "Đê La Thành")
-    const stripped = work
-      .replace(
-        /^(?:(?:s[oố]\s*nh[aà]|s[oố]|sn)\s*\.?\s*)?\d+[a-zA-Z]?(?:[\/\-][\da-zA-Z?]+)*\s*(?:,\s*|\s+)/i,
-        "",
-      )
-      .trim();
-    if (stripped.replace(/[^a-zA-ZÀ-ỹĐđ]/g, "").length >= 4) {
-      work = stripped;
-    }
-  }
-
-  work = work.replace(/\s{2,}/g, " ").replace(/^[,.\-\s]+|[,.\-\s]+$/g, "");
+  const work = sanitizeDisplayAddressFromExact(base);
   if (!work) return cleanDistrict ? `${cleanDistrict}, Hà Nội` : "Hà Nội";
   return work;
 }

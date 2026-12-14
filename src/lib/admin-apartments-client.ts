@@ -15,6 +15,10 @@ import {
 } from "firebase/firestore";
 import { db } from "@/firebase";
 import { APARTMENT_CATEGORIES } from "@/lib/constants";
+import {
+  getApartmentAvailabilityStatus,
+  type ApartmentAvailabilityState,
+} from "@/lib/apartment-availability";
 import { isMissingLeaseTerms } from "@/lib/lease-terms-extractor";
 import {
   planApartmentTextSearch,
@@ -31,6 +35,8 @@ export type AdminCategoryFilter =
   | "missing_code"
   | "unlabeled"
   | "missing_lease_terms";
+
+export type AdminAvailabilityFilter = "all" | ApartmentAvailabilityState;
 
 export type AdminSortOption =
   | "newest"
@@ -146,6 +152,46 @@ function matchesAdminCategoryFilter(
   return apt.category === filter;
 }
 
+function matchesAdminExtraFilters(
+  apt: Apartment,
+  options: {
+    districtFilter: string;
+    availabilityFilter: AdminAvailabilityFilter;
+    roomTypeFilter: string;
+  },
+): boolean {
+  if (
+    options.districtFilter !== "all" &&
+    apt.district !== options.districtFilter
+  ) {
+    return false;
+  }
+  if (
+    options.availabilityFilter !== "all" &&
+    getApartmentAvailabilityStatus(apt).state !== options.availabilityFilter
+  ) {
+    return false;
+  }
+  if (
+    options.roomTypeFilter !== "all" &&
+    apt.roomType !== options.roomTypeFilter
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function availabilitySortRank(apt: Apartment): number {
+  const state = getApartmentAvailabilityStatus(apt).state;
+  if (state === "available") return 0;
+  if (state === "unconfirmed") return 1;
+  return 2;
+}
+
+function recencySeconds(apt: Apartment): number {
+  return Math.max(apt.updatedAt?.seconds ?? 0, apt.createdAt?.seconds ?? 0);
+}
+
 function sortAdminApartments(
   items: Apartment[],
   sortBy: AdminSortOption,
@@ -166,16 +212,15 @@ function sortAdminApartments(
       });
     }
     if (sortBy === "available-first") {
-      const aRented = a.status === "rented" ? 1 : 0;
-      const bRented = b.status === "rented" ? 1 : 0;
-      if (aRented !== bRented) return aRented - bRented;
+      const rankDiff = availabilitySortRank(a) - availabilitySortRank(b);
+      if (rankDiff !== 0) return rankDiff;
     }
     if (relevanceById) {
       const scoreDiff =
         (relevanceById.get(b.id) ?? 0) - (relevanceById.get(a.id) ?? 0);
       if (scoreDiff !== 0) return scoreDiff;
     }
-    return (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0);
+    return recencySeconds(b) - recencySeconds(a);
   });
   return copy;
 }
@@ -286,6 +331,9 @@ export async function listAdminApartmentsPage(options: {
   searchQuery?: string;
   pushRequestedOnly?: boolean;
   categoryFilter?: AdminCategoryFilter;
+  districtFilter?: string;
+  availabilityFilter?: AdminAvailabilityFilter;
+  roomTypeFilter?: string;
   sortBy?: AdminSortOption;
 }): Promise<{
   apartments: Apartment[];
@@ -297,6 +345,9 @@ export async function listAdminApartmentsPage(options: {
   const searchQuery = options.searchQuery?.trim() ?? "";
   const pushRequestedOnly = options.pushRequestedOnly === true;
   const categoryFilter = options.categoryFilter ?? "all";
+  const districtFilter = options.districtFilter ?? "all";
+  const availabilityFilter = options.availabilityFilter ?? "all";
+  const roomTypeFilter = options.roomTypeFilter ?? "all";
   const sortBy = options.sortBy ?? "newest";
   const cursorId = options.cursorId ?? null;
 
@@ -322,11 +373,19 @@ export async function listAdminApartmentsPage(options: {
     // Nhánh 1: Hàng chờ đẩy từ chủ nhà
     if (pushRequestedOnly) {
       const snap = await getDocs(
-        query(col, where("isPushRequested", "==", true), limit(120)),
+        query(col, where("isPushRequested", "==", true)),
       );
       let items = snap.docs
         .map(mapApartment)
-        .filter((apt) => matchesAdminCategoryFilter(apt, categoryFilter));
+        .filter(
+          (apt) =>
+            matchesAdminCategoryFilter(apt, categoryFilter) &&
+            matchesAdminExtraFilters(apt, {
+              districtFilter,
+              availabilityFilter,
+              roomTypeFilter,
+            }),
+        );
       const relevanceById = new Map<string, number>();
       if (plan) {
         items = items.filter((apt) => {
@@ -355,8 +414,13 @@ export async function listAdminApartmentsPage(options: {
     }
 
     const isExplicitCategoryFilter = VALID_CATEGORY_SET.has(categoryFilter);
+    const hasExtraFilters =
+      districtFilter !== "all" ||
+      availabilityFilter !== "all" ||
+      roomTypeFilter !== "all";
     const canUseNativeCursorQuery =
       !plan &&
+      !hasExtraFilters &&
       (categoryFilter === "all" || isExplicitCategoryFilter) &&
       (sortBy === "newest" || sortBy === "price-asc" || sortBy === "price-desc");
 
@@ -464,8 +528,14 @@ export async function listAdminApartmentsPage(options: {
 
     let items = filterAndScore([...byId.values()]);
 
-    items = items.filter((apt) =>
-      matchesAdminCategoryFilter(apt, categoryFilter),
+    items = items.filter(
+      (apt) =>
+        matchesAdminCategoryFilter(apt, categoryFilter) &&
+        matchesAdminExtraFilters(apt, {
+          districtFilter,
+          availabilityFilter,
+          roomTypeFilter,
+        }),
     );
     items = sortAdminApartments(
       items,

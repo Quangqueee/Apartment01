@@ -3,6 +3,7 @@ import { adminAuth, adminDb } from "@/firebase/admin-init";
 import {
   getPartnerSyncConfig,
   type PartnerApartmentInboxItem,
+  type PartnerStatusReminderItem,
   type PartnerSyncOutboxItem,
 } from "@/lib/partner-sync";
 
@@ -48,9 +49,10 @@ export async function GET(request: NextRequest) {
 
     const config = getPartnerSyncConfig();
 
-    const [inboxSnap, outboxSnap] = await Promise.all([
-      adminDb.collection("partner_apartment_inbox").limit(200).get(),
-      adminDb.collection("partner_sync_outbox").limit(200).get(),
+    const [inboxSnap, outboxSnap, remindersSnap] = await Promise.all([
+      adminDb.collection("partner_apartment_inbox").get(),
+      adminDb.collection("partner_sync_outbox").get(),
+      adminDb.collection("partner_status_reminders").get(),
     ]);
 
     const inboxItems = inboxSnap.docs
@@ -69,6 +71,14 @@ export async function GET(request: NextRequest) {
         ),
       );
 
+    const statusReminders = remindersSnap.docs
+      .map((doc) => ({ id: doc.id, ...doc.data() }) as PartnerStatusReminderItem)
+      .sort((a, b) =>
+        String(b.updatedAt || b.receivedAt || "").localeCompare(
+          String(a.updatedAt || a.receivedAt || ""),
+        ),
+      );
+
     return NextResponse.json({
       configStatus: {
         enabled: config.enabled,
@@ -81,6 +91,7 @@ export async function GET(request: NextRequest) {
       },
       inboxItems,
       outboxItems,
+      statusReminders,
     });
   } catch (error) {
     console.error("GET /api/partner-sync/inbox error:", error);

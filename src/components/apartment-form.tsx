@@ -52,6 +52,7 @@ import {
 import {
   saveAdminApartmentClient,
   saveLandlordApartmentClient,
+  notifyPartnerStatusChangeClient,
   type PartnerSyncCreateResult,
 } from "@/lib/apartments-write-client";
 import type { DraftApartmentData } from "@/lib/draft-inbox";
@@ -583,9 +584,8 @@ export default function ApartmentForm({
       electricityFee: initialSeed?.electricityFee || "",
       waterFee: initialSeed?.waterFee || "",
       internetFee: initialSeed?.internetFee || "",
-      deposit: initialSeed?.deposit || (!apartment ? DEFAULT_DEPOSIT : ""),
-      minimumLease:
-        initialSeed?.minimumLease || (!apartment ? DEFAULT_MINIMUM_LEASE : ""),
+      deposit: !apartment ? DEFAULT_DEPOSIT : initialSeed?.deposit || "",
+      minimumLease: !apartment ? DEFAULT_MINIMUM_LEASE : initialSeed?.minimumLease || "",
       availabilityCheckedAt:
         initialSeed?.availabilityCheckedAt ||
         (!apartment ? todayVietnamIso() : ""),
@@ -706,8 +706,8 @@ export default function ApartmentForm({
       electricityFee: "",
       waterFee: "",
       internetFee: "",
-      deposit: autoDraftFees.deposit || DEFAULT_DEPOSIT,
-      minimumLease: autoDraftFees.minimumLease || DEFAULT_MINIMUM_LEASE,
+      deposit: DEFAULT_DEPOSIT,
+      minimumLease: DEFAULT_MINIMUM_LEASE,
       availabilityCheckedAt:
         initialDraft.availabilityCheckedAt || todayVietnamIso(),
       contactPhone: "",
@@ -1233,6 +1233,17 @@ export default function ApartmentForm({
           apartment?.id,
           createRequestIdRef.current || undefined,
         );
+        if (apartment?.id) {
+          const prevAptStatus = apartment.status === "rented" ? "rented" : "available";
+          const nextAptStatus = adminFields.status === "rented" ? "rented" : "available";
+          if (prevAptStatus !== nextAptStatus) {
+            void notifyPartnerStatusChangeClient({
+              apartmentIds: [apartment.id],
+              action: "status_change",
+              nextState: nextAptStatus,
+            });
+          }
+        }
       }
       createRequestIdRef.current = null;
 

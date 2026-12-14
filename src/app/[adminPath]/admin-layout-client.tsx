@@ -32,6 +32,7 @@ function getAdminPageTitle(pathname: string, isAgent = false) {
   if (pathname.includes("/access")) return "Trung tâm điều hành";
   if (pathname.includes("/apartments/new")) return "Thêm căn hộ mới";
   if (pathname.includes("/apartments")) return "Danh sách Căn hộ";
+  if (pathname.includes("/telesale")) return "Telesale kiểm phòng";
   if (pathname.includes("/users")) return isAgent ? "Khách được phân công" : "Khách hàng & Tài khoản";
   if (pathname.includes("/bookings") && !pathname.includes("/stay-bookings")) return isAgent ? "Lịch dẫn khách của tôi" : "Quản lý lịch hẹn";
   if (pathname.includes("/deals")) return "Deal, Doanh thu Hoa hồng & Tái ký";

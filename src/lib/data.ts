@@ -35,9 +35,24 @@ import { APARTMENTS_CACHE_TAG } from "./apartment-cache-tag";
 import { LISTING_REVALIDATE } from "./cache-policy";
 import { mergeFavoriteIds, normalizeFavoriteIds } from "./favorites";
 import { toApartment, toApartmentCardPayload } from "./apartment-mapper";
+import { getApartmentAvailabilityStatus } from "./apartment-availability";
 import { APARTMENT_CATEGORIES, normalizeApartmentCategory } from "./constants";
 
 export { toApartment } from "./apartment-mapper";
+
+function getApartmentRecencySeconds(
+  apt: Pick<Apartment, "createdAt" | "updatedAt">,
+): number {
+  const created = apt.createdAt?.seconds ?? 0;
+  const updated = apt.updatedAt?.seconds ?? 0;
+  return Math.max(created, updated);
+}
+
+function getSearchRelevanceTier(score: number): number {
+  if (score >= 180) return 3; // khớp chính xác mã nguồn / HR / ID / SĐT
+  if (score >= 40) return 2; // khớp chính trên tiêu đề / địa chỉ / quận / loại phòng / hạng mục
+  return 1; // khớp phụ trong mô tả
+}
 
 const FEATURED_DISTRICTS = ["Tây Hồ", "Ba Đình", "Đống Đa", "Cầu Giấy"] as const;
 
@@ -158,7 +173,8 @@ export async function getApartments(
           const match = (!districtArray.length || districtArray.includes(apartment.district))
             && (!roomTypeArray.length || roomTypeArray.includes(apartment.roomType))
             && matchesCategory(apartment)
-            && (!price || isPriceInRange(apartment.price, price));
+            && (!price || isPriceInRange(apartment.price, price))
+            && (sortBy !== "available" || getApartmentAvailabilityStatus(apartment).state === "available");
           return { apartments: match && page <= 1 ? [apartment] : [], totalResults: match ? 1 : 0, nextCursor: null };
         }
       }
@@ -176,7 +192,8 @@ export async function getApartments(
         const matches = (!districtArray.length || districtArray.includes(apartment.district))
           && (!roomTypeArray.length || roomTypeArray.includes(apartment.roomType))
           && matchesCategory(apartment)
-          && (!price || isPriceInRange(apartment.price, price));
+          && (!price || isPriceInRange(apartment.price, price))
+          && (sortBy !== "available" || getApartmentAvailabilityStatus(apartment).state === "available");
         return { apartments: matches && page <= 1 ? [apartment] : [], totalResults: matches ? 1 : 0, nextCursor: null };
       }
     } catch (error) { console.error("Public listing code lookup failed:", error); }
@@ -290,6 +307,11 @@ export async function getApartments(
     );
     const snap = await getDocs(simpleBase);
     let matched = snap.docs.map(toApartment).filter(matchesAllFiltersInMemory);
+    if (sortBy === "available") {
+      matched = matched.filter(
+        (apt) => getApartmentAvailabilityStatus(apt).state === "available",
+      );
+    }
     if (searchPlan) {
       const scored = matched
         .map((apt) => ({
@@ -305,15 +327,30 @@ export async function getApartments(
         .filter((entry) => entry.score > 0);
       scored.sort((a, b) => {
         if (sortBy === "price-asc") {
-          return (a.apt.price || 0) - (b.apt.price || 0) || b.score - a.score;
+          return (
+            (a.apt.price || 0) - (b.apt.price || 0) ||
+            getApartmentRecencySeconds(b.apt) - getApartmentRecencySeconds(a.apt)
+          );
         }
         if (sortBy === "price-desc") {
-          return (b.apt.price || 0) - (a.apt.price || 0) || b.score - a.score;
+          return (
+            (b.apt.price || 0) - (a.apt.price || 0) ||
+            getApartmentRecencySeconds(b.apt) - getApartmentRecencySeconds(a.apt)
+          );
         }
-        if (b.score !== a.score) return b.score - a.score;
-        return (b.apt.createdAt?.seconds || 0) - (a.apt.createdAt?.seconds || 0);
+        const tierDiff =
+          getSearchRelevanceTier(b.score) - getSearchRelevanceTier(a.score);
+        if (tierDiff !== 0) return tierDiff;
+        const recencyDiff =
+          getApartmentRecencySeconds(b.apt) - getApartmentRecencySeconds(a.apt);
+        if (recencyDiff !== 0) return recencyDiff;
+        return b.score - a.score;
       });
       matched = scored.map((entry) => entry.apt);
+    } else if (sortBy === "available" || sortBy === "newest" || !sortBy) {
+      matched.sort(
+        (a, b) => getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
+      );
     }
     return paginateSlice(matched, matched.length);
   };
@@ -324,6 +361,7 @@ export async function getApartments(
   //    có giới hạn và xếp hạng theo độ liên quan (relevance score).
   if (searchPlan) {
     const SEARCH_CANDIDATE_CAP = 500;
+    const BROAD_FALLBACK_CAP = 1000;
     try {
       const anchorSnapshots = await Promise.all(
         searchPlan.firestoreValues.map((value) =>
@@ -342,6 +380,11 @@ export async function getApartments(
       const rankCandidates = (pool: Apartment[]) =>
         pool
           .filter(matchesCategory)
+          .filter(
+            (apt) =>
+              sortBy !== "available" ||
+              getApartmentAvailabilityStatus(apt).state === "available",
+          )
           .map((apt) => ({
             apt,
             score: scoreApartmentSearchMatch(
@@ -359,7 +402,7 @@ export async function getApartments(
       // Fallback thông minh khi từ khóa là prefix, tiện ích (pet/view hồ), hạng mục hoặc nằm trong mô tả
       if (scored.length < 3) {
         const broadSnap = await getDocs(
-          query(buildSortedQuery(undefined), limit(SEARCH_CANDIDATE_CAP)),
+          query(buildSortedQuery(undefined), limit(BROAD_FALLBACK_CAP)),
         );
         for (const docSnap of broadSnap.docs) {
           if (!byId.has(docSnap.id)) {
@@ -371,13 +414,24 @@ export async function getApartments(
 
       scored.sort((a, b) => {
         if (sortBy === "price-asc") {
-          return (a.apt.price || 0) - (b.apt.price || 0) || b.score - a.score;
+          return (
+            (a.apt.price || 0) - (b.apt.price || 0) ||
+            getApartmentRecencySeconds(b.apt) - getApartmentRecencySeconds(a.apt)
+          );
         }
         if (sortBy === "price-desc") {
-          return (b.apt.price || 0) - (a.apt.price || 0) || b.score - a.score;
+          return (
+            (b.apt.price || 0) - (a.apt.price || 0) ||
+            getApartmentRecencySeconds(b.apt) - getApartmentRecencySeconds(a.apt)
+          );
         }
-        if (b.score !== a.score) return b.score - a.score;
-        return (b.apt.createdAt?.seconds || 0) - (a.apt.createdAt?.seconds || 0);
+        const tierDiff =
+          getSearchRelevanceTier(b.score) - getSearchRelevanceTier(a.score);
+        if (tierDiff !== 0) return tierDiff;
+        const recencyDiff =
+          getApartmentRecencySeconds(b.apt) - getApartmentRecencySeconds(a.apt);
+        if (recencyDiff !== 0) return recencyDiff;
+        return b.score - a.score;
       });
 
       const matched = scored.map((entry) => entry.apt);
@@ -397,7 +451,21 @@ export async function getApartments(
   if (categoryArray.length > 0 && !pushCategoryToFirestore) {
     try {
       const snapshot = await getDocs(buildSortedQuery());
-      const matched = snapshot.docs.map(toApartment).filter(matchesCategory);
+      let matched = snapshot.docs.map(toApartment).filter(matchesCategory);
+      if (sortBy === "available") {
+        matched = matched
+          .filter(
+            (apt) => getApartmentAvailabilityStatus(apt).state === "available",
+          )
+          .sort(
+            (a, b) =>
+              getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
+          );
+      } else if (isFilteringPrice && sortBy !== "price-asc" && sortBy !== "price-desc") {
+        matched.sort(
+          (a, b) => getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
+        );
+      }
       return paginateSlice(matched, matched.length);
     } catch (error) {
       console.error("Category-filtered apartment query failed, using fallback:", error);
@@ -406,6 +474,44 @@ export async function getApartments(
       } catch {
         return { apartments: [], totalResults: 0, nextCursor: null };
       }
+    }
+  }
+
+  // Trình xem chỉ các căn "Đang trống" (lọc theo availability state trên ứng dụng, giữ sắp xếp mới nhất)
+  if (sortBy === "available") {
+    try {
+      const snapshot = await getDocs(query(buildSortedQuery(), limit(2000)));
+      const matched = snapshot.docs
+        .map(toApartment)
+        .filter(
+          (apt) =>
+            matchesCategory(apt) &&
+            getApartmentAvailabilityStatus(apt).state === "available",
+        )
+        .sort(
+          (a, b) => getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
+        );
+      return paginateSlice(matched, matched.length);
+    } catch (error) {
+      console.error("Available-only apartment query failed, using fallback:", error);
+      return await fallbackQueryAndFilter();
+    }
+  }
+
+  // Khi lọc theo khoảng giá nhưng giữ sắp xếp "Mới nhất", ưu tiên căn có ngày cập nhật mới hơn lên trước
+  if (isFilteringPrice && sortBy !== "price-asc" && sortBy !== "price-desc") {
+    try {
+      const snapshot = await getDocs(query(buildSortedQuery(), limit(1500)));
+      const matched = snapshot.docs
+        .map(toApartment)
+        .filter(matchesCategory)
+        .sort(
+          (a, b) => getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
+        );
+      return paginateSlice(matched, matched.length);
+    } catch (error) {
+      console.error("Price-filtered newest query failed, using fallback:", error);
+      return await fallbackQueryAndFilter();
     }
   }
 
@@ -629,7 +735,7 @@ export const getCachedPublishedApartments = unstable_cache(
     });
     return cloneListingPage(result);
   },
-  ["published-apartments-v3"],
+  ["published-apartments-v4"],
   { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
 );
 
@@ -669,7 +775,7 @@ export const getCachedLoadMoreApartments = unstable_cache(
       nextCursor: result.nextCursor,
     });
   },
-  ["apartments-load-more-v1"],
+  ["apartments-load-more-v2"],
   { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
 );
 

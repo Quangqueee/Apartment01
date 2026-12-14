@@ -10,6 +10,7 @@ import {
   Link as LinkIcon,
   Clock,
   ArrowRight,
+  ArrowUpCircle,
   ChevronLeft,
   ChevronRight,
   X,
@@ -20,6 +21,9 @@ import {
   Copy,
   FolderPlus,
   ShoppingBag,
+  Pencil,
+  ShieldCheck,
+  Hash,
 } from "lucide-react";
 import { Apartment } from "@/lib/types";
 import ClientFormattedDate from "@/components/client-formatted-date";
@@ -29,9 +33,19 @@ import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
-import { getDisplaySourceCode } from "@/lib/source-code";
-import { ROOM_TYPES, getApartmentCategoryMeta } from "@/lib/constants";
-import { getApartmentAvailabilityStatus } from "@/lib/apartment-availability";
+import { getDisplaySourceCode, getPublicListingCode } from "@/lib/source-code";
+import { ADMIN_PATH, ROOM_TYPES, getApartmentCategoryMeta } from "@/lib/constants";
+import {
+  getApartmentAvailabilityStatus,
+  todayVietnamIso,
+  type ApartmentAvailabilityState,
+} from "@/lib/apartment-availability";
+import {
+  notifyPartnerStatusChangeClient,
+  pushApartmentClient,
+  updateAdminApartmentStatusClient,
+} from "@/lib/apartments-write-client";
+import { revalidateApartmentCacheAction } from "@/app/actions";
 import Link from "next/link";
 import Header from "@/components/header";
 import Footer from "@/components/footer";
@@ -444,8 +458,11 @@ export default function ApartmentDetailsPageClient({
   const { toast } = useToast();
   const router = useRouter();
 
-  const apartment = initialApartment;
-  const apartmentId = initialApartment.id;
+  const [apartment, setApartment] = useState<Apartment>(initialApartment);
+  useEffect(() => {
+    setApartment(initialApartment);
+  }, [initialApartment]);
+  const apartmentId = apartment.id;
   const compared = isCompared(apartmentId);
   const inProposalCart = isInProposalCart(apartmentId);
   const inViewingCart = isInViewingCart(apartmentId);
@@ -458,6 +475,9 @@ export default function ApartmentDetailsPageClient({
   const [zaloCopied, setZaloCopied] = useState(false);
   const [isGalleryLightboxOpen, setIsGalleryLightboxOpen] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
+  const [adminStatusSaving, setAdminStatusSaving] =
+    useState<ApartmentAvailabilityState | null>(null);
+  const [adminPushing, setAdminPushing] = useState(false);
   const infoCopyRef = useRef<HTMLTextAreaElement>(null);
   const infoCopyLockRef = useRef(false);
 
@@ -493,6 +513,135 @@ export default function ApartmentDetailsPageClient({
     apartment.id,
     apartment.publicNumber,
   );
+  const publicListingCode = getPublicListingCode(
+    apartment.id,
+    apartment.publicNumber,
+  );
+  const internalSourceCode = apartment.sourceCode?.trim() || "Chưa có";
+
+  const copyQuickField = async (value: string, label: string) => {
+    if (!value || value === "Chưa có" || value === "Chưa cập nhật" || value === "Chưa cấp mã") {
+      return;
+    }
+    const ok =
+      copyFromElement(infoCopyRef.current, value) ||
+      copyTextNow(value) ||
+      (await copyOrShareText(value, { title: label })) === "copied";
+    if (ok) {
+      toast({
+        title: `Đã sao chép ${label}`,
+        description: value,
+        duration: 1800,
+      });
+    }
+  };
+
+  const handleAdminStatusChange = async (
+    nextState: ApartmentAvailabilityState,
+  ) => {
+    if (!isAdmin || adminStatusSaving || adminPushing) return;
+    const prevSnapshot = {
+      status: apartment.status,
+      manualUnconfirmed: apartment.manualUnconfirmed,
+      availabilityCheckedAt: apartment.availabilityCheckedAt,
+      updatedAt: apartment.updatedAt,
+    };
+    const today = todayVietnamIso();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const optimisticPatch: Partial<Apartment> =
+      nextState === "unconfirmed"
+        ? {
+            status: "available",
+            manualUnconfirmed: true,
+            updatedAt: { seconds: nowSec, nanoseconds: 0 },
+          }
+        : nextState === "available"
+          ? {
+              status: "available",
+              manualUnconfirmed: false,
+              availabilityCheckedAt: today,
+              updatedAt: { seconds: nowSec, nanoseconds: 0 },
+            }
+          : {
+              status: "rented",
+              manualUnconfirmed: false,
+              updatedAt: { seconds: nowSec, nanoseconds: 0 },
+            };
+
+    setAdminStatusSaving(nextState);
+    setApartment((prev) => ({ ...prev, ...optimisticPatch }));
+    try {
+      const result = await updateAdminApartmentStatusClient(
+        apartment.id,
+        nextState,
+      );
+      if (result.error) {
+        setApartment((prev) => ({ ...prev, ...prevSnapshot }));
+        toast({
+          variant: "destructive",
+          title: "Không cập nhật được trạng thái",
+          description: result.error,
+        });
+        return;
+      }
+      void revalidateApartmentCacheAction(apartment.id);
+      void notifyPartnerStatusChangeClient({
+        apartmentIds: [apartment.id],
+        action: "status_change",
+        nextState,
+      });
+      toast({
+        title:
+          nextState === "available"
+            ? "Đã chuyển sang Còn trống (làm mới 30 ngày)"
+            : nextState === "unconfirmed"
+              ? "Đã chuyển sang Cần xác nhận"
+              : "Đã chuyển sang Tạm hết (Đã thuê)",
+        className: "bg-emerald-50 text-emerald-900 border-emerald-200",
+      });
+    } finally {
+      setAdminStatusSaving(null);
+    }
+  };
+
+  const handleAdminPush = async () => {
+    if (!isAdmin || adminPushing || adminStatusSaving) return;
+    setAdminPushing(true);
+    try {
+      const result = await pushApartmentClient(apartment.id);
+      if (result.error) {
+        toast({
+          variant: "destructive",
+          title: "Không thể push căn hộ",
+          description: result.error,
+        });
+        return;
+      }
+      const nowSec = Math.floor(Date.now() / 1000);
+      const tsLike = { seconds: nowSec, nanoseconds: 0 };
+      setApartment((prev) => ({
+        ...prev,
+        status: "available",
+        manualUnconfirmed: false,
+        availabilityCheckedAt: todayVietnamIso(),
+        updatedAt: tsLike,
+        createdAt: tsLike,
+      }));
+      void revalidateApartmentCacheAction(apartment.id);
+      void notifyPartnerStatusChangeClient({
+        apartmentIds: [apartment.id],
+        action: "push",
+        nextState: "available",
+      });
+      toast({
+        title: "Đã Push căn hộ lên đầu & đánh dấu Còn trống!",
+        description: "Trạng thái và ngày cập nhật đã được làm mới trên website.",
+        className: "bg-emerald-50 text-emerald-900 border-emerald-200",
+      });
+    } finally {
+      setAdminPushing(false);
+    }
+  };
 
   const handleDownloadImages = async () => {
     const images = apartment.imageUrls;
@@ -769,7 +918,8 @@ export default function ApartmentDetailsPageClient({
     let copyText = "";
 
     if (isAdmin) {
-      copyText = `📍 Mã căn: ${displaySourceCode}\n`;
+      copyText = `📍 Mã nội bộ: ${internalSourceCode} | Mã public: ${publicListingCode}\n`;
+      copyText += `🏠 Địa chỉ chính xác: ${apartment.address || "Chưa cập nhật"} (${apartment.district || "Hà Nội"})\n`;
       copyText += `💰 Giá: ${formatPrice(apartment.price)}/tháng\n`;
       copyText += `🤝 Hoa hồng: ${formatCommission(apartment.commission)}\n`;
       copyText += `📞 Số liên hệ hiển thị: ${apartment.landlordPhoneNumber || "Chưa có"}\n`;
@@ -991,22 +1141,125 @@ export default function ApartmentDetailsPageClient({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-0 lg:gap-10">
             <div className="lg:col-span-8">
               <div className="pt-5 pb-5 md:pt-1 md:pb-6 space-y-4">
-                <div className="space-y-2">
-                  <p className="text-xs font-medium text-stone-500">
-                    {isCollaborator ? "Mã nguồn" : "Mã căn"}{" "}
-                    <span className="font-bold tracking-wide text-stone-900">
-                      {displaySourceCode}
+                {/* Dải meta trên tiêu đề: Hạng mục + Trạng thái + Mã căn */}
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center rounded-lg border border-stone-200 bg-stone-100/80 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-stone-700">
+                      {categoryMeta.label}
                     </span>
-                  </p>
-                  <h1 className="text-[24px] md:text-[32px] font-bold text-stone-900 leading-[1.2] tracking-[-0.02em] font-airbnb">
+
+                    <span
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold",
+                        statusPillClass,
+                      )}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={cn("h-2 w-2 rounded-full", statusDotColor)}
+                      />
+                      {statusLabel}
+                    </span>
+
+                    {isAdmin ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void copyQuickField(internalSourceCode, "mã nội bộ")
+                          }
+                          title="Sao chép mã nguồn nội bộ"
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-2.5 py-1 font-mono text-xs font-bold text-white transition-colors hover:bg-stone-800"
+                        >
+                          <span>Nội bộ: {internalSourceCode}</span>
+                          <Copy className="h-3 w-3 text-stone-300" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void copyQuickField(publicListingCode, "mã public")
+                          }
+                          title="Sao chép mã public"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#cda533]/50 bg-[#faf7f0] px-2.5 py-1 font-mono text-xs font-bold text-stone-900 transition-colors hover:bg-[#cda533]/20"
+                        >
+                          <span>Public: {publicListingCode}</span>
+                          <Copy className="h-3 w-3 text-[#9b8052]" />
+                        </button>
+                      </>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-xs font-medium text-stone-500">
+                        {isCollaborator ? "Mã nguồn:" : "Mã căn:"}{" "}
+                        <strong className="font-bold tracking-wide text-stone-900">
+                          {displaySourceCode}
+                        </strong>
+                      </span>
+                    )}
+                  </div>
+
+                  <h1 className="text-[22px] md:text-[30px] font-bold text-stone-900 leading-[1.24] tracking-[-0.02em] font-airbnb">
                     {isCollaborator
                       ? apartment.title
                       : apartment.aiContent?.seoTitle || apartment.title}
                   </h1>
                 </div>
 
-                {/* Thanh hành động gọn gàng, rõ nghĩa */}
-                <div className="flex flex-wrap items-center gap-2">
+                {/* Vị trí, địa chỉ chính xác (Admin/GĐ) & thời gian cập nhật */}
+                <div className="flex flex-col gap-1.5 text-sm text-stone-600">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-stone-700">
+                      <MapPin
+                        aria-hidden="true"
+                        className="h-4 w-4 text-stone-500 shrink-0"
+                      />
+                      {apartment.district
+                        ? `${apartment.district}, Hà Nội`
+                        : "Hà Nội"}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 text-xs text-stone-500">
+                      <Clock
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5 shrink-0"
+                      />
+                      Cập nhật: <ClientFormattedDate date={displayDate} />
+                    </span>
+                    <div className="hidden md:flex items-baseline gap-1 lg:hidden ml-auto">
+                      <span className="text-2xl font-bold tracking-tight text-stone-900">
+                        {formattedPrice}
+                      </span>
+                      <span className="text-sm font-normal text-stone-500">
+                        /tháng
+                      </span>
+                    </div>
+                  </div>
+
+                  {isAdmin && (
+                    <div className="inline-flex flex-wrap items-center gap-2 rounded-xl border border-amber-200/80 bg-[#faf7f0] px-3 py-2 text-xs text-stone-800">
+                      <span className="font-bold uppercase tracking-wider text-[#9b8052]">
+                        Địa chỉ chính xác:
+                      </span>
+                      <span className="font-semibold text-stone-900">
+                        {apartment.address?.trim() || "Chưa cập nhật"}
+                      </span>
+                      {apartment.address?.trim() && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void copyQuickField(
+                              apartment.address,
+                              "địa chỉ chính xác",
+                            )
+                          }
+                          className="ml-auto inline-flex items-center gap-1 rounded-md border border-[#cda533]/40 bg-white px-2 py-0.5 text-[11px] font-semibold text-stone-700 hover:bg-amber-50"
+                        >
+                          <Copy className="h-3 w-3" /> Copy
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Thanh hành động gọn gàng, nhóm trực quan */}
+                <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-stone-200/80 bg-stone-50/70 p-2">
                   <button
                     type="button"
                     onClick={handleFavoriteToggle}
@@ -1159,46 +1412,208 @@ export default function ApartmentDetailsPageClient({
                   )}
                 </div>
 
-                {/* Vị trí & thời gian cập nhật */}
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm text-stone-600">
-                  <span className="inline-flex items-center gap-1.5 font-medium text-stone-700">
-                    <MapPin aria-hidden="true" className="h-4 w-4 text-stone-500 shrink-0" />
-                    {apartment.district ? `${apartment.district}, Hà Nội` : "Hà Nội"}
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 text-xs text-stone-500">
-                    <Clock aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-                    Cập nhật: <ClientFormattedDate date={displayDate} />
-                  </span>
-                </div>
-
-                {/* Một trạng thái duy nhất + giá thuê trên desktop */}
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-0.5">
-                  <span
-                    className={cn(
-                      "inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs md:text-sm font-semibold",
-                      statusPillClass,
-                    )}
+                {/* Khối Quản trị nhanh chỉ dành cho Admin & Giám đốc */}
+                {isAdmin && (
+                  <section
+                    aria-label="Quản trị nhanh căn hộ"
+                    className="rounded-2xl border border-[#cda533]/45 bg-white p-4 shadow-[0_6px_24px_rgba(28,25,23,0.05)] space-y-3.5"
                   >
-                    <span
-                      aria-hidden="true"
-                      className={cn("h-2 w-2 rounded-full", statusDotColor)}
-                    />
-                    {statusLabel}
-                  </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-stone-100 pb-3">
+                      <div className="flex items-center gap-2">
+                        <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#faf7f0] text-[#9b8052] border border-[#cda533]/30">
+                          <ShieldCheck className="h-4 w-4" />
+                        </span>
+                        <div>
+                          <p className="text-xs font-bold uppercase tracking-wider text-stone-900">
+                            Quản trị nhanh (Admin / Giám đốc)
+                          </p>
+                          <p className="text-[11px] text-stone-500">
+                            Sửa trực tiếp, đổi trạng thái phòng hoặc Push lên đầu trang
+                          </p>
+                        </div>
+                      </div>
 
-                  <div className="hidden md:flex items-baseline gap-1 lg:hidden">
-                    <span className="text-2xl font-bold tracking-tight text-stone-900">
-                      {formattedPrice}
-                    </span>
-                    <span className="text-sm font-normal text-stone-500">
-                      /tháng
-                    </span>
-                  </div>
-                </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Link
+                          href={`/${ADMIN_PATH}/apartments/${apartment.id}/edit`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs font-bold text-stone-800 transition-all hover:border-stone-900 hover:bg-stone-900 hover:text-white active:scale-[0.98]"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          Sửa nhanh
+                        </Link>
+
+                        <button
+                          type="button"
+                          onClick={() => void handleAdminPush()}
+                          disabled={adminPushing || !!adminStatusSaving}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition-all hover:bg-blue-700 active:scale-[0.98] disabled:opacity-60"
+                        >
+                          {adminPushing ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <ArrowUpCircle className="h-3.5 w-3.5" />
+                          )}
+                          Push lên đầu
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Đổi nhanh 3 trạng thái */}
+                    <div className="space-y-1.5">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
+                        Chỉnh nhanh trạng thái phòng
+                      </p>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                        {(
+                          [
+                            {
+                              state: "available" as const,
+                              label: "Còn trống",
+                              dotClass: "bg-emerald-500",
+                              activeClass:
+                                "border-emerald-500 bg-emerald-50 text-emerald-900 ring-1 ring-emerald-500/30",
+                            },
+                            {
+                              state: "unconfirmed" as const,
+                              label: "Cần xác nhận",
+                              dotClass: "bg-amber-500",
+                              activeClass:
+                                "border-amber-500 bg-amber-50 text-amber-900 ring-1 ring-amber-500/30",
+                            },
+                            {
+                              state: "rented" as const,
+                              label: "Tạm hết (Đã thuê)",
+                              dotClass: "bg-stone-500",
+                              activeClass:
+                                "border-stone-500 bg-stone-100 text-stone-900 ring-1 ring-stone-400/40",
+                            },
+                          ] as const
+                        ).map((opt) => {
+                          const isCurrent = availability.state === opt.state;
+                          const isSavingThis = adminStatusSaving === opt.state;
+                          return (
+                            <button
+                              key={opt.state}
+                              type="button"
+                              disabled={!!adminStatusSaving || adminPushing}
+                              onClick={() =>
+                                void handleAdminStatusChange(opt.state)
+                              }
+                              className={cn(
+                                "flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition-all active:scale-[0.99] disabled:opacity-60",
+                                isCurrent
+                                  ? opt.activeClass
+                                  : "border-stone-200 bg-stone-50/70 text-stone-700 hover:border-stone-300 hover:bg-white",
+                              )}
+                            >
+                              <span className="inline-flex items-center gap-2">
+                                {isSavingThis ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <span
+                                    className={cn(
+                                      "h-2.5 w-2.5 rounded-full",
+                                      opt.dotClass,
+                                    )}
+                                  />
+                                )}
+                                <span>{opt.label}</span>
+                              </span>
+                              {isCurrent && <Check className="h-3.5 w-3.5" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* 3 ô thông tin nội bộ bắt buộc: Địa chỉ chính xác + Mã nguồn nội bộ + Mã nguồn Public */}
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                      <div className="rounded-xl border border-stone-200/80 bg-stone-50/70 p-3">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[11px] font-semibold text-stone-500">
+                            Địa chỉ chính xác
+                          </span>
+                          {apartment.address?.trim() && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void copyQuickField(
+                                  apartment.address,
+                                  "địa chỉ chính xác",
+                                )
+                              }
+                              className="text-stone-400 hover:text-stone-800"
+                              title="Sao chép địa chỉ"
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        <p className="mt-1 text-xs font-bold text-stone-900 break-words">
+                          {apartment.address?.trim() || "Chưa cập nhật"}
+                        </p>
+                      </div>
+
+                      <div className="rounded-xl border border-stone-200/80 bg-stone-50/70 p-3">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-stone-500">
+                            <Hash className="h-3 w-3" /> Mã nguồn nội bộ
+                          </span>
+                          {apartment.sourceCode?.trim() && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void copyQuickField(
+                                  internalSourceCode,
+                                  "mã nội bộ",
+                                )
+                              }
+                              className="text-stone-400 hover:text-stone-800"
+                              title="Sao chép mã nội bộ"
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        <p className="mt-1 font-mono text-xs font-bold text-stone-900 break-all">
+                          {internalSourceCode}
+                        </p>
+                      </div>
+
+                      <div className="rounded-xl border border-[#cda533]/35 bg-[#faf7f0]/70 p-3">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#9b8052]">
+                            <Hash className="h-3 w-3" /> Mã nguồn Public
+                          </span>
+                          {publicListingCode !== "Chưa cấp mã" && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void copyQuickField(
+                                  publicListingCode,
+                                  "mã public",
+                                )
+                              }
+                              className="text-[#9b8052] hover:text-stone-900"
+                              title="Sao chép mã public"
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        <p className="mt-1 font-mono text-xs font-bold text-stone-900 break-all">
+                          {publicListingCode}
+                        </p>
+                      </div>
+                    </div>
+                  </section>
+                )}
 
                 {/* Nhóm tag đặc trưng kiểu Nestliving — chỉ hiển thị cho khách thuê, ẩn với CTV/Admin/Giám đốc */}
                 {!isCollaborator && (
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
                     {publicMetaTags.map((tag) => (
                       <span
                         key={tag}
@@ -1218,6 +1633,8 @@ export default function ApartmentDetailsPageClient({
               <ApartmentInformation
                 apartment={apartment}
                 displayCode={displaySourceCode}
+                internalCode={internalSourceCode}
+                publicCode={publicListingCode}
                 formattedPrice={formattedPrice}
                 availability={availability}
                 isCollaborator={isCollaborator}

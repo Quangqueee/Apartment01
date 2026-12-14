@@ -45,6 +45,8 @@ test("getPartnerSyncConfig normalizes domains and wires multi-domain fallbacks",
     "https://hunganhland.com/api/partner-sync/apartments",
     "https://haland.com/api/partner-sync/apartments",
     "https://hunganhland--hunganhland-94ddc.asia-southeast1.hosted.app/api/partner-sync/apartments",
+    "https://hunganhland-94ddc.web.app/api/partner-sync/apartments",
+    "https://hunganhland-94ddc.firebaseapp.com/api/partner-sync/apartments",
   ]);
 
   const site2Cfg = getPartnerSyncConfig({
@@ -56,6 +58,8 @@ test("getPartnerSyncConfig normalizes domains and wires multi-domain fallbacks",
   assert.deepEqual(site2Cfg.targetUrls, [
     "https://hanoiresidences.site/api/partner-sync/apartments",
     "https://hanoiresidences.com/api/partner-sync/apartments",
+    "https://quang-apartment.web.app/api/partner-sync/apartments",
+    "https://quang-apartment.firebaseapp.com/api/partner-sync/apartments",
   ]);
 });
 

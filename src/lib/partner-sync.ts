@@ -20,27 +20,54 @@ export interface PartnerSyncConfig {
 }
 
 export const PARTNER_SYNC_ENDPOINT_PATH = "/api/partner-sync/apartments";
+export const PARTNER_SYNC_STATUS_ENDPOINT_PATH =
+  "/api/partner-sync/status-reminders";
+
+/** Chuyển danh sách URL đồng bộ chính/dự phòng sang endpoint khác trên cùng origin đối tác. */
+export function derivePartnerSyncEndpointUrls(
+  targetUrls: string[],
+  endpointPath: string,
+): string[] {
+  const normalizedPath = endpointPath.startsWith("/")
+    ? endpointPath
+    : `/${endpointPath}`;
+  const out: string[] = [];
+  for (const rawUrl of targetUrls) {
+    try {
+      const parsed = new URL(rawUrl);
+      parsed.pathname = normalizedPath;
+      parsed.search = "";
+      parsed.hash = "";
+      out.push(parsed.toString());
+    } catch {
+      // skip invalid url
+    }
+  }
+  return Array.from(new Set(out));
+}
 
 /**
  * Tên miền dự phòng mặc định theo mã hệ thống để đồng bộ không bị gián đoạn
  * khi một trong các tên miền chưa trỏ DNS, đang chuyển miền hoặc tạm lỗi.
  */
 const DEFAULT_PARTNER_FALLBACK_TARGETS: Record<string, string[]> = {
-  // Website 1 (Hanoi Residences) -> gửi sang Website 2 (Hùng Anh Land)
+  // Website 1 (Hanoi Residences) -> gửi sang Website 2 (Hùng Anh Land) qua các link gốc Firebase dự phòng
   hanoiresidences: [
     "https://hunganhland--hunganhland-94ddc.asia-southeast1.hosted.app/api/partner-sync/apartments",
-    "https://hunganhland.com/api/partner-sync/apartments",
-    "https://haland.com/api/partner-sync/apartments",
+    "https://hunganhland-94ddc.web.app/api/partner-sync/apartments",
+    "https://hunganhland-94ddc.firebaseapp.com/api/partner-sync/apartments",
   ],
   "hanoi-residences": [
     "https://hunganhland--hunganhland-94ddc.asia-southeast1.hosted.app/api/partner-sync/apartments",
-    "https://hunganhland.com/api/partner-sync/apartments",
-    "https://haland.com/api/partner-sync/apartments",
+    "https://hunganhland-94ddc.web.app/api/partner-sync/apartments",
+    "https://hunganhland-94ddc.firebaseapp.com/api/partner-sync/apartments",
   ],
   // Website 2 (Hùng Anh Land) -> gửi sang Website 1 (Hanoi Residences)
   hunganhland: [
     "https://hanoiresidences.site/api/partner-sync/apartments",
     "https://hanoiresidences.com/api/partner-sync/apartments",
+    "https://quang-apartment.web.app/api/partner-sync/apartments",
+    "https://quang-apartment.firebaseapp.com/api/partner-sync/apartments",
   ],
 };
 
@@ -207,6 +234,93 @@ export interface PartnerSyncOutboxItem {
   updatedAt: string;
 }
 
+export type PartnerStatusReminderAction = "push" | "status_change" | "price_change";
+export type PartnerStatusReminderState = "available" | "unconfirmed" | "rented";
+export type PartnerStatusReminderStatus = "pending" | "applied" | "dismissed";
+
+export const partnerSyncStatusEventItemSchema = z.object({
+  apartmentId: z.string().trim().min(1).max(128),
+  publicNumber: z.number().int().positive().nullable().optional(),
+  title: z.string().trim().max(300).optional().default(""),
+  sourceCode: z.string().trim().max(100).optional().default(""),
+  address: z.string().trim().max(500).optional().default(""),
+  district: z.string().trim().max(150).optional().default(""),
+  price: z.number().finite().nonnegative().optional().default(0),
+  availabilityCheckedAt: z.string().trim().max(20).optional().default(""),
+  linkedOriginSiteId: z.string().trim().max(80).optional().default(""),
+  linkedOriginApartmentId: z.string().trim().max(128).optional().default(""),
+});
+
+export const partnerSyncStatusEventSchema = z.object({
+  originSiteId: z.string().trim().min(2).max(80),
+  sentAt: z.string().trim().min(1).max(60),
+  action: z.enum(["push", "status_change", "price_change"]),
+  nextState: z.enum(["available", "unconfirmed", "rented"]),
+  actorName: z.string().trim().max(120).optional().default(""),
+  eventId: z.string().trim().max(128).optional().default(""),
+  syncHop: z.number().int().min(0).max(5).optional().default(0),
+  triggerSource: z
+    .enum(["telesale", "admin", "detail", "unknown"])
+    .optional()
+    .default("unknown"),
+  suggestedPush: z.boolean().optional().default(false),
+  items: z.array(partnerSyncStatusEventItemSchema).min(1),
+});
+
+export type PartnerSyncStatusEventPayload = z.infer<
+  typeof partnerSyncStatusEventSchema
+>;
+
+export interface PartnerStatusReminderItem {
+  id: string;
+  originSiteId: string;
+  originApartmentId: string;
+  originPublicNumber?: number | null;
+  title: string;
+  sourceCode?: string;
+  address?: string;
+  district?: string;
+  price?: number;
+  action: PartnerStatusReminderAction;
+  nextState: PartnerStatusReminderState;
+  suggestedPrice?: number;
+  availabilityCheckedAt?: string;
+  actorName?: string;
+  eventId?: string;
+  syncHop?: number;
+  triggerSource?: "telesale" | "admin" | "detail" | "unknown";
+  suggestedPush?: boolean;
+  matchedApartmentId?: string;
+  matchedPublicNumber?: number | null;
+  matchedTitle?: string;
+  matchedSourceCode?: string;
+  reminderStatus: PartnerStatusReminderStatus;
+  receivedAt: string;
+  updatedAt: string;
+  resolvedAt?: string;
+  resolvedByUid?: string;
+  resolvedByName?: string;
+}
+
+export function normalizePartnerSiteId(siteId?: string | null): string {
+  return String(siteId || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+}
+
+/** ID xác định theo (originSiteId, originApartmentId) để cập nhật nối tiếp khi đối tác đổi trạng thái/push lại. */
+export function buildPartnerStatusReminderId(
+  originSiteId: string,
+  originApartmentId: string,
+): string {
+  const hash = createHash("sha256")
+    .update(`${originSiteId.trim()}::${originApartmentId.trim()}`)
+    .digest("hex")
+    .slice(0, 32);
+  return `psrem_${hash}`;
+}
+
 /**
  * Tạo chữ ký HMAC-SHA256 cho payload gửi sang đối tác: HMAC(secret, `${timestamp}.${rawBody}`).
  */
@@ -268,14 +382,22 @@ export function verifyPartnerSyncRequest(params: {
   }
 
   // Chống tự bắn về chính mình (loop guard)
-  if (originSite === localSiteId) {
+  const normOrigin = normalizePartnerSiteId(originSite);
+  const normLocal = normalizePartnerSiteId(localSiteId);
+  if (normOrigin && normLocal && normOrigin === normLocal) {
     return {
       ok: false,
       reason: "Từ chối đồng bộ: originSiteId trùng với hệ thống hiện tại.",
     };
   }
 
-  if (allowedOriginSites.length > 0 && !allowedOriginSites.includes(originSite)) {
+  const normalizedAllowed = allowedOriginSites
+    .map((s) => normalizePartnerSiteId(s))
+    .filter(Boolean);
+  if (
+    normalizedAllowed.length > 0 &&
+    !normalizedAllowed.includes(normOrigin)
+  ) {
     return {
       ok: false,
       reason: `Website nguồn (${originSite}) không nằm trong danh sách đối tác được phép.`,
