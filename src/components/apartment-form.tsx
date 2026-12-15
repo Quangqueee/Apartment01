@@ -185,6 +185,7 @@ const formSchema = z
     deposit: z.string().max(100).optional(),
     minimumLease: z.string().max(100).optional(),
     availabilityCheckedAt: z.string().optional(),
+    expectedAvailableDate: z.string().optional(),
     contactPhone: z.string().optional(),
   })
   .superRefine((data, ctx) => {
@@ -589,6 +590,7 @@ export default function ApartmentForm({
       availabilityCheckedAt:
         initialSeed?.availabilityCheckedAt ||
         (!apartment ? todayVietnamIso() : ""),
+      expectedAvailableDate: apartment?.expectedAvailableDate || "",
       contactPhone: apartment?.contactPhone || "",
     },
   });
@@ -649,6 +651,7 @@ export default function ApartmentForm({
         deposit: apartment.deposit || "",
         minimumLease: apartment.minimumLease || "",
         availabilityCheckedAt: apartment.availabilityCheckedAt || "",
+        expectedAvailableDate: apartment.expectedAvailableDate || "",
         contactPhone: apartment.contactPhone || "",
       });
 
@@ -710,6 +713,7 @@ export default function ApartmentForm({
       minimumLease: DEFAULT_MINIMUM_LEASE,
       availabilityCheckedAt:
         initialDraft.availabilityCheckedAt || todayVietnamIso(),
+      expectedAvailableDate: "",
       contactPhone: "",
     });
     setPreviewItems(createInitialPreviewItems(draftImages));
@@ -1146,6 +1150,7 @@ export default function ApartmentForm({
         deposit: values.deposit,
         minimumLease: values.minimumLease,
         availabilityCheckedAt: values.availabilityCheckedAt,
+        expectedAvailableDate: values.expectedAvailableDate || "",
         aiContent: aiContentData,
         address: values.address || "",
         landlordPhoneNumber:
@@ -1641,7 +1646,27 @@ export default function ApartmentForm({
                             />
                           </FormControl>
                           <FormDescription className="text-[11px]">
-                            Tự chuyển nhãn &ldquo;Cần xác nhận&rdquo; sau 30 ngày kể từ ngày này.
+                            Tự chuyển nhãn &ldquo;Cần xác nhận&rdquo; sau 20 ngày kể từ ngày này.
+                          </FormDescription>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="expectedAvailableDate"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>Dự kiến ngày trống</FormLabel>
+                          <FormControl>
+                            <Input
+                              type="date"
+                              {...field}
+                              value={field.value || ""}
+                            />
+                          </FormControl>
+                          <FormDescription className="text-[11px]">
+                            Nếu nhập ngày tương lai, căn giữ Tạm hết kèm nhãn Dự kiến trống; đúng ngày sẽ tự thành Đang trống trong 20 ngày.
                           </FormDescription>
                           <FormMessage />
                         </FormItem>

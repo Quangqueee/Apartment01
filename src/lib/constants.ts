@@ -76,7 +76,7 @@ export const SORT_OPTIONS = [
   { label: "Giá: Cao đến thấp", value: "price-desc" },
 ];
 
-export const MAX_APARTMENT_IMAGES = 15;
+export const MAX_APARTMENT_IMAGES = 20;
 
 // ===== Căn hộ ngắn hạn =====
 /** Hiện danh sách, chi tiết và luồng gửi yêu cầu đặt căn ngắn hạn. */

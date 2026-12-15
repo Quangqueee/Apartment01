@@ -20,6 +20,7 @@ import { Calendar } from "@/components/ui/calendar";
 import { getUnavailableDatesClient } from "@/lib/short-term-data-client";
 import { getStayBookedIntervalsAction } from "@/app/stay-actions";
 import { ROOM_TYPES } from "@/lib/constants";
+import { getDownloadListingCode } from "@/lib/source-code";
 import type { ShortTermApartment } from "@/lib/types";
 
 export default function ShortTermDetailClient({
@@ -58,7 +59,10 @@ export default function ShortTermDetailClient({
         <div className="md:pt-6">
           <ApartmentImageGallery
             imageUrls={apartment.imageUrls}
-            apartmentCode={apartment.sourceCode}
+            apartmentCode={getDownloadListingCode(
+              apartment.id,
+              (apartment as { publicNumber?: number }).publicNumber,
+            )}
             onLightboxChange={setLightboxOpen}
           />
         </div>

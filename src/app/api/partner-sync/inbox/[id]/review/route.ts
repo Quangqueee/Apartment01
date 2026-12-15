@@ -188,8 +188,8 @@ export async function POST(
       deposit: src.deposit || "",
       minimumLease: src.minimumLease || "",
       availabilityCheckedAt:
-        src.availabilityCheckedAt ||
-        (finalStatus === "available" ? todayVietnamIso() : ""),
+        src.availabilityCheckedAt || todayVietnamIso(),
+      expectedAvailableDate: src.expectedAvailableDate || "",
       aiContent: src.aiContent ?? null,
       searchKeywords: generateSearchKeywords(
         `${finalTitle} ${finalAddress} ${src.district || ""} ${finalSourceCode}`.trim(),

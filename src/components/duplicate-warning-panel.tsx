@@ -31,6 +31,7 @@ import { useAuth } from "@/context/auth-context";
 import { useToast } from "@/hooks/use-toast";
 import { revalidateApartmentCacheAction } from "@/app/actions";
 import {
+  notifyPartnerStatusChangeClient,
   pushApartmentClient,
   syncDuplicateApartmentQuickClient,
 } from "@/lib/apartments-write-client";
@@ -256,12 +257,17 @@ function DuplicateMatchCard({
         return;
       }
       await revalidateApartmentCacheAction(match.id).catch(() => {});
+      void notifyPartnerStatusChangeClient({
+        apartmentIds: [match.id],
+        action: "push",
+        nextState: "available",
+      });
       setPushed(true);
       onPushed?.(match.id);
       toast({
         title: `Đã push ${codeLabel} lên đầu`,
         description:
-          "Trạng thái đã chuyển sang Còn trống (làm mới hạn 30 ngày).",
+          "Trạng thái đã chuyển sang Còn trống (làm mới hạn 20 ngày).",
       });
     } catch (err) {
       toast({
@@ -318,6 +324,11 @@ function DuplicateMatchCard({
       onPhoneUpdated?.(match.id, normalized);
       setEditingPhone(false);
       if (alsoPush) {
+        void notifyPartnerStatusChangeClient({
+          apartmentIds: [match.id],
+          action: "push",
+          nextState: "available",
+        });
         setPushed(true);
         onPushed?.(match.id);
       }
@@ -325,7 +336,7 @@ function DuplicateMatchCard({
         title: alsoPush
           ? `Đã push & cập nhật SĐT ${codeLabel}`
           : `Đã cập nhật SĐT ${codeLabel}`,
-        description: `Số liên hệ hiển thị → ${normalized}${alsoPush ? " · Làm mới hạn 30 ngày" : ""}.`,
+        description: `Số liên hệ hiển thị → ${normalized}${alsoPush ? " · Làm mới hạn 20 ngày" : ""}.`,
       });
     } catch (err) {
       toast({

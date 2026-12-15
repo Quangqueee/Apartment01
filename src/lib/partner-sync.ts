@@ -176,6 +176,7 @@ export const partnerSyncApartmentPayloadSchema = z.object({
     deposit: z.string().max(200).optional().default(""),
     minimumLease: z.string().max(200).optional().default(""),
     availabilityCheckedAt: z.string().max(20).optional().default(""),
+    expectedAvailableDate: z.string().max(20).optional().default(""),
     aiContent: z
       .object({
         seoTitle: z.string().max(300).optional(),

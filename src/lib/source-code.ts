@@ -23,10 +23,21 @@ export function hasHyphenSourceCode(code: string | null | undefined): boolean {
   return Boolean(code?.includes("-"));
 }
 
+/** Safe filename-friendly public code for image/ZIP downloads (never leaks internal sourceCode). */
+export function getDownloadListingCode(
+  apartmentId?: string | null,
+  publicNumber?: number | null,
+): string {
+  const pub = getPublicListingCode(apartmentId || "", publicNumber);
+  if (pub && pub !== "Chưa cấp mã") return pub;
+  const cleanId = (apartmentId || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 6).toUpperCase();
+  return cleanId ? `HR-${cleanId}` : "can-ho";
+}
+
 export function canViewInternalSourceCode(
   role: UserRole | string | null | undefined,
 ): boolean {
-  return role === "admin" || role === "director" || role === "collaborator" || role === "agent";
+  return role === "admin" || role === "director" || role === "agent";
 }
 
 export function getDisplaySourceCode(

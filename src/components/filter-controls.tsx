@@ -173,7 +173,7 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
   const categorySummary = categoryTouched
     ? APARTMENT_CATEGORIES.find((c) => c.value === filters.category)?.shortLabel ||
       "CHDV"
-    : "Tất cả hạng mục";
+    : "Mọi hạng mục";
 
   const districtSummary =
     filters.district.length === 0

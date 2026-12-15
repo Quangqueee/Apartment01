@@ -1,6 +1,8 @@
 import type { Apartment } from "@/lib/types";
 
-export const AVAILABILITY_FRESH_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+export const AVAILABILITY_FRESH_WINDOW_DAYS = 20;
+export const AVAILABILITY_FRESH_WINDOW_MS =
+  AVAILABILITY_FRESH_WINDOW_DAYS * 24 * 60 * 60 * 1000;
 const CLOCK_SKEW_TOLERANCE_MS = 24 * 60 * 60 * 1000;
 
 export type ApartmentAvailabilityState = "available" | "unconfirmed" | "rented";
@@ -10,6 +12,9 @@ export interface ApartmentAvailabilityInfo {
   label: string;
   shortLabel: string;
   checkedDate: string | null;
+  expectedAvailableDate: string | null;
+  expectedAvailableShort: string | null;
+  isFutureExpected: boolean;
 }
 
 /** Returns today's date in Vietnam timezone (UTC+7) formatted as YYYY-MM-DD. */
@@ -27,6 +32,18 @@ export function formatAvailabilityCheckedDate(value?: string | null): string | n
   if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
   const [year, month, day] = value.split("-");
   return `${day}/${month}/${year}`;
+}
+
+/** Formats YYYY-MM-DD to compact DD/MM for card badges & tables. */
+export function formatShortDayMonth(value?: string | null): string | null {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const [, month, day] = value.split("-");
+  return `${day}/${month}`;
+}
+
+function parseVietnamDayStartMs(value?: string | null): number {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return NaN;
+  return new Date(`${value}T00:00:00+07:00`).getTime();
 }
 
 function toTimestampMs(value: unknown): number {
@@ -55,18 +72,23 @@ function toTimestampMs(value: unknown): number {
 
 /**
  * Determines the authoritative display status for an apartment:
- * - "rented": explicitly marked rented.
- * - "unconfirmed": explicitly flagged `manualUnconfirmed: true` by Admin/Director,
- *   OR not rented and older than 30 days without confirmation/push.
- * - "available" ("Đang trống"): not rented, not manually unconfirmed, AND either:
- *   1. `availabilityCheckedAt` is within the last 30 days (set from TP Source post date, new post, admin push, status toggle, approval), OR
- *   2. `availabilityCheckedAt` is unset AND `updatedAt`/`createdAt` is within the last 30 days.
+ * - `manualUnconfirmed === true` -> "unconfirmed" ("Cần xác nhận còn trống").
+ * - If `expectedAvailableDate` (YYYY-MM-DD) is set:
+ *   1. Before `expectedAvailableDate` -> "rented" with "Dự kiến trống DD/MM".
+ *   2. From `expectedAvailableDate` onward -> automatically "available" ("Đang trống")
+ *      for 20 days starting from `expectedAvailableDate` (or a newer `availabilityCheckedAt`),
+ *      then expires to "unconfirmed" after 20 days.
+ * - Without `expectedAvailableDate`:
+ *   Both "available" (Đang trống) and "rented" (Tạm hết) stay fresh for 20 days from
+ *   `availabilityCheckedAt` (fallback `max(updatedAt, createdAt)`), then automatically
+ *   move to "unconfirmed" ("Cần xác nhận còn trống") so telesale re-verifies.
  */
 export function getApartmentAvailabilityStatus(
   apartment: Pick<
     Apartment,
     | "status"
     | "availabilityCheckedAt"
+    | "expectedAvailableDate"
     | "manualUnconfirmed"
     | "updatedAt"
     | "createdAt"
@@ -76,15 +98,12 @@ export function getApartmentAvailabilityStatus(
   const checkedDate = formatAvailabilityCheckedDate(
     apartment.availabilityCheckedAt,
   );
-
-  if (apartment.status === "rented") {
-    return {
-      state: "rented",
-      label: "Đã cho thuê",
-      shortLabel: "Đã cho thuê",
-      checkedDate,
-    };
-  }
+  const expectedAvailableDate = formatAvailabilityCheckedDate(
+    apartment.expectedAvailableDate,
+  );
+  const expectedAvailableShort = formatShortDayMonth(
+    apartment.expectedAvailableDate,
+  );
 
   if (apartment.manualUnconfirmed === true) {
     return {
@@ -92,18 +111,82 @@ export function getApartmentAvailabilityStatus(
       label: "Cần xác nhận còn trống",
       shortLabel: "Cần xác nhận",
       checkedDate,
+      expectedAvailableDate,
+      expectedAvailableShort,
+      isFutureExpected: false,
     };
   }
 
-  let referenceMs = NaN;
+  const todayIso = todayVietnamIso(new Date(nowMs));
+  const todayStartMs = parseVietnamDayStartMs(todayIso);
+  const checkedMs = parseVietnamDayStartMs(apartment.availabilityCheckedAt);
+  const expectedMs = parseVietnamDayStartMs(apartment.expectedAvailableDate);
 
-  if (
-    apartment.availabilityCheckedAt &&
-    /^\d{4}-\d{2}-\d{2}$/.test(apartment.availabilityCheckedAt)
-  ) {
-    referenceMs = new Date(
-      `${apartment.availabilityCheckedAt}T00:00:00+07:00`,
-    ).getTime();
+  // 1. Có "Dự kiến ngày trống" hợp lệ
+  if (Number.isFinite(expectedMs)) {
+    if (expectedMs > todayStartMs) {
+      const shortTag = expectedAvailableShort
+        ? `Dự kiến trống ${expectedAvailableShort}`
+        : "Đã cho thuê";
+      return {
+        state: "rented",
+        label: expectedAvailableShort
+          ? `Đã cho thuê · Dự kiến trống ${expectedAvailableShort}`
+          : "Đã cho thuê",
+        shortLabel: shortTag,
+        checkedDate,
+        expectedAvailableDate,
+        expectedAvailableShort,
+        isFutureExpected: true,
+      };
+    }
+
+    // Đã đến hoặc qua ngày dự kiến trống -> mốc 20 ngày tính từ ngày dự kiến (hoặc ngày xác nhận mới hơn)
+    const hasNewerCheck = Number.isFinite(checkedMs) && checkedMs > expectedMs;
+    const effectiveRefMs = hasNewerCheck ? checkedMs : expectedMs;
+    const isFreshFromExpected =
+      effectiveRefMs <= nowMs + CLOCK_SKEW_TOLERANCE_MS &&
+      nowMs - effectiveRefMs < AVAILABILITY_FRESH_WINDOW_MS;
+
+    if (isFreshFromExpected) {
+      // Nếu admin chủ động đánh dấu "rented" SAU ngày dự kiến trống -> giữ "rented" trong 20 ngày
+      if (apartment.status === "rented" && hasNewerCheck) {
+        return {
+          state: "rented",
+          label: "Đã cho thuê",
+          shortLabel: "Đã cho thuê",
+          checkedDate,
+          expectedAvailableDate,
+          expectedAvailableShort,
+          isFutureExpected: false,
+        };
+      }
+      return {
+        state: "available",
+        label: "Đang trống",
+        shortLabel: "Đang trống",
+        checkedDate,
+        expectedAvailableDate,
+        expectedAvailableShort,
+        isFutureExpected: false,
+      };
+    }
+
+    return {
+      state: "unconfirmed",
+      label: "Cần xác nhận còn trống",
+      shortLabel: "Cần xác nhận",
+      checkedDate,
+      expectedAvailableDate,
+      expectedAvailableShort,
+      isFutureExpected: false,
+    };
+  }
+
+  // 2. Không có "Dự kiến ngày trống" -> cả Đang trống & Tạm hết đều có hạn 20 ngày
+  let referenceMs = NaN;
+  if (Number.isFinite(checkedMs)) {
+    referenceMs = checkedMs;
   } else {
     const updatedMs = toTimestampMs(apartment.updatedAt);
     const createdMs = toTimestampMs(apartment.createdAt);
@@ -116,17 +199,31 @@ export function getApartmentAvailabilityStatus(
     }
   }
 
-  const isRecentlyAvailable =
+  const isFresh =
     Number.isFinite(referenceMs) &&
     referenceMs <= nowMs + CLOCK_SKEW_TOLERANCE_MS &&
     nowMs - referenceMs < AVAILABILITY_FRESH_WINDOW_MS;
 
-  if (isRecentlyAvailable) {
+  if (isFresh) {
+    if (apartment.status === "rented") {
+      return {
+        state: "rented",
+        label: "Đã cho thuê",
+        shortLabel: "Đã cho thuê",
+        checkedDate,
+        expectedAvailableDate,
+        expectedAvailableShort,
+        isFutureExpected: false,
+      };
+    }
     return {
       state: "available",
       label: "Đang trống",
       shortLabel: "Đang trống",
       checkedDate,
+      expectedAvailableDate,
+      expectedAvailableShort,
+      isFutureExpected: false,
     };
   }
 
@@ -135,5 +232,8 @@ export function getApartmentAvailabilityStatus(
     label: "Cần xác nhận còn trống",
     shortLabel: "Cần xác nhận",
     checkedDate,
+    expectedAvailableDate,
+    expectedAvailableShort,
+    isFutureExpected: false,
   };
 }

@@ -72,6 +72,11 @@ interface TelesaleGroupCardProps {
     price: number;
     group: TelesaleGroup;
   }) => Promise<void>;
+  onUpdateExpectedDate?: (params: {
+    apartmentId: string;
+    expectedAvailableDate: string;
+    group: TelesaleGroup;
+  }) => Promise<void>;
   onResolveSuggestion: (params: {
     suggestion: TelesalePartnerSuggestion;
     decision: "apply_push" | "apply_status" | "dismiss";
@@ -164,6 +169,7 @@ function TelesaleGroupCardInner({
   onToggleClaim,
   onUpdateApartments,
   onUpdatePrice,
+  onUpdateExpectedDate,
   onResolveSuggestion,
   onCopyText,
 }: TelesaleGroupCardProps) {
@@ -739,6 +745,52 @@ function TelesaleGroupCardInner({
                             {apt.price} tr
                             <Pencil className="h-2.5 w-2.5 text-slate-400" />
                           </button>
+                        )}
+
+                        {onUpdateExpectedDate && (
+                          <label
+                            title="Dự kiến ngày trống (mốc 20 ngày còn trống sẽ tự tính từ ngày này)"
+                            className={cn(
+                              "inline-flex h-7 items-center gap-1 rounded-md border px-1.5 text-[11px] font-medium",
+                              apt.expectedAvailableDate
+                                ? "border-sky-300 bg-sky-50 text-sky-900"
+                                : "border-slate-200 bg-white text-slate-500",
+                            )}
+                          >
+                            <span className="hidden sm:inline text-[10px] font-semibold">
+                              DK:
+                            </span>
+                            <input
+                              type="date"
+                              value={apt.expectedAvailableDate || ""}
+                              disabled={isRowBusy}
+                              onChange={(e) =>
+                                void onUpdateExpectedDate({
+                                  apartmentId: apt.id,
+                                  expectedAvailableDate: e.target.value,
+                                  group,
+                                })
+                              }
+                              className="h-5 w-[108px] bg-transparent text-[11px] font-medium outline-none cursor-pointer"
+                            />
+                            {apt.expectedAvailableDate && (
+                              <button
+                                type="button"
+                                disabled={isRowBusy}
+                                onClick={() =>
+                                  void onUpdateExpectedDate({
+                                    apartmentId: apt.id,
+                                    expectedAvailableDate: "",
+                                    group,
+                                  })
+                                }
+                                title="Xoá ngày dự kiến trống"
+                                className="text-sky-600 hover:text-rose-600"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            )}
+                          </label>
                         )}
 
                         <button

@@ -73,7 +73,8 @@ export default function BookingsManagementPage() {
   const { toast } = useToast();
 
   const role = userData?.role;
-  const bookingFullCode = (booking: Booking) => role === "collaborator" || role === "agent" || role === "admin" || role === "director"
+  const canSeeInternalCode = role === "agent" || role === "admin" || role === "director";
+  const bookingFullCode = (booking: Booking) => canSeeInternalCode
     ? booking.apartmentInternalCode || booking.apartmentCode || booking.apartmentId || "N/A"
     : booking.apartmentPublicNumber ? getPublicListingCode(booking.apartmentId || "", booking.apartmentPublicNumber)
       : /^HR-\d{6,}$/.test(booking.apartmentCode || "") ? booking.apartmentCode!

@@ -363,12 +363,12 @@ export default function ApartmentInformation({
             {facts.map(({ label, value, icon: Icon, isCode }, index) => (
               <div
                 key={label}
-                className={`flex min-w-0 items-center gap-3 px-4 py-3.5 md:px-5 md:py-4 ${
+                className={`flex min-w-0 items-center gap-2.5 px-3 py-3 md:px-3.5 md:py-3.5 ${
                   index >= 2 ? "border-t border-stone-100 md:border-t-0" : ""
                 } ${index % 2 === 1 ? "border-l border-stone-100 md:border-l-0" : ""}`}
               >
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#faf7f0] text-[#9b8052] border border-[#cda533]/20">
-                  <Icon aria-hidden="true" className="h-[18px] w-[18px]" />
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#faf7f0] text-[#9b8052] border border-[#cda533]/20">
+                  <Icon aria-hidden="true" className="h-4 w-4" />
                 </div>
                 <div className="min-w-0 flex-1">
                   {isCode ? (
@@ -376,13 +376,14 @@ export default function ApartmentInformation({
                       code={value}
                       compactLegacy={!isCollaborator}
                       wrap={isCollaborator}
+                      className="text-[13px] sm:text-sm font-bold text-stone-900"
                     />
                   ) : (
-                    <p className="truncate text-[15px] font-bold leading-snug text-stone-900">
+                    <p className="break-words text-[13px] sm:text-sm font-bold leading-snug text-stone-900">
                       {value}
                     </p>
                   )}
-                  <p className="mt-0.5 text-xs font-medium text-stone-500">
+                  <p className="mt-0.5 text-[11px] sm:text-xs font-medium text-stone-500">
                     {label}
                   </p>
                 </div>

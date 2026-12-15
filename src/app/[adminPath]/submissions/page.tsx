@@ -178,6 +178,21 @@ export default function AdminSubmissionsPage() {
       );
       if (!res.error) {
         await revalidateApartmentCacheAction(selectedSubmission.id);
+        // Khi duyệt tin chủ nhà đăng lên -> tự động gửi sang hộp thư đồng bộ của website đối tác
+        if (decision === "published") {
+          try {
+            const token = await user.getIdToken();
+            await fetch(
+              `/api/partner-sync/outbox/${encodeURIComponent(selectedSubmission.id)}/retry`,
+              {
+                method: "POST",
+                headers: { Authorization: `Bearer ${token}` },
+              },
+            );
+          } catch (syncErr) {
+            console.warn("Partner sync after landlord approval warning:", syncErr);
+          }
+        }
       }
 
       if (res?.error) {

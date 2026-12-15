@@ -151,12 +151,7 @@ export default function ApartmentImageGallery({
                   decoding="async"
                   onLoad={() => markImageLoaded(idx)}
                   onError={() => markImageLoaded(idx)}
-                  className={cn(
-                    "absolute inset-0 h-full w-full object-cover transition-opacity duration-200 [-webkit-touch-callout:default]",
-                    readyIndexes.has(idx) || (hasLoadedAnyImage && idx === 0)
-                      ? "opacity-100"
-                      : "opacity-0",
-                  )}
+                  className="absolute inset-0 h-full w-full object-cover [-webkit-touch-callout:default]"
                   style={{ WebkitTouchCallout: "default" }}
                 />
               </div>
@@ -173,7 +168,6 @@ export default function ApartmentImageGallery({
               key={`${url}-${idx}`}
               className={cn(
                 "relative cursor-pointer overflow-hidden bg-gray-200 hover:brightness-90 transition-all duration-500",
-                !hasLoadedAnyImage && "img-shimmer",
                 idx === 0 ? "col-span-2 row-span-2" : "col-span-1 row-span-1",
               )}
               onPointerDown={rememberGestureStart}
@@ -187,16 +181,14 @@ export default function ApartmentImageGallery({
                 sizes={idx === 0 ? "50vw" : "25vw"}
                 quality={60}
                 priority={idx === 0}
+                loading="eager"
                 onLoad={() => markImageLoaded(idx)}
                 onError={() => markImageLoaded(idx)}
-                className={cn(
-                  "object-cover transition-opacity duration-200 [-webkit-touch-callout:default]",
-                  readyIndexes.has(idx) ? "opacity-100" : "opacity-0",
-                )}
+                className="object-cover [-webkit-touch-callout:default]"
                 style={{ WebkitTouchCallout: "default" }}
               />
               {idx === 4 && imageUrls.length > 5 && (
-                <div className="absolute inset-0 bg-black/40 flex items-center justify-center text-white font-headline font-bold text-xl backdrop-blur-[2px] pointer-events-none">
+                <div className="absolute inset-0 z-10 bg-black/45 flex items-center justify-center text-white font-headline font-bold text-xl backdrop-blur-[2px] pointer-events-none">
                   Xem tất cả ảnh
                 </div>
               )}

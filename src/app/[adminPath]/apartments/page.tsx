@@ -68,6 +68,7 @@ import {
   listUnmigratedAiApartmentsClient,
   applyAiMigrationClient,
   updateAdminApartmentStatusClient,
+  updateAdminExpectedAvailableDateClient,
   updateApartmentsStatusBatchClient,
   updateAdminApartmentCategoryClient,
   updateApartmentsCategoryBatchClient,
@@ -632,6 +633,7 @@ export default function ApartmentsPage() {
           status: "available" as const,
           manualUnconfirmed: false,
           availabilityCheckedAt: todayVietnamIso(),
+          expectedAvailableDate: "",
           updatedAt: tsLike,
           createdAt: tsLike,
         };
@@ -661,7 +663,7 @@ export default function ApartmentsPage() {
       } else {
         toast({
           title: "Đã đẩy top & cập nhật Còn trống!",
-          description: "Căn hộ đã lên đầu danh sách (làm mới hạn 30 ngày).",
+          description: "Căn hộ đã lên đầu danh sách (làm mới hạn 20 ngày).",
         });
       }
     });
@@ -673,6 +675,7 @@ export default function ApartmentsPage() {
       status?: "available" | "rented";
       manualUnconfirmed?: boolean;
       availabilityCheckedAt?: string;
+      expectedAvailableDate?: string;
     },
     nextState: ApartmentAvailabilityState,
   ) => {
@@ -680,6 +683,7 @@ export default function ApartmentsPage() {
       status: apt.status,
       manualUnconfirmed: apt.manualUnconfirmed,
       availabilityCheckedAt: apt.availabilityCheckedAt,
+      expectedAvailableDate: apt.expectedAvailableDate,
     };
     const today = todayVietnamIso();
     const optimisticPatch =
@@ -690,8 +694,14 @@ export default function ApartmentsPage() {
               status: "available" as const,
               manualUnconfirmed: false,
               availabilityCheckedAt: today,
+              expectedAvailableDate: "",
             }
-          : { status: "rented" as const, manualUnconfirmed: false };
+          : {
+              status: "rented" as const,
+              manualUnconfirmed: false,
+              availabilityCheckedAt: today,
+              expectedAvailableDate: "",
+            };
 
     setApartments((prev) =>
       prev.map((item) =>
@@ -723,13 +733,78 @@ export default function ApartmentsPage() {
       });
       const label =
         nextState === "available"
-          ? "Đã chuyển sang Còn trống (hạn 30 ngày)"
+          ? "Đã chuyển sang Còn trống (hạn 20 ngày)"
           : nextState === "unconfirmed"
             ? "Đã gắn nhãn Cần xác nhận"
-            : "Đã chuyển sang Tạm hết";
+            : "Đã chuyển sang Tạm hết (hạn 20 ngày)";
       toast({
         title: label,
         description: "Trạng thái hiển thị trên website đã được cập nhật.",
+      });
+    });
+  };
+
+  const handleChangeExpectedAvailableDate = async (
+    apt: {
+      id: string;
+      status?: "available" | "rented";
+      manualUnconfirmed?: boolean;
+      availabilityCheckedAt?: string;
+      expectedAvailableDate?: string;
+    },
+    nextDate: string,
+  ) => {
+    const cleaned = nextDate.trim();
+    const prevSnapshot = {
+      status: apt.status,
+      manualUnconfirmed: apt.manualUnconfirmed,
+      availabilityCheckedAt: apt.availabilityCheckedAt,
+      expectedAvailableDate: apt.expectedAvailableDate || "",
+    };
+    const today = todayVietnamIso();
+    const optimisticPatch: Record<string, unknown> = {
+      expectedAvailableDate: cleaned,
+      manualUnconfirmed: false,
+    };
+    if (cleaned) {
+      if (cleaned > today) {
+        optimisticPatch.status = "rented";
+        optimisticPatch.availabilityCheckedAt = today;
+      } else {
+        optimisticPatch.status = "available";
+      }
+    }
+
+    setApartments((prev) =>
+      prev.map((item) =>
+        item.id === apt.id ? { ...item, ...optimisticPatch } : item,
+      ),
+    );
+
+    startTransition(async () => {
+      const result = await updateAdminExpectedAvailableDateClient(apt.id, cleaned);
+      if (result?.error) {
+        setApartments((prev) =>
+          prev.map((item) =>
+            item.id === apt.id ? { ...item, ...prevSnapshot } : item,
+          ),
+        );
+        toast({
+          variant: "destructive",
+          title: "Lỗi!",
+          description: result.error,
+        });
+        return;
+      }
+      patchAdminBroadCacheItem(apt.id, optimisticPatch);
+      void revalidateApartmentCacheAction(apt.id);
+      toast({
+        title: cleaned
+          ? `Đã đặt dự kiến trống ${cleaned.split("-").reverse().join("/")}`
+          : "Đã xoá ngày dự kiến trống",
+        description: cleaned
+          ? "Mốc 20 ngày còn trống sẽ tự tính từ ngày dự kiến này."
+          : "Trạng thái quay lại tính theo ngày xác minh gần nhất.",
       });
     });
   };
@@ -1991,19 +2066,25 @@ export default function ApartmentsPage() {
                               const availability = getApartmentAvailabilityStatus(apt);
                               const pillStyle =
                                 availability.state === "rented"
-                                  ? "border-stone-200 bg-stone-100 text-stone-600 hover:bg-stone-200"
+                                  ? availability.isFutureExpected
+                                    ? "border-sky-300 bg-sky-50 text-sky-800 hover:bg-sky-100"
+                                    : "border-stone-200 bg-stone-100 text-stone-600 hover:bg-stone-200"
                                   : availability.state === "unconfirmed"
                                     ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
                                     : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100";
                               const dotStyle =
                                 availability.state === "rented"
-                                  ? "bg-stone-400"
+                                  ? availability.isFutureExpected
+                                    ? "bg-sky-500"
+                                    : "bg-stone-400"
                                   : availability.state === "unconfirmed"
                                     ? "bg-amber-500"
                                     : "bg-emerald-500";
                               const displayLabel =
                                 availability.state === "rented"
-                                  ? "Tạm hết"
+                                  ? availability.isFutureExpected
+                                    ? availability.shortLabel
+                                    : "Tạm hết"
                                   : availability.state === "unconfirmed"
                                     ? "Cần xác nhận"
                                     : "Đang trống";
@@ -2016,7 +2097,7 @@ export default function ApartmentsPage() {
                                     <button
                                       type="button"
                                       disabled={isPending}
-                                      title={`Bấm để đổi trạng thái (tự chuyển Cần xác nhận sau 30 ngày${checkedHint})`}
+                                      title={`Bấm để đổi trạng thái (tự chuyển Cần xác nhận sau 20 ngày${checkedHint})`}
                                       className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${pillStyle}`}
                                     >
                                       <span className={`h-1.5 w-1.5 rounded-full ${dotStyle}`} />
@@ -2033,7 +2114,7 @@ export default function ApartmentsPage() {
                                       className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium cursor-pointer hover:bg-stone-100 focus:bg-stone-100"
                                     >
                                       <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
-                                      <span className="flex-1 whitespace-nowrap">Đang trống (làm mới 30 ngày)</span>
+                                      <span className="flex-1 whitespace-nowrap">Đang trống (làm mới 20 ngày)</span>
                                       {availability.state === "available" && (
                                         <span className="text-emerald-600 font-bold">✓</span>
                                       )}
@@ -2053,7 +2134,7 @@ export default function ApartmentsPage() {
                                       className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium cursor-pointer hover:bg-stone-100 focus:bg-stone-100"
                                     >
                                       <span className="h-2 w-2 shrink-0 rounded-full bg-stone-400" />
-                                      <span className="flex-1 whitespace-nowrap">Tạm hết (Đã thuê)</span>
+                                      <span className="flex-1 whitespace-nowrap">Tạm hết (hạn 20 ngày)</span>
                                       {availability.state === "rented" && (
                                         <span className="text-stone-600 font-bold">✓</span>
                                       )}
@@ -2062,6 +2143,37 @@ export default function ApartmentsPage() {
                                 </DropdownMenu>
                               );
                             })()}
+
+                            <label
+                              title="Dự kiến ngày trống (mốc 20 ngày còn trống sẽ tự tính từ ngày này)"
+                              className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50/70 px-2 py-0.5 text-[11px] font-medium text-sky-900"
+                            >
+                              <span className="text-[10px] font-semibold text-sky-700 whitespace-nowrap">
+                                Dự kiến trống:
+                              </span>
+                              <input
+                                type="date"
+                                value={apt.expectedAvailableDate || ""}
+                                disabled={isPending}
+                                onChange={(e) =>
+                                  void handleChangeExpectedAvailableDate(apt, e.target.value)
+                                }
+                                className="h-4 bg-transparent text-[11px] font-semibold text-sky-950 outline-none cursor-pointer"
+                              />
+                              {apt.expectedAvailableDate && (
+                                <button
+                                  type="button"
+                                  disabled={isPending}
+                                  onClick={() =>
+                                    void handleChangeExpectedAvailableDate(apt, "")
+                                  }
+                                  title="Xoá ngày dự kiến trống"
+                                  className="text-sky-600 hover:text-rose-600"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              )}
+                            </label>
 
                             {apt.landlordPhoneNumber && (
                               <button

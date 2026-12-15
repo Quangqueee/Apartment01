@@ -50,6 +50,7 @@ const schema = z.discriminatedUnion("kind", [
     deposit: z.string().max(200).optional(),
     minimumLease: z.string().max(200).optional(),
     availabilityCheckedAt: z.string().max(20).optional(),
+    expectedAvailableDate: z.string().max(20).optional(),
     actualLandlordPhone: z.string().trim().max(MAX_PHONE_LIST_LENGTH).optional(),
   }).strict() }).strict(),
   z.object({ kind: z.literal("landlord"), requestId: z.string().uuid(), data: z.object({
@@ -116,7 +117,11 @@ export async function POST(request: NextRequest) {
         minimumLease: data.minimumLease || "",
         availabilityCheckedAt:
           data.availabilityCheckedAt ||
-          (effectiveStatus === "available" ? todayVietnamIso() : ""),
+          todayVietnamIso(),
+        expectedAvailableDate:
+          data.expectedAvailableDate && /^\d{4}-\d{2}-\d{2}$/.test(data.expectedAvailableDate)
+            ? data.expectedAvailableDate
+            : "",
         manualUnconfirmed: false,
         searchKeywords: generateSearchKeywords(
           `${data.title} ${data.address} ${data.district} ${data.sourceCode} ${normalizedDisplayPhone}`.trim(),

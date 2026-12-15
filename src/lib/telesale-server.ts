@@ -128,14 +128,26 @@ function toMillis(value: unknown): number | null {
 
 function computeDaysSinceCheck(params: {
   availabilityCheckedAt: string;
+  expectedAvailableDate: string;
   updatedAtMs: number | null;
   createdAtMs: number | null;
   nowMs: number;
 }): number | null {
-  const { availabilityCheckedAt, updatedAtMs, createdAtMs, nowMs } = params;
+  const { availabilityCheckedAt, expectedAvailableDate, updatedAtMs, createdAtMs, nowMs } = params;
+  const checkedMs =
+    availabilityCheckedAt && /^\d{4}-\d{2}-\d{2}$/.test(availabilityCheckedAt)
+      ? new Date(`${availabilityCheckedAt}T00:00:00+07:00`).getTime()
+      : NaN;
+  const expectedMs =
+    expectedAvailableDate && /^\d{4}-\d{2}-\d{2}$/.test(expectedAvailableDate)
+      ? new Date(`${expectedAvailableDate}T00:00:00+07:00`).getTime()
+      : NaN;
+
   let refMs = NaN;
-  if (availabilityCheckedAt && /^\d{4}-\d{2}-\d{2}$/.test(availabilityCheckedAt)) {
-    refMs = new Date(`${availabilityCheckedAt}T00:00:00+07:00`).getTime();
+  if (Number.isFinite(expectedMs) && expectedMs <= nowMs) {
+    refMs = Number.isFinite(checkedMs) && checkedMs > expectedMs ? checkedMs : expectedMs;
+  } else if (Number.isFinite(checkedMs)) {
+    refMs = checkedMs;
   } else if (updatedAtMs !== null && createdAtMs !== null) {
     refMs = Math.max(updatedAtMs, createdAtMs);
   } else if (updatedAtMs !== null) {
@@ -190,6 +202,7 @@ export async function getCachedTelesaleApartments(
       "status",
       "manualUnconfirmed",
       "availabilityCheckedAt",
+      "expectedAvailableDate",
       "createdAt",
       "updatedAt",
       "submissionStatus",
@@ -208,6 +221,7 @@ export async function getCachedTelesaleApartments(
     const createdAtMs = toMillis(data.createdAt);
     const updatedAtMs = toMillis(data.updatedAt);
     const availabilityCheckedAt = String(data.availabilityCheckedAt || "").trim();
+    const expectedAvailableDate = String(data.expectedAvailableDate || "").trim();
     const status = data.status === "rented" ? "rented" : "available";
     const manualUnconfirmed = Boolean(data.manualUnconfirmed);
 
@@ -215,6 +229,7 @@ export async function getCachedTelesaleApartments(
       {
         status,
         availabilityCheckedAt,
+        expectedAvailableDate,
         manualUnconfirmed,
         createdAt: createdAtMs ? { seconds: Math.floor(createdAtMs / 1000) } : null,
         updatedAt: updatedAtMs ? { seconds: Math.floor(updatedAtMs / 1000) } : null,
@@ -251,9 +266,11 @@ export async function getCachedTelesaleApartments(
       status,
       manualUnconfirmed,
       availabilityCheckedAt,
+      expectedAvailableDate,
       availabilityState: availability.state,
       daysSinceCheck: computeDaysSinceCheck({
         availabilityCheckedAt,
+        expectedAvailableDate,
         updatedAtMs,
         createdAtMs,
         nowMs,

@@ -31,6 +31,7 @@ import { useAuth } from "@/context/auth-context";
 import { useToast } from "@/hooks/use-toast";
 import { revalidateApartmentCacheAction } from "@/app/actions";
 import {
+  notifyPartnerStatusChangeClient,
   pushApartmentClient,
   syncDuplicateApartmentQuickClient,
 } from "@/lib/apartments-write-client";
@@ -751,12 +752,17 @@ export default function DuplicateQuickCompareModal({
         manualUnconfirmed: false,
       });
       await revalidateApartmentCacheAction(matchId).catch(() => {});
+      void notifyPartnerStatusChangeClient({
+        apartmentIds: [matchId],
+        action: "push",
+        nextState: "available",
+      });
       setLocalPushed((prev) => new Set(prev).add(matchId));
       onApartmentPushed?.(matchId);
       toast({
         title: `Đã push ${codeLabel} lên đầu`,
         description:
-          "Trạng thái đã chuyển sang Còn trống (làm mới hạn 30 ngày).",
+          "Trạng thái đã chuyển sang Còn trống (làm mới hạn 20 ngày).",
       });
     } catch (err) {
       toast({
@@ -834,6 +840,11 @@ export default function DuplicateQuickCompareModal({
       setLocalPhones((prev) => ({ ...prev, [matchId]: normalized }));
       onApartmentPhoneUpdated?.(matchId, normalized);
       if (shouldPush) {
+        void notifyPartnerStatusChangeClient({
+          apartmentIds: [matchId],
+          action: "push",
+          nextState: "available",
+        });
         setLocalPushed((prev) => new Set(prev).add(matchId));
         onApartmentPushed?.(matchId);
       }
@@ -841,7 +852,7 @@ export default function DuplicateQuickCompareModal({
         title: shouldPush
           ? `Đã push & cập nhật SĐT ${codeLabel}`
           : `Đã cập nhật SĐT ${codeLabel}`,
-        description: `Số liên hệ hiển thị → ${normalized}${shouldPush ? " · Làm mới hạn 30 ngày" : ""}.`,
+        description: `Số liên hệ hiển thị → ${normalized}${shouldPush ? " · Làm mới hạn 20 ngày" : ""}.`,
       });
     } catch (err) {
       toast({

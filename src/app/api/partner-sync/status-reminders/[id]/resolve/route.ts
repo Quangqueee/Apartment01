@@ -131,6 +131,7 @@ export async function POST(
             status: "available",
             manualUnconfirmed: false,
             availabilityCheckedAt: today,
+            expectedAvailableDate: "",
             lastPartnerSyncEventId: reminder.eventId || reminder.id,
             updatedAt: FieldValue.serverTimestamp(),
             createdAt: FieldValue.serverTimestamp(),
@@ -147,12 +148,15 @@ export async function POST(
                 status: "available",
                 manualUnconfirmed: false,
                 availabilityCheckedAt: today,
+                expectedAvailableDate: "",
                 lastPartnerSyncEventId: reminder.eventId || reminder.id,
                 updatedAt: FieldValue.serverTimestamp(),
               }
             : {
                 status: "rented",
                 manualUnconfirmed: false,
+                availabilityCheckedAt: today,
+                expectedAvailableDate: "",
                 lastPartnerSyncEventId: reminder.eventId || reminder.id,
                 updatedAt: FieldValue.serverTimestamp(),
               };
@@ -180,9 +184,18 @@ export async function POST(
         status: nextState === "rented" ? "rented" : "available",
         manualUnconfirmed: nextState === "unconfirmed",
         availabilityCheckedAt:
-          nextState === "available" ? today : apt.availabilityCheckedAt,
+          nextState === "available" || nextState === "rented"
+            ? today
+            : apt.availabilityCheckedAt,
+        expectedAvailableDate:
+          nextState === "available" || nextState === "rented"
+            ? ""
+            : apt.expectedAvailableDate,
         availabilityState: nextState,
-        daysSinceCheck: nextState === "available" ? 0 : apt.daysSinceCheck,
+        daysSinceCheck:
+          nextState === "available" || nextState === "rented"
+            ? 0
+            : apt.daysSinceCheck,
       };
     });
 

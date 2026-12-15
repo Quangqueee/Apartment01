@@ -554,10 +554,11 @@ export default function ImageLightbox({
 
       const link = document.createElement("a");
       link.href = zipUrl;
-      const dateString = new Date().toISOString().split("T")[0];
-      const prefix = apartmentCode || "chung";
+      const prefix = (apartmentCode || "can-ho")
+        .trim()
+        .replace(/[^A-Za-z0-9._-]/g, "-");
 
-      link.setAttribute("download", `anh-can-ho-${prefix}-${dateString}.zip`);
+      link.setAttribute("download", `${prefix}.zip`);
       link.style.display = "none";
       document.body.appendChild(link);
       link.click();

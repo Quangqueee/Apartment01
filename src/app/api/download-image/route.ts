@@ -4,6 +4,12 @@ import { NextResponse } from 'next/server';
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const imageUrl = searchParams.get('url');
+  const rawFilename = (searchParams.get('filename') || '').trim();
+  const safeFilename = rawFilename
+    .replace(/[^A-Za-z0-9._-]/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[-.]+|[-.]+$/g, '')
+    .slice(0, 120) || 'image.jpg';
 
   if (!imageUrl) {
     return new NextResponse('Missing image URL', { status: 400 });
@@ -29,7 +35,7 @@ export async function GET(request: Request) {
       status: 200,
       headers: {
         'Content-Type': contentType,
-        'Content-Disposition': `attachment; filename="image.jpg"`, // Suggest a filename
+        'Content-Disposition': `attachment; filename="${safeFilename}"`,
       },
     });
   } catch (error) {

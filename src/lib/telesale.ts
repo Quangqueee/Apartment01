@@ -129,6 +129,7 @@ export interface TelesaleApartmentItem {
   status: "available" | "rented";
   manualUnconfirmed: boolean;
   availabilityCheckedAt: string;
+  expectedAvailableDate: string;
   availabilityState: ApartmentAvailabilityState;
   daysSinceCheck: number | null;
   createdAtMs: number | null;
@@ -373,7 +374,7 @@ export function buildTelesaleGroups(params: {
         unconfirmed += 1;
       } else {
         available += 1;
-        if (apt.daysSinceCheck !== null && apt.daysSinceCheck >= 20) {
+        if (apt.daysSinceCheck !== null && apt.daysSinceCheck >= 15) {
           expiringSoon += 1;
         }
       }

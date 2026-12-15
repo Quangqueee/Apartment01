@@ -33,6 +33,7 @@ import { Input } from "@/components/ui/input";
 import { useAuth } from "@/context/auth-context";
 import { useToast } from "@/hooks/use-toast";
 import {
+  getApartmentAvailabilityStatus,
   todayVietnamIso,
   type ApartmentAvailabilityState,
 } from "@/lib/apartment-availability";
@@ -40,6 +41,7 @@ import {
   ADMIN_PATH,
   APARTMENT_CATEGORIES,
   HANOI_DISTRICTS,
+  PRICE_RANGES,
   ROOM_TYPES,
   getApartmentCategoryMeta,
 } from "@/lib/constants";
@@ -140,6 +142,9 @@ export default function TelesalePage() {
   const [queueTab, setQueueTab] = useState<QueueTab>("priority");
   const [districtFilter, setDistrictFilter] = useState<string>("all");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
+  const [priceRangeFilter, setPriceRangeFilter] = useState<string>("all");
+  const [customMinPrice, setCustomMinPrice] = useState<string>("");
+  const [customMaxPrice, setCustomMaxPrice] = useState<string>("");
   const [availabilityFilter, setAvailabilityFilter] =
     useState<AvailabilityFilter>("all");
   const [sortMode, setSortMode] = useState<SortMode>("priority");
@@ -272,12 +277,27 @@ export default function TelesalePage() {
       if (categoryFilter !== "all" && apt.category !== categoryFilter) {
         return false;
       }
+      if (priceRangeFilter !== "all") {
+        const priceVal = Number(apt.price) || 0;
+        if (priceRangeFilter === "custom") {
+          const minP = customMinPrice.trim() ? Number(customMinPrice) : null;
+          const maxP = customMaxPrice.trim() ? Number(customMaxPrice) : null;
+          if (minP !== null && Number.isFinite(minP) && priceVal < minP) return false;
+          if (maxP !== null && Number.isFinite(maxP) && priceVal > maxP) return false;
+        } else {
+          const [minStr, maxStr] = priceRangeFilter.split("-");
+          const minP = minStr ? Number(minStr) : null;
+          const maxP = maxStr ? Number(maxStr) : null;
+          if (minP !== null && Number.isFinite(minP) && priceVal < minP) return false;
+          if (maxP !== null && Number.isFinite(maxP) && priceVal > maxP) return false;
+        }
+      }
       if (availabilityFilter !== "all") {
         if (availabilityFilter === "expiring_soon") {
           if (
             apt.availabilityState !== "available" ||
             apt.daysSinceCheck === null ||
-            apt.daysSinceCheck < 20
+            apt.daysSinceCheck < 15
           ) {
             return false;
           }
@@ -311,6 +331,9 @@ export default function TelesalePage() {
     deferredSearch,
     districtFilter,
     categoryFilter,
+    priceRangeFilter,
+    customMinPrice,
+    customMaxPrice,
     availabilityFilter,
   ]);
 
@@ -931,6 +954,92 @@ export default function TelesalePage() {
     [toast],
   );
 
+  // 0ms Optimistic Inline Expected Available Date Update
+  const handleUpdateExpectedDate = useCallback(
+    async (params: {
+      apartmentId: string;
+      expectedAvailableDate: string;
+      group?: TelesaleGroup;
+    }) => {
+      const currentUser = userRef.current;
+      if (!currentUser) return;
+
+      const cleaned = params.expectedAvailableDate.trim();
+      const today = todayIsoRef.current;
+      const prevApt = apartmentsRef.current.find((a) => a.id === params.apartmentId);
+
+      setApartments((prev) =>
+        prev.map((apt) => {
+          if (apt.id !== params.apartmentId) return apt;
+          const nextStatus: "available" | "rented" = cleaned
+            ? cleaned > today
+              ? "rented"
+              : "available"
+            : apt.status;
+          const nextCheckedAt =
+            cleaned && cleaned > today ? today : apt.availabilityCheckedAt;
+          const availability = getApartmentAvailabilityStatus({
+            status: nextStatus,
+            availabilityCheckedAt: nextCheckedAt,
+            expectedAvailableDate: cleaned,
+            manualUnconfirmed: false,
+            createdAt: apt.createdAtMs ? { seconds: Math.floor(apt.createdAtMs / 1000) } : null,
+            updatedAt: apt.updatedAtMs ? { seconds: Math.floor(apt.updatedAtMs / 1000) } : null,
+          } as Parameters<typeof getApartmentAvailabilityStatus>[0]);
+          return {
+            ...apt,
+            status: nextStatus,
+            manualUnconfirmed: false,
+            availabilityCheckedAt: nextCheckedAt,
+            expectedAvailableDate: cleaned,
+            availabilityState: availability.state,
+          };
+        }),
+      );
+
+      toast({
+        title: cleaned
+          ? `Đã đặt dự kiến trống: ${cleaned.split("-").reverse().join("/")}`
+          : "Đã xoá ngày dự kiến trống",
+        description: cleaned
+          ? "Mốc 20 ngày còn trống sẽ tự tính từ ngày dự kiến này."
+          : "Trạng thái quay lại tính theo ngày xác minh gần nhất.",
+      });
+
+      try {
+        const token = await currentUser.getIdToken();
+        const res = await fetch("/api/telesale/apartment-status", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            apartmentIds: [params.apartmentId],
+            action: "update_expected_date",
+            expectedAvailableDate: cleaned,
+            groupKey: params.group?.groupKey || "",
+            displayPhone: params.group?.displayLabel || "",
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Không thể cập nhật ngày dự kiến trống.");
+      } catch (err) {
+        if (prevApt) {
+          setApartments((prev) =>
+            prev.map((apt) => (apt.id === params.apartmentId ? prevApt : apt)),
+          );
+        }
+        toast({
+          variant: "destructive",
+          title: "Lỗi cập nhật ngày dự kiến trống",
+          description: err instanceof Error ? err.message : "Thử lại sau.",
+        });
+      }
+    },
+    [toast],
+  );
+
   // 0ms Optimistic Partner Suggestion Resolution
   const handleResolveSuggestion = useCallback(
     async (params: {
@@ -1419,6 +1528,53 @@ export default function TelesalePage() {
             </div>
 
             <select
+              value={priceRangeFilter}
+              onChange={(e) => {
+                setPriceRangeFilter(e.target.value);
+                setPage(1);
+              }}
+              className="rounded-md border border-slate-200 bg-white px-2 py-1 font-medium text-slate-700 focus:outline-none"
+            >
+              <option value="all">Tất cả mức giá</option>
+              {PRICE_RANGES.map((p) => (
+                <option key={p.value} value={p.value}>
+                  {p.label}
+                </option>
+              ))}
+              <option value="custom">Tự nhập khoảng giá...</option>
+            </select>
+
+            {priceRangeFilter === "custom" && (
+              <div className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5">
+                <input
+                  type="number"
+                  min={0}
+                  step={0.5}
+                  placeholder="Từ (tr)"
+                  value={customMinPrice}
+                  onChange={(e) => {
+                    setCustomMinPrice(e.target.value);
+                    setPage(1);
+                  }}
+                  className="h-5 w-14 bg-transparent text-xs font-medium text-slate-800 outline-none"
+                />
+                <span className="text-slate-400">–</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={0.5}
+                  placeholder="Đến (tr)"
+                  value={customMaxPrice}
+                  onChange={(e) => {
+                    setCustomMaxPrice(e.target.value);
+                    setPage(1);
+                  }}
+                  className="h-5 w-16 bg-transparent text-xs font-medium text-slate-800 outline-none"
+                />
+              </div>
+            )}
+
+            <select
               value={availabilityFilter}
               onChange={(e) =>
                 setAvailabilityFilter(e.target.value as AvailabilityFilter)
@@ -1427,7 +1583,7 @@ export default function TelesalePage() {
             >
               <option value="all">Trạng thái phòng</option>
               <option value="available">Đang trống</option>
-              <option value="expiring_soon">Sắp hết hạn (&gt;20 ngày)</option>
+              <option value="expiring_soon">Sắp hết hạn (15–20 ngày)</option>
               <option value="unconfirmed">Cần xác nhận</option>
               <option value="rented">Tạm hết</option>
             </select>
@@ -1559,6 +1715,43 @@ export default function TelesalePage() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <label
+                        title="Dự kiến ngày trống (mốc 20 ngày còn trống tính từ ngày này)"
+                        className={cn(
+                          "inline-flex h-7 items-center gap-1 rounded-md border px-1.5 text-[11px] font-medium",
+                          apt.expectedAvailableDate
+                            ? "border-sky-300 bg-sky-50 text-sky-900"
+                            : "border-slate-200 bg-white text-slate-500",
+                        )}
+                      >
+                        <span className="text-[10px] font-semibold">DK:</span>
+                        <input
+                          type="date"
+                          value={apt.expectedAvailableDate || ""}
+                          onChange={(e) =>
+                            void handleUpdateExpectedDate({
+                              apartmentId: apt.id,
+                              expectedAvailableDate: e.target.value,
+                            })
+                          }
+                          className="h-5 w-[108px] bg-transparent text-[11px] font-medium outline-none cursor-pointer"
+                        />
+                        {apt.expectedAvailableDate && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleUpdateExpectedDate({
+                                apartmentId: apt.id,
+                                expectedAvailableDate: "",
+                              })
+                            }
+                            title="Xoá ngày dự kiến trống"
+                            className="text-sky-600 hover:text-rose-600"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        )}
+                      </label>
                       <button
                         type="button"
                         onClick={() =>
@@ -1715,6 +1908,7 @@ export default function TelesalePage() {
               onToggleClaim={handleToggleClaim}
               onUpdateApartments={handleUpdateApartments}
               onUpdatePrice={handleUpdatePrice}
+              onUpdateExpectedDate={handleUpdateExpectedDate}
               onResolveSuggestion={handleResolveSuggestion}
               onCopyText={handleCopyText}
             />

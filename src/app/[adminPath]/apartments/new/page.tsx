@@ -465,7 +465,7 @@ function NewApartmentPageContent() {
               )}
               {draft.truncatedImageCount > 0 && (
                 <span>
-                  • Đã giữ 15 ảnh đầu, lược bớt {draft.truncatedImageCount} ảnh vượt giới hạn.
+                  • Đã giữ 20 ảnh đầu, lược bớt {draft.truncatedImageCount} ảnh vượt giới hạn.
                 </span>
               )}
             </div>

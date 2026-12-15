@@ -255,12 +255,14 @@ test("partnerSyncApartmentPayloadSchema validates full warehouse payload and str
       status: "available",
       tags: ["lake_view", "pet_friendly"],
       imageUrls: ["https://firebasestorage.googleapis.com/v0/b/test/o/1.jpg?alt=media"],
+      expectedAvailableDate: "2026-12-30",
       actualLandlordPhone: "0999999999", // should be stripped by Zod
       customerBookings: [{ name: "Secret" }], // should be stripped by Zod
     },
   });
 
   assert.equal(parsed.apartment.title, "Căn hộ 1N1K view Hồ Tây");
+  assert.equal(parsed.apartment.expectedAvailableDate, "2026-12-30");
   assert.equal("actualLandlordPhone" in parsed.apartment, false);
   assert.equal("customerBookings" in parsed.apartment, false);
 });

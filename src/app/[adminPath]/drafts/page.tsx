@@ -40,6 +40,8 @@ import {
   revalidateApartmentCacheAction,
 } from "@/app/actions";
 import {
+  notifyPartnerStatusChangeClient,
+  pushApartmentsBatchClient,
   saveAdminApartmentClient,
   syncDuplicateApartmentQuickClient,
 } from "@/lib/apartments-write-client";
@@ -351,6 +353,11 @@ export default function AdminDraftInboxPage() {
   const [batchQuickApproveState, setBatchQuickApproveState] =
     useState<BatchQuickApproveState>(null);
   const batchQuickApproveStopRef = useRef(false);
+  const [batchQuickPushing, setBatchQuickPushing] = useState(false);
+  const [webPreviewImages, setWebPreviewImages] = useState<
+    Record<string, string[]>
+  >({});
+  const fetchedWebIdsRef = useRef<Set<string>>(new Set());
 
   const isAdmin =
     userData?.role === "admin" || userData?.role === "director";
@@ -593,6 +600,190 @@ export default function AdminDraftInboxPage() {
   );
   const remainingCount = Math.max(0, filteredItems.length - displayedItems.length);
 
+  // Tự tải ảnh hiện có trên web cho các căn "Gợi ý Push" (vốn không upload lại ảnh trùng)
+  useEffect(() => {
+    if (!user || !isAdmin) return;
+    const neededIds: string[] = [];
+    for (const item of displayedItems) {
+      const hasDraftImgs = (item.apartment.imageUrls?.length || 0) > 0;
+      if (hasDraftImgs && item.entryType !== "push_suggestion") continue;
+      for (const d of item.duplicateWarnings || []) {
+        if (d.id && !d.id.startsWith("tp_") && !fetchedWebIdsRef.current.has(d.id)) {
+          neededIds.push(d.id);
+        }
+      }
+    }
+    const uniqueBatch = Array.from(new Set(neededIds)).slice(0, 60);
+    if (uniqueBatch.length === 0) return;
+    uniqueBatch.forEach((id) => fetchedWebIdsRef.current.add(id));
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const token = await user.getIdToken();
+        const res = await fetch("/api/apartments/preview-images", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ ids: uniqueBatch }),
+        });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => ({}));
+        if (!cancelled && data?.imagesById && typeof data.imagesById === "object") {
+          setWebPreviewImages((prev) => ({ ...prev, ...data.imagesById }));
+        }
+      } catch {
+        // Bỏ qua lỗi mạng nhẹ khi tải ảnh xem trước
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [displayedItems, user, isAdmin]);
+
+  // Tính danh sách "Gợi ý Push" khớp sạch (đúng 1 căn live, không lệch giá/SĐT) để cho phép Push nhanh tất cả
+  const quickPushSummary = useMemo(() => {
+    const cleanMatches: Array<{
+      draftItem: DraftInboxItem;
+      target: NonNullable<DraftInboxItem["duplicateWarnings"]>[number];
+    }> = [];
+    let skippedCount = 0;
+
+    for (const item of filteredItems) {
+      if (item.reviewStatus !== "pending" || item.entryType !== "push_suggestion") {
+        continue;
+      }
+      const liveTargets = (item.duplicateWarnings || []).filter(
+        (d) => Boolean(d.id && !d.id.startsWith("tp_") && !deletedAptIds.has(d.id)),
+      );
+      if (liveTargets.length !== 1) {
+        skippedCount += 1;
+        continue;
+      }
+      const target = liveTargets[0];
+      const oldPhone = (target.landlordPhoneNumber || "").trim();
+      const newPhone = (item.apartment.landlordPhoneNumber || "").trim();
+      const wasAutoFilled = item.autoPhoneBackfilled?.apartmentId === target.id;
+      const hasPhoneDiff =
+        Boolean(newPhone) &&
+        !wasAutoFilled &&
+        normalizePhoneDigitsSet(oldPhone) !== normalizePhoneDigitsSet(newPhone);
+
+      const oldPrice = Number(target.price) || 0;
+      const newPrice = Number(item.apartment.price) || 0;
+      const hasPriceDiff =
+        oldPrice > 0 && newPrice > 0 && Math.abs(oldPrice - newPrice) > 0.05;
+
+      if (hasPhoneDiff || hasPriceDiff) {
+        skippedCount += 1;
+        continue;
+      }
+      cleanMatches.push({ draftItem: item, target });
+    }
+    return { cleanMatches, skippedCount };
+  }, [filteredItems, deletedAptIds]);
+
+  const handleBatchQuickPushClean = useCallback(async () => {
+    if (!user || batchQuickPushing || quickPushSummary.cleanMatches.length === 0) {
+      return;
+    }
+    setBatchQuickPushing(true);
+    try {
+      const targets = quickPushSummary.cleanMatches;
+      const aptIds = Array.from(new Set(targets.map((t) => t.target.id)));
+      const pushRes = await pushApartmentsBatchClient(aptIds);
+      if ("error" in pushRes && pushRes.error) {
+        toast({
+          variant: "destructive",
+          title: "Push nhanh hàng loạt thất bại",
+          description: pushRes.error,
+        });
+        return;
+      }
+
+      await revalidateApartmentCacheAction(
+        aptIds.length <= 50 ? aptIds : undefined,
+      ).catch(() => {});
+      void notifyPartnerStatusChangeClient({
+        apartmentIds: aptIds,
+        action: "push",
+        nextState: "available",
+      });
+
+      const token = await user.getIdToken();
+      const CONCURRENCY = 8;
+      for (let i = 0; i < targets.length; i += CONCURRENCY) {
+        await Promise.all(
+          targets.slice(i, i + CONCURRENCY).map(({ draftItem, target }) =>
+            fetch(`/api/draft-inbox/${encodeURIComponent(draftItem.id)}`, {
+              method: "PATCH",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({
+                action: "record_feedback",
+                feedbackDecision: "confirmed_dup_push",
+                targetApartmentId: target.id,
+                targetPublicNumber: target.publicNumber ?? null,
+                resolveAs: "published",
+                reviewNotes: "Push nhanh tất cả (khớp sạch · làm mới 20 ngày)",
+              }),
+            }).catch(() => {}),
+          ),
+        );
+      }
+
+      const resolvedMap = new Map(
+        targets.map((t) => [t.draftItem.id, t.target]),
+      );
+      setPushedAptIds((prev) => {
+        const next = new Set(prev);
+        aptIds.forEach((id) => next.add(id));
+        return next;
+      });
+      const nextItems = items.map((it) => {
+        const matched = resolvedMap.get(it.id);
+        if (!matched) return it;
+        return {
+          ...it,
+          reviewStatus: "published" as const,
+          publishedApartmentId: matched.id,
+          publishedPublicNumber: matched.publicNumber ?? null,
+          feedbackDecision: "confirmed_dup_push" as DraftFeedbackDecision,
+        };
+      });
+      applyItemsAndSyncCache(nextItems);
+
+      const skipped = quickPushSummary.skippedCount;
+      toast({
+        title: `Đã push nhanh ${aptIds.length} căn khớp sạch!`,
+        description:
+          skipped > 0
+            ? `Bỏ qua ${skipped} căn có lệch giá/SĐT hoặc trùng nhiều căn để bạn kiểm tra tay.`
+            : "Trạng thái đã chuyển sang Còn trống (làm mới 20 ngày) & gửi đề xuất push sang đối tác.",
+        className: "bg-emerald-50 text-emerald-900 border-emerald-200",
+      });
+    } catch (err) {
+      toast({
+        variant: "destructive",
+        title: "Lỗi khi push nhanh hàng loạt",
+        description: err instanceof Error ? err.message : "Vui lòng thử lại.",
+      });
+    } finally {
+      setBatchQuickPushing(false);
+    }
+  }, [
+    user,
+    batchQuickPushing,
+    quickPushSummary,
+    items,
+    applyItemsAndSyncCache,
+    toast,
+  ]);
+
   const allVisibleSelected =
     filteredItems.length > 0 &&
     filteredItems.every((item) => selectedIds.has(item.id));
@@ -680,8 +871,13 @@ export default function AdminDraftInboxPage() {
 
         const doneParts: string[] = [];
         if (pushToTop) {
+          void notifyPartnerStatusChangeClient({
+            apartmentIds: [aptId],
+            action: "push",
+            nextState: "available",
+          });
           setPushedAptIds((prev) => new Set(prev).add(aptId));
-          doneParts.push("Push lên đầu (Còn trống + làm mới 30 ngày)");
+          doneParts.push("Push lên đầu (Còn trống + làm mới 20 ngày)");
         }
         if (newPhone) {
           setSyncedPhoneAptIds((prev) => new Set(prev).add(aptId));
@@ -1855,6 +2051,29 @@ export default function AdminDraftInboxPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {statusFilter === "push_suggestions" &&
+              quickPushSummary.cleanMatches.length > 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-8 bg-indigo-600 text-xs font-semibold text-white hover:bg-indigo-700"
+                  disabled={batchQuickPushing || Boolean(pushingAptId)}
+                  onClick={() => void handleBatchQuickPushClean()}
+                >
+                  {batchQuickPushing ? (
+                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <ArrowUpToLine className="mr-1.5 h-3.5 w-3.5" />
+                  )}
+                  Push nhanh tất cả khớp sạch ({quickPushSummary.cleanMatches.length})
+                </Button>
+              )}
+            {statusFilter === "push_suggestions" &&
+              quickPushSummary.skippedCount > 0 && (
+                <span className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2 py-1">
+                  Bỏ qua {quickPushSummary.skippedCount} căn lệch giá/SĐT hoặc trùng nhiều căn (kiểm tra tay)
+                </span>
+              )}
             {quickApprovableSelected.length > 0 && (
               <Button
                 type="button"
@@ -1997,11 +2216,19 @@ export default function AdminDraftInboxPage() {
         <div className="grid grid-cols-1 gap-4">
           {displayedItems.map((item) => {
             const a = item.apartment;
-            const cover = a.imageUrls?.[0];
+            const dupList = item.duplicateWarnings || [];
+            const firstLiveDup = dupList.find(
+              (d) => Boolean(d.id && !d.id.startsWith("tp_")),
+            );
+            const matchedWebPhotos = firstLiveDup
+              ? webPreviewImages[firstLiveDup.id] || []
+              : [];
+            const isUsingWebPreview =
+              (a.imageUrls?.length || 0) === 0 && matchedWebPhotos.length > 0;
+            const cover = a.imageUrls?.[0] || matchedWebPhotos[0];
             const roomLabel = ROOM_TYPE_LABELS.get(a.roomType) || a.roomType;
             const isBusy = busyId === item.id;
             const checked = selectedIds.has(item.id);
-            const dupList = item.duplicateWarnings || [];
 
             return (
               <div
@@ -2043,11 +2270,18 @@ export default function AdminDraftInboxPage() {
                         <span>Không có ảnh</span>
                       </div>
                     )}
+                    {isUsingWebPreview && (
+                      <span className="absolute left-2 top-2 rounded bg-indigo-600/90 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-xs">
+                        Ảnh trên web
+                      </span>
+                    )}
                     <div className="absolute bottom-2 left-2 flex items-center gap-1.5">
                       <span className="inline-flex items-center gap-1 rounded-md bg-black/70 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur-sm">
                         <ImageIcon className="h-3 w-3" />
-                        {a.imageUrls?.length || 0}
-                        {item.expectedMediaCount > 0
+                        {isUsingWebPreview
+                          ? matchedWebPhotos.length
+                          : a.imageUrls?.length || 0}
+                        {!isUsingWebPreview && item.expectedMediaCount > 0
                           ? `/${item.expectedMediaCount}`
                           : ""}
                       </span>
@@ -2306,6 +2540,52 @@ export default function AdminDraftInboxPage() {
                                       </span>
                                     </div>
                                   )}
+
+                                  {isLiveTarget &&
+                                    item.entryType === "push_suggestion" &&
+                                    (webPreviewImages[d.id]?.length || 0) > 0 && (
+                                      <div className="flex items-center gap-1.5 pt-1">
+                                        {(webPreviewImages[d.id] || [])
+                                          .slice(0, 5)
+                                          .map((thumbUrl, tIdx) => (
+                                            <button
+                                              key={`${d.id}-thumb-${tIdx}`}
+                                              type="button"
+                                              onClick={() => {
+                                                setPreviewItem(item);
+                                                setActivePhoto(thumbUrl);
+                                              }}
+                                              title="Bấm xem ảnh lớn của căn hộ trên web"
+                                              className="h-11 w-14 shrink-0 overflow-hidden rounded border border-orange-300/80 bg-white hover:ring-2 hover:ring-indigo-400"
+                                            >
+                                              <img
+                                                src={thumbUrl}
+                                                alt={`Ảnh web ${tIdx + 1}`}
+                                                className="h-full w-full object-cover"
+                                              />
+                                            </button>
+                                          ))}
+                                        {(webPreviewImages[d.id]?.length || 0) >
+                                          5 && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setPreviewItem(item);
+                                              setActivePhoto(
+                                                webPreviewImages[d.id]?.[5] ||
+                                                  null,
+                                              );
+                                            }}
+                                            className="inline-flex h-11 items-center rounded border border-orange-300/80 bg-white/90 px-2 text-[11px] font-bold text-indigo-800 hover:bg-indigo-50"
+                                          >
+                                            +
+                                            {(webPreviewImages[d.id]?.length ||
+                                              0) - 5}{" "}
+                                            ảnh
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
                                 </div>
 
                                 {isLiveTarget ? (
@@ -2522,7 +2802,7 @@ export default function AdminDraftInboxPage() {
                           )}
                         {item.truncatedImageCount > 0 && (
                           <span className="text-amber-700">
-                            Lược {item.truncatedImageCount} ảnh vượt giới hạn 15 ảnh
+                            Lược {item.truncatedImageCount} ảnh vượt giới hạn 20 ảnh
                           </span>
                         )}
                       </div>
@@ -2800,39 +3080,69 @@ export default function AdminDraftInboxPage() {
                   }}
                 />
 
-                {previewItem.apartment.imageUrls.length > 0 && (
-                  <div className="space-y-2">
-                    <div className="aspect-video w-full overflow-hidden rounded-lg border border-gray-200 bg-black/90">
-                      <img
-                        src={activePhoto || previewItem.apartment.imageUrls[0]}
-                        alt={previewItem.apartment.title}
-                        className="h-full w-full object-contain"
-                      />
-                    </div>
-                    <div className="flex gap-2 overflow-x-auto pb-1">
-                      {previewItem.apartment.imageUrls.map((url, idx) => (
-                        <button
-                          key={url}
-                          type="button"
-                          onClick={() => setActivePhoto(url)}
-                          className={cn(
-                            "h-16 w-20 shrink-0 overflow-hidden rounded-md border-2 transition-all",
-                            (activePhoto ||
-                              previewItem.apartment.imageUrls[0]) === url
-                              ? "border-[#cda533]"
-                              : "border-transparent opacity-70 hover:opacity-100",
+                {(() => {
+                  const matchedLiveDup = (previewItem.duplicateWarnings || []).find(
+                    (d) => Boolean(d.id && !d.id.startsWith("tp_") && (webPreviewImages[d.id]?.length || 0) > 0),
+                  );
+                  const fallbackWebPhotos = matchedLiveDup
+                    ? webPreviewImages[matchedLiveDup.id] || []
+                    : [];
+                  const showingWebPhotos =
+                    previewItem.apartment.imageUrls.length === 0 &&
+                    fallbackWebPhotos.length > 0;
+                  const galleryPhotos = showingWebPhotos
+                    ? fallbackWebPhotos
+                    : previewItem.apartment.imageUrls;
+                  if (galleryPhotos.length === 0) return null;
+                  const currentPhoto =
+                    activePhoto && galleryPhotos.includes(activePhoto)
+                      ? activePhoto
+                      : galleryPhotos[0];
+                  return (
+                    <div className="space-y-2">
+                      {showingWebPhotos && (
+                        <div className="flex items-center justify-between text-xs font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-lg px-3 py-1.5">
+                          <span>
+                            Ảnh căn hộ hiện có trên website ({galleryPhotos.length} ảnh)
+                          </span>
+                          {matchedLiveDup?.sourceCode && (
+                            <span className="font-mono">
+                              Mã: {matchedLiveDup.sourceCode}
+                            </span>
                           )}
-                        >
-                          <img
-                            src={url}
-                            alt={`Ảnh ${idx + 1}`}
-                            className="h-full w-full object-cover"
-                          />
-                        </button>
-                      ))}
+                        </div>
+                      )}
+                      <div className="aspect-video w-full overflow-hidden rounded-lg border border-gray-200 bg-black/90">
+                        <img
+                          src={currentPhoto}
+                          alt={previewItem.apartment.title}
+                          className="h-full w-full object-contain"
+                        />
+                      </div>
+                      <div className="flex gap-2 overflow-x-auto pb-1">
+                        {galleryPhotos.map((url, idx) => (
+                          <button
+                            key={url}
+                            type="button"
+                            onClick={() => setActivePhoto(url)}
+                            className={cn(
+                              "h-16 w-20 shrink-0 overflow-hidden rounded-md border-2 transition-all",
+                              currentPhoto === url
+                                ? "border-[#cda533]"
+                                : "border-transparent opacity-70 hover:opacity-100",
+                            )}
+                          >
+                            <img
+                              src={url}
+                              alt={`Ảnh ${idx + 1}`}
+                              className="h-full w-full object-cover"
+                            />
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                   <div className="space-y-1.5">

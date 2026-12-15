@@ -33,7 +33,11 @@ import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
-import { getDisplaySourceCode, getPublicListingCode } from "@/lib/source-code";
+import {
+  getDisplaySourceCode,
+  getDownloadListingCode,
+  getPublicListingCode,
+} from "@/lib/source-code";
 import { ADMIN_PATH, ROOM_TYPES, getApartmentCategoryMeta } from "@/lib/constants";
 import {
   getApartmentAvailabilityStatus,
@@ -517,6 +521,10 @@ export default function ApartmentDetailsPageClient({
     apartment.id,
     apartment.publicNumber,
   );
+  const downloadListingCode = getDownloadListingCode(
+    apartment.id,
+    apartment.publicNumber,
+  );
   const internalSourceCode = apartment.sourceCode?.trim() || "Chưa có";
 
   const copyQuickField = async (value: string, label: string) => {
@@ -593,7 +601,7 @@ export default function ApartmentDetailsPageClient({
       toast({
         title:
           nextState === "available"
-            ? "Đã chuyển sang Còn trống (làm mới 30 ngày)"
+            ? "Đã chuyển sang Còn trống (làm mới 20 ngày)"
             : nextState === "unconfirmed"
               ? "Đã chuyển sang Cần xác nhận"
               : "Đã chuyển sang Tạm hết (Đã thuê)",
@@ -645,7 +653,7 @@ export default function ApartmentDetailsPageClient({
 
   const handleDownloadImages = async () => {
     const images = apartment.imageUrls;
-    const apartmentCode = apartment.sourceCode;
+    const apartmentCode = downloadListingCode;
 
     if (!images || images.length === 0) return;
 
@@ -771,10 +779,11 @@ export default function ApartmentDetailsPageClient({
 
       const link = document.createElement("a");
       link.href = zipUrl;
-      const dateString = new Date().toISOString().split("T")[0];
-      const prefix = apartmentCode || "chung";
+      const prefix = (apartmentCode || "can-ho")
+        .trim()
+        .replace(/[^A-Za-z0-9._-]/g, "-");
 
-      link.setAttribute("download", `anh-can-ho-${prefix}-${dateString}.zip`);
+      link.setAttribute("download", `${prefix}.zip`);
       link.style.display = "none";
       document.body.appendChild(link);
       link.click();
@@ -1026,19 +1035,25 @@ export default function ApartmentDetailsPageClient({
   const statusLabel = availability.label;
   const statusTextColor =
     availability.state === "rented"
-      ? "text-stone-600"
+      ? availability.isFutureExpected
+        ? "text-sky-700"
+        : "text-stone-600"
       : availability.state === "available"
         ? "text-emerald-700"
         : "text-amber-800";
   const statusDotColor =
     availability.state === "rented"
-      ? "bg-stone-400"
+      ? availability.isFutureExpected
+        ? "bg-sky-500"
+        : "bg-stone-400"
       : availability.state === "available"
         ? "bg-emerald-500"
         : "bg-amber-500";
   const statusPillClass =
     availability.state === "rented"
-      ? "border-stone-200 bg-stone-100 text-stone-600"
+      ? availability.isFutureExpected
+        ? "border-sky-200 bg-sky-50 text-sky-800"
+        : "border-stone-200 bg-stone-100 text-stone-600"
       : availability.state === "available"
         ? "border-emerald-200/80 bg-emerald-50 text-emerald-700"
         : "border-amber-200/80 bg-amber-50 text-amber-800";
@@ -1091,7 +1106,7 @@ export default function ApartmentDetailsPageClient({
           <div className="container mx-auto px-0 md:px-6">
             <ApartmentImageGallery
               imageUrls={apartment.imageUrls}
-              apartmentCode={displaySourceCode}
+              apartmentCode={downloadListingCode}
               onLightboxChange={setIsGalleryLightboxOpen}
             >
               {isCollaborator && (

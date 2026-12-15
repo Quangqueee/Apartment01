@@ -2,7 +2,10 @@ import { NextRequest, NextResponse, after } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { z } from "zod";
 import { adminDb } from "@/firebase/admin-init";
-import { todayVietnamIso } from "@/lib/apartment-availability";
+import {
+  getApartmentAvailabilityStatus,
+  todayVietnamIso,
+} from "@/lib/apartment-availability";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
 import type {
   PartnerStatusReminderAction,
@@ -26,8 +29,10 @@ const statusSchema = z.object({
     "unconfirmed",
     "rented",
     "update_price",
+    "update_expected_date",
   ]),
   price: z.number().finite().positive().max(10000).optional(),
+  expectedAvailableDate: z.string().trim().max(20).optional(),
   groupKey: z.string().trim().max(200).optional().default(""),
   displayPhone: z.string().trim().max(150).optional().default(""),
 });
@@ -42,6 +47,17 @@ export async function POST(request: NextRequest) {
     if (body.action === "update_price" && typeof body.price !== "number") {
       return NextResponse.json(
         { error: "Vui lòng nhập mức giá hợp lệ." },
+        { status: 400 },
+      );
+    }
+    const cleanedExpectedDate = (body.expectedAvailableDate || "").trim();
+    if (
+      body.action === "update_expected_date" &&
+      cleanedExpectedDate &&
+      !/^\d{4}-\d{2}-\d{2}$/.test(cleanedExpectedDate)
+    ) {
+      return NextResponse.json(
+        { error: "Ngày dự kiến trống không hợp lệ (YYYY-MM-DD)." },
         { status: 400 },
       );
     }
@@ -73,6 +89,7 @@ export async function POST(request: NextRequest) {
             status: "available",
             manualUnconfirmed: false,
             availabilityCheckedAt: today,
+            expectedAvailableDate: "",
             createdAt: FieldValue.serverTimestamp(),
             updatedAt: FieldValue.serverTimestamp(),
           }
@@ -81,6 +98,7 @@ export async function POST(request: NextRequest) {
               status: "available",
               manualUnconfirmed: false,
               availabilityCheckedAt: today,
+              expectedAvailableDate: "",
               updatedAt: FieldValue.serverTimestamp(),
             }
           : body.action === "unconfirmed"
@@ -93,12 +111,25 @@ export async function POST(request: NextRequest) {
               ? {
                   status: "rented",
                   manualUnconfirmed: false,
+                  availabilityCheckedAt: today,
+                  expectedAvailableDate: "",
                   updatedAt: FieldValue.serverTimestamp(),
                 }
-              : {
-                  price: body.price,
-                  updatedAt: FieldValue.serverTimestamp(),
-                };
+              : body.action === "update_expected_date"
+                ? {
+                    expectedAvailableDate: cleanedExpectedDate,
+                    manualUnconfirmed: false,
+                    ...(cleanedExpectedDate
+                      ? cleanedExpectedDate > today
+                        ? { status: "rented", availabilityCheckedAt: today }
+                        : { status: "available" }
+                      : {}),
+                    updatedAt: FieldValue.serverTimestamp(),
+                  }
+                : {
+                    price: body.price,
+                    updatedAt: FieldValue.serverTimestamp(),
+                  };
 
     for (let i = 0; i < existingSnaps.length; i += 400) {
       const batch = adminDb.batch();
@@ -115,6 +146,33 @@ export async function POST(request: NextRequest) {
       if (body.action === "update_price" && typeof body.price === "number") {
         return { ...apt, price: body.price };
       }
+      if (body.action === "update_expected_date") {
+        const nextStatus: "available" | "rented" = cleanedExpectedDate
+          ? cleanedExpectedDate > today
+            ? "rented"
+            : "available"
+          : apt.status;
+        const nextCheckedAt =
+          cleanedExpectedDate && cleanedExpectedDate > today
+            ? today
+            : apt.availabilityCheckedAt;
+        const availability = getApartmentAvailabilityStatus({
+          status: nextStatus,
+          availabilityCheckedAt: nextCheckedAt,
+          expectedAvailableDate: cleanedExpectedDate,
+          manualUnconfirmed: false,
+          createdAt: apt.createdAtMs ? { seconds: Math.floor(apt.createdAtMs / 1000) } : null,
+          updatedAt: apt.updatedAtMs ? { seconds: Math.floor(apt.updatedAtMs / 1000) } : null,
+        } as Parameters<typeof getApartmentAvailabilityStatus>[0]);
+        return {
+          ...apt,
+          status: nextStatus,
+          manualUnconfirmed: false,
+          availabilityCheckedAt: nextCheckedAt,
+          expectedAvailableDate: cleanedExpectedDate,
+          availabilityState: availability.state,
+        };
+      }
       const nextAvailabilityState =
         body.action === "rented"
           ? "rented"
@@ -126,12 +184,22 @@ export async function POST(request: NextRequest) {
         status: body.action === "rented" ? "rented" : "available",
         manualUnconfirmed: body.action === "unconfirmed",
         availabilityCheckedAt:
-          body.action === "push_available" || body.action === "available"
+          body.action === "push_available" ||
+          body.action === "available" ||
+          body.action === "rented"
             ? today
             : apt.availabilityCheckedAt,
+        expectedAvailableDate:
+          body.action === "push_available" ||
+          body.action === "available" ||
+          body.action === "rented"
+            ? ""
+            : apt.expectedAvailableDate,
         availabilityState: nextAvailabilityState,
         daysSinceCheck:
-          body.action === "push_available" || body.action === "available"
+          body.action === "push_available" ||
+          body.action === "available" ||
+          body.action === "rented"
             ? 0
             : apt.daysSinceCheck,
       };
@@ -155,11 +223,17 @@ export async function POST(request: NextRequest) {
     const nextState: PartnerStatusReminderState =
       body.action === "update_price"
         ? fallbackState
-        : body.action === "rented"
-          ? "rented"
-          : body.action === "unconfirmed"
-            ? "unconfirmed"
-            : "available";
+        : body.action === "update_expected_date"
+          ? cleanedExpectedDate
+            ? cleanedExpectedDate > today
+              ? "rented"
+              : "available"
+            : fallbackState
+          : body.action === "rented"
+            ? "rented"
+            : body.action === "unconfirmed"
+              ? "unconfirmed"
+              : "available";
 
     const partnerItems: PartnerSyncStatusEventPayload["items"] =
       existingSnaps.map((snap) => {

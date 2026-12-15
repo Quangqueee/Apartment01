@@ -11,6 +11,8 @@ import {
   Building2,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   ExternalLink,
   Eye,
@@ -23,6 +25,7 @@ import {
   Search,
   Send,
   ShieldCheck,
+  Trash2,
   X,
   XCircle,
 } from "lucide-react";
@@ -68,6 +71,62 @@ interface SyncConfigStatus {
   allowedOriginSites: string[];
 }
 
+const INBOX_PAGE_SIZE = 12;
+const REMINDER_PAGE_SIZE = 12;
+const OUTBOX_PAGE_SIZE = 20;
+
+function PaginationBar({
+  page,
+  totalPages,
+  totalItems,
+  pageSize,
+  onPageChange,
+}: {
+  page: number;
+  totalPages: number;
+  totalItems: number;
+  pageSize: number;
+  onPageChange: (nextPage: number) => void;
+}) {
+  if (totalPages <= 1) return null;
+  const start = (page - 1) * pageSize + 1;
+  const end = Math.min(totalItems, page * pageSize);
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-200 bg-white px-4 py-2.5 text-xs text-stone-600">
+      <span>
+        Hiển thị{" "}
+        <strong className="text-stone-900">
+          {start}–{end}
+        </strong>{" "}
+        / <strong className="text-stone-900">{totalItems}</strong> mục (Trang{" "}
+        <strong className="text-stone-900">{page}</strong>/{totalPages})
+      </span>
+      <div className="flex items-center gap-1.5">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={page <= 1}
+          onClick={() => onPageChange(Math.max(1, page - 1))}
+          className="h-8 rounded-lg px-2.5 text-xs gap-1"
+        >
+          <ChevronLeft className="h-3.5 w-3.5" /> Trước
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={page >= totalPages}
+          onClick={() => onPageChange(Math.min(totalPages, page + 1))}
+          className="h-8 rounded-lg px-2.5 text-xs gap-1"
+        >
+          Sau <ChevronRight className="h-3.5 w-3.5" />
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function AdminPartnerSyncPageInner() {
   const { user, userData, loading } = useAuth();
   const { toast } = useToast();
@@ -98,6 +157,17 @@ function AdminPartnerSyncPageInner() {
   const [selectedReminderIds, setSelectedReminderIds] = useState<Set<string>>(
     new Set(),
   );
+  const [selectedInboxIds, setSelectedInboxIds] = useState<Set<string>>(
+    new Set(),
+  );
+  const [selectedOutboxIds, setSelectedOutboxIds] = useState<Set<string>>(
+    new Set(),
+  );
+  const [inboxPage, setInboxPage] = useState(1);
+  const [reminderPage, setReminderPage] = useState(1);
+  const [outboxPage, setOutboxPage] = useState(1);
+  const [deletingKey, setDeletingKey] = useState<string | null>(null);
+  const [bulkDeleteBusy, setBulkDeleteBusy] = useState(false);
   const [resolvingReminderId, setResolvingReminderId] = useState<string | null>(
     null,
   );
@@ -151,6 +221,8 @@ function AdminPartnerSyncPageInner() {
         Array.isArray(data.statusReminders) ? data.statusReminders : [],
       );
       setSelectedReminderIds(new Set());
+      setSelectedInboxIds(new Set());
+      setSelectedOutboxIds(new Set());
     } catch (err) {
       toast({
         variant: "destructive",
@@ -248,6 +320,73 @@ function AdminPartnerSyncPageInner() {
       return blob.includes(q);
     });
   }, [inboxItems, inboxStatusFilter, searchTerm]);
+
+  const filteredOutbox = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return outboxItems;
+    return outboxItems.filter((row) => {
+      const blob = [
+        row.apartmentId,
+        row.title,
+        row.sourceCode,
+        row.district,
+        row.lastError,
+        row.partnerInboxId,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return blob.includes(q);
+    });
+  }, [outboxItems, searchTerm]);
+
+  const inboxTotalPages = Math.max(
+    1,
+    Math.ceil(filteredInbox.length / INBOX_PAGE_SIZE),
+  );
+  const safeInboxPage = Math.min(inboxPage, inboxTotalPages);
+  const pagedInbox = useMemo(
+    () =>
+      filteredInbox.slice(
+        (safeInboxPage - 1) * INBOX_PAGE_SIZE,
+        safeInboxPage * INBOX_PAGE_SIZE,
+      ),
+    [filteredInbox, safeInboxPage],
+  );
+
+  const reminderTotalPages = Math.max(
+    1,
+    Math.ceil(filteredReminders.length / REMINDER_PAGE_SIZE),
+  );
+  const safeReminderPage = Math.min(reminderPage, reminderTotalPages);
+  const pagedReminders = useMemo(
+    () =>
+      filteredReminders.slice(
+        (safeReminderPage - 1) * REMINDER_PAGE_SIZE,
+        safeReminderPage * REMINDER_PAGE_SIZE,
+      ),
+    [filteredReminders, safeReminderPage],
+  );
+
+  const outboxTotalPages = Math.max(
+    1,
+    Math.ceil(filteredOutbox.length / OUTBOX_PAGE_SIZE),
+  );
+  const safeOutboxPage = Math.min(outboxPage, outboxTotalPages);
+  const pagedOutbox = useMemo(
+    () =>
+      filteredOutbox.slice(
+        (safeOutboxPage - 1) * OUTBOX_PAGE_SIZE,
+        safeOutboxPage * OUTBOX_PAGE_SIZE,
+      ),
+    [filteredOutbox, safeOutboxPage],
+  );
+
+  useEffect(() => {
+    setInboxPage(1);
+    setReminderPage(1);
+    setOutboxPage(1);
+  }, [searchTerm, inboxStatusFilter, reminderStatusFilter, mainTab]);
 
   const openReviewModal = (item: PartnerApartmentInboxItem) => {
     setSelectedItem(item);
@@ -488,6 +627,114 @@ function AdminPartnerSyncPageInner() {
     }
   };
 
+  const toggleInboxSelect = (id: string) => {
+    setSelectedInboxIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectPageInbox = () => {
+    const ids = pagedInbox.map((i) => i.id);
+    const allSelected =
+      ids.length > 0 && ids.every((id) => selectedInboxIds.has(id));
+    setSelectedInboxIds((prev) => {
+      const next = new Set(prev);
+      if (allSelected) ids.forEach((id) => next.delete(id));
+      else ids.forEach((id) => next.add(id));
+      return next;
+    });
+  };
+
+  const toggleOutboxSelect = (id: string) => {
+    setSelectedOutboxIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectPageOutbox = () => {
+    const ids = pagedOutbox.map((i) => i.id);
+    const allSelected =
+      ids.length > 0 && ids.every((id) => selectedOutboxIds.has(id));
+    setSelectedOutboxIds((prev) => {
+      const next = new Set(prev);
+      if (allSelected) ids.forEach((id) => next.delete(id));
+      else ids.forEach((id) => next.add(id));
+      return next;
+    });
+  };
+
+  const handleDeleteSyncItems = async (
+    kind: "inbox" | "reminder" | "outbox",
+    ids: string[],
+  ) => {
+    const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+    if (!user || uniqueIds.length === 0 || bulkDeleteBusy || deletingKey) return;
+    if (uniqueIds.length === 1) {
+      setDeletingKey(`${kind}:${uniqueIds[0]}`);
+    } else {
+      setBulkDeleteBusy(true);
+    }
+    try {
+      const token = await user.getIdToken();
+      const res = await fetch("/api/partner-sync/items", {
+        method: "DELETE",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ kind, ids: uniqueIds }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "Không thể xóa bản ghi.");
+      }
+      const deletedSet = new Set(uniqueIds);
+      if (kind === "inbox") {
+        setInboxItems((prev) => prev.filter((item) => !deletedSet.has(item.id)));
+        setSelectedInboxIds((prev) => {
+          const next = new Set(prev);
+          uniqueIds.forEach((id) => next.delete(id));
+          return next;
+        });
+      } else if (kind === "reminder") {
+        setReminders((prev) => prev.filter((item) => !deletedSet.has(item.id)));
+        setSelectedReminderIds((prev) => {
+          const next = new Set(prev);
+          uniqueIds.forEach((id) => next.delete(id));
+          return next;
+        });
+      } else {
+        setOutboxItems((prev) => prev.filter((item) => !deletedSet.has(item.id)));
+        setSelectedOutboxIds((prev) => {
+          const next = new Set(prev);
+          uniqueIds.forEach((id) => next.delete(id));
+          return next;
+        });
+      }
+      toast({
+        title:
+          uniqueIds.length === 1
+            ? "Đã xóa nhanh bản ghi đồng bộ."
+            : `Đã xóa ${data.deletedCount || uniqueIds.length} bản ghi đồng bộ.`,
+      });
+    } catch (err) {
+      toast({
+        variant: "destructive",
+        title: "Xóa thất bại",
+        description: err instanceof Error ? err.message : "Vui lòng thử lại.",
+      });
+    } finally {
+      setDeletingKey(null);
+      setBulkDeleteBusy(false);
+    }
+  };
+
   const inboundEndpoint =
     typeof window !== "undefined"
       ? `${window.location.origin}/api/partner-sync/apartments`
@@ -679,7 +926,7 @@ function AdminPartnerSyncPageInner() {
       {mainTab === "inbox" && (
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center justify-between">
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
                   { key: "pending", label: `Chờ duyệt (${counts.pending})` },
@@ -691,7 +938,10 @@ function AdminPartnerSyncPageInner() {
                 <button
                   key={pill.key}
                   type="button"
-                  onClick={() => setInboxStatusFilter(pill.key)}
+                  onClick={() => {
+                    setInboxStatusFilter(pill.key);
+                    setSelectedInboxIds(new Set());
+                  }}
                   className={cn(
                     "rounded-lg px-3 py-1.5 text-xs font-semibold border transition-colors",
                     inboxStatusFilter === pill.key
@@ -702,6 +952,24 @@ function AdminPartnerSyncPageInner() {
                   {pill.label}
                 </button>
               ))}
+
+              {pagedInbox.length > 0 && (
+                <button
+                  type="button"
+                  onClick={toggleSelectPageInbox}
+                  className="ml-1 inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-stone-50 px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100"
+                >
+                  <Checkbox
+                    checked={
+                      pagedInbox.length > 0 &&
+                      pagedInbox.every((i) => selectedInboxIds.has(i.id))
+                    }
+                    onCheckedChange={toggleSelectPageInbox}
+                    aria-label="Chọn trang hiện tại"
+                  />
+                  <span>Chọn trang này ({pagedInbox.length})</span>
+                </button>
+              )}
             </div>
 
             <div className="relative sm:w-72">
@@ -716,6 +984,44 @@ function AdminPartnerSyncPageInner() {
             </div>
           </div>
 
+          {selectedInboxIds.size > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50/70 px-3.5 py-2.5">
+              <div className="flex items-center gap-2 text-xs font-semibold text-stone-800">
+                <span>
+                  Đã chọn <strong>{selectedInboxIds.size}</strong> căn trong hộp thư
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedInboxIds(new Set())}
+                  disabled={bulkDeleteBusy}
+                  className="rounded px-2 py-0.5 text-stone-500 hover:bg-white hover:text-stone-900"
+                >
+                  Bỏ chọn
+                </button>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={bulkDeleteBusy}
+                onClick={() =>
+                  void handleDeleteSyncItems(
+                    "inbox",
+                    Array.from(selectedInboxIds),
+                  )
+                }
+                className="h-8 rounded-lg border-rose-300 bg-white text-rose-700 hover:bg-rose-100 text-xs font-bold gap-1.5"
+              >
+                {bulkDeleteBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" />
+                )}
+                Xóa nhanh đã chọn ({selectedInboxIds.size})
+              </Button>
+            </div>
+          )}
+
           {filteredInbox.length === 0 ? (
             <div className="rounded-2xl border border-stone-200 bg-white p-12 text-center space-y-2">
               <Inbox className="mx-auto h-10 w-10 text-stone-300" />
@@ -728,8 +1034,9 @@ function AdminPartnerSyncPageInner() {
               </p>
             </div>
           ) : (
+            <div className="space-y-4">
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {filteredInbox.map((item) => {
+              {pagedInbox.map((item) => {
                 const a = item.apartment;
                 const catLabel = getApartmentCategoryMeta(a.category).label;
                 const roomLabel =
@@ -741,11 +1048,18 @@ function AdminPartnerSyncPageInner() {
                       item.importedPublicNumber,
                     )
                   : "";
+                const isSelected = selectedInboxIds.has(item.id);
+                const isDeletingThis = deletingKey === `inbox:${item.id}`;
 
                 return (
                   <div
                     key={item.id}
-                    className="flex flex-col sm:flex-row gap-3.5 rounded-2xl border border-stone-200 bg-white p-3.5 shadow-xs"
+                    className={cn(
+                      "flex flex-col sm:flex-row gap-3.5 rounded-2xl border bg-white p-3.5 shadow-xs transition-colors",
+                      isSelected
+                        ? "border-rose-300 bg-rose-50/20"
+                        : "border-stone-200",
+                    )}
                   >
                     <button
                       type="button"
@@ -770,31 +1084,38 @@ function AdminPartnerSyncPageInner() {
 
                     <div className="flex min-w-0 flex-1 flex-col justify-between gap-2.5">
                       <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="rounded bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-900">
-                            Nguồn: {item.originSiteId}
-                          </span>
-                          {a.sourceCode && (
-                            <span className="rounded bg-stone-900 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
-                              {a.sourceCode}
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Checkbox
+                              checked={isSelected}
+                              onCheckedChange={() => toggleInboxSelect(item.id)}
+                              aria-label={`Chọn căn ${a.title}`}
+                            />
+                            <span className="rounded bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-900">
+                              Nguồn: {item.originSiteId}
                             </span>
-                          )}
-                          <span
-                            className={cn(
-                              "rounded-full px-2 py-0.5 text-[10px] font-bold",
-                              item.reviewStatus === "approved"
-                                ? "bg-emerald-100 text-emerald-800"
-                                : item.reviewStatus === "rejected"
-                                  ? "bg-rose-100 text-rose-800"
-                                  : "bg-amber-100 text-amber-900",
+                            {a.sourceCode && (
+                              <span className="rounded bg-stone-900 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                                {a.sourceCode}
+                              </span>
                             )}
-                          >
-                            {item.reviewStatus === "approved"
-                              ? `Đã duyệt (${importedCode})`
-                              : item.reviewStatus === "rejected"
-                                ? "Đã từ chối"
-                                : "Chờ duyệt"}
-                          </span>
+                            <span
+                              className={cn(
+                                "rounded-full px-2 py-0.5 text-[10px] font-bold",
+                                item.reviewStatus === "approved"
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : item.reviewStatus === "rejected"
+                                    ? "bg-rose-100 text-rose-800"
+                                    : "bg-amber-100 text-amber-900",
+                              )}
+                            >
+                              {item.reviewStatus === "approved"
+                                ? `Đã duyệt (${importedCode})`
+                                : item.reviewStatus === "rejected"
+                                  ? "Đã từ chối"
+                                  : "Chờ duyệt"}
+                            </span>
+                          </div>
                         </div>
 
                         <h3 className="line-clamp-1 text-sm sm:text-base font-bold text-stone-900">
@@ -862,11 +1183,38 @@ function AdminPartnerSyncPageInner() {
                             <Eye className="h-3.5 w-3.5" /> Xem lại
                           </Button>
                         )}
+
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={isDeletingThis || bulkDeleteBusy}
+                          onClick={() =>
+                            void handleDeleteSyncItems("inbox", [item.id])
+                          }
+                          title="Xóa nhanh khỏi hộp thư đồng bộ (không ảnh hưởng căn đã nhập kho)"
+                          className="ml-auto h-8 rounded-lg border-rose-200 text-rose-600 hover:bg-rose-50 hover:text-rose-700 text-xs gap-1"
+                        >
+                          {isDeletingThis ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3.5 w-3.5" />
+                          )}
+                          Xóa
+                        </Button>
                       </div>
                     </div>
                   </div>
                 );
               })}
+            </div>
+            <PaginationBar
+              page={safeInboxPage}
+              totalPages={inboxTotalPages}
+              totalItems={filteredInbox.length}
+              pageSize={INBOX_PAGE_SIZE}
+              onPageChange={setInboxPage}
+            />
             </div>
           )}
         </div>
@@ -979,11 +1327,31 @@ function AdminPartnerSyncPageInner() {
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={bulkReminderBusy}
+                  disabled={bulkReminderBusy || bulkDeleteBusy}
                   onClick={() => void handleBulkResolveReminders("dismiss")}
                   className="h-8 rounded-lg border-stone-300 bg-white text-xs font-semibold text-stone-700 hover:bg-stone-100"
                 >
                   Bỏ qua đã chọn
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={bulkReminderBusy || bulkDeleteBusy}
+                  onClick={() =>
+                    void handleDeleteSyncItems(
+                      "reminder",
+                      Array.from(selectedReminderIds),
+                    )
+                  }
+                  className="h-8 rounded-lg border-rose-300 bg-white text-rose-700 hover:bg-rose-50 text-xs font-bold gap-1"
+                >
+                  {bulkDeleteBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="h-3.5 w-3.5" />
+                  )}
+                  Xóa đã chọn
                 </Button>
               </div>
             </div>
@@ -1000,10 +1368,12 @@ function AdminPartnerSyncPageInner() {
               </p>
             </div>
           ) : (
+            <div className="space-y-4">
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {filteredReminders.map((rem) => {
+              {pagedReminders.map((rem) => {
                 const isSelected = selectedReminderIds.has(rem.id);
                 const isBusy = resolvingReminderId === rem.id;
+                const isDeletingThis = deletingKey === `reminder:${rem.id}`;
                 const actionLabel =
                   rem.action === "push"
                     ? "Push lên đầu & Còn trống"
@@ -1215,10 +1585,37 @@ function AdminPartnerSyncPageInner() {
                           Bỏ qua
                         </Button>
                       )}
+
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={isDeletingThis || bulkDeleteBusy || isBusy}
+                        onClick={() =>
+                          void handleDeleteSyncItems("reminder", [rem.id])
+                        }
+                        title="Xóa nhanh nhắc nhở này khỏi danh sách"
+                        className="ml-auto h-8 rounded-lg border-rose-200 text-rose-600 hover:bg-rose-50 hover:text-rose-700 text-xs gap-1"
+                      >
+                        {isDeletingThis ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3.5 w-3.5" />
+                        )}
+                        Xóa
+                      </Button>
                     </div>
                   </div>
                 );
               })}
+            </div>
+            <PaginationBar
+              page={safeReminderPage}
+              totalPages={reminderTotalPages}
+              totalItems={filteredReminders.length}
+              pageSize={REMINDER_PAGE_SIZE}
+              onPageChange={setReminderPage}
+            />
             </div>
           )}
         </div>
@@ -1226,8 +1623,63 @@ function AdminPartnerSyncPageInner() {
 
       {/* TAB 3: NHẬT KÝ GỬI ĐI (OUTBOX) */}
       {mainTab === "outbox" && (
+        <div className="space-y-4">
+          <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center justify-between">
+            <div className="flex flex-wrap items-center gap-2">
+              {pagedOutbox.length > 0 && (
+                <button
+                  type="button"
+                  onClick={toggleSelectPageOutbox}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-stone-50 px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100"
+                >
+                  <Checkbox
+                    checked={
+                      pagedOutbox.length > 0 &&
+                      pagedOutbox.every((r) => selectedOutboxIds.has(r.id))
+                    }
+                    onCheckedChange={toggleSelectPageOutbox}
+                    aria-label="Chọn trang hiện tại"
+                  />
+                  <span>Chọn trang này ({pagedOutbox.length})</span>
+                </button>
+              )}
+              {selectedOutboxIds.size > 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={bulkDeleteBusy}
+                  onClick={() =>
+                    void handleDeleteSyncItems(
+                      "outbox",
+                      Array.from(selectedOutboxIds),
+                    )
+                  }
+                  className="h-8 rounded-lg border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100 text-xs font-bold gap-1"
+                >
+                  {bulkDeleteBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="h-3.5 w-3.5" />
+                  )}
+                  Xóa đã chọn ({selectedOutboxIds.size})
+                </Button>
+              )}
+            </div>
+            <div className="relative sm:w-72">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-stone-400" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Tìm tiêu đề, mã nguồn, quận..."
+                className="w-full h-9 rounded-xl border border-stone-200 bg-white pl-9 pr-3 text-xs sm:text-sm outline-none focus:border-emerald-600"
+              />
+            </div>
+          </div>
+
         <div className="rounded-2xl border border-stone-200 bg-white overflow-hidden">
-          {outboxItems.length === 0 ? (
+          {filteredOutbox.length === 0 ? (
             <div className="p-12 text-center space-y-2">
               <Send className="mx-auto h-10 w-10 text-stone-300" />
               <p className="font-semibold text-stone-700">
@@ -1235,15 +1687,16 @@ function AdminPartnerSyncPageInner() {
               </p>
               <p className="text-xs text-stone-500">
                 Khi bật đồng bộ và Admin/Giám đốc tạo căn hộ gốc mới ở trang Quản
-                trị, hệ thống sẽ tự động gửi sang website đối tác và ghi log tại
+                trị hoặc duyệt tin chủ nhà, hệ thống sẽ tự động gửi sang website đối tác và ghi log tại
                 đây.
               </p>
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[720px] text-left text-xs">
+              <table className="w-full min-w-[760px] text-left text-xs">
                 <thead className="bg-stone-50 text-stone-500 border-b border-stone-200">
                   <tr>
+                    <th className="w-10 px-3 py-3"></th>
                     <th className="px-4 py-3 font-bold">Căn hộ gốc</th>
                     <th className="px-4 py-3 font-bold">Trạng thái</th>
                     <th className="px-4 py-3 font-bold">Lần thử</th>
@@ -1253,8 +1706,17 @@ function AdminPartnerSyncPageInner() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-stone-100">
-                  {outboxItems.map((row) => (
+                  {pagedOutbox.map((row) => {
+                    const isDeletingThis = deletingKey === `outbox:${row.id}`;
+                    return (
                     <tr key={row.id} className="hover:bg-stone-50/70">
+                      <td className="px-3 py-3">
+                        <Checkbox
+                          checked={selectedOutboxIds.has(row.id)}
+                          onCheckedChange={() => toggleOutboxSelect(row.id)}
+                          aria-label={`Chọn log ${row.title}`}
+                        />
+                      </td>
                       <td className="px-4 py-3">
                         <p className="font-bold text-stone-900">{row.title}</p>
                         <p className="text-[11px] text-stone-500">
@@ -1291,28 +1753,56 @@ function AdminPartnerSyncPageInner() {
                           : "--"}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={retryingId === row.apartmentId}
-                          onClick={() => handleRetryOutbox(row.apartmentId)}
-                          className="h-8 rounded-lg text-xs gap-1"
-                        >
-                          {retryingId === row.apartmentId ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : (
-                            <RefreshCw className="h-3 w-3" />
-                          )}
-                          Gửi lại
-                        </Button>
+                        <div className="inline-flex items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={retryingId === row.apartmentId}
+                            onClick={() => handleRetryOutbox(row.apartmentId)}
+                            className="h-8 rounded-lg text-xs gap-1"
+                          >
+                            {retryingId === row.apartmentId ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <RefreshCw className="h-3 w-3" />
+                            )}
+                            Gửi lại
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={isDeletingThis || bulkDeleteBusy}
+                            onClick={() =>
+                              void handleDeleteSyncItems("outbox", [row.id])
+                            }
+                            title="Xóa bản ghi nhật ký này"
+                            className="h-8 w-8 p-0 rounded-lg border-rose-200 text-rose-600 hover:bg-rose-50"
+                          >
+                            {isDeletingThis ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="h-3.5 w-3.5" />
+                            )}
+                          </Button>
+                        </div>
                       </td>
                     </tr>
-                  ))}
+                  );
+                  })}
                 </tbody>
               </table>
             </div>
           )}
+        </div>
+        <PaginationBar
+          page={safeOutboxPage}
+          totalPages={outboxTotalPages}
+          totalItems={filteredOutbox.length}
+          pageSize={OUTBOX_PAGE_SIZE}
+          onPageChange={setOutboxPage}
+        />
         </div>
       )}
 

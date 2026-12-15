@@ -28,7 +28,12 @@ import { formatRelativeTime, formatPrice, cn, timestampSeconds } from "@/lib/uti
 import { ROOM_TYPES, getApartmentCategoryMeta } from "@/lib/constants";
 import { getApartmentAvailabilityStatus } from "@/lib/apartment-availability";
 import { copyOrShareText } from "@/lib/web-share";
-import { canViewInternalSourceCode, getDisplaySourceCode, getReadableListingCode } from "@/lib/source-code";
+import {
+  canViewInternalSourceCode,
+  getDisplaySourceCode,
+  getPublicListingCode,
+  getReadableListingCode,
+} from "@/lib/source-code";
 import { useIsMobile } from "@/hooks/use-mobile";
 
 export default memo(function ApartmentCard({
@@ -391,8 +396,11 @@ export default memo(function ApartmentCard({
   const isRented = availability.state === "rented";
 
   if (isRented) {
-    tagLabel = "Đã cho thuê";
-    tagBgClass = "bg-gray-500";
+    tagLabel = availability.isFutureExpected
+      ? availability.shortLabel
+      : "Đã cho thuê";
+    tagBgClass = availability.isFutureExpected ? "bg-sky-600" : "bg-gray-500";
+    if (availability.isFutureExpected) TagIcon = Clock3;
   } else if (availability.state === "available") {
     tagLabel = availability.shortLabel;
     tagBgClass = "bg-emerald-600";
@@ -413,8 +421,21 @@ export default memo(function ApartmentCard({
     tagLabel = null;
   }
 
-  // Loại bỏ hoàn toàn tiêu đề chuẩn SEO trên UI để trả lại sự tối giản, ngắn gọn
-  const displayTitle = apartment.title;
+  const isAdminOrDirector =
+    userData?.role === "admin" || userData?.role === "director";
+  const publicListingCode = getPublicListingCode(
+    apartment.id,
+    apartment.publicNumber,
+  );
+  const showPublicCodeBadge =
+    isAdminOrDirector &&
+    Boolean(publicListingCode) &&
+    publicListingCode !== "Chưa cấp mã";
+
+  // Với Giám đốc / Admin: thay dòng địa chỉ hiển thị bằng địa chỉ thật (fallback về tiêu đề nếu trống)
+  const displayTitle = isAdminOrDirector
+    ? apartment.address?.trim() || apartment.title
+    : apartment.title;
 
   return (
     <>
@@ -493,6 +514,19 @@ export default memo(function ApartmentCard({
               ? getDisplaySourceCode(apartment.sourceCode, userData?.role, apartment.id, apartment.publicNumber)
               : getReadableListingCode(getDisplaySourceCode(apartment.sourceCode, userData?.role, apartment.id, apartment.publicNumber))}
           </div>
+
+          {showPublicCodeBadge && (
+            <div
+              className={cn(
+                "absolute z-20 rounded bg-white/90 font-mono font-bold text-stone-900 shadow-sm pointer-events-none backdrop-blur-md border border-black/10",
+                isCompact
+                  ? "right-2 bottom-6 px-1.5 py-0.5 text-[10px]"
+                  : "right-3 bottom-6 px-2 py-1 text-[11px]",
+              )}
+            >
+              {publicListingCode}
+            </div>
+          )}
 
           <div
             role="link"
@@ -593,20 +627,44 @@ export default memo(function ApartmentCard({
             </>
           )}
 
-          {imageUrls.length > 1 && (
-            <div className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 gap-1.5 drop-shadow-md pointer-events-none">
-              {imageUrls.map((_, idx) => (
-                <div
-                  key={idx}
-                  className={`h-1.5 rounded-full transition-all duration-300 ${
-                    currentImageIndex === idx
-                      ? "w-4 bg-white"
-                      : "w-1.5 bg-white/70"
-                  }`}
-                />
-              ))}
-            </div>
-          )}
+          {imageUrls.length > 1 && (() => {
+            const MAX_DOTS = 7;
+            const total = imageUrls.length;
+            let start = 0;
+            let end = total;
+            if (total > MAX_DOTS) {
+              const half = Math.floor(MAX_DOTS / 2);
+              start = Math.max(0, Math.min(currentImageIndex - half, total - MAX_DOTS));
+              end = start + MAX_DOTS;
+            }
+            const visibleIndices = Array.from(
+              { length: end - start },
+              (_, i) => start + i,
+            );
+            return (
+              <div className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 drop-shadow-md pointer-events-none">
+                {visibleIndices.map((idx) => {
+                  const isEdgeCompressed =
+                    total > MAX_DOTS &&
+                    ((idx === start && start > 0) ||
+                      (idx === end - 1 && end < total));
+                  return (
+                    <div
+                      key={idx}
+                      className={cn(
+                        "rounded-full transition-all duration-300",
+                        currentImageIndex === idx
+                          ? "h-1.5 w-4 bg-white"
+                          : isEdgeCompressed
+                            ? "h-1 w-1 bg-white/55"
+                            : "h-1.5 w-1.5 bg-white/70",
+                      )}
+                    />
+                  );
+                })}
+              </div>
+            );
+          })()}
         </div>
 
         <div

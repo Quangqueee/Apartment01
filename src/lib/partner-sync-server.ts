@@ -152,6 +152,7 @@ export function buildOutboundApartmentPayload(params: {
       deposit: String(apartmentData.deposit || ""),
       minimumLease: String(apartmentData.minimumLease || ""),
       availabilityCheckedAt: String(apartmentData.availabilityCheckedAt || ""),
+      expectedAvailableDate: String(apartmentData.expectedAvailableDate || ""),
       aiContent: normalizeAiContentForSync(apartmentData.aiContent),
     },
   };

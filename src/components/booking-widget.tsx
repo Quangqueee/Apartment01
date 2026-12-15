@@ -334,7 +334,7 @@ export default function BookingWidget({
   const inputClass =
     "w-full min-w-0 max-w-full h-11 rounded-xl border border-stone-200/90 bg-stone-50/60 px-3 py-2 text-sm text-stone-900 placeholder:text-stone-400 outline-none transition-all focus:border-[#b8922a] focus:bg-white focus:ring-2 focus:ring-[#cda533]/20";
   const dateTimeInputClass =
-    "w-full min-w-0 max-w-full h-11 rounded-xl border border-stone-200/90 bg-white px-3 py-2 text-sm text-stone-900 outline-none transition-all appearance-none focus:border-[#b8922a] focus:ring-2 focus:ring-[#cda533]/20";
+    "w-full min-w-0 max-w-full h-11 rounded-xl border border-stone-200/90 bg-white px-2.5 py-2 text-xs sm:text-[13px] text-stone-900 outline-none transition-all appearance-none focus:border-[#b8922a] focus:ring-2 focus:ring-[#cda533]/20";
   const labelClass = "text-xs font-semibold text-stone-700";
 
   const renderLeadFields = () => (
@@ -605,9 +605,9 @@ export default function BookingWidget({
                   </button>
                 </div>
               )}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 items-end gap-2">
                 <label className="flex min-w-0 flex-col gap-1">
-                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-stone-600">
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-semibold text-stone-600">
                     <CalendarDays className="h-3.5 w-3.5 text-[#9b8052] shrink-0" />
                     Ngày xem <span className="text-rose-500">*</span>
                   </span>
@@ -636,9 +636,9 @@ export default function BookingWidget({
                   />
                 </label>
                 <label className="flex min-w-0 flex-col gap-1">
-                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-stone-600">
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-semibold text-stone-600">
                     <Clock className="h-3.5 w-3.5 text-[#9b8052] shrink-0" />
-                    Giờ xem (tùy chọn)
+                    Giờ xem
                   </span>
                   <input
                     aria-label={`Giờ xem phương án ${index + 1}`}
