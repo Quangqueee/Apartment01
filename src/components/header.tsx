@@ -420,7 +420,7 @@ export default function Header() {
             "w-full font-sans text-white transition-all duration-300 pt-[var(--safe-top)]",
             isTransparentHero
               ? "border-b border-transparent bg-gradient-to-b from-[#141413]/85 via-[#141413]/40 to-transparent"
-              : "border-b border-white/10 bg-[#141413]/98 backdrop-blur-md shadow-lg shadow-black/15",
+              : "border-b border-white/10 bg-[#141413]/[0.98] backdrop-blur-md shadow-lg shadow-black/15",
           )}
         >
         <div className="relative z-40 mx-auto flex h-16 w-full max-w-[1440px] items-center justify-between gap-3 px-4 md:h-[72px] md:px-6">

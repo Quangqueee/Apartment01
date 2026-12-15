@@ -15,13 +15,13 @@ env:
     value: "true"
   - variable: PARTNER_SYNC_SITE_ID
     value: "hanoiresidences"
-  # Khi apartment02 trỏ tên miền thuenhahanoi.com.vn xong, cập nhật PARTNER_SYNC_TARGET_URL sang https://thuenhahanoi.com.vn/api/partner-sync/apartments và giữ nguyên các link dự phòng Firebase ở dưới
+  # Tên miền chính thức của Apartment02 (Thuê Nhà Hà Nội) + các link dự phòng Firebase
   - variable: PARTNER_SYNC_TARGET_URL
-    value: "https://hunganhland--hunganhland-94ddc.asia-southeast1.hosted.app/api/partner-sync/apartments"
+    value: "https://thuenhahanoi.com.vn/api/partner-sync/apartments"
   - variable: PARTNER_SYNC_FALLBACK_URLS
-    value: "https://hunganhland--hunganhland-94ddc.asia-southeast1.hosted.app/api/partner-sync/apartments,https://hunganhland-94ddc.web.app/api/partner-sync/apartments,https://hunganhland-94ddc.firebaseapp.com/api/partner-sync/apartments"
+    value: "https://www.thuenhahanoi.com.vn/api/partner-sync/apartments,https://hunganhland--hunganhland-94ddc.asia-southeast1.hosted.app/api/partner-sync/apartments,https://hunganhland-94ddc.web.app/api/partner-sync/apartments,https://hunganhland-94ddc.firebaseapp.com/api/partner-sync/apartments"
   - variable: PARTNER_SYNC_ALLOWED_SITES
-    value: "hunganhland"
+    value: "hunganhland,thuenhahanoi"
   - variable: PARTNER_SYNC_SECRET
     secret: PARTNER_SYNC_SECRET
     availability:

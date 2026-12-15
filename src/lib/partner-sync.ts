@@ -51,19 +51,29 @@ export function derivePartnerSyncEndpointUrls(
  * khi một trong các tên miền chưa trỏ DNS, đang chuyển miền hoặc tạm lỗi.
  */
 const DEFAULT_PARTNER_FALLBACK_TARGETS: Record<string, string[]> = {
-  // Website 1 (Hanoi Residences) -> gửi sang Website 2 (Hùng Anh Land) qua các link gốc Firebase dự phòng
+  // Website 1 (Hanoi Residences) -> gửi sang Website 2 (Thuê Nhà Hà Nội / thuenhahanoi.com.vn) kèm link gốc Firebase dự phòng
   hanoiresidences: [
+    "https://thuenhahanoi.com.vn/api/partner-sync/apartments",
+    "https://www.thuenhahanoi.com.vn/api/partner-sync/apartments",
     "https://hunganhland--hunganhland-94ddc.asia-southeast1.hosted.app/api/partner-sync/apartments",
     "https://hunganhland-94ddc.web.app/api/partner-sync/apartments",
     "https://hunganhland-94ddc.firebaseapp.com/api/partner-sync/apartments",
   ],
   "hanoi-residences": [
+    "https://thuenhahanoi.com.vn/api/partner-sync/apartments",
+    "https://www.thuenhahanoi.com.vn/api/partner-sync/apartments",
     "https://hunganhland--hunganhland-94ddc.asia-southeast1.hosted.app/api/partner-sync/apartments",
     "https://hunganhland-94ddc.web.app/api/partner-sync/apartments",
     "https://hunganhland-94ddc.firebaseapp.com/api/partner-sync/apartments",
   ],
-  // Website 2 (Hùng Anh Land) -> gửi sang Website 1 (Hanoi Residences)
+  // Website 2 (Thuê Nhà Hà Nội / hunganhland) -> gửi sang Website 1 (Hanoi Residences)
   hunganhland: [
+    "https://hanoiresidences.site/api/partner-sync/apartments",
+    "https://hanoiresidences.com/api/partner-sync/apartments",
+    "https://quang-apartment.web.app/api/partner-sync/apartments",
+    "https://quang-apartment.firebaseapp.com/api/partner-sync/apartments",
+  ],
+  thuenhahanoi: [
     "https://hanoiresidences.site/api/partner-sync/apartments",
     "https://hanoiresidences.com/api/partner-sync/apartments",
     "https://quang-apartment.web.app/api/partner-sync/apartments",

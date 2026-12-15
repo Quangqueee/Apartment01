@@ -37,13 +37,13 @@ test("getPartnerSyncConfig normalizes domains and wires multi-domain fallbacks",
   const site1Cfg = getPartnerSyncConfig({
     PARTNER_SYNC_ENABLED: "true",
     PARTNER_SYNC_SITE_ID: "hanoiresidences",
-    PARTNER_SYNC_TARGET_URL: "hunganhland.com",
-    PARTNER_SYNC_FALLBACK_URLS: "https://haland.com/",
+    PARTNER_SYNC_TARGET_URL: "thuenhahanoi.com.vn",
+    PARTNER_SYNC_FALLBACK_URLS: "https://www.thuenhahanoi.com.vn/",
     PARTNER_SYNC_SECRET: "secret-1",
   });
   assert.deepEqual(site1Cfg.targetUrls, [
-    "https://hunganhland.com/api/partner-sync/apartments",
-    "https://haland.com/api/partner-sync/apartments",
+    "https://thuenhahanoi.com.vn/api/partner-sync/apartments",
+    "https://www.thuenhahanoi.com.vn/api/partner-sync/apartments",
     "https://hunganhland--hunganhland-94ddc.asia-southeast1.hosted.app/api/partner-sync/apartments",
     "https://hunganhland-94ddc.web.app/api/partner-sync/apartments",
     "https://hunganhland-94ddc.firebaseapp.com/api/partner-sync/apartments",
