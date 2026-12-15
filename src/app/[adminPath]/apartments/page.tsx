@@ -56,7 +56,7 @@ import {
 import Link from "next/link";
 import {
   revalidateApartmentCacheAction,
-  generateSummaryAction,
+  generateSummariesBatchAction,
 } from "../../actions";
 import {
   deleteApartmentClient,
@@ -66,7 +66,7 @@ import {
   approveAndResolvePushBatchClient,
   backfillSubmissionStatusClient,
   listUnmigratedAiApartmentsClient,
-  applyAiMigrationClient,
+  applyAiMigrationBatchClient,
   updateAdminApartmentStatusClient,
   updateAdminExpectedAvailableDateClient,
   updateApartmentsStatusBatchClient,
@@ -1131,8 +1131,10 @@ export default function ApartmentsPage() {
       return;
     }
 
-    const BATCH_SIZE_AI = 5;
+    const BATCH_SIZE_AI = 6;
     let processedAi = 0;
+    let succeededAi = 0;
+    let failedAi = 0;
 
     const updateAiProgressToast = (current: number) => {
       const percentage = Math.round((current / totalAi) * 100);
@@ -1161,93 +1163,138 @@ export default function ApartmentsPage() {
 
     updateAiProgressToast(0);
 
-    for (let i = 0; i < totalAi; i += BATCH_SIZE_AI) {
-      const batch = unmigratedAi.slice(i, i + BATCH_SIZE_AI);
-      for (const item of batch) {
-        const data = item.aptData;
-        const hasLegacyRootData =
-          !!data.listingSummary || !!data.seoTitle || !!data.seoDescription;
-        if (hasLegacyRootData) {
-          const parsedHighlights: string[] = Array.isArray(data.highlights)
-            ? data.highlights
-            : typeof data.highlights === "string"
-              ? data.highlights.split("\n").filter((h: string) => h.trim())
-              : [];
-          const writeRes = await applyAiMigrationClient(
-            item.id,
-            {
-              seoTitle: data.seoTitle || data.title || "",
-              seoDescription: data.seoDescription || "",
-              description: data.listingSummary || "",
-              highlights: parsedHighlights,
-            },
-            true,
-          );
-          if (writeRes.error) {
-            update({
-              id,
-              variant: "destructive",
-              title: "Lỗi",
-              description: "Tiến trình AI bị gián đoạn.",
-            });
-            return;
-          }
-          continue;
-        }
+    // 1. Tái chế dữ liệu cũ (0 token AI, ghi gộp writeBatch)
+    const legacyItems: typeof unmigratedAi = [];
+    const aiItems: typeof unmigratedAi = [];
+    for (const item of unmigratedAi) {
+      const d = item.aptData;
+      if (d.listingSummary || d.seoTitle || d.seoDescription) {
+        legacyItems.push(item);
+      } else {
+        aiItems.push(item);
+      }
+    }
 
-        const ai = await generateSummaryAction({
-          title: data.title,
-          roomType: data.roomType,
-          district: data.district,
-          address: data.title ? "" : data.address,
-          price: Number(data.price) || 0,
-          area: Number(data.area) || 0,
-          detailedInformation: data.detailedInformation,
-          category: data.category,
-          tags: Array.isArray(data.tags) ? data.tags : [],
-          deposit: data.deposit,
-          minimumLease: data.minimumLease,
-        });
-        if ("error" in ai && ai.error) {
-          update({
-            id,
-            variant: "destructive",
-            title: "Lỗi",
-            description: "Tiến trình AI bị gián đoạn.",
-          });
-          return;
+    if (legacyItems.length > 0) {
+      for (let i = 0; i < legacyItems.length; i += 100) {
+        const chunk = legacyItems.slice(i, i + 100);
+        const writeRes = await applyAiMigrationBatchClient(
+          chunk.map((item) => {
+            const d = item.aptData;
+            const parsedHighlights: string[] = Array.isArray(d.highlights)
+              ? d.highlights
+              : typeof d.highlights === "string"
+                ? d.highlights.split("\n").filter((h: string) => h.trim())
+                : [];
+            return {
+              apartmentId: item.id,
+              aiContent: {
+                seoTitle: d.seoTitle || d.title || "",
+                seoDescription: d.seoDescription || "",
+                description: d.listingSummary || "",
+                highlights: parsedHighlights,
+              },
+              clearLegacyRoot: true,
+            };
+          }),
+        );
+        if ("error" in writeRes && writeRes.error) {
+          failedAi += chunk.length;
+        } else {
+          succeededAi += chunk.length;
         }
-        const writeRes = await applyAiMigrationClient(item.id, {
-          seoTitle: ai.seoTitle,
-          seoDescription: ai.seoDescription,
-          description: ai.description,
-          highlights: ai.highlights,
-        });
-        if (writeRes.error) {
-          update({
-            id,
-            variant: "destructive",
-            title: "Lỗi",
-            description: "Tiến trình AI bị gián đoạn.",
+        processedAi += chunk.length;
+        updateAiProgressToast(processedAi);
+      }
+    }
+
+    // 2. Tạo AI theo lô 6 căn / request + ghi Firestore theo batch
+    for (let i = 0; i < aiItems.length; i += BATCH_SIZE_AI) {
+      const batch = aiItems.slice(i, i + BATCH_SIZE_AI);
+      const aiRes = await generateSummariesBatchAction(
+        batch.map((item) => {
+          const d = item.aptData;
+          return {
+            id: item.id,
+            title: d.title,
+            roomType: d.roomType,
+            district: d.district,
+            address: d.title ? "" : d.address,
+            price: Number(d.price) || 0,
+            area: Number(d.area) || 0,
+            detailedInformation: d.detailedInformation,
+            category: d.category,
+            tags: Array.isArray(d.tags) ? d.tags : [],
+            electricityFee: d.electricityFee,
+            waterFee: d.waterFee,
+            internetFee: d.internetFee,
+            serviceFees: d.serviceFees,
+            deposit: d.deposit,
+            minimumLease: d.minimumLease,
+          };
+        }),
+      );
+
+      const writeEntries: Array<{
+        apartmentId: string;
+        aiContent: {
+          seoTitle: string;
+          seoDescription: string;
+          description: string;
+          highlights: string[];
+        };
+      }> = [];
+
+      for (const item of batch) {
+        const ai = aiRes.results[item.id];
+        if (ai) {
+          writeEntries.push({
+            apartmentId: item.id,
+            aiContent: {
+              seoTitle: ai.seoTitle,
+              seoDescription: ai.seoDescription,
+              description: ai.description,
+              highlights: ai.highlights,
+            },
           });
-          return;
+        } else {
+          failedAi += 1;
         }
       }
+
+      if (writeEntries.length > 0) {
+        const writeRes = await applyAiMigrationBatchClient(writeEntries);
+        if ("error" in writeRes && writeRes.error) {
+          failedAi += writeEntries.length;
+        } else {
+          succeededAi += writeEntries.length;
+        }
+      }
+
       processedAi += batch.length;
       updateAiProgressToast(processedAi);
     }
 
-    await revalidateApartmentCacheAction();
-    await refetchCurrent();
+    if (succeededAi > 0) {
+      await revalidateApartmentCacheAction();
+      await refetchCurrent();
+    }
 
     setTimeout(() => {
       update({
         id,
-        title: "Tối ưu AI hoàn tất! 🎉",
-        description: `Đã tạo nội dung chuẩn SEO cho ${totalAi} căn hộ.`,
-        duration: 4000,
+        variant: failedAi > 0 && succeededAi === 0 ? "destructive" : "default",
+        title:
+          failedAi > 0
+            ? "Hoàn tất (có căn cần thử lại)"
+            : "Tối ưu AI hoàn tất! 🎉",
+        description:
+          failedAi > 0
+            ? `Đã tối ưu ${succeededAi}/${totalAi} căn hộ. Còn ${failedAi} căn gặp lỗi tạm thời, bấm chạy lại để bổ sung.`
+            : `Đã tạo nội dung chuẩn SEO cho ${succeededAi} căn hộ.`,
+        duration: 5000,
       });
-    }, 500);
+    }, 400);
   };
   // -------------------------------------------------------------------
 

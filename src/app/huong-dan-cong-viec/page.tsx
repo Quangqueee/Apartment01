@@ -55,6 +55,16 @@ import {
   Headset,
   Camera,
   TrendingDown,
+  Home,
+  ArrowLeft,
+  Download,
+  FolderArchive,
+  Link2,
+  Share,
+  PlusSquare,
+  MoreVertical,
+  ImageDown,
+  ChevronLeft,
 } from "lucide-react";
 
 // --- CẤU TRÚC DỮ LIỆU CÂY THƯ MỤC ---
@@ -78,6 +88,17 @@ const docsTree: DocNode[] = [
     title: "Hướng Dẫn Đăng Ký CTV",
     type: "doc",
     icon: UserPlus,
+  },
+  {
+    id: "huong-dan-website",
+    title: "Hướng Dẫn Dùng Website",
+    type: "folder",
+    icon: MonitorSmartphone,
+    children: [
+      { id: "web-tai-anh", title: "Tải Ảnh Lẻ & Hàng Loạt (.ZIP)", type: "doc" },
+      { id: "web-tao-link-tu-van", title: "Tạo Link Tư Vấn Khách", type: "doc" },
+      { id: "web-cai-app-pwa", title: "Cài App Ra Màn Hình Chính", type: "doc" },
+    ],
   },
   {
     id: "onboarding",
@@ -170,13 +191,14 @@ const docsTree: DocNode[] = [
 export default function SOPDocsPage() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [activeModule, setActiveModule] = useState<string>("tam-nhin");
+  const [activeChildId, setActiveChildId] = useState<string | null>(null);
   const [showBackToTop, setShowBackToTop] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // State cho Máy Tính Hoa Hồng
   const [calcRent, setCalcRent] = useState<string | number>(10);
   const [calcDealType, setCalcDealType] = useState<string | number>(50);
-  const [calcRolePercent, setCalcRolePercent] = useState<string | number>(30);
+  const [calcRolePercent, setCalcRolePercent] = useState<string | number>(40);
 
   const [expandedFolders, setExpandedFolders] = useState<
     Record<string, boolean>
@@ -208,8 +230,9 @@ export default function SOPDocsPage() {
   const scrollToSection = (id: string) => {
     const element = document.getElementById(id);
     if (element) {
-      const y = element.getBoundingClientRect().top + window.scrollY - 140;
-      window.scrollTo({ top: y, behavior: "smooth" });
+      const offset = window.innerWidth < 1024 ? 84 : 28;
+      const y = element.getBoundingClientRect().top + window.scrollY - offset;
+      window.scrollTo({ top: Math.max(0, y), behavior: "smooth" });
     }
   };
 
@@ -225,15 +248,18 @@ export default function SOPDocsPage() {
         return isCurrentlyExpanded ? {} : { [node.id]: true };
       });
       setActiveModule(node.id);
-      setTimeout(() => scrollToSection(node.id), 100);
+      setActiveChildId(null);
+      setTimeout(() => window.scrollTo({ top: 0, behavior: "smooth" }), 80);
     } else if (parentId) {
       setExpandedFolders({ [parentId]: true });
       setActiveModule(parentId);
+      setActiveChildId(node.id);
       setTimeout(() => scrollToSection(node.id), 100);
     } else {
       setExpandedFolders({});
       setActiveModule(node.id);
-      setTimeout(() => scrollToSection(node.id), 100);
+      setActiveChildId(null);
+      setTimeout(() => window.scrollTo({ top: 0, behavior: "smooth" }), 80);
     }
   };
 
@@ -449,6 +475,344 @@ export default function SOPDocsPage() {
           </div>
         );
 
+      case "huong-dan-website":
+        return (
+          <div
+            id="huong-dan-website"
+            className="animate-in fade-in duration-300 space-y-14 overflow-x-hidden"
+          >
+            <div>
+              <div className="inline-flex items-center gap-2 rounded-full border border-[#cda533]/40 bg-[#faf7f0] px-3.5 py-1 text-xs font-bold uppercase tracking-wider text-[#9b8052] mb-4">
+                <MonitorSmartphone size={14} /> Công cụ trên Website
+              </div>
+              <h2 className="text-2xl md:text-4xl font-extrabold text-stone-900 mb-3">
+                Hướng Dẫn Sử Dụng Website Cho CTV &amp; Sale
+              </h2>
+              <p className="text-stone-600 text-base md:text-lg max-w-3xl leading-relaxed">
+                Thành thạo 3 thao tác cốt lõi trên website để lấy ảnh sạch không
+                watermark, tạo link đề xuất gửi khách chuyên nghiệp và cài app
+                ra màn hình chính điện thoại.
+              </p>
+            </div>
+
+            {/* 1. TẢI ẢNH LẺ & TẢI HÀNG LOẠT */}
+            <section id="web-tai-anh" className="scroll-mt-24 space-y-6">
+              <div className="flex items-center gap-3.5">
+                <span className="p-3 bg-amber-100/80 text-[#9b8052] rounded-2xl border border-[#cda533]/25">
+                  <ImageDown size={26} />
+                </span>
+                <div>
+                  <h3 className="text-xl md:text-2xl font-extrabold text-stone-900">
+                    1. Tải Ảnh Lẻ &amp; Tải Ảnh Hàng Loạt (.ZIP)
+                  </h3>
+                  <p className="text-sm text-stone-500">
+                    Toàn bộ ảnh tải về đều chất lượng cao, không dính logo đóng dấu.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid md:grid-cols-2 gap-5">
+                {/* Cách 1: Tải lẻ */}
+                <div className="rounded-2xl border border-stone-200 bg-white p-6 shadow-xs space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 rounded-lg bg-stone-100 px-3 py-1 text-xs font-bold text-stone-800">
+                      <Camera size={14} className="text-[#9b8052]" /> Cách 1: Tải ảnh lẻ
+                    </span>
+                    <span className="text-xs font-semibold text-stone-400">
+                      Lấy nhanh 1–2 tấm
+                    </span>
+                  </div>
+                  <ol className="space-y-3 text-sm md:text-[15px] text-stone-700 leading-relaxed">
+                    <li className="flex gap-3">
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-stone-900 text-xs font-bold text-white">
+                        1
+                      </span>
+                      <span>
+                        Mở trang chi tiết căn hộ → chạm vào bức ảnh cần lấy để{" "}
+                        <strong className="text-stone-900">phóng to toàn màn hình</strong>.
+                      </span>
+                    </li>
+                    <li className="flex gap-3">
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-stone-900 text-xs font-bold text-white">
+                        2
+                      </span>
+                      <span>
+                        <strong className="text-stone-900">Trên điện thoại:</strong>{" "}
+                        Nhấn giữ trực tiếp vào ảnh → chọn{" "}
+                        <strong className="text-stone-900">&ldquo;Lưu vào Ảnh&rdquo;</strong>{" "}
+                        (iPhone) hoặc{" "}
+                        <strong className="text-stone-900">&ldquo;Tải hình ảnh xuống&rdquo;</strong>{" "}
+                        (Android).
+                      </span>
+                    </li>
+                    <li className="flex gap-3">
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-stone-900 text-xs font-bold text-white">
+                        3
+                      </span>
+                      <span>
+                        <strong className="text-stone-900">Trên máy tính:</strong>{" "}
+                        Chuột phải vào ảnh →{" "}
+                        <strong className="text-stone-900">Lưu hình ảnh thành...</strong>
+                      </span>
+                    </li>
+                  </ol>
+                </div>
+
+                {/* Cách 2: Tải hàng loạt */}
+                <div className="rounded-2xl border border-[#cda533]/40 bg-[#faf8f4] p-6 shadow-xs space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#cda533]/20 px-3 py-1 text-xs font-bold text-stone-900">
+                      <FolderArchive size={14} className="text-[#9b8052]" /> Cách 2: Tải trọn bộ (.ZIP)
+                    </span>
+                    <span className="text-xs font-semibold text-[#9b8052]">
+                      Khuyên dùng khi đăng bài
+                    </span>
+                  </div>
+                  <p className="text-sm text-stone-700 leading-relaxed">
+                    Bấm nút{" "}
+                    <span className="inline-flex items-center gap-1 rounded-md border border-stone-300 bg-white px-2 py-0.5 text-xs font-bold text-stone-900">
+                      <Download size={12} /> Tải ảnh (N)
+                    </span>{" "}
+                    trên thanh công cụ (hoặc biểu tượng mũi tên góc trên bên trái ảnh trên điện thoại). Hệ thống tự nén toàn bộ ảnh thành 1 tệp{" "}
+                    <code className="rounded bg-white px-1.5 py-0.5 text-xs font-bold text-stone-900 border border-stone-200">
+                      .zip
+                    </code>{" "}
+                    theo mã căn.
+                  </p>
+
+                  <div className="space-y-2.5 rounded-xl border border-stone-200/80 bg-white p-4 text-xs md:text-sm text-stone-700 leading-relaxed">
+                    <p className="font-bold text-stone-900">
+                      Cách giải nén &amp; lưu tất cả ảnh về máy:
+                    </p>
+                    <p>
+                      <strong className="text-stone-900">• iPhone (iOS):</strong> Mở app{" "}
+                      <strong>Tệp (Files)</strong> → mục <em>Tải về</em> → chạm vào file{" "}
+                      <code>.zip</code> để tự giải nén thành thư mục → mở thư mục → bấm{" "}
+                      <strong>Chọn → Chọn tất cả</strong> → chạm nút{" "}
+                      <strong>Chia sẻ</strong> (góc dưới trái) →{" "}
+                      <strong>Lưu hình ảnh</strong>.
+                    </p>
+                    <p>
+                      <strong className="text-stone-900">• Android:</strong> Mở app{" "}
+                      <strong>Tệp của tôi / Files</strong> → mục <em>Tải xuống</em> → chạm file{" "}
+                      <code>.zip</code> → chọn <strong>Giải nén (Extract)</strong> → ảnh sẽ tự xuất hiện trong Thư viện ảnh.
+                    </p>
+                    <p>
+                      <strong className="text-stone-900">• Máy tính:</strong> Nhấp đúp file{" "}
+                      <code>.zip</code> (Mac) hoặc chuột phải →{" "}
+                      <strong>Extract All / Giải nén</strong> (Windows).
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* 2. TẠO LINK TƯ VẤN KHÁCH */}
+            <section id="web-tao-link-tu-van" className="scroll-mt-24 space-y-6">
+              <div className="flex items-center gap-3.5">
+                <span className="p-3 bg-emerald-100/80 text-emerald-700 rounded-2xl border border-emerald-200">
+                  <Link2 size={26} />
+                </span>
+                <div>
+                  <h3 className="text-xl md:text-2xl font-extrabold text-stone-900">
+                    2. Tạo Link Tư Vấn Khách Bằng Cách Tích Chọn
+                  </h3>
+                  <p className="text-sm text-stone-500">
+                    Gom nhiều căn hộ phù hợp vào 1 link đẹp gửi khách xem trong 10 giây.
+                  </p>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-5 text-sm md:text-base text-emerald-950 leading-relaxed">
+                <strong className="font-bold">Bảo mật tuyệt đối cho CTV:</strong>{" "}
+                Trang link tư vấn gửi khách{" "}
+                <strong>tự động ẩn hoa hồng, mã nguồn nội bộ, SĐT chủ nhà và số nhà chi tiết</strong>, chỉ hiển thị ảnh, giá, mô tả sạch và thông tin liên hệ của chính bạn.
+              </div>
+
+              <div className="grid md:grid-cols-3 gap-4">
+                <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs space-y-2.5">
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-stone-900 text-xs font-bold text-[#f3d684]">
+                      01
+                    </span>
+                    <h4 className="font-bold text-stone-900">Tích chọn căn hộ</h4>
+                  </div>
+                  <p className="text-sm text-stone-600 leading-relaxed">
+                    Ở danh sách căn hộ, bấm nút <strong>thêm vào Giỏ đề xuất</strong> trên các thẻ căn phù hợp (hoặc vào trang chi tiết bấm{" "}
+                    <strong>&ldquo;Chọn gửi khách&rdquo;</strong>). Chọn được tối đa <strong>8 căn/link</strong>.
+                  </p>
+                </div>
+
+                <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs space-y-2.5">
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-stone-900 text-xs font-bold text-[#f3d684]">
+                      02
+                    </span>
+                    <h4 className="font-bold text-stone-900">Tạo link khách</h4>
+                  </div>
+                  <p className="text-sm text-stone-600 leading-relaxed">
+                    Bấm nút <strong>&ldquo;Tạo link khách&rdquo;</strong> trên thanh Giỏ đề xuất nổi ở cuối màn hình (hoặc trong trang chi tiết căn) → nhập tên khách &amp; lời nhắn gợi ý → bấm xác nhận.
+                  </p>
+                </div>
+
+                <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs space-y-2.5">
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-stone-900 text-xs font-bold text-[#f3d684]">
+                      03
+                    </span>
+                    <h4 className="font-bold text-stone-900">Gửi link &amp; theo dõi</h4>
+                  </div>
+                  <p className="text-sm text-stone-600 leading-relaxed">
+                    Link được tự động sao chép để bạn dán thẳng vào Zalo/Messenger gửi khách. Có thể xem hoặc tạo lại bất kỳ lúc nào tại mục{" "}
+                    <strong>Giỏ đề xuất khách</strong>.
+                  </p>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-stone-200 bg-white px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm text-stone-700">
+                <div>
+                  <strong className="text-stone-900">Mẹo gửi tin nhanh 1 căn qua Zalo:</strong>{" "}
+                  Trong trang chi tiết căn hộ, bấm nút <strong>&ldquo;Copy tin&rdquo;</strong> để sao chép ngay mẫu tin chuẩn gửi khách (đã tự ẩn số nhà &amp; hoa hồng).
+                </div>
+              </div>
+            </section>
+
+            {/* 3. THÊM APP (PWA) RA MÀN HÌNH CHÍNH */}
+            <section id="web-cai-app-pwa" className="scroll-mt-24 space-y-6">
+              <div className="flex items-center gap-3.5">
+                <span className="p-3 bg-stone-900 text-[#f3d684] rounded-2xl shadow-xs">
+                  <Smartphone size={26} />
+                </span>
+                <div>
+                  <h3 className="text-xl md:text-2xl font-extrabold text-stone-900">
+                    3. Cài App Ra Màn Hình Chính (iOS &amp; Android)
+                  </h3>
+                  <p className="text-sm text-stone-500">
+                    Mở bảng hàng bằng 1 chạm như ứng dụng thật, không tốn dung lượng tải qua Store.
+                  </p>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-amber-300 bg-amber-50/70 p-4 md:p-5 flex items-start gap-3 text-sm text-amber-950">
+                <AlertTriangle size={20} className="text-amber-700 shrink-0 mt-0.5" />
+                <p className="leading-relaxed">
+                  <strong>Lưu ý quan trọng:</strong> Nếu bạn mở link từ trong Zalo hoặc Messenger, trình duyệt tích hợp sẽ{" "}
+                  <strong>không hiện nút cài App</strong>. Hãy bấm dấu <code>...</code> ở góc màn hình chọn{" "}
+                  <strong>&ldquo;Mở bằng Safari&rdquo;</strong> (iPhone) hoặc{" "}
+                  <strong>&ldquo;Mở bằng Chrome&rdquo;</strong> (Android) trước khi thao tác.
+                </p>
+              </div>
+
+              <div className="grid md:grid-cols-2 gap-5">
+                {/* iOS */}
+                <div className="rounded-2xl border border-stone-200 bg-white p-6 shadow-xs space-y-4">
+                  <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+                    <h4 className="font-bold text-lg text-stone-900">
+                      iPhone / iPad (iOS)
+                    </h4>
+                    <span className="rounded-lg bg-stone-100 px-2.5 py-1 text-xs font-bold text-stone-700">
+                      Dùng Safari
+                    </span>
+                  </div>
+                  <ol className="space-y-3 text-sm md:text-[15px] text-stone-700 leading-relaxed">
+                    <li className="flex gap-3">
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#cda533] text-xs font-bold text-white">
+                        1
+                      </span>
+                      <span>
+                        Mở website bằng trình duyệt <strong>Safari</strong> và đăng nhập tài khoản CTV của bạn.
+                      </span>
+                    </li>
+                    <li className="flex gap-3">
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#cda533] text-xs font-bold text-white">
+                        2
+                      </span>
+                      <span>
+                        Chạm nút{" "}
+                        <span className="inline-flex items-center gap-1 rounded border border-stone-200 bg-stone-50 px-2 py-0.5 text-xs font-bold text-stone-900">
+                          <Share size={12} /> Chia sẻ
+                        </span>{" "}
+                        (biểu tượng ô vuông mũi tên hướng lên ở thanh dưới cùng).
+                      </span>
+                    </li>
+                    <li className="flex gap-3">
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#cda533] text-xs font-bold text-white">
+                        3
+                      </span>
+                      <span>
+                        Cuộn xuống và chọn{" "}
+                        <span className="inline-flex items-center gap-1 rounded border border-stone-200 bg-stone-50 px-2 py-0.5 text-xs font-bold text-stone-900">
+                          <PlusSquare size={12} /> Thêm vào MH chính
+                        </span>{" "}
+                        (Add to Home Screen).
+                      </span>
+                    </li>
+                    <li className="flex gap-3">
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#cda533] text-xs font-bold text-white">
+                        4
+                      </span>
+                      <span>
+                        Bấm <strong>&ldquo;Thêm&rdquo; (Add)</strong> ở góc trên bên phải để đưa biểu tượng app ra màn hình chính.
+                      </span>
+                    </li>
+                  </ol>
+                </div>
+
+                {/* Android */}
+                <div className="rounded-2xl border border-stone-200 bg-white p-6 shadow-xs space-y-4">
+                  <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+                    <h4 className="font-bold text-lg text-stone-900">
+                      Điện thoại Android
+                    </h4>
+                    <span className="rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-xs font-bold text-emerald-800">
+                      Dùng Google Chrome
+                    </span>
+                  </div>
+                  <ol className="space-y-3 text-sm md:text-[15px] text-stone-700 leading-relaxed">
+                    <li className="flex gap-3">
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-stone-900 text-xs font-bold text-white">
+                        1
+                      </span>
+                      <span>
+                        Mở website bằng trình duyệt <strong>Google Chrome</strong> và đăng nhập tài khoản CTV.
+                      </span>
+                    </li>
+                    <li className="flex gap-3">
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-stone-900 text-xs font-bold text-white">
+                        2
+                      </span>
+                      <span>
+                        Chạm biểu tượng{" "}
+                        <span className="inline-flex items-center gap-0.5 rounded border border-stone-200 bg-stone-50 px-1.5 py-0.5 text-xs font-bold text-stone-900">
+                          <MoreVertical size={12} /> 3 chấm dọc
+                        </span>{" "}
+                        ở góc trên bên phải màn hình.
+                      </span>
+                    </li>
+                    <li className="flex gap-3">
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-stone-900 text-xs font-bold text-white">
+                        3
+                      </span>
+                      <span>
+                        Chọn <strong>&ldquo;Thêm vào màn hình chính&rdquo;</strong> hoặc{" "}
+                        <strong>&ldquo;Cài đặt ứng dụng&rdquo; (Install app)</strong>.
+                      </span>
+                    </li>
+                    <li className="flex gap-3">
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-stone-900 text-xs font-bold text-white">
+                        4
+                      </span>
+                      <span>
+                        Chạm <strong>&ldquo;Cài đặt&rdquo; / &ldquo;Thêm&rdquo;</strong> để hoàn tất. Từ lần sau mở thẳng app từ màn hình chính.
+                      </span>
+                    </li>
+                  </ol>
+                </div>
+              </div>
+            </section>
+          </div>
+        );
+
       case "onboarding":
         return (
           <div id="onboarding" className="animate-in fade-in duration-500">
@@ -630,139 +994,78 @@ export default function SOPDocsPage() {
               </div>
 
               {/* Bảng Cơ Chế Hoa Hồng Gốc */}
-              <div className="bg-white border border-gray-200 rounded-3xl p-8 shadow-sm">
-                <h3 className="text-2xl font-black text-gray-900 mb-6 text-center">
+              <div className="bg-white border border-stone-200 rounded-3xl p-6 md:p-8 shadow-xs">
+                <h3 className="text-xl md:text-2xl font-black text-stone-900 mb-6 text-center">
                   CƠ CHẾ HOA HỒNG THỰC NHẬN
                 </h3>
 
                 <div className="grid md:grid-cols-2 gap-6">
-                  <div className="bg-gray-50 rounded-2xl p-6 border border-gray-100 relative overflow-hidden">
+                  <div className="bg-[#faf8f4] rounded-2xl p-6 border border-stone-200/80 relative overflow-hidden">
                     <div className="absolute top-0 right-0 w-2 h-full bg-amber-400"></div>
-                    <h4 className="text-xl font-bold text-gray-900 mb-4 flex items-center gap-2">
-                      <Smartphone className="text-amber-500" /> Hệ Cộng Tác Viên
+                    <h4 className="text-lg md:text-xl font-bold text-stone-900 mb-4 flex items-center gap-2">
+                      <Smartphone className="text-amber-600" /> Hệ Cộng Tác Viên
                       (Online)
                     </h4>
                     <ul className="space-y-4">
-                      <li className="flex items-center justify-between">
-                        <span className="text-gray-600 text-base">
+                      <li className="flex items-center justify-between gap-3">
+                        <span className="text-stone-700 text-base">
                           CTV (Tân binh):
                         </span>
-                        <span className="font-bold text-xl text-gray-900 bg-white px-3 py-1 rounded-lg border border-gray-200 shadow-sm">
-                          30%
-                        </span>
-                      </li>
-                      <li className="flex items-center justify-between">
-                        <span className="text-gray-600 text-base">
-                          CTV (Chuyên viên), doanh số &gt; 15 Triệu:
-                        </span>
-                        <span className="font-bold text-xl text-gray-900 bg-amber-100 px-3 py-1 rounded-lg border border-amber-200 shadow-sm">
+                        <span className="font-bold text-xl text-stone-900 bg-white px-3.5 py-1 rounded-lg border border-stone-200 shadow-2xs shrink-0">
                           40%
                         </span>
                       </li>
-                    </ul>
-                  </div>
-
-                  <div className="bg-gray-50 rounded-2xl p-6 border border-gray-100 relative overflow-hidden">
-                    <div className="absolute top-0 right-0 w-2 h-full bg-[#cda533]"></div>
-                    <h4 className="text-xl font-bold text-gray-900 mb-4 flex items-center gap-2">
-                      <Building2 className="text-[#cda533]" /> Hệ Nhân Sự Trực
-                      Tiếp (Offline)
-                    </h4>
-                    <ul className="space-y-4">
-                      <li className="flex items-center justify-between">
-                        <span className="text-gray-600 text-base">
-                          Sale Mới (Tân binh):
+                      <li className="flex items-center justify-between gap-3">
+                        <span className="text-stone-700 text-base">
+                          CTV (Chuyên viên), doanh số &gt; 15 Triệu:
                         </span>
-                        <span className="font-bold text-xl text-gray-900 bg-white px-3 py-1 rounded-lg border border-gray-200 shadow-sm">
+                        <span className="font-bold text-xl text-stone-900 bg-amber-100 px-3.5 py-1 rounded-lg border border-amber-200 shadow-2xs shrink-0">
                           50%
                         </span>
                       </li>
-                      <li className="flex items-center justify-between">
-                        <span className="text-gray-600 text-base">
+                    </ul>
+                  </div>
+
+                  <div className="bg-[#faf8f4] rounded-2xl p-6 border border-stone-200/80 relative overflow-hidden">
+                    <div className="absolute top-0 right-0 w-2 h-full bg-[#cda533]"></div>
+                    <h4 className="text-lg md:text-xl font-bold text-stone-900 mb-4 flex items-center gap-2">
+                      <Building2 className="text-[#9b8052]" /> Hệ Nhân Sự Trực
+                      Tiếp (Offline)
+                    </h4>
+                    <ul className="space-y-4">
+                      <li className="flex items-center justify-between gap-3">
+                        <span className="text-stone-700 text-base">
+                          Sale Mới (Tân binh):
+                        </span>
+                        <span className="font-bold text-xl text-stone-900 bg-white px-3.5 py-1 rounded-lg border border-stone-200 shadow-2xs shrink-0">
+                          60%
+                        </span>
+                      </li>
+                      <li className="flex items-center justify-between gap-3">
+                        <span className="text-stone-700 text-base">
                           Chuyên viên:
                         </span>
-                        <span className="font-bold text-xl text-white bg-[#cda533] px-3 py-1 rounded-lg shadow-sm">
-                          60%
+                        <span className="font-bold text-xl text-white bg-[#cda533] px-3.5 py-1 rounded-lg shadow-2xs shrink-0">
+                          70%
                         </span>
                       </li>
                     </ul>
                   </div>
-                </div>
-              </div>
-
-              {/* Cơ chế nguồn nhân sự đẩy về website */}
-              <div className="bg-white border border-gray-200 rounded-3xl p-8 shadow-sm overflow-x-hidden">
-                <h3 className="text-2xl font-black text-gray-900 mb-6 text-center">
-                  CƠ CHẾ NGUỒN NHÂN SỰ ĐẨY VỀ WEBSITE
-                </h3>
-                <div className="grid md:grid-cols-2 gap-6 mb-6">
-                  <div className="bg-emerald-50 rounded-2xl p-6 border border-emerald-100 relative overflow-hidden">
-                    <div className="absolute top-0 right-0 w-2 h-full bg-emerald-500"></div>
-                    <h4 className="text-lg font-bold text-gray-900 mb-3 flex items-center gap-2">
-                      <Users className="text-emerald-600 flex-shrink-0" /> Nhân
-                      sự chủ nguồn
-                    </h4>
-                    <p className="text-gray-700 text-base leading-relaxed">
-                      Nhân sự đẩy nguồn hàng của mình về website sẽ nhận{" "}
-                      <strong className="text-emerald-700 font-black">
-                        20% tổng doanh số
-                      </strong>{" "}
-                      của căn được chốt.
-                    </p>
-                  </div>
-                  <div className="bg-amber-50 rounded-2xl p-6 border border-amber-100 relative overflow-hidden">
-                    <div className="absolute top-0 right-0 w-2 h-full bg-amber-500"></div>
-                    <h4 className="text-lg font-bold text-gray-900 mb-3 flex items-center gap-2">
-                      <AlertTriangle className="text-amber-600 flex-shrink-0" />{" "}
-                      CTV chốt nguồn nhân sự
-                    </h4>
-                    <p className="text-gray-700 text-base leading-relaxed">
-                      Khi CTV chốt căn thuộc nguồn của nhân sự khác, cơ chế hoa
-                      hồng phải{" "}
-                      <strong className="text-amber-800 font-black">
-                        cắt 10%
-                      </strong>{" "}
-                      cho chủ nguồn nhân sự đó, và công ty sẽ trả phần còn lại cho nhân sự đó.
-                    </p>
-                  </div>
-                </div>
-                <div className="bg-slate-50 border-l-4 border-slate-500 p-5 rounded-r-2xl">
-                  <h4 className="font-bold text-slate-900 text-base mb-2">
-                    Cách nhận diện nguồn trên bảng hàng
-                  </h4>
-                  <ul className="list-disc pl-5 space-y-2 text-slate-700 text-sm md:text-base">
-                    <li>
-                      Mã dạng viết tắt quận + số (VD: <strong>TH0083</strong>,{" "}
-                      <strong>HK0089</strong>, ...) là{" "}
-                      <strong className="text-slate-900">
-                        nguồn của công ty
-                      </strong>
-                      .
-                    </li>
-                    <li>
-                      Mã có tên riêng kèm số thứ tự (STT) là{" "}
-                      <strong className="text-slate-900">
-                        nguồn của nhân sự {" "}
-                      </strong>
-                      (VD: <strong>VIỆT HOÀNG -38, HUY CHUNG-42,...)</strong>,{" "}
-                      .
-                    </li>
-                  </ul>
                 </div>
               </div>
 
               {/* Bảng tính hoa hồng tương tác */}
-              <div className="bg-white border border-gray-200 rounded-3xl p-8 shadow-sm">
-                <h3 className="text-2xl font-black text-gray-900 mb-2 text-center">
+              <div className="bg-white border border-stone-200 rounded-3xl p-6 md:p-8 shadow-xs">
+                <h3 className="text-xl md:text-2xl font-black text-stone-900 mb-2 text-center">
                   BẢNG TÍNH HOA HỒNG DỰ KIẾN
                 </h3>
-                <p className="text-center text-gray-500 mb-8">
+                <p className="text-center text-stone-500 mb-8">
                   Nhập thông tin deal để tự động tính tiền thực nhận về túi.
                 </p>
 
                 <div className="grid md:grid-cols-3 gap-5 mb-8">
                   <div>
-                    <label className="block text-sm font-bold text-gray-700 mb-2">
+                    <label className="block text-sm font-bold text-stone-700 mb-2">
                       Tiền phòng (Triệu VNĐ)
                     </label>
                     <input
@@ -771,11 +1074,11 @@ export default function SOPDocsPage() {
                       value={calcRent}
                       onChange={(e) => setCalcRent(e.target.value)}
                       placeholder="VD: 10.5"
-                      className="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 font-medium outline-none focus:border-[#cda533]"
+                      className="w-full bg-stone-50 border border-stone-200 rounded-xl px-4 py-3 font-medium outline-none focus:border-[#cda533] focus:bg-white"
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-bold text-gray-700 mb-2">
+                    <label className="block text-sm font-bold text-stone-700 mb-2">
                       % Hoa hồng (Theo tin đăng)
                     </label>
                     <input
@@ -784,11 +1087,11 @@ export default function SOPDocsPage() {
                       value={calcDealType}
                       onChange={(e) => setCalcDealType(e.target.value)}
                       placeholder="VD: 50"
-                      className="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 font-medium outline-none focus:border-[#cda533]"
+                      className="w-full bg-stone-50 border border-stone-200 rounded-xl px-4 py-3 font-medium outline-none focus:border-[#cda533] focus:bg-white"
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-bold text-gray-700 mb-2">
+                    <label className="block text-sm font-bold text-stone-700 mb-2">
                       Cơ chế của bạn (%)
                     </label>
                     <input
@@ -796,285 +1099,36 @@ export default function SOPDocsPage() {
                       step="any"
                       value={calcRolePercent}
                       onChange={(e) => setCalcRolePercent(e.target.value)}
-                      placeholder="VD: 30"
-                      className="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 font-medium outline-none focus:border-[#cda533]"
+                      placeholder="VD: 40"
+                      className="w-full bg-stone-50 border border-stone-200 rounded-xl px-4 py-3 font-medium outline-none focus:border-[#cda533] focus:bg-white"
                     />
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {[40, 50, 60, 70].map((pct) => (
+                        <button
+                          key={pct}
+                          type="button"
+                          onClick={() => setCalcRolePercent(pct)}
+                          className={cn(
+                            "rounded-lg border px-2.5 py-1 text-xs font-bold transition-colors",
+                            Number(calcRolePercent) === pct
+                              ? "border-stone-900 bg-stone-900 text-[#f3d684]"
+                              : "border-stone-200 bg-stone-50 text-stone-600 hover:border-[#cda533]",
+                          )}
+                        >
+                          {pct}%
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
 
-                <div className="pt-6 mt-4 border-t border-gray-100 flex flex-col md:flex-row items-center justify-between">
-                  <div className="mb-4 md:mb-0 text-center md:text-left">
-                    <p className="text-gray-900 text-lg font-black uppercase mb-1">
+                <div className="rounded-2xl bg-stone-900 px-6 py-5 text-white flex flex-col md:flex-row items-center justify-between gap-3">
+                  <div className="text-center md:text-left">
+                    <p className="text-stone-200 text-sm font-bold uppercase tracking-wider mb-0.5">
                       Thu nhập thực nhận
                     </p>
-                    <p className="text-sm text-gray-500 font-medium">
-                      Công thức: Tiền phòng × % Deal × Cấp bậc
-                    </p>
-                  </div>
-                  <div className="text-3xl md:text-4xl font-black text-[#cda533]">
-                    {formatCurrency(calculateIncome())}
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        );
-        return (
-          <div id="co-che-hoa-hong" className="animate-in fade-in duration-500">
-            <h2 className="text-3xl md:text-4xl font-extrabold text-gray-900 mb-8 flex items-center gap-4">
-              <span className="p-3 bg-amber-100 text-amber-600 rounded-2xl shadow-sm">
-                <Percent size={32} />
-              </span>
-              Cơ Chế Hoa Hồng & Thu Nhập
-            </h2>
-            <div className="space-y-6">
-              <div className="bg-blue-50 border-l-4 border-blue-500 p-6 rounded-r-2xl">
-                <h3 className="text-blue-900 font-bold text-xl mb-3">
-                  Hiểu Về "Doanh Số Nhận Về" (Theo tin đăng)
-                </h3>
-                <ul className="list-disc pl-6 space-y-2 text-blue-800 text-base">
-                  <li>
-                    <strong className="text-blue-900 font-black">
-                      50% / 12th:
-                    </strong>{" "}
-                    Nghĩa là khi khách ký hợp đồng 1 năm, doanh số tính cho giao
-                    dịch là 50% tiền thuê 1 tháng.
-                  </li>
-                  <li>
-                    <strong className="text-blue-900 font-black">
-                      30% / 6th:
-                    </strong>{" "}
-                    Nghĩa là khi khách ký hợp đồng 6 tháng, doanh số tính cho
-                    giao dịch là 30% tiền thuê 1 tháng.
-                  </li>
-                </ul>
-                <p className="mt-4 italic text-sm opacity-80">
-                  * Lưu ý: Phần trăm trên tin đăng là "Doanh số của Deal", KHÔNG
-                  PHẢI là số tiền thực nhận về tay bạn.
-                </p>
-              </div>
-
-              {/* Bảng Cơ Chế Hoa Hồng Gốc */}
-              <div className="bg-white border border-gray-200 rounded-3xl p-8 shadow-sm">
-                <h3 className="text-2xl font-black text-gray-900 mb-6 text-center">
-                  CƠ CHẾ HOA HỒNG THỰC NHẬN
-                </h3>
-
-                <div className="grid md:grid-cols-2 gap-6">
-                  <div className="bg-gray-50 rounded-2xl p-6 border border-gray-100 relative overflow-hidden">
-                    <div className="absolute top-0 right-0 w-2 h-full bg-amber-400"></div>
-                    <h4 className="text-xl font-bold text-gray-900 mb-4 flex items-center gap-2">
-                      <Smartphone className="text-amber-500" /> Hệ Cộng Tác Viên
-                      (Online)
-                    </h4>
-                    <ul className="space-y-4">
-                      <li className="flex items-center justify-between">
-                        <span className="text-gray-600 text-base">
-                          CTV (Tân binh):
-                        </span>
-                        <span className="font-bold text-xl text-gray-900 bg-white px-3 py-1 rounded-lg border border-gray-200 shadow-sm">
-                          30%
-                        </span>
-                      </li>
-                      <li className="flex items-center justify-between">
-                        <span className="text-gray-600 text-base">
-                          CTV (Chuyên viên), doanh số &gt; 15 Triệu:
-                        </span>
-                        <span className="font-bold text-xl text-gray-900 bg-amber-100 px-3 py-1 rounded-lg border border-amber-200 shadow-sm">
-                          40%
-                        </span>
-                      </li>
-                    </ul>
-                  </div>
-
-                  <div className="bg-gray-50 rounded-2xl p-6 border border-gray-100 relative overflow-hidden">
-                    <div className="absolute top-0 right-0 w-2 h-full bg-[#cda533]"></div>
-                    <h4 className="text-xl font-bold text-gray-900 mb-4 flex items-center gap-2">
-                      <Building2 className="text-[#cda533]" /> Hệ Nhân Sự Trực
-                      Tiếp (Offline)
-                    </h4>
-                    <ul className="space-y-4">
-                      <li className="flex items-center justify-between">
-                        <span className="text-gray-600 text-base">
-                          Sale Mới (Tân binh):
-                        </span>
-                        <span className="font-bold text-xl text-gray-900 bg-white px-3 py-1 rounded-lg border border-gray-200 shadow-sm">
-                          50%
-                        </span>
-                      </li>
-                      <li className="flex items-center justify-between">
-                        <span className="text-gray-600 text-base">
-                          Chuyên viên:
-                        </span>
-                        <span className="font-bold text-xl text-white bg-[#cda533] px-3 py-1 rounded-lg shadow-sm">
-                          60%
-                        </span>
-                      </li>
-                    </ul>
-                  </div>
-                </div>
-              </div>
-
-              {/* Bảng tính hoa hồng tương tác */}
-              <div className="bg-white border border-gray-200 rounded-3xl p-8 shadow-sm">
-                <h3 className="text-2xl font-black text-gray-900 mb-2 text-center">
-                  BẢNG TÍNH HOA HỒNG DỰ KIẾN
-                </h3>
-                <p className="text-center text-gray-500 mb-8">
-                  Nhập thông tin deal để tự động tính tiền thực nhận về túi.
-                </p>
-
-                <div className="grid md:grid-cols-3 gap-5 mb-8">
-                  <div>
-                    <label className="block text-sm font-bold text-gray-700 mb-2">
-                      Tiền phòng (Triệu VNĐ)
-                    </label>
-                    <input
-                      type="number"
-                      value={calcRent}
-                      onChange={(e) => setCalcRent(Number(e.target.value))}
-                      placeholder="VD: 10"
-                      className="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 font-medium outline-none focus:border-[#cda533]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-bold text-gray-700 mb-2">
-                      % Deal (Tin đăng)
-                    </label>
-                    <input
-                      type="number"
-                      value={calcDealType}
-                      onChange={(e) => setCalcDealType(Number(e.target.value))}
-                      placeholder="VD: 50"
-                      className="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 font-medium outline-none focus:border-[#cda533]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-bold text-gray-700 mb-2">
-                      Cấp bậc của bạn (%)
-                    </label>
-                    <input
-                      type="number"
-                      value={calcRolePercent}
-                      onChange={(e) =>
-                        setCalcRolePercent(Number(e.target.value))
-                      }
-                      placeholder="VD: 30"
-                      className="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 font-medium outline-none focus:border-[#cda533]"
-                    />
-                  </div>
-                </div>
-
-                <div className="bg-gray-900 text-white p-6 rounded-2xl flex flex-col md:flex-row items-center justify-between">
-                  <div className="mb-4 md:mb-0 text-center md:text-left">
-                    <p className="text-gray-400 text-sm font-bold uppercase mb-1">
-                      Thu nhập thực nhận
-                    </p>
-                    <p className="text-xs text-gray-500">
-                      Công thức: Tiền phòng × % Deal × Cấp bậc
-                    </p>
-                  </div>
-                  <div className="text-3xl md:text-4xl font-black text-[#cda533]">
-                    {formatCurrency(calculateIncome())}
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        );
-
-        return (
-          <div id="co-che-hoa-hong" className="animate-in fade-in duration-500">
-            <h2 className="text-3xl md:text-4xl font-extrabold text-gray-900 mb-8 flex items-center gap-4">
-              <span className="p-3 bg-amber-100 text-amber-600 rounded-2xl shadow-sm">
-                <Percent size={32} />
-              </span>
-              Cơ Chế Hoa Hồng & Thu Nhập
-            </h2>
-            <div className="space-y-6">
-              <div className="bg-blue-50 border-l-4 border-blue-500 p-6 rounded-r-2xl">
-                <h3 className="text-blue-900 font-bold text-xl mb-3">
-                  Hiểu Về "Doanh Số Nhận Về" (Theo tin đăng)
-                </h3>
-                <ul className="list-disc pl-6 space-y-2 text-blue-800 text-base">
-                  <li>
-                    <strong className="text-blue-900 font-black">
-                      50% / 12th:
-                    </strong>{" "}
-                    Nghĩa là khi khách ký hợp đồng 1 năm, doanh số tính cho giao
-                    dịch là 50% tiền thuê 1 tháng.
-                  </li>
-                  <li>
-                    <strong className="text-blue-900 font-black">
-                      30% / 6th:
-                    </strong>{" "}
-                    Nghĩa là khi khách ký hợp đồng 6 tháng, doanh số tính cho
-                    giao dịch là 30% tiền thuê 1 tháng.
-                  </li>
-                </ul>
-                <p className="mt-4 italic text-sm opacity-80">
-                  * Lưu ý: Phần trăm trên tin đăng là "Doanh số của Deal", KHÔNG
-                  PHẢI là số tiền thực nhận về tay bạn.
-                </p>
-              </div>
-
-              {/* Bảng tính hoa hồng tương tác */}
-              <div className="bg-white border border-gray-200 rounded-3xl p-8 shadow-sm">
-                <h3 className="text-2xl font-black text-gray-900 mb-2 text-center">
-                  BẢNG TÍNH HOA HỒNG DỰ KIẾN
-                </h3>
-                <p className="text-center text-gray-500 mb-8">
-                  Nhập thông tin deal để tự động tính tiền thực nhận về túi.
-                </p>
-
-                <div className="grid md:grid-cols-3 gap-5 mb-8">
-                  <div>
-                    <label className="block text-sm font-bold text-gray-700 mb-2">
-                      Tiền phòng (Triệu VNĐ)
-                    </label>
-                    <input
-                      type="number"
-                      value={calcRent}
-                      onChange={(e) => setCalcRent(Number(e.target.value))}
-                      placeholder="VD: 10"
-                      className="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 font-medium outline-none focus:border-[#cda533]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-bold text-gray-700 mb-2">
-                      % Deal (Tin đăng)
-                    </label>
-                    <input
-                      type="number"
-                      value={calcDealType}
-                      onChange={(e) => setCalcDealType(Number(e.target.value))}
-                      placeholder="VD: 50"
-                      className="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 font-medium outline-none focus:border-[#cda533]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-bold text-gray-700 mb-2">
-                      Cấp bậc của bạn (%)
-                    </label>
-                    <input
-                      type="number"
-                      value={calcRolePercent}
-                      onChange={(e) =>
-                        setCalcRolePercent(Number(e.target.value))
-                      }
-                      placeholder="VD: 30"
-                      className="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 font-medium outline-none focus:border-[#cda533]"
-                    />
-                  </div>
-                </div>
-
-                <div className="bg-gray-900 text-white p-6 rounded-2xl flex flex-col md:flex-row items-center justify-between">
-                  <div className="mb-4 md:mb-0 text-center md:text-left">
-                    <p className="text-gray-400 text-sm font-bold uppercase mb-1">
-                      Thu nhập thực nhận
-                    </p>
-                    <p className="text-xs text-gray-500">
-                      Công thức: Tiền phòng × % Deal × Cấp bậc
+                    <p className="text-xs text-stone-400 font-medium">
+                      Công thức: Tiền phòng × % Deal × Cơ chế của bạn
                     </p>
                   </div>
                   <div className="text-3xl md:text-4xl font-black text-[#cda533]">
@@ -1193,45 +1247,34 @@ export default function SOPDocsPage() {
                     hoạt.
                   </p>
                 </div>
-                <div className="bg-white p-8 rounded-3xl border border-gray-200 shadow-sm">
-                  <div className="w-14 h-14 bg-slate-50 text-slate-600 rounded-2xl flex items-center justify-center font-bold text-xl mb-5">
-                    CT
+                <div className="bg-white p-7 rounded-2xl border border-stone-200 shadow-xs">
+                  <div className="w-14 h-14 bg-slate-50 text-slate-700 rounded-2xl flex items-center justify-center font-bold text-xl mb-5">
+                    MÃ
                   </div>
-                  <h3 className="font-bold text-gray-900 mb-3 text-xl">
-                    Nguồn công ty
+                  <h3 className="font-bold text-stone-900 mb-3 text-xl">
+                    Mã Nguồn Căn Hộ
                   </h3>
-                  <p className="text-base text-gray-600 leading-relaxed">
+                  <p className="text-base text-stone-600 leading-relaxed">
                     Mã dạng viết tắt quận + số (VD:{" "}
-                    <strong className="text-gray-900">hbt0083</strong>,{" "}
-                    <strong className="text-gray-900">hk0089</strong>, ...) là
-                    nguồn của công ty.
+                    <strong className="text-stone-900">TH0083</strong>,{" "}
+                    <strong className="text-stone-900">HK0089</strong>) dùng để
+                    tra cứu và báo Admin khi đặt lịch dẫn khách. Khách thuê sẽ
+                    chỉ nhìn thấy mã công khai{" "}
+                    <strong className="text-stone-900">HR-...</strong>.
                   </p>
                 </div>
-                <div className="bg-white p-8 rounded-3xl border border-gray-200 shadow-sm">
-                  <div className="w-14 h-14 bg-rose-50 text-rose-600 rounded-2xl flex items-center justify-center font-bold text-xl mb-5">
-                    NS
-                  </div>
-                  <h3 className="font-bold text-gray-900 mb-3 text-xl">
-                    Nguồn nhân sự
-                  </h3>
-                  <p className="text-base text-gray-600 leading-relaxed">
-                    Mã có tên riêng kèm số thứ tự (STT) là nguồn của nhân sự. (VD: <strong className="text-gray-900">VIỆT HOÀNG -38, HUY CHUNG-42,...)</strong>,{" "}
-                  </p>
-                </div>
-                <div className="bg-white p-8 rounded-3xl border border-gray-200 shadow-sm md:col-span-2 flex flex-col md:flex-row gap-6 items-start md:items-center">
-                  <div className="w-14 h-14 bg-purple-50 text-purple-600 rounded-2xl flex items-center justify-center flex-shrink-0">
+                <div className="bg-white p-7 rounded-2xl border border-stone-200 shadow-xs">
+                  <div className="w-14 h-14 bg-purple-50 text-purple-600 rounded-2xl flex items-center justify-center mb-5">
                     <Zap size={28} />
                   </div>
-                  <div>
-                    <h3 className="font-bold text-gray-900 mb-2 text-xl">
-                      Phương thức thanh toán
-                    </h3>
-                    <p className="text-base text-gray-600 leading-relaxed">
-                      90% nguồn hàng hiện tại trên thị trường sẽ là thanh toán 1
-                      cọc 1. Nếu có hình thức thanh toán cao hơn sẽ note ở phần
-                      ghi chú. Nếu không ghi sẽ ngầm hiểu là thanh toán 1 cọc 1.
-                    </p>
-                  </div>
+                  <h3 className="font-bold text-stone-900 mb-3 text-xl">
+                    Phương thức thanh toán
+                  </h3>
+                  <p className="text-base text-stone-600 leading-relaxed">
+                    90% nguồn hàng hiện tại trên thị trường sẽ là thanh toán 1
+                    cọc 1. Nếu có hình thức thanh toán cao hơn sẽ note ở phần
+                    ghi chú. Nếu không ghi sẽ ngầm hiểu là thanh toán 1 cọc 1.
+                  </p>
                 </div>
               </div>
             </div>
@@ -2834,7 +2877,7 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
                       <Check className="text-emerald-500 mt-1 flex-shrink-0 transition-transform group-hover:scale-125" />
                       <div>
                         <span className="font-bold text-lg block mb-1">
-                          LUÔN chốt hẹn bằng ngày giờ cụ thể"
+                          LUÔN chốt hẹn bằng ngày giờ cụ thể
                         </span>
                         <span className="text-gray-400 text-sm leading-relaxed">
                           Cấm hỏi <em>"Bao giờ anh/chị rảnh?"</em>. Phải đưa vào thế chọn: <strong>"Chiều nay 3h hay 5h anh/chị qua xem được ạ?"</strong>
@@ -2937,21 +2980,41 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
     }
   };
 
+  const currentIndex = docsTree.findIndex((n) => n.id === activeModule);
+  const prevNode = currentIndex > 0 ? docsTree[currentIndex - 1] : null;
+  const nextNode =
+    currentIndex >= 0 && currentIndex < docsTree.length - 1
+      ? docsTree[currentIndex + 1]
+      : null;
+
   return (
-    <div className="sop-guide flex flex-col lg:flex-row min-h-[calc(100vh-80px)] md:min-h-[calc(100vh-96px)] bg-[#f8fafc] text-gray-800 font-sans relative">
+    <div className="sop-guide flex flex-col lg:flex-row min-h-[100dvh] bg-[#faf9f6] text-stone-800 font-sans relative">
       {/* MOBILE TOP BAR — luôn dính mép trên khi cuộn */}
-      <div className="lg:hidden fixed top-0 left-0 right-0 z-[90] bg-white/95 backdrop-blur-md border-b border-gray-200 px-5 pb-3.5 flex items-center justify-between shadow-sm pt-[max(0.875rem,var(--safe-top))]">
-        <div className="font-bold text-gray-900 text-[15px] flex items-center gap-2">
-          <BookOpen size={18} className="text-[#cda533]" /> Mục lục đào tạo
+      <div className="lg:hidden fixed top-0 left-0 right-0 z-[90] bg-white/95 backdrop-blur-md border-b border-stone-200 px-4 pb-3 flex items-center justify-between gap-2 shadow-xs pt-[max(0.75rem,var(--safe-top))]">
+        <div className="flex items-center gap-2 min-w-0">
+          <Link
+            href="/"
+            aria-label="Về trang chủ"
+            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border border-stone-200 bg-stone-50 text-xs font-bold text-stone-800 hover:bg-stone-900 hover:text-white transition-colors shrink-0"
+          >
+            <Home size={15} />
+            <span>Trang chủ</span>
+          </Link>
+          <span className="font-bold text-stone-900 text-sm truncate flex items-center gap-1.5">
+            <BookOpen size={15} className="text-[#9b8052] shrink-0" />
+            <span className="truncate">Cẩm nang CTV</span>
+          </span>
         </div>
         <button
+          type="button"
           onClick={() => setMobileMenuOpen(true)}
-          className="p-2 bg-gray-100 hover:bg-[#cda533] hover:text-white rounded-lg transition-all text-gray-700"
+          className="inline-flex items-center gap-1.5 h-9 px-3 bg-stone-900 hover:bg-[#cda533] text-white rounded-xl transition-colors text-xs font-semibold shrink-0"
         >
-          <Menu size={22} />
+          <Menu size={16} />
+          <span>Mục lục</span>
         </button>
       </div>
-      <div className="lg:hidden h-[calc(57px+var(--safe-top))] shrink-0" aria-hidden />
+      <div className="lg:hidden h-[calc(60px+var(--safe-top))] shrink-0" aria-hidden />
 
       {/* MOBILE OVERLAY */}
       {mobileMenuOpen && (
@@ -2964,28 +3027,42 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
       {/* SIDEBAR: mobile = drawer cố định; desktop = sticky full viewport */}
       <aside
         className={cn(
-          "fixed inset-y-0 left-0 bg-white w-[75vw] sm:w-[280px] lg:w-[320px] z-[95] flex flex-col border-r border-gray-200 shadow-[4px_0_24px_rgba(0,0,0,0.08)] pt-[var(--safe-top)] pb-[var(--safe-bottom)] lg:pt-0 lg:pb-0",
+          "fixed inset-y-0 left-0 bg-white w-[80vw] sm:w-[290px] lg:w-[310px] z-[95] flex flex-col border-r border-stone-200 shadow-[4px_0_24px_rgba(0,0,0,0.08)] pt-[var(--safe-top)] pb-[var(--safe-bottom)] lg:pt-0 lg:pb-0",
           "transform transition-transform duration-300 ease-in-out",
           "lg:sticky lg:top-0 lg:h-[100dvh] lg:max-h-[100dvh] lg:self-start lg:shrink-0 lg:transform-none",
           mobileMenuOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0",
         )}
       >
-        <div className="flex p-5 lg:p-6 border-b border-gray-100 items-center justify-between bg-gray-50/50">
-          <div>
-            <h2 className="text-[11px] font-black text-gray-400 uppercase tracking-[0.2em] mb-1.5">
-              Tài liệu nội bộ
-            </h2>
-            <p className="font-black text-gray-900 text-lg">SOP Đào Tạo Sale</p>
+        <div className="p-5 border-b border-stone-200/80 bg-[#faf8f4] space-y-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[11px] font-black text-[#9b8052] uppercase tracking-[0.2em] mb-1">
+                Tài liệu nội bộ
+              </h2>
+              <p className="font-black text-stone-900 text-lg leading-tight">
+                SOP Đào Tạo Sale
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-label="Đóng mục lục"
+              className="lg:hidden p-2 text-stone-500 hover:bg-stone-200 hover:text-stone-900 rounded-lg transition-colors"
+            >
+              <X size={20} />
+            </button>
           </div>
-          <button
-            onClick={() => setMobileMenuOpen(false)}
-            className="lg:hidden p-2 text-gray-500 hover:bg-gray-200 hover:text-gray-900 rounded-lg transition-colors"
+
+          <Link
+            href="/"
+            className="flex items-center justify-center gap-2 w-full h-10 rounded-xl border border-stone-300 bg-white text-xs font-bold text-stone-800 transition-all hover:border-stone-900 hover:bg-stone-900 hover:text-white shadow-2xs"
           >
-            <X size={20} />
-          </button>
+            <ArrowLeft size={15} />
+            <span>Về trang chủ website</span>
+          </Link>
         </div>
 
-        <nav className="flex-1 overflow-y-auto p-3 lg:p-5 space-y-1.5 custom-scrollbar">
+        <nav className="flex-1 overflow-y-auto p-3 lg:p-4 space-y-1 custom-scrollbar">
           {docsTree.map((node) => {
             const isFolder = node.type === "folder";
             const isExpanded = expandedFolders[node.id];
@@ -2997,20 +3074,21 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
             return (
               <div key={node.id} className="flex flex-col">
                 <button
+                  type="button"
                   onClick={() => handleNavClick(node)}
                   className={cn(
-                    "flex items-center gap-2.5 w-full text-left px-3 py-3 rounded-xl text-[15px] font-bold transition-all group relative",
+                    "flex items-center gap-2.5 w-full text-left px-3 py-2.5 rounded-xl text-[14px] font-bold transition-all group relative",
                     isMainActive
-                      ? "bg-amber-50 text-[#cda533] shadow-sm border border-amber-100/50"
-                      : "text-gray-600 hover:bg-gray-50 hover:text-gray-900",
+                      ? "bg-[#faf7f0] text-stone-900 shadow-2xs border border-[#cda533]/50"
+                      : "text-stone-600 hover:bg-stone-50 hover:text-stone-900",
                   )}
                 >
                   {isFolder ? (
-                    <span className="text-gray-400 transition-transform duration-200">
+                    <span className="text-stone-400 transition-transform duration-200">
                       {isExpanded ? (
-                        <ChevronDown size={18} />
+                        <ChevronDown size={17} />
                       ) : (
-                        <ChevronRight size={18} />
+                        <ChevronRight size={17} />
                       )}
                     </span>
                   ) : (
@@ -3018,39 +3096,51 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
                   )}
 
                   <Icon
-                    size={20}
+                    size={18}
                     className={cn(
                       "flex-shrink-0 transition-colors",
                       isMainActive
-                        ? "text-[#cda533]"
-                        : "text-gray-400 group-hover:text-gray-600",
+                        ? "text-[#9b8052]"
+                        : "text-stone-400 group-hover:text-stone-700",
                     )}
                   />
-                  <span className="flex-1 whitespace-normal leading-snug pr-4">
+                  <span className="flex-1 whitespace-normal leading-snug pr-2">
                     {node.title}
                   </span>
                 </button>
 
                 {isFolder && isExpanded && node.children && (
-                  <div className="ml-8 mt-1.5 mb-2 space-y-1 border-l-2 border-gray-100 pl-3">
-                    {node.children.map((child) => (
-                      <button
-                        key={child.id}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleNavClick(child, node.id);
-                        }}
-                        className="flex items-start gap-2.5 w-full text-left px-3 py-2.5 rounded-lg text-[14px] transition-all text-gray-500 hover:bg-gray-50 hover:text-[#cda533] font-semibold relative"
-                      >
-                        <FileText
-                          size={15}
-                          className="text-gray-300 flex-shrink-0 mt-0.5"
-                        />
-                        <span className="flex-1 whitespace-normal leading-snug pr-4">
-                          {child.title}
-                        </span>
-                      </button>
-                    ))}
+                  <div className="ml-7 mt-1 mb-1.5 space-y-1 border-l-2 border-stone-200/80 pl-2.5">
+                    {node.children.map((child) => {
+                      const isChildActive = activeChildId === child.id;
+                      return (
+                        <button
+                          key={child.id}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleNavClick(child, node.id);
+                          }}
+                          className={cn(
+                            "flex items-start gap-2 w-full text-left px-2.5 py-2 rounded-lg text-[13px] transition-all relative",
+                            isChildActive
+                              ? "bg-[#faf7f0] text-stone-900 font-bold"
+                              : "text-stone-500 hover:bg-stone-50 hover:text-stone-900 font-semibold",
+                          )}
+                        >
+                          <FileText
+                            size={14}
+                            className={cn(
+                              "flex-shrink-0 mt-0.5",
+                              isChildActive ? "text-[#9b8052]" : "text-stone-300",
+                            )}
+                          />
+                          <span className="flex-1 whitespace-normal leading-snug pr-2">
+                            {child.title}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -3060,16 +3150,67 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
       </aside>
 
       {/* MAIN CONTENT AREA */}
-      <main className="flex-1 overflow-x-hidden bg-transparent p-5 md:p-8 lg:pt-8 lg:px-10 relative">
-        <div className="max-w-5xl mx-auto pb-24">{renderContent()}</div>
+      <main className="flex-1 overflow-x-hidden bg-transparent p-4 sm:p-6 md:p-8 lg:py-9 lg:px-10 relative">
+        <div className="max-w-4xl mx-auto pb-20 space-y-12">
+          {renderContent()}
+
+          {/* Điều hướng Bài trước / Bài tiếp theo */}
+          <div className="pt-6 border-t border-stone-200/80 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+            {prevNode ? (
+              <button
+                type="button"
+                onClick={() => handleNavClick(prevNode)}
+                className="flex items-center gap-3 rounded-2xl border border-stone-200 bg-white px-4 py-3 text-left transition-all hover:border-[#cda533] hover:bg-[#faf8f4] group"
+              >
+                <ChevronLeft
+                  size={18}
+                  className="text-stone-400 group-hover:text-stone-900 shrink-0"
+                />
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-400">
+                    Bài trước
+                  </p>
+                  <p className="text-sm font-bold text-stone-900 truncate">
+                    {prevNode.title}
+                  </p>
+                </div>
+              </button>
+            ) : (
+              <div className="hidden sm:block" />
+            )}
+
+            {nextNode && (
+              <button
+                type="button"
+                onClick={() => handleNavClick(nextNode)}
+                className="flex items-center justify-between sm:justify-end gap-3 rounded-2xl border border-stone-200 bg-white px-4 py-3 text-left sm:text-right transition-all hover:border-[#cda533] hover:bg-[#faf8f4] group"
+              >
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#9b8052]">
+                    Bài tiếp theo
+                  </p>
+                  <p className="text-sm font-bold text-stone-900 truncate">
+                    {nextNode.title}
+                  </p>
+                </div>
+                <ChevronRight
+                  size={18}
+                  className="text-stone-400 group-hover:text-stone-900 shrink-0"
+                />
+              </button>
+            )}
+          </div>
+        </div>
 
         {/* Floating Back to Top Button */}
         {showBackToTop && (
           <button
+            type="button"
+            aria-label="Lên đầu trang"
             onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
-            className="fixed bottom-6 right-6 md:bottom-10 md:right-10 bg-gray-900 text-white p-3 rounded-full shadow-xl hover:bg-[#cda533] hover:-translate-y-1 transition-all z-50"
+            className="fixed bottom-6 right-5 md:bottom-10 md:right-10 bg-stone-900 text-white p-3 rounded-full shadow-xl hover:bg-[#cda533] hover:-translate-y-1 transition-all z-50"
           >
-            <ArrowUp size={24} />
+            <ArrowUp size={22} />
           </button>
         )}
       </main>

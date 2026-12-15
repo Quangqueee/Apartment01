@@ -20,7 +20,9 @@ const projectId = hasCustomFirebaseProject
   ? envProjectId
   : DEFAULT_FIREBASE_CONFIG.projectId;
 
-const envMeasurementId = process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID?.trim();
+const envMeasurementId =
+  process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID?.trim() ||
+  process.env.NEXT_PUBLIC_GA_ID?.trim();
 
 export const firebaseConfig = {
   apiKey:

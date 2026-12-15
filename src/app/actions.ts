@@ -20,7 +20,11 @@ import {
   updateUserProfile as updateUserProfileInDb,
 } from "@/lib/data";
 import { toApartmentCardPayload } from "@/lib/apartment-mapper";
-import { generateListingSummary } from "@/ai/flows/generate-listing-summary";
+import {
+  generateListingSummary,
+  generateListingSummariesBatch,
+  type AiSummaryResponse,
+} from "@/ai/flows/generate-listing-summary";
 import { firebaseApp } from "@/firebase/server-init";
 import { Apartment } from "@/lib/types";
 import { Timestamp, doc, getDoc, setDoc, collection, getDocs, updateDoc, deleteField, writeBatch } from "firebase/firestore";
@@ -317,6 +321,55 @@ export async function generateSummaryAction(
   }
 }
 
+const generateSummariesBatchSchema = z
+  .array(generateSummarySchema.extend({ id: z.string().min(1) }))
+  .min(1)
+  .max(15);
+
+export async function generateSummariesBatchAction(
+  items: z.infer<typeof generateSummariesBatchSchema>
+): Promise<{
+  results: Record<string, AiSummaryResponse>;
+  errors: Record<string, string>;
+  error?: string;
+}> {
+  const validated = generateSummariesBatchSchema.safeParse(items);
+  if (!validated.success) {
+    return { results: {}, errors: {}, error: "Invalid batch input for AI summary generation." };
+  }
+
+  try {
+    const batchItems = validated.data.map((item) => ({
+      id: item.id,
+      title: item.title,
+      roomType: item.roomType,
+      district: item.district,
+      address: item.address || "",
+      price: item.price,
+      area: item.area || 0,
+      detailedInformation: item.detailedInformation || "",
+      customPrompt: item.customPrompt || "",
+      category: item.category,
+      tags: item.tags,
+      electricityFee: item.electricityFee,
+      waterFee: item.waterFee,
+      internetFee: item.internetFee,
+      serviceFees: item.serviceFees,
+      deposit: item.deposit,
+      minimumLease: item.minimumLease,
+    }));
+
+    return await generateListingSummariesBatch(batchItems, { useCache: true });
+  } catch (error) {
+    console.error("AI batch summary generation failed:", error);
+    return {
+      results: {},
+      errors: {},
+      error: "Failed to generate batch summaries from AI.",
+    };
+  }
+}
+
 export async function fetchApartmentsAction(options: {
   query?: string;
   district?: string;
@@ -570,58 +623,110 @@ export async function migrateAiApartmentsBatchAction(
   batch: { id: string; aptData: any }[]
 ): Promise<{ success: boolean; error?: string }> {
   const failedIds: string[] = [];
+  const legacyEntries: Array<{ id: string; data: any }> = [];
+  const aiTargets: Array<{
+    id: string;
+    title: string;
+    roomType: string;
+    district: string;
+    address: string;
+    price: number;
+    area: number;
+    detailedInformation: string;
+    category?: string;
+    tags?: string[];
+    electricityFee?: string;
+    waterFee?: string;
+    internetFee?: string;
+    serviceFees?: string;
+    deposit?: string;
+    minimumLease?: string;
+  }> = [];
 
   for (const item of batch) {
-    try {
-      const docRef = doc(firestore, "apartments", item.id);
-      const data = item.aptData;
+    const data = item.aptData;
+    if (data.listingSummary || data.seoTitle || data.seoDescription) {
+      legacyEntries.push({ id: item.id, data });
+    } else {
+      aiTargets.push({
+        id: item.id,
+        title: data.title || "Căn hộ cho thuê",
+        roomType: data.roomType || "studio",
+        district: data.district || "Hà Nội",
+        address: data.title ? "" : data.address || "",
+        price: Number(data.price) || 0,
+        area: Number(data.area) || 0,
+        detailedInformation: data.detailedInformation || data.details || "",
+        category: data.category,
+        tags: Array.isArray(data.tags) ? data.tags : [],
+        electricityFee: data.electricityFee,
+        waterFee: data.waterFee,
+        internetFee: data.internetFee,
+        serviceFees: data.serviceFees,
+        deposit: data.deposit,
+        minimumLease: data.minimumLease,
+      });
+    }
+  }
 
-      // 1. TÁI CHẾ DỮ LIỆU CŨ (MIGRATION TRỰC TIẾP, BỎ QUA GỌI API AI)
-      if (data.listingSummary || data.seoTitle || data.seoDescription) {
-        let parsedHighlights: string[] = [];
-        if (data.highlights) {
-          parsedHighlights = Array.isArray(data.highlights) 
-            ? data.highlights 
-            : data.highlights.split("\n").filter((h: string) => h.trim() !== "");
-        }
+  const aiResultMap = aiTargets.length
+    ? await generateListingSummariesBatch(aiTargets, { useCache: true })
+    : { results: {}, errors: {} };
 
-        await updateDoc(docRef, {
-          aiContent: {
-            seoTitle: data.seoTitle || data.title || "",
-            seoDescription: data.seoDescription || "",
-            description: data.listingSummary || "",
-            highlights: parsedHighlights,
-            updatedAt: Timestamp.now(),
-          },
-          // Dọn rác DB bằng deleteField()
-          listingSummary: deleteField(),
-          seoTitle: deleteField(),
-          seoDescription: deleteField(),
-          highlights: deleteField(),
-        });
-        continue; 
-      }
+  for (const [id] of Object.entries(aiResultMap.errors)) {
+    failedIds.push(id);
+  }
 
-      // 2. NẾU KHÔNG CÓ DỮ LIỆU CŨ -> MỚI CHẠY GỌI GROQ AI
-      const aiResult = await generateListingSummary(item.aptData);
-      
-      // ✅ SỬA LỖI: AiSummaryResponse đã quy định rõ highlights là Array, không cần dùng split() nữa
-      const parsedHighlights: string[] = aiResult.highlights || [];
+  try {
+    const firestoreBatch = writeBatch(firestore);
+    let writeCount = 0;
 
-      await updateDoc(docRef, {
+    for (const { id, data } of legacyEntries) {
+      const parsedHighlights: string[] = Array.isArray(data.highlights)
+        ? data.highlights
+        : typeof data.highlights === "string"
+          ? data.highlights.split("\n").filter((h: string) => h.trim() !== "")
+          : [];
+      firestoreBatch.update(doc(firestore, "apartments", id), {
         aiContent: {
-          seoTitle: aiResult.seoTitle || "",
-          seoDescription: aiResult.seoDescription || "",
-          description: aiResult.description || "", // ✅ Đã xóa thuộc tính 'summary' gây lỗi
+          seoTitle: data.seoTitle || data.title || "",
+          seoDescription: data.seoDescription || "",
+          description: data.listingSummary || "",
           highlights: parsedHighlights,
           updatedAt: Timestamp.now(),
         },
+        listingSummary: deleteField(),
+        seoTitle: deleteField(),
+        seoDescription: deleteField(),
+        highlights: deleteField(),
       });
-
-    } catch (error) {
-      console.error(`Lỗi khi xử lý căn hộ ${item.id}:`, error);
-      failedIds.push(item.id);
+      writeCount += 1;
     }
+
+    for (const target of aiTargets) {
+      const aiResult = aiResultMap.results[target.id];
+      if (!aiResult) continue;
+      firestoreBatch.update(doc(firestore, "apartments", target.id), {
+        aiContent: {
+          seoTitle: aiResult.seoTitle || "",
+          seoDescription: aiResult.seoDescription || "",
+          description: aiResult.description || "",
+          highlights: aiResult.highlights || [],
+          updatedAt: Timestamp.now(),
+        },
+      });
+      writeCount += 1;
+    }
+
+    if (writeCount > 0) {
+      await firestoreBatch.commit();
+    }
+  } catch (error) {
+    console.error("Lỗi khi ghi batch AI migration:", error);
+    return {
+      success: false,
+      error: "Không thể lưu dữ liệu AI hàng loạt.",
+    };
   }
 
   if (failedIds.length > 0) {

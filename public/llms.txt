@@ -1,5 +1,7 @@
 # Hanoi Residences
 
+Tên thương hiệu: Hanoi Residences (Hanoi Residence)
+
 > Nền tảng cho thuê căn hộ cao cấp, căn hộ dịch vụ (CHDV), chung cư, căn hộ ngắn hạn, nhà nguyên căn và sàn văn phòng tại Hà Nội — phục vụ khách hàng Việt Nam và cộng đồng chuyên gia nước ngoài (Nhật Bản, Hàn Quốc, châu Âu, Mỹ...) đang sinh sống và làm việc tại Hà Nội.
 
 Website chính thức: https://hanoiresidences.site

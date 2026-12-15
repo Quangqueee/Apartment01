@@ -26,7 +26,7 @@ import {
 export const metadata: Metadata = {
   metadataBase: new URL(SITE.url),
   title: {
-    default: `${SITE.name} | Cho thuê căn hộ & Căn hộ dịch vụ tại Hà Nội`,
+    default: `${SITE.name} (Hanoi Residence) | Cho thuê căn hộ Hà Nội`,
     template: `%s | ${SITE.name}`,
   },
   description: SITE.description,
@@ -36,7 +36,10 @@ export const metadata: Metadata = {
   creator: SITE.founderName,
   publisher: SITE.name,
   keywords: [
+    "hanoi residence",
     "hanoi residences",
+    "hanoiresidence",
+    "hanoiresidences.site",
     "thuê căn hộ hà nội",
     "căn hộ dịch vụ hà nội",
     "thuê chung cư mini hà nội",
@@ -75,7 +78,7 @@ export const metadata: Metadata = {
     },
   },
   openGraph: {
-    title: `${SITE.name} | Cho thuê căn hộ & Căn hộ dịch vụ tại Hà Nội`,
+    title: `${SITE.name} (Hanoi Residence) | Cho thuê căn hộ Hà Nội`,
     description: SITE.description,
     url: SITE.url,
     siteName: SITE.name,
@@ -92,7 +95,7 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: "summary_large_image",
-    title: `${SITE.name} | Cho thuê căn hộ & Căn hộ dịch vụ tại Hà Nội`,
+    title: `${SITE.name} (Hanoi Residence) | Cho thuê căn hộ Hà Nội`,
     description: SITE.description,
     images: [SITE.ogImage],
   },
@@ -111,14 +114,18 @@ export const metadata: Metadata = {
   other: {
     "apple-mobile-web-app-capable": "yes",
   },
+  ...(process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION?.trim()
+    ? {
+        verification: {
+          google: process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION.trim(),
+        },
+      }
+    : {}),
 };
 
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
-  minimumScale: 1,
-  userScalable: false,
   viewportFit: "cover",
   themeColor: [
     { media: "(prefers-color-scheme: light)", color: PWA_THEME_COLOR },

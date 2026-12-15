@@ -137,4 +137,4 @@ export const GA_MEASUREMENT_ID =
     ? process.env.NEXT_PUBLIC_GA_ID.trim()
     : IS_CUSTOM_SITE_DEPLOYMENT
       ? ""
-      : "G-4LXVB7FZW8";
+      : "G-4LKV4KFZW9";

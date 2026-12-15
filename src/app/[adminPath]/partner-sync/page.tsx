@@ -954,11 +954,7 @@ function AdminPartnerSyncPageInner() {
               ))}
 
               {pagedInbox.length > 0 && (
-                <button
-                  type="button"
-                  onClick={toggleSelectPageInbox}
-                  className="ml-1 inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-stone-50 px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100"
-                >
+                <label className="ml-1 inline-flex cursor-pointer select-none items-center gap-1.5 rounded-lg border border-stone-200 bg-stone-50 px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100">
                   <Checkbox
                     checked={
                       pagedInbox.length > 0 &&
@@ -968,7 +964,7 @@ function AdminPartnerSyncPageInner() {
                     aria-label="Chọn trang hiện tại"
                   />
                   <span>Chọn trang này ({pagedInbox.length})</span>
-                </button>
+                </label>
               )}
             </div>
 

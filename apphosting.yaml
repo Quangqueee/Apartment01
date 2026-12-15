@@ -10,7 +10,7 @@ env:
   - variable: NEXT_PUBLIC_GTM_ID
     value: "GTM-WBW36JRV"
   - variable: NEXT_PUBLIC_GA_ID
-    value: "G-4LXVB7FZW8"
+    value: "G-4LKV4KFZW9"
   - variable: PARTNER_SYNC_ENABLED
     value: "true"
   - variable: PARTNER_SYNC_SITE_ID

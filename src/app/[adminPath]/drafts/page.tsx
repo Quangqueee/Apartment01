@@ -37,6 +37,7 @@ import { useAuth } from "@/context/auth-context";
 import { useToast } from "@/hooks/use-toast";
 import {
   generateSummaryAction,
+  generateSummariesBatchAction,
   revalidateApartmentCacheAction,
 } from "@/app/actions";
 import {
@@ -1200,7 +1201,10 @@ export default function AdminDraftInboxPage() {
         withAi: boolean;
         token: string;
         checkLiveDuplicate?: boolean;
+        skipLiveDuplicateCheck?: boolean;
         excludeApartmentIds?: Set<string>;
+        precomputedAi?: AiContent | null;
+        precomputedAiSkipped?: boolean;
       },
     ): Promise<{
       ok: boolean;
@@ -1257,7 +1261,7 @@ export default function AdminDraftInboxPage() {
       //    - Bỏ qua các căn vừa tạo trong cùng 1 lượt duyệt (excludeApartmentIds) để nhiều phòng cùng tòa không tự chặn nhau.
       //    - Chỉ chặn khi TRÙNG CAO và khớp sát cả giá (<= 0.1tr) & diện tích (<= 1m²);
       //      các phòng khác giá/diện tích trong cùng tòa hoặc chỉ trùng tuyến phố (medium) sẽ không bị chặn oan.
-      if (options.checkLiveDuplicate !== false) {
+      if (!options.skipLiveDuplicateCheck && options.checkLiveDuplicate !== false) {
         try {
           const dupRes = await fetch("/api/apartments/check-duplicate", {
             method: "POST",
@@ -1311,56 +1315,52 @@ export default function AdminDraftInboxPage() {
         }
       }
 
-      // 2. Tạo AI SEO nếu bật (tối đa 1 lần retry nếu lỗi tạm thời, thất bại vẫn cho đăng)
+      // 2. Tạo AI SEO nếu bật (nhận sẵn từ batch hoặc gọi 1 lần vì engine đã tự xoay key & retry)
       let aiContent: AiContent | null = null;
       let aiSkipped = false;
       const cleanDetails = (a.details || "").trim();
-      if (options.withAi && cleanDetails.length >= 10) {
+      if (options.precomputedAi !== undefined) {
+        aiContent = options.precomputedAi;
+        aiSkipped = Boolean(options.precomputedAiSkipped);
+      } else if (options.withAi && cleanDetails.length >= 10) {
         const tagsList = Array.isArray(a.tags)
           ? a.tags.filter(
               (t): t is FeatureTag => t === "pet_friendly" || t === "lake_view",
             )
           : [];
-        const aiPayload = {
-          title,
-          roomType,
-          district,
-          address: "",
-          area,
-          price,
-          detailedInformation: cleanDetails,
-          category,
-          tags: tagsList,
-          deposit: DEFAULT_DEPOSIT,
-          minimumLease: DEFAULT_MINIMUM_LEASE,
-        };
-        for (let attempt = 0; attempt < 2; attempt++) {
-          if (attempt > 0) {
-            await new Promise((resolve) => setTimeout(resolve, 1200));
+        try {
+          const aiRes = await generateSummaryAction({
+            title,
+            roomType,
+            district,
+            address: "",
+            area,
+            price,
+            detailedInformation: cleanDetails,
+            category,
+            tags: tagsList,
+            deposit: DEFAULT_DEPOSIT,
+            minimumLease: DEFAULT_MINIMUM_LEASE,
+          });
+          if (!("error" in aiRes) || !aiRes.error) {
+            const hlRaw = aiRes.highlights as unknown;
+            const highlights = Array.isArray(hlRaw)
+              ? hlRaw.map((h) => String(h || "").trim()).filter(Boolean)
+              : typeof hlRaw === "string"
+                ? hlRaw
+                    .split(/\r?\n/)
+                    .map((h) => h.trim())
+                    .filter(Boolean)
+                : [];
+            aiContent = {
+              seoTitle: String(aiRes.seoTitle || ""),
+              seoDescription: String(aiRes.seoDescription || ""),
+              description: String(aiRes.description || ""),
+              highlights,
+            };
           }
-          try {
-            const aiRes = await generateSummaryAction(aiPayload);
-            if (!("error" in aiRes) || !aiRes.error) {
-              const hlRaw = aiRes.highlights as unknown;
-              const highlights = Array.isArray(hlRaw)
-                ? hlRaw.map((h) => String(h || "").trim()).filter(Boolean)
-                : typeof hlRaw === "string"
-                  ? hlRaw
-                      .split(/\r?\n/)
-                      .map((h) => h.trim())
-                      .filter(Boolean)
-                  : [];
-              aiContent = {
-                seoTitle: String(aiRes.seoTitle || ""),
-                seoDescription: String(aiRes.seoDescription || ""),
-                description: String(aiRes.description || ""),
-                highlights,
-              };
-              break;
-            }
-          } catch {
-            // thử lại nếu lần đầu
-          }
+        } catch {
+          // Thất bại AI vẫn cho phép đăng căn hộ
         }
         if (!aiContent) {
           aiSkipped = true;
@@ -1595,7 +1595,9 @@ export default function AdminDraftInboxPage() {
 
     try {
       const token = await user.getIdToken();
-      for (let idx = 0; idx < targets.length; idx++) {
+      const WAVE_SIZE = 6;
+
+      for (let waveStart = 0; waveStart < targets.length; waveStart += WAVE_SIZE) {
         if (batchQuickApproveStopRef.current) {
           setBatchQuickApproveState((prev) =>
             prev
@@ -1610,50 +1612,239 @@ export default function AdminDraftInboxPage() {
           );
           break;
         }
-        const cur = targets[idx];
-        const label = `${cur.apartment.sourceCode || "(Không mã)"} — ${cur.apartment.title || ""}`;
-        setBatchQuickApproveState((prev) =>
-          prev ? { ...prev, currentLabel: label } : prev,
-        );
 
-        try {
-          const res = await publishDraftQuick(cur, {
-            withAi: quickApproveWithAi,
-            token,
-            checkLiveDuplicate: quickApproveCheckLiveDup,
-            excludeApartmentIds: createdLiveIdsThisRun,
-          });
-          if (res.ok) {
-            succeededCount += 1;
-            publishedIdsSet.add(cur.id);
-            if (res.id) createdLiveIdsThisRun.add(res.id);
-            setQuickApproveSkippedMap((prev) => {
-              if (!prev[cur.id]) return prev;
-              const next = { ...prev };
-              delete next[cur.id];
-              return next;
-            });
-            workingItems = workingItems.map((it) =>
-              it.id === cur.id
-                ? {
-                    ...it,
-                    reviewStatus: "published" as const,
-                    publishedApartmentId: res.id,
-                    publishedPublicNumber: res.publicNumber ?? null,
-                    partnerSyncStatus: res.partnerSyncStatus || "",
+        const wave = targets.slice(waveStart, waveStart + WAVE_SIZE);
+
+        // Chuẩn hóa trước để kiểm tra trùng & gom batch AI song song theo đợt 6 căn
+        const preparedWave = wave.map((cur) => {
+          const a = cur.apartment;
+          const rawTitle = (a.title || "").trim();
+          const cleanedSlashTitle =
+            rawTitle &&
+            /^\s*(?:(?:s[oố]\s*nh[aà]|s[oố]|sn)\s*\.?\s*)?\d+[a-zA-Z]?\s*\//i.test(
+              rawTitle,
+            )
+              ? sanitizeDisplayAddressFromExact(rawTitle)
+              : rawTitle;
+          const title = (
+            cleanedSlashTitle || sanitizeDisplayAddressFromExact(a.address || "")
+          ).trim();
+          const sourceCode = (a.sourceCode || "").trim();
+          const district = (a.district || "").trim();
+          const address = (a.address || "").trim();
+          const imageUrls = Array.isArray(a.imageUrls)
+            ? a.imageUrls.map((u) => String(u || "").trim()).filter(Boolean)
+            : [];
+          const hasRequired =
+            Boolean(title) &&
+            Boolean(sourceCode) &&
+            Boolean(district) &&
+            Boolean(address) &&
+            imageUrls.length > 0;
+          const roomType: RoomType = VALID_QUICK_ROOM_TYPES.has(a.roomType)
+            ? a.roomType
+            : "studio";
+          const category: ApartmentCategory = VALID_QUICK_CATEGORIES.has(a.category)
+            ? a.category
+            : "serviced_apartment";
+          const area =
+            Number.isFinite(Number(a.area)) && Number(a.area) >= 0 ? Number(a.area) : 0;
+          const price =
+            Number.isFinite(Number(a.price)) && Number(a.price) >= 0 ? Number(a.price) : 0;
+          const cleanDetails = (a.details || "").trim();
+          const tags = Array.isArray(a.tags)
+            ? a.tags.filter(
+                (t): t is FeatureTag => t === "pet_friendly" || t === "lake_view",
+              )
+            : [];
+          return {
+            cur,
+            hasRequired,
+            title,
+            sourceCode,
+            district,
+            address,
+            roomType,
+            category,
+            area,
+            price,
+            cleanDetails,
+            tags,
+          };
+        });
+
+        // 1. Check trùng live song song cho cả đợt (tránh tốn token AI cho căn trùng)
+        const waveDupResults = new Map<
+          string,
+          { duplicateDetected: boolean; matchedLabel: string; reason: string }
+        >();
+        const waveDupCheckedIds = new Set<string>();
+
+        if (quickApproveCheckLiveDup) {
+          await Promise.all(
+            preparedWave
+              .filter((p) => p.hasRequired)
+              .map(async (p) => {
+                try {
+                  const dupRes = await fetch("/api/apartments/check-duplicate", {
+                    method: "POST",
+                    headers: {
+                      "Content-Type": "application/json",
+                      Authorization: `Bearer ${token}`,
+                    },
+                    body: JSON.stringify({
+                      title: p.title,
+                      address: p.address,
+                      district: p.district,
+                      sourceCode: p.sourceCode,
+                      roomType: p.roomType,
+                      category: p.category,
+                      price: p.price,
+                      area: p.area,
+                    }),
+                  });
+                  waveDupCheckedIds.add(p.cur.id);
+                  if (!dupRes.ok) return;
+                  const dupData = await dupRes.json();
+                  const rawMatches: DuplicateMatchItem[] = Array.isArray(dupData.matches)
+                    ? dupData.matches
+                    : [];
+                  const strictDup = rawMatches.find((m) => {
+                    if (!m?.id) return false;
+                    if (createdLiveIdsThisRun.has(m.id)) return false;
+                    if (m.confidence !== "high") return false;
+                    const mPrice = Number(m.price) || 0;
+                    const mArea = Number(m.area) || 0;
+                    const exactPrice =
+                      p.price > 0 && mPrice > 0 && Math.abs(p.price - mPrice) <= 0.1;
+                    const exactArea =
+                      p.area > 0 && mArea > 0 && Math.abs(p.area - mArea) <= 1;
+                    return exactPrice && exactArea;
+                  });
+                  if (strictDup) {
+                    const hrCode = strictDup.publicNumber
+                      ? getPublicListingCode(strictDup.id, strictDup.publicNumber)
+                      : strictDup.sourceCode || strictDup.id;
+                    const matchedLabel = `${hrCode} · ${strictDup.price}tr · ${strictDup.area}m²`;
+                    waveDupResults.set(p.cur.id, {
+                      duplicateDetected: true,
+                      matchedLabel,
+                      reason: `Trùng khít căn đã có trên kho (${matchedLabel}) — tạm bỏ qua để kiểm tra sau`,
+                    });
                   }
-                : it,
+                } catch {
+                  // Bỏ qua lỗi mạng nhẹ
+                }
+              }),
+          );
+        }
+
+        if (batchQuickApproveStopRef.current) {
+          setBatchQuickApproveState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  running: false,
+                  finished: true,
+                  stopped: true,
+                  currentLabel: "Đã dừng theo yêu cầu",
+                }
+              : prev,
+          );
+          break;
+        }
+
+        // 2. Tạo AI SEO 1 lần cho toàn bộ các căn hợp lệ & không trùng trong đợt
+        const precomputedAiMap = new Map<string, AiContent | null>();
+        const precomputedSkippedIds = new Set<string>();
+        if (quickApproveWithAi) {
+          const aiTargets = preparedWave.filter(
+            (p) =>
+              p.hasRequired &&
+              !waveDupResults.has(p.cur.id) &&
+              p.cleanDetails.length >= 10,
+          );
+          if (aiTargets.length > 0) {
+            setBatchQuickApproveState((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    currentLabel: `Đang tạo AI SEO hàng loạt (${aiTargets.length} căn)...`,
+                  }
+                : prev,
             );
-            applyItemsAndSyncCache(workingItems);
-          } else {
-            const reason = res.reason || "Không đủ điều kiện duyệt nhanh";
+            try {
+              const batchAiRes = await generateSummariesBatchAction(
+                aiTargets.map((p) => ({
+                  id: p.cur.id,
+                  title: p.title,
+                  roomType: p.roomType,
+                  district: p.district,
+                  address: "",
+                  area: p.area,
+                  price: p.price,
+                  detailedInformation: p.cleanDetails,
+                  category: p.category,
+                  tags: p.tags,
+                  deposit: DEFAULT_DEPOSIT,
+                  minimumLease: DEFAULT_MINIMUM_LEASE,
+                })),
+              );
+              for (const p of aiTargets) {
+                const ai = batchAiRes.results[p.cur.id];
+                if (ai) {
+                  precomputedAiMap.set(p.cur.id, {
+                    seoTitle: ai.seoTitle,
+                    seoDescription: ai.seoDescription,
+                    description: ai.description,
+                    highlights: ai.highlights,
+                  });
+                } else {
+                  precomputedAiMap.set(p.cur.id, null);
+                  precomputedSkippedIds.add(p.cur.id);
+                }
+              }
+            } catch {
+              for (const p of aiTargets) {
+                precomputedAiMap.set(p.cur.id, null);
+                precomputedSkippedIds.add(p.cur.id);
+              }
+            }
+          }
+        }
+
+        // 3. Đăng từng căn tuần tự để giữ nguyên cấp số HR & chống trùng trong cùng đợt
+        for (let offset = 0; offset < wave.length; offset++) {
+          const idx = waveStart + offset;
+          if (batchQuickApproveStopRef.current) {
+            setBatchQuickApproveState((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    running: false,
+                    finished: true,
+                    stopped: true,
+                    currentLabel: "Đã dừng theo yêu cầu",
+                  }
+                : prev,
+            );
+            break;
+          }
+          const cur = wave[offset];
+          const label = `${cur.apartment.sourceCode || "(Không mã)"} — ${cur.apartment.title || ""}`;
+          setBatchQuickApproveState((prev) =>
+            prev ? { ...prev, currentLabel: label } : prev,
+          );
+
+          const preDup = waveDupResults.get(cur.id);
+          if (preDup) {
             skippedDraftIdsSet.add(cur.id);
             setQuickApproveSkippedMap((prev) => ({
               ...prev,
               [cur.id]: {
-                reason,
-                matchedLabel: res.matchedLabel,
-                duplicateDetected: res.duplicateDetected,
+                reason: preDup.reason,
+                matchedLabel: preDup.matchedLabel,
+                duplicateDetected: preDup.duplicateDetected,
               },
             }));
             failures.push({
@@ -1661,36 +1852,106 @@ export default function AdminDraftInboxPage() {
               code: cur.apartment.sourceCode || cur.id,
               roomName: cur.apartment.roomName || "",
               title: cur.apartment.title || "",
+              reason: preDup.reason,
+              matchedLabel: preDup.matchedLabel,
+            });
+            setBatchQuickApproveState((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    done: idx + 1,
+                    succeeded: succeededCount,
+                    failed: [...failures],
+                  }
+                : prev,
+            );
+            continue;
+          }
+
+          try {
+            const hasPreAi = precomputedAiMap.has(cur.id);
+            const res = await publishDraftQuick(cur, {
+              withAi: quickApproveWithAi,
+              token,
+              checkLiveDuplicate: quickApproveCheckLiveDup,
+              skipLiveDuplicateCheck: waveDupCheckedIds.has(cur.id),
+              excludeApartmentIds: createdLiveIdsThisRun,
+              ...(hasPreAi
+                ? {
+                    precomputedAi: precomputedAiMap.get(cur.id) ?? null,
+                    precomputedAiSkipped: precomputedSkippedIds.has(cur.id),
+                  }
+                : {}),
+            });
+            if (res.ok) {
+              succeededCount += 1;
+              publishedIdsSet.add(cur.id);
+              if (res.id) createdLiveIdsThisRun.add(res.id);
+              setQuickApproveSkippedMap((prev) => {
+                if (!prev[cur.id]) return prev;
+                const next = { ...prev };
+                delete next[cur.id];
+                return next;
+              });
+              workingItems = workingItems.map((it) =>
+                it.id === cur.id
+                  ? {
+                      ...it,
+                      reviewStatus: "published" as const,
+                      publishedApartmentId: res.id,
+                      publishedPublicNumber: res.publicNumber ?? null,
+                      partnerSyncStatus: res.partnerSyncStatus || "",
+                    }
+                  : it,
+              );
+              applyItemsAndSyncCache(workingItems);
+            } else {
+              const reason = res.reason || "Không đủ điều kiện duyệt nhanh";
+              skippedDraftIdsSet.add(cur.id);
+              setQuickApproveSkippedMap((prev) => ({
+                ...prev,
+                [cur.id]: {
+                  reason,
+                  matchedLabel: res.matchedLabel,
+                  duplicateDetected: res.duplicateDetected,
+                },
+              }));
+              failures.push({
+                draftId: cur.id,
+                code: cur.apartment.sourceCode || cur.id,
+                roomName: cur.apartment.roomName || "",
+                title: cur.apartment.title || "",
+                reason,
+                matchedLabel: res.matchedLabel,
+              });
+            }
+          } catch (err) {
+            const reason = err instanceof Error ? err.message : "Lỗi khi đăng căn";
+            skippedDraftIdsSet.add(cur.id);
+            setQuickApproveSkippedMap((prev) => ({
+              ...prev,
+              [cur.id]: { reason },
+            }));
+            failures.push({
+              draftId: cur.id,
+              code: cur.apartment.sourceCode || cur.id,
+              roomName: cur.apartment.roomName || "",
+              title: cur.apartment.title || "",
               reason,
-              matchedLabel: res.matchedLabel,
             });
           }
-        } catch (err) {
-          const reason = err instanceof Error ? err.message : "Lỗi khi đăng căn";
-          skippedDraftIdsSet.add(cur.id);
-          setQuickApproveSkippedMap((prev) => ({
-            ...prev,
-            [cur.id]: { reason },
-          }));
-          failures.push({
-            draftId: cur.id,
-            code: cur.apartment.sourceCode || cur.id,
-            roomName: cur.apartment.roomName || "",
-            title: cur.apartment.title || "",
-            reason,
-          });
-        }
 
-        setBatchQuickApproveState((prev) =>
-          prev
-            ? {
-                ...prev,
-                done: idx + 1,
-                succeeded: succeededCount,
-                failed: [...failures],
-              }
-            : prev,
-        );
+          setBatchQuickApproveState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  done: idx + 1,
+                  succeeded: succeededCount,
+                  failed: [...failures],
+                }
+              : prev,
+          );
+        }
       }
 
       if (publishedIdsSet.size > 0 || skippedDraftIdsSet.size > 0) {

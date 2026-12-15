@@ -73,6 +73,7 @@ interface BookingWidgetProps {
   statusTextColor: string;
   statusDotColor: string;
   hideMobileBar?: boolean;
+  adminControls?: React.ReactNode;
 }
 
 export default function BookingWidget({
@@ -86,6 +87,7 @@ export default function BookingWidget({
   statusTextColor,
   statusDotColor,
   hideMobileBar = false,
+  adminControls,
 }: BookingWidgetProps) {
   const { user, userData } = useAuth();
   const { toast } = useToast();
@@ -756,76 +758,47 @@ export default function BookingWidget({
       <div className="hidden lg:block sticky top-[calc(var(--site-header-height)+0.75rem)]">
         {isAdminRole ? (
           <div className="overflow-hidden rounded-2xl border border-stone-200/90 bg-white shadow-[0_12px_36px_rgba(28,25,23,0.08)]">
-            <div className="border-b border-stone-200/80 bg-[#faf8f4] px-6 py-5">
-              <div className="flex items-baseline justify-between gap-2">
+            <div className="border-b border-stone-200/80 bg-[#faf8f4] px-5 py-4 space-y-1.5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <div className="flex items-baseline gap-1">
-                  <span className="text-2xl font-bold tracking-tight text-stone-900">
+                  <span className="text-[22px] font-bold tracking-tight text-stone-900">
                     {formattedPrice}
                   </span>
-                  <span className="text-sm text-stone-500">/tháng</span>
+                  <span className="text-xs font-medium text-stone-500">
+                    /tháng
+                  </span>
                 </div>
                 <span
                   className={cn(
-                    "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold",
+                    "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold",
                     statusPillClass,
                   )}
                 >
                   <span
                     aria-hidden="true"
-                    className={cn("h-2 w-2 rounded-full", statusDotColor)}
+                    className={cn("h-1.5 w-1.5 rounded-full", statusDotColor)}
                   />
                   {statusLabel}
                 </span>
               </div>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#9b8052]">
+                {role === "director"
+                  ? "Điều hành · Giám đốc"
+                  : "Điều hành · Quản trị viên"}
+              </p>
             </div>
 
-            <div className="space-y-4 p-6">
-              <div className="rounded-xl border border-stone-200/80 bg-stone-50/70 p-4 space-y-3">
-                <div className="flex items-center justify-between text-xs border-b border-stone-200/80 pb-3">
-                  <span className="font-semibold uppercase tracking-wider text-stone-500">
-                    {statusHeader}
-                  </span>
-                  <span className={cn("font-bold", statusTextColor)}>
-                    {statusLabel}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-stone-500">
-                    Hotline 24/7
-                  </span>
-                  <span className="font-mono text-base font-bold text-stone-900">
-                    081.2442.111
-                  </span>
-                </div>
-              </div>
+            <div className="space-y-4 p-5">
+              {adminControls}
 
-              <div className="space-y-2.5">
+              <div className={adminControls ? "border-t border-stone-100 pt-3.5" : ""}>
                 <button
                   type="button"
                   onClick={() => setIsOpen(true)}
-                  className="flex items-center justify-center gap-2 w-full h-12 rounded-xl bg-stone-900 text-white text-sm font-semibold shadow-sm hover:bg-stone-800 active:scale-[0.99] transition-all"
+                  className="flex items-center justify-center gap-2 w-full h-11 rounded-xl bg-stone-900 text-white text-sm font-semibold shadow-sm hover:bg-stone-800 active:scale-[0.99] transition-all"
                 >
                   <CalendarCheck className="h-4 w-4" />
                   {getButtonText()}
-                </button>
-                <button
-                  type="button"
-                  onClick={onFavoriteToggle}
-                  disabled={isFavLoading}
-                  className={cn(
-                    "flex items-center justify-center gap-2 w-full h-11 rounded-xl border text-sm font-semibold transition-all",
-                    isFavorited
-                      ? "border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100"
-                      : "border-stone-200 bg-white text-stone-700 hover:border-stone-300 hover:bg-stone-50",
-                  )}
-                >
-                  <Heart
-                    className={cn(
-                      "h-4 w-4",
-                      isFavorited && "fill-current",
-                    )}
-                  />
-                  {isFavorited ? "Đã lưu tin" : "Lưu tin này"}
                 </button>
               </div>
             </div>

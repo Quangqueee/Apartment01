@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { Lock, Phone, ShieldCheck } from 'lucide-react';
+import { Lock, Pencil, Phone, ShieldCheck, X } from 'lucide-react';
 import { useAuth } from '@/context/auth-context';
 import { accessApi } from '@/lib/access-client';
 import { Button } from '@/components/ui/button';
@@ -13,12 +13,14 @@ export function LandlordContact({
   id,
   collection = 'apartments',
   editable = false,
+  compactView = false,
   draftValue,
   onDraftChange,
 }: {
   id?: string;
   collection?: 'apartments' | 'short_term_apartments';
   editable?: boolean;
+  compactView?: boolean;
   draftValue?: string;
   onDraftChange?: (next: string) => void;
 }) {
@@ -29,11 +31,13 @@ export function LandlordContact({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
 
   useEffect(() => {
     setValue('');
     setDraft('');
     setError('');
+    setIsEditing(false);
     setLoading(true);
     if (!id || !user || userData?.role !== 'director') {
       setLoading(false);
@@ -111,6 +115,7 @@ export function LandlordContact({
       await accessApi('phone-write', { id, collection, phone: checked.normalized });
       setValue(checked.normalized);
       setDraft(checked.normalized);
+      setIsEditing(false);
       toast({ title: 'Đã lưu số chủ nhà thật' });
     } catch (e) {
       toast({ variant: 'destructive', title: e instanceof Error ? e.message : 'Không thể lưu' });
@@ -119,16 +124,40 @@ export function LandlordContact({
     }
   };
 
+  const showEditor = editable && !loading && !error && (!compactView || isEditing);
+
   return (
-    <section className="space-y-2.5 rounded-xl border border-amber-200 bg-amber-50/60 p-3.5 overflow-x-hidden">
+    <section className="space-y-2.5 rounded-xl border border-amber-200/90 bg-amber-50/50 p-3.5 overflow-x-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="flex items-center gap-1.5 text-xs font-bold text-amber-950">
-          <Lock className="h-3.5 w-3.5 text-amber-700" />
-          Số chủ nhà thật
-        </p>
-        <Badge variant="outline" className="border-amber-300 bg-white text-[10px] font-semibold text-amber-800">
-          <ShieldCheck className="mr-1 h-3 w-3" /> Chỉ Giám đốc
-        </Badge>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <p className="flex items-center gap-1.5 text-xs font-bold text-amber-950">
+            <Lock className="h-3.5 w-3.5 text-amber-700" />
+            Số chủ nhà thật
+          </p>
+          <Badge variant="outline" className="border-amber-300 bg-white text-[10px] font-semibold text-amber-800">
+            <ShieldCheck className="mr-1 h-3 w-3" /> Chỉ Giám đốc
+          </Badge>
+        </div>
+        {compactView && editable && !loading && !error && (
+          <button
+            type="button"
+            onClick={() => {
+              if (isEditing) setDraft(value);
+              setIsEditing((prev) => !prev);
+            }}
+            className="inline-flex items-center gap-1 rounded-lg border border-amber-300/80 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 transition-colors hover:bg-amber-100/70"
+          >
+            {isEditing ? (
+              <>
+                <X className="h-3 w-3" /> Đóng
+              </>
+            ) : (
+              <>
+                <Pencil className="h-3 w-3" /> {savedPhones.length > 0 ? 'Sửa' : 'Thêm số'}
+              </>
+            )}
+          </button>
+        )}
       </div>
       <div role="status" className="text-sm font-semibold text-gray-900">
         {loading ? (
@@ -149,11 +178,11 @@ export function LandlordContact({
             ))}
           </div>
         ) : (
-          'Chưa cập nhật'
+          <span className="text-xs font-medium text-amber-900/60">Chưa cập nhật</span>
         )}
       </div>
-      {editable && !loading && !error && (
-        <div className="space-y-2 pt-0.5">
+      {showEditor && (
+        <div className="space-y-2 border-t border-amber-200/70 pt-2.5">
           <MultiPhoneInput
             tone="amber"
             value={draft}
@@ -163,15 +192,32 @@ export function LandlordContact({
             ariaLabelPrefix="Số chủ nhà thật"
             disabled={saving}
           />
-          <Button
-            type="button"
-            size="sm"
-            disabled={saving}
-            onClick={save}
-            className="bg-amber-700 hover:bg-amber-800 text-white"
-          >
-            {saving ? 'Đang lưu…' : 'Lưu số thật'}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              disabled={saving}
+              onClick={save}
+              className="bg-amber-700 hover:bg-amber-800 text-white"
+            >
+              {saving ? 'Đang lưu…' : 'Lưu số thật'}
+            </Button>
+            {compactView && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={saving}
+                onClick={() => {
+                  setDraft(value);
+                  setIsEditing(false);
+                }}
+                className="border-amber-300 bg-white text-amber-900 hover:bg-amber-50"
+              >
+                Hủy
+              </Button>
+            )}
+          </div>
         </div>
       )}
     </section>

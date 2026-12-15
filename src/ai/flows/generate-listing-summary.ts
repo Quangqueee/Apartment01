@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import OpenAI from "openai";
 import { ROOM_TYPES, getApartmentCategoryMeta } from "@/lib/constants";
 import {
@@ -9,16 +10,69 @@ import {
 } from "@/lib/seo-content-cleaner";
 
 // ==========================================
-// 1. CƠ CHẾ XOAY VÒNG API KEY (ROUND-ROBIN)
+// 1. CLIENT POOL & PROACTIVE RATE LIMITER
 // ==========================================
-// Lấy tất cả các key từ biến môi trường (bạn có thể cấu hình GROQ_API_KEY_2, GROQ_API_KEY_3... trong .env)
-const API_KEYS = [
-  process.env.GROQ_API_KEY,
-  process.env.GROQ_API_KEY_2,
-  process.env.GROQ_API_KEY_3,
-].filter(Boolean) as string[]; // Lọc bỏ các giá trị undefined/null
+const TPM_LIMIT = 12000;
+const SAFETY_MARGIN = 0.85;
+const EFFECTIVE_LIMIT = TPM_LIMIT * SAFETY_MARGIN; // 10,200 tokens / phút / key
+const WINDOW_MS = 60_000;
 
-let currentKeyIndex = 0;
+interface TokenEntry {
+  tokens: number;
+  timestamp: number;
+}
+
+interface GroqKeySlot {
+  index: number;
+  client: OpenAI;
+  window: TokenEntry[];
+  cooldownUntil: number;
+}
+
+let groqSlots: GroqKeySlot[] | null = null;
+let rrCursor = 0;
+
+function getGroqSlots(): GroqKeySlot[] {
+  if (!groqSlots) {
+    const keys = [
+      process.env.GROQ_API_KEY,
+      process.env.GROQ_API_KEY_2,
+      process.env.GROQ_API_KEY_3,
+    ].filter((k): k is string => Boolean(k && k.trim()));
+
+    groqSlots = keys.map((apiKey, index) => ({
+      index,
+      client: new OpenAI({
+        apiKey: apiKey.trim(),
+        baseURL: "https://api.groq.com/openai/v1",
+      }),
+      window: [],
+      cooldownUntil: 0,
+    }));
+  }
+  return groqSlots;
+}
+
+let geminiClient: OpenAI | null | undefined;
+let geminiCooldownUntil = 0;
+const GEMINI_BATCH_MODEL = "gemini-2.5-flash-lite";
+
+function getGeminiClient(): OpenAI | null {
+  if (geminiClient === undefined) {
+    const key = process.env.GEMINI_API_KEY?.trim();
+    geminiClient = key
+      ? new OpenAI({
+          apiKey: key,
+          baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/",
+        })
+      : null;
+  }
+  return geminiClient;
+}
+
+function isGeminiAvailable(): boolean {
+  return Boolean(getGeminiClient()) && Date.now() >= geminiCooldownUntil;
+}
 
 type SeoModelConfig = {
   id: string;
@@ -27,29 +81,19 @@ type SeoModelConfig = {
 };
 
 // Qwen 3.8: model Groq còn host, viết tiếng Việt tốt hơn gpt-oss.
-// Free/on_demand giới hạn ~1000 OTPM cho Qwen — max_completion_tokens 4096 bị 429 "Request too large".
-// gpt-oss-120b là production fallback khi Qwen lỗi JSON / bị gỡ / hết quota output.
+// Free/on_demand giới hạn ~1000 OTPM cho Qwen — giữ maxCompletionTokens 850.
+// gpt-oss-120b là production fallback & batch model.
 const SEO_MODELS: SeoModelConfig[] = [
-  { id: "qwen/qwen3.8-27b", reasoningEffort: "none", maxCompletionTokens: 900 },
-  { id: "openai/gpt-oss-120b", reasoningEffort: "low", maxCompletionTokens: 4096 },
+  { id: "qwen/qwen3.8-27b", reasoningEffort: "none", maxCompletionTokens: 850 },
+  { id: "openai/gpt-oss-120b", reasoningEffort: "low", maxCompletionTokens: 1600 },
 ];
 
-function getGroqClient() {
-  if (API_KEYS.length === 0) {
-    throw new Error("Hệ thống chưa cấu hình GROQ_API_KEY.");
-  }
-  return new OpenAI({
-    apiKey: API_KEYS[currentKeyIndex],
-    baseURL: "https://api.groq.com/openai/v1",
-  });
-}
-
-function groqErrorMessage(error: any): string {
+function providerErrorMessage(error: any): string {
   return String(error?.error?.message || error?.message || "");
 }
 
 function isRequestTooLargeError(error: any): boolean {
-  const msg = groqErrorMessage(error).toLowerCase();
+  const msg = providerErrorMessage(error).toLowerCase();
   return msg.includes("request too large") || msg.includes("otpm");
 }
 
@@ -64,7 +108,7 @@ function isQuotaExceededError(error: any): boolean {
 function isModelUnavailableError(error: any): boolean {
   const status = error?.status;
   const code = String(error?.error?.code || error?.code || "").toLowerCase();
-  const msg = groqErrorMessage(error).toLowerCase();
+  const msg = providerErrorMessage(error).toLowerCase();
   if (status === 404) return true;
   if (
     code.includes("model_decommissioned") ||
@@ -82,13 +126,120 @@ function isModelUnavailableError(error: any): boolean {
 }
 
 function extractOtpmLimit(error: any): number | null {
-  const match = groqErrorMessage(error).match(/Limit (\d+), Requested (\d+)/i);
-  if (!match) return null;
-  return Number(match[1]);
+  const match = providerErrorMessage(error).match(/Limit (\d+), Requested (\d+)/i);
+  return match ? Number(match[1]) : null;
+}
+
+function parseRetryDelayMs(error: any, fallbackMs: number): number {
+  const retryAfterHeader =
+    error?.headers?.["retry-after"] ||
+    (typeof error?.headers?.get === "function" ? error.headers.get("retry-after") : null);
+  if (retryAfterHeader) {
+    const sec = Number(retryAfterHeader);
+    if (Number.isFinite(sec) && sec > 0) {
+      return Math.min(Math.ceil(sec * 1000) + 200, 60_000);
+    }
+  }
+  const match = providerErrorMessage(error).match(/try again in\s+(\d+(?:\.\d+)?)\s*(ms|s)/i);
+  if (match) {
+    const val = Number(match[1]);
+    if (Number.isFinite(val) && val > 0) {
+      const ms = match[2].toLowerCase() === "s" ? val * 1000 : val;
+      return Math.min(Math.ceil(ms) + 200, 60_000);
+    }
+  }
+  return fallbackMs;
+}
+
+async function acquireGroqSlot(
+  estimatedTokens: number,
+): Promise<{ slot: GroqKeySlot; entry: TokenEntry }> {
+  const slots = getGroqSlots();
+  if (slots.length === 0) {
+    throw new Error("Hệ thống chưa cấu hình GROQ_API_KEY.");
+  }
+
+  while (true) {
+    const now = Date.now();
+    let bestSlot: GroqKeySlot | null = null;
+    let bestUsed = Infinity;
+    let shortestWaitMs = 15_000;
+
+    for (let offset = 0; offset < slots.length; offset++) {
+      const idx = (rrCursor + offset) % slots.length;
+      const slot = slots[idx];
+      slot.window = slot.window.filter((e) => now - e.timestamp < WINDOW_MS);
+      const used = slot.window.reduce((sum, e) => sum + e.tokens, 0);
+
+      if (slot.cooldownUntil <= now && used + estimatedTokens <= EFFECTIVE_LIMIT) {
+        if (used < bestUsed) {
+          bestUsed = used;
+          bestSlot = slot;
+        }
+      } else {
+        const cooldownWait = slot.cooldownUntil > now ? slot.cooldownUntil - now : 0;
+        const windowWait =
+          used + estimatedTokens > EFFECTIVE_LIMIT && slot.window.length > 0
+            ? Math.max(WINDOW_MS - (now - slot.window[0].timestamp) + 150, 200)
+            : 0;
+        const slotWait = Math.max(cooldownWait, windowWait, 200);
+        if (slotWait < shortestWaitMs) {
+          shortestWaitMs = slotWait;
+        }
+      }
+    }
+
+    if (bestSlot) {
+      rrCursor = (bestSlot.index + 1) % slots.length;
+      const entry: TokenEntry = { tokens: estimatedTokens, timestamp: now };
+      bestSlot.window.push(entry);
+      return { slot: bestSlot, entry };
+    }
+
+    const waitMs = Math.min(Math.max(shortestWaitMs, 200), 15_000);
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+  }
 }
 
 // ==========================================
-// 2. UTILS & RATE LIMITER
+// 2. CONTENT-HASH CACHE (BOUNDED LRU + TTL)
+// ==========================================
+const CACHE_TTL_MS = 30 * 60 * 1000;
+const CACHE_MAX_ENTRIES = 200;
+
+interface CacheEntry {
+  value: AiSummaryResponse;
+  expiresAt: number;
+}
+
+const summaryCache = new Map<string, CacheEntry>();
+
+function getCachedSummary(fingerprint: string): AiSummaryResponse | null {
+  const hit = summaryCache.get(fingerprint);
+  if (!hit) return null;
+  if (Date.now() > hit.expiresAt) {
+    summaryCache.delete(fingerprint);
+    return null;
+  }
+  // Refresh LRU recency
+  summaryCache.delete(fingerprint);
+  summaryCache.set(fingerprint, hit);
+  return { ...hit.value, highlights: [...hit.value.highlights] };
+}
+
+function setCachedSummary(fingerprint: string, value: AiSummaryResponse) {
+  if (summaryCache.size >= CACHE_MAX_ENTRIES) {
+    const oldestKey = summaryCache.keys().next().value;
+    if (oldestKey !== undefined) summaryCache.delete(oldestKey);
+  }
+  summaryCache.set(fingerprint, {
+    value: { ...value, highlights: [...value.highlights] },
+    expiresAt: Date.now() + CACHE_TTL_MS,
+  });
+}
+
+// ==========================================
+// 3. UTILS, PROMPTS & NORMALIZATION
 // ==========================================
 export function generateSlug(text: string): string {
   return text
@@ -102,38 +253,46 @@ export function generateSlug(text: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
-const TPM_LIMIT = 12000;
-const SAFETY_MARGIN = 0.85;
-const EFFECTIVE_LIMIT = TPM_LIMIT * SAFETY_MARGIN;
-let tokenWindow: { tokens: number; timestamp: number }[] = [];
-
-async function waitForTokenBudget(estimatedTokens: number) {
-  while (true) {
-    const now = Date.now();
-    tokenWindow = tokenWindow.filter((entry) => now - entry.timestamp < 60000);
-    const usedTokens = tokenWindow.reduce((sum, entry) => sum + entry.tokens, 0);
-
-    if (usedTokens + estimatedTokens <= EFFECTIVE_LIMIT) {
-      const newEntry = { tokens: estimatedTokens, timestamp: now };
-      tokenWindow.push(newEntry);
-      return newEntry;
-    }
-
-    const oldestEntry = tokenWindow[0];
-    const waitMs = Math.max(60000 - (now - oldestEntry.timestamp) + 200, 300);
-    await new Promise((resolve) => setTimeout(resolve, waitMs));
-  }
+function clipDetails(text: string, maxLen = 1600): string {
+  const clean = text.trim();
+  if (clean.length <= maxLen) return clean;
+  const slice = clean.slice(0, maxLen);
+  const lastBreak = Math.max(slice.lastIndexOf("\n"), slice.lastIndexOf(" "));
+  return (lastBreak > maxLen * 0.7 ? slice.slice(0, lastBreak) : slice).trim();
 }
 
-// ==========================================
-// 3. ĐỒNG BỘ LUỒNG DỮ LIỆU (DATA FLOW)
-// ==========================================
+export interface GenerateListingSummaryInput {
+  title: string;
+  roomType: string;
+  district: string;
+  address: string;
+  price: number;
+  area: number;
+  detailedInformation: string;
+  customPrompt?: string;
+  category?: string;
+  tags?: string[];
+  electricityFee?: string;
+  waterFee?: string;
+  internetFee?: string;
+  serviceFees?: string;
+  deposit?: string;
+  minimumLease?: string;
+}
+
 export interface AiSummaryResponse {
   seoTitle: string;
   seoDescription: string;
   description: string; // Trả đúng key description để nạp vào aiContent object
   highlights: string[];
   slug?: string;
+}
+
+export type BatchSummaryItemInput = GenerateListingSummaryInput & { id: string };
+
+export interface BatchSummaryResult {
+  results: Record<string, AiSummaryResponse>;
+  errors: Record<string, string>;
 }
 
 function normalizeSummary(
@@ -171,7 +330,7 @@ function salvageFailedGeneration(raw: unknown): any | null {
     raw.replace(
       /("description"\s*:\s*")((?:\\.|[^"\\])*)(")\s*,\s*"((?:\\.|[^"\\])*)"\s*,/,
       (_m, prefix: string, desc: string, suffix: string, orphan: string) =>
-        `${prefix}${desc}${orphan}${suffix},`
+        `${prefix}${desc}${orphan}${suffix},`,
     ),
   ];
 
@@ -186,24 +345,40 @@ function salvageFailedGeneration(raw: unknown): any | null {
   return null;
 }
 
-export async function generateListingSummary(input: {
-  title: string;
-  roomType: string;
-  district: string;
-  address: string;
-  price: number;
-  area: number;
-  detailedInformation: string;
-  customPrompt?: string;
-  category?: string;
-  tags?: string[];
-  electricityFee?: string;
-  waterFee?: string;
-  internetFee?: string;
-  serviceFees?: string;
-  deposit?: string;
-  minimumLease?: string;
-}): Promise<AiSummaryResponse> {
+const COMPACT_SCHEMA_RULES = `QUY TẮC BẢO MẬT (CẤM TUYỆT ĐỐI ở mọi trường):
+- CẤM hoa hồng/HH/% môi giới/CTV (50%/12th, TĐ, cắt phí, back khách, chiết khấu).
+- CẤM mã nguồn nội bộ, SĐT/Zalo/hotline, tên chủ nhà, pass cửa, số nhà/số phòng cụ thể.
+
+QUY TẮC HIGHLIGHTS (4–5 mục ngắn, 4–12 từ/mục):
+- Mỗi mục 1 giá trị riêng biệt, KHÔNG lặp ý, KHÔNG lặp lại tag đã bật sẵn (trừ khi có chi tiết thêm), hạn chế lặp khô khan giá/diện tích.
+- Ưu tiên điểm thực tế: ban công/cửa sổ, thang máy, máy giặt/sấy, chỗ để xe/xe điện, khóa vân tay, không chung chủ, giờ tự do, gần trục đường/trường/hồ.
+
+SCHEMA MỖI CĂN (4 key duy nhất, KHÔNG tự bịa thông tin):
+{
+  "seoTitle": "Cho thuê [Hạng mục] [Loại phòng] [Diện tích] tại [Khu vực], [Quận] (50–68 ký tự, KHÔNG lặp tên quận)",
+  "seoDescription": "Meta SEO 2 câu gọn (~135–160 ký tự), sạch thông tin nội bộ.",
+  "description": "Mở đầu 2–3 câu.\\n\\n## Thông tin căn hộ\\n- Khu vực / Loại phòng / Diện tích / Nội thất...\\n\\n## Chi phí & dịch vụ\\n- Giá thuê & đúng các phí có trong nguồn (miễn phí ghi 'Miễn phí', không bịa).\\n\\n## Vị trí & kết nối\\n- 2–3 điểm mạnh di chuyển, tiện ích quanh khu vực.\\n\\n## Vì sao nên thuê?\\n- 3–4 gạch đầu dòng tách biệt.",
+  "highlights": ["Điểm nhấn 1", "Điểm nhấn 2", "Điểm nhấn 3", "Điểm nhấn 4"]
+}`;
+
+const SYSTEM_PROMPT = `Bạn là chuyên gia Content SEO Bất động sản Hà Nội (Hanoi Residences). Viết mô tả chuẩn SEO cho KHÁCH THUÊ NHÀ: tự nhiên, súc tích, không sáo rỗng, không bịa thông tin.
+
+${COMPACT_SCHEMA_RULES}
+Trả đúng JSON 4 key trên ("description" là 1 chuỗi Markdown duy nhất).`;
+
+const BATCH_SYSTEM_PROMPT = `Bạn là chuyên gia Content SEO Bất động sản Hà Nội (Hanoi Residences). Viết mô tả chuẩn SEO cho KHÁCH THUÊ NHÀ theo lô nhiều căn: tự nhiên, súc tích, không sáo rỗng, không bịa thông tin.
+
+${COMPACT_SCHEMA_RULES}
+Trả về đúng JSON dạng {"items": [{"id": "<đúng id đầu vào>", "seoTitle": "...", "seoDescription": "...", "description": "...", "highlights": [...]}]} chứa ĐẦY ĐỦ các id đã nhận.`;
+
+interface PreparedListing {
+  safeLocation: string;
+  activeTags: string[];
+  fingerprint: string;
+  itemBlock: string;
+}
+
+function prepareListingInput(input: GenerateListingSummaryInput): PreparedListing {
   const formattedPrice =
     input.price > 0
       ? `${(input.price * 1000000).toLocaleString("de-DE")} VNĐ/tháng`
@@ -223,163 +398,429 @@ export async function generateListingSummary(input: {
     input.address,
     input.district,
   );
-  const safeDetails = sanitizeInputForSeoAi(input.detailedInformation);
+  const safeDetails = clipDetails(sanitizeInputForSeoAi(input.detailedInformation), 1600);
 
-  const activeTags = Array.isArray(input.tags) ? input.tags : [];
+  const activeTags = Array.isArray(input.tags) ? [...input.tags].sort() : [];
   const activeTagLabels: string[] = [];
   if (activeTags.includes("pet_friendly")) activeTagLabels.push("Cho phép thú cưng");
   if (activeTags.includes("lake_view")) activeTagLabels.push("Tầm nhìn hồ");
 
   const structuredFeeLines = [
-    input.electricityFee?.trim() ? `  + Điện: ${input.electricityFee.trim()}` : "",
-    input.waterFee?.trim() ? `  + Nước: ${input.waterFee.trim()}` : "",
-    input.internetFee?.trim() ? `  + Mạng / Wifi: ${input.internetFee.trim()}` : "",
+    input.electricityFee?.trim() ? `Điện: ${input.electricityFee.trim()}` : "",
+    input.waterFee?.trim() ? `Nước: ${input.waterFee.trim()}` : "",
+    input.internetFee?.trim() ? `Mạng: ${input.internetFee.trim()}` : "",
     input.serviceFees?.trim()
-      ? `  + Dịch vụ khác: ${input.serviceFees.trim().replace(/\n+/g, "; ")}`
+      ? `DV khác: ${input.serviceFees.trim().replace(/\n+/g, "; ")}`
       : "",
-    input.deposit?.trim() ? `  + Đặt cọc: ${input.deposit.trim()}` : "",
-    input.minimumLease?.trim() ? `  + Hợp đồng tối thiểu: ${input.minimumLease.trim()}` : "",
+    input.deposit?.trim() ? `Cọc: ${input.deposit.trim()}` : "",
+    input.minimumLease?.trim() ? `HĐ tối thiểu: ${input.minimumLease.trim()}` : "",
   ].filter(Boolean);
 
-  const systemPrompt = `Bạn là chuyên gia Content SEO Bất động sản cao cấp tại Hà Nội (Hanoi Residences).
-MỤC TIÊU: Viết bài mô tả chuẩn SEO dành cho KHÁCH THUÊ NHÀ, văn phong tự nhiên như chuyên viên tư vấn giàu kinh nghiệm — cụ thể, súc tích, không sáo rỗng, không lặp ý, KHÔNG bịa thông tin.
-
-QUY TẮC BẢO MẬT (TUYỆT ĐỐI CẤM VIẾT VÀO MỌI TRƯỜNG):
-- CẤM nhắc đến hoa hồng, HH, % thưởng môi giới/CTV (VD: 50%/12th, 40%/6th, 100% TĐ, tiến độ, cắt phí, back khách, chiết khấu).
-- CẤM ghi mã nguồn nội bộ (VD: ĐĐ0124, BĐ0042, tên nhân sự - số).
-- CẤM ghi số điện thoại, Zalo, hotline, tên chủ nhà, mật khẩu/pass cửa.
-- CẤM ghi số nhà chính xác hoặc số phòng cụ thể (chỉ dùng khu vực/ngõ/tên phố công khai đã cung cấp).
-
-QUY TẮC CHỐNG TRÙNG LẶP CHO "highlights" (4–5 mục ngắn, mỗi mục 4–12 từ):
-- MỖI mục phải nêu MỘT giá trị KHÁC NHAU hoàn toàn — KHÔNG lặp ý dưới 2 cách diễn đạt (VD: cấm viết cả "Cho phép thú cưng" lẫn "Cho phép nuôi pet"; cấm viết 2 dòng cùng nói "full nội thất").
-- Website đã TỰ ĐỘNG hiển thị nhãn đặc trưng có sẵn (${activeTagLabels.length ? activeTagLabels.join(", ") : "nếu được gắn tag"}). KHÔNG lặp lại câu chung chung "Cho phép nuôi pet" / "Cho phép thú cưng" hay "View hồ" — CHỈ nhắc nếu có thông tin bổ sung cụ thể (VD: "Nhận nuôi pet nhỏ & xe điện (xác nhận trước)", "View trực diện hồ Tây").
-- HẠN CHẾ lặp lại khô khan giá thuê hoặc diện tích trần (VD: "Giá thuê hợp lý 8.5 triệu/tháng", "Diện tích 55m2 rộng rãi") vì bảng so sánh đã có dòng Giá & Diện tích riêng.
-- Ưu tiên điểm nhấn thực tế từ tin gốc: ban công/cửa sổ sáng, thang máy, máy giặt/sấy riêng, chỗ để xe/xe điện, khóa vân tay, không chung chủ, giờ giấc tự do, tiện ích nội thất nổi bật, gần trường/công viên/trục đường cụ thể.
-
-CẤU TRÚC JSON PHẢI TRẢ VỀ (GIỮ ĐÚNG FORM):
-{
-  "seoTitle": "Cho thuê [Hạng mục/căn hộ] [Loại phòng] [Diện tích] tại [Khu vực/Phố], [Quận] (50–68 ký tự, KHÔNG lặp tên quận 2 lần)",
-  "seoDescription": "Mô tả meta chuẩn SEO 2 câu ngắn gọn, hấp dẫn (~135–160 ký tự), không có hoa hồng/SĐT.",
-  "description": "Đoạn mở đầu 2–3 câu hấp dẫn.\\n\\n## Thông tin căn hộ\\n- Khu vực: ...\\n- Loại phòng: ...\\n- Diện tích: ...\\n- Nội thất: ...\\n\\n## Chi phí & dịch vụ\\n- Giá thuê: ...\\n- (Liệt kê đúng phí điện, nước, mạng, dịch vụ, cọc, HĐ. KHÔNG tự bịa phí, KHÔNG nhắc hoa hồng. Nếu miễn phí ghi 'Miễn phí'.)\\n\\n## Vị trí & kết nối\\n- Phân tích 2–3 điểm mạnh di chuyển, tiện ích quanh khu vực...\\n\\n## Vì sao nên thuê?\\n- (3–4 bullet points tách biệt, không trùng lặp)",
-  "highlights": ["Điểm nhấn 1", "Điểm nhấn 2", "Điểm nhấn 3", "Điểm nhấn 4"]
-}
-CHỈ được trả đúng 4 key trên. Trường "description" là MỘT chuỗi JSON duy nhất chứa toàn bộ 4 mục Markdown — không tách heading thành key JSON khác.`;
-
   const customNote = (input.customPrompt || "").trim();
-  const userPrompt = `Hãy xử lý thông tin đã làm sạch sau thành bài viết chuẩn JSON cho khách thuê:
-- Hạng mục: ${categoryLabel}
-- Khu vực hiển thị công khai: ${safeLocation}
-- Loại phòng: ${roomTypeLabel}
-- Quận: ${input.district}
-- Giá thuê: ${formattedPrice}
-- Diện tích: ${formattedArea}${activeTagLabels.length ? `\n- Tag đặc trưng web ĐÃ hiển thị sẵn (không lặp lại chung chung trong highlights): ${activeTagLabels.join(", ")}` : ""}${structuredFeeLines.length ? `\n- Chi phí & điều kiện đã chuẩn hóa (ưu tiên dùng đúng số này):\n${structuredFeeLines.join("\n")}` : ""}
-- Thông tin mô tả gốc:
-"""
-${safeDetails || "Căn hộ cho thuê đầy đủ tiện nghi cơ bản."}
-"""${customNote ? `\n- Yêu cầu / định hướng thêm từ quản trị viên (KHÔNG bịa thông tin & KHÔNG ghi hoa hồng/SĐT):\n"""\n${customNote}\n"""` : ""}`;
 
-  const estimatedTokens = Math.ceil((systemPrompt.length + userPrompt.length) / 2.5) + 1000;
-  const MAX_RETRIES = 5;
+  const fingerprint = createHash("sha256")
+    .update(
+      JSON.stringify({
+        categoryLabel,
+        roomTypeLabel,
+        district: input.district,
+        safeLocation,
+        price: input.price,
+        area: input.area,
+        activeTags,
+        structuredFeeLines,
+        safeDetails,
+        customNote,
+      }),
+    )
+    .digest("hex");
+
+  const lines = [
+    `Hạng mục: ${categoryLabel} | Loại phòng: ${roomTypeLabel} | Quận: ${input.district}`,
+    `Khu vực: ${safeLocation} | Giá: ${formattedPrice} | Diện tích: ${formattedArea}`,
+    activeTagLabels.length
+      ? `Tag đã hiển thị sẵn (không lặp chung chung): ${activeTagLabels.join(", ")}`
+      : "",
+    structuredFeeLines.length ? `Chi phí chuẩn: ${structuredFeeLines.join(" | ")}` : "",
+    `Mô tả gốc:\n"""\n${safeDetails || "Căn hộ cho thuê đầy đủ tiện nghi cơ bản."}\n"""`,
+    customNote ? `Định hướng thêm: """${customNote}"""` : "",
+  ].filter(Boolean);
+
+  return {
+    safeLocation,
+    activeTags,
+    fingerprint,
+    itemBlock: lines.join("\n"),
+  };
+}
+
+async function callGeminiJson(
+  systemPrompt: string,
+  userPrompt: string,
+  maxTokens: number,
+): Promise<any> {
+  const client = getGeminiClient();
+  if (!client) {
+    throw new Error("GEMINI_API_KEY chưa được cấu hình.");
+  }
+
+  try {
+    const response = await client.chat.completions.create({
+      model: GEMINI_BATCH_MODEL,
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt },
+      ],
+      response_format: { type: "json_object" },
+      temperature: 0.5,
+      max_tokens: maxTokens,
+    });
+    const content = response.choices[0]?.message?.content || "{}";
+    return JSON.parse(content);
+  } catch (error: any) {
+    const status = error?.status;
+    if (status === 401 || status === 403 || status === 404) {
+      geminiCooldownUntil = Date.now() + 10 * 60_000;
+    } else if (status === 429) {
+      geminiCooldownUntil = Date.now() + parseRetryDelayMs(error, 30_000);
+    }
+    throw error;
+  }
+}
+
+export async function generateListingSummary(
+  input: GenerateListingSummaryInput,
+  options?: { useCache?: boolean },
+): Promise<AiSummaryResponse> {
+  const prepared = prepareListingInput(input);
+  if (options?.useCache) {
+    const cached = getCachedSummary(prepared.fingerprint);
+    if (cached) return cached;
+  }
+
+  const userPrompt = `Chuyển thông tin căn hộ sau thành JSON chuẩn SEO:\n${prepared.itemBlock}`;
+  const slots = getGroqSlots();
   let lastError: unknown;
 
-  for (const model of SEO_MODELS) {
-    let maxCompletionTokens = model.maxCompletionTokens;
+  if (slots.length > 0) {
+    const MAX_RETRIES = Math.max(4, slots.length * 2);
 
-    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-      const tokenEntry = await waitForTokenBudget(estimatedTokens);
+    for (const model of SEO_MODELS) {
+      let maxCompletionTokens = model.maxCompletionTokens;
 
-      try {
-        const groq = getGroqClient();
-        console.log(
-          `[Groq] Đang gọi AI (model: ${model.id}, Key Index: ${currentKeyIndex}, max_tokens: ${maxCompletionTokens})...`
-        );
+      for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+        const estimatedTokens =
+          Math.ceil((SYSTEM_PROMPT.length + userPrompt.length) / 3) +
+          Math.min(maxCompletionTokens, 750);
+        const { slot, entry } = await acquireGroqSlot(estimatedTokens);
 
-        const response = await groq.chat.completions.create({
-          model: model.id,
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: userPrompt },
-          ],
-          response_format: { type: "json_object" },
-          temperature: 0.5,
-          top_p: 0.85,
-          max_completion_tokens: maxCompletionTokens,
-          reasoning_effort: model.reasoningEffort,
-        });
+        try {
+          const response = await slot.client.chat.completions.create({
+            model: model.id,
+            messages: [
+              { role: "system", content: SYSTEM_PROMPT },
+              { role: "user", content: userPrompt },
+            ],
+            response_format: { type: "json_object" },
+            temperature: 0.5,
+            top_p: 0.85,
+            max_completion_tokens: maxCompletionTokens,
+            reasoning_effort: model.reasoningEffort,
+          });
 
-        if (response.usage?.total_tokens) {
-          tokenEntry.tokens = response.usage.total_tokens;
-        }
-
-        const content = response.choices[0].message.content || "{}";
-        return normalizeSummary(JSON.parse(content), safeLocation, {
-          district: input.district,
-          tags: activeTags,
-        });
-      } catch (error: any) {
-        lastError = error;
-
-        if (error instanceof SyntaxError) {
-          console.warn(`⚠️ [Groq] JSON không hợp lệ từ ${model.id}. Thử model tiếp theo...`);
-          break;
-        }
-
-        const failedGeneration =
-          error?.error?.failed_generation || error?.failed_generation;
-        if (failedGeneration) {
-          const salvaged = salvageFailedGeneration(failedGeneration);
-          if (salvaged?.seoTitle || salvaged?.description) {
-            console.warn(
-              `⚠️ [Groq] JSON lỗi từ ${model.id}, đã ghép lại failed_generation.`
-            );
-            return normalizeSummary(salvaged, safeLocation, {
-              district: input.district,
-              tags: activeTags,
-            });
+          if (response.usage?.total_tokens) {
+            entry.tokens = response.usage.total_tokens;
           }
-        }
 
-        if (isRequestTooLargeError(error)) {
-          const otpmLimit = extractOtpmLimit(error) ?? 1000;
-          if (maxCompletionTokens > otpmLimit) {
-            maxCompletionTokens = Math.max(256, otpmLimit - 100);
-            console.warn(
-              `⚠️ [Groq] OTPM quá lớn. Giảm max_completion_tokens xuống ${maxCompletionTokens}...`
-            );
-            continue;
+          const content = response.choices[0]?.message?.content || "{}";
+          const result = normalizeSummary(JSON.parse(content), prepared.safeLocation, {
+            district: input.district,
+            tags: prepared.activeTags,
+          });
+          if (options?.useCache) {
+            setCachedSummary(prepared.fingerprint, result);
           }
-          console.warn(
-            `⚠️ [Groq] ${model.id} vượt OTPM free tier. Chuyển model tiếp theo...`
-          );
-          break;
-        }
+          return result;
+        } catch (error: any) {
+          lastError = error;
+          entry.tokens = 0;
 
-        if (
-          (isRateLimitError(error) || isQuotaExceededError(error)) &&
-          attempt < MAX_RETRIES
-        ) {
-          currentKeyIndex = (currentKeyIndex + 1) % API_KEYS.length;
-          console.warn(
-            `⚠️ [Groq] Lỗi 429/402. Đang tự động chuyển sang API Key thứ ${currentKeyIndex + 1}...`
-          );
-          tokenWindow = [];
-          await new Promise((resolve) => setTimeout(resolve, 1500));
-          continue;
-        }
+          if (error instanceof SyntaxError) {
+            console.warn(`⚠️ [Groq] JSON không hợp lệ từ ${model.id}. Thử model tiếp theo...`);
+            break;
+          }
 
-        if (isModelUnavailableError(error)) {
-          console.warn(
-            `⚠️ [Groq] Model ${model.id} không dùng được (${groqErrorMessage(error)}). Thử model tiếp theo...`
-          );
-          break;
-        }
+          const failedGeneration =
+            error?.error?.failed_generation || error?.failed_generation;
+          if (failedGeneration) {
+            const salvaged = salvageFailedGeneration(failedGeneration);
+            if (salvaged?.seoTitle || salvaged?.description) {
+              const result = normalizeSummary(salvaged, prepared.safeLocation, {
+                district: input.district,
+                tags: prepared.activeTags,
+              });
+              if (options?.useCache) {
+                setCachedSummary(prepared.fingerprint, result);
+              }
+              return result;
+            }
+          }
 
-        throw error;
+          if (isRequestTooLargeError(error)) {
+            const otpmLimit = extractOtpmLimit(error) ?? 1000;
+            if (maxCompletionTokens > otpmLimit) {
+              maxCompletionTokens = Math.max(256, otpmLimit - 100);
+              continue;
+            }
+            break;
+          }
+
+          if (isRateLimitError(error) || isQuotaExceededError(error)) {
+            const delayMs = isQuotaExceededError(error)
+              ? 300_000
+              : parseRetryDelayMs(error, 15_000);
+            slot.cooldownUntil = Date.now() + delayMs;
+            if (attempt < MAX_RETRIES) {
+              continue;
+            }
+            break;
+          }
+
+          if (isModelUnavailableError(error)) {
+            console.warn(
+              `⚠️ [Groq] Model ${model.id} không dùng được (${providerErrorMessage(error)}). Thử model tiếp theo...`,
+            );
+            break;
+          }
+
+          throw error;
+        }
       }
+    }
+  }
+
+  // Fallback sang Gemini Flash Lite nếu Groq hết quota/lỗi hoặc chưa cấu hình GROQ_API_KEY
+  if (isGeminiAvailable()) {
+    try {
+      const parsed = await callGeminiJson(SYSTEM_PROMPT, userPrompt, 950);
+      const result = normalizeSummary(parsed, prepared.safeLocation, {
+        district: input.district,
+        tags: prepared.activeTags,
+      });
+      if (options?.useCache) {
+        setCachedSummary(prepared.fingerprint, result);
+      }
+      return result;
+    } catch (geminiErr) {
+      lastError = geminiErr;
     }
   }
 
   throw lastError instanceof Error
     ? lastError
-    : new Error("Đã vượt quá số lần thử lại do rate limit hoặc các Key đều cạn kiệt.");
+    : new Error("Đã vượt quá số lần thử lại hoặc hết hạn mức API AI.");
+}
+
+// ==========================================
+// 4. MULTI-ITEM BATCH GENERATION
+// ==========================================
+const BATCH_PROMPT_SIZE = 3;
+
+async function generateMultiItemChunk(
+  chunk: Array<{ item: BatchSummaryItemInput; prepared: PreparedListing }>,
+): Promise<Record<string, AiSummaryResponse>> {
+  const userPrompt = chunk
+    .map(
+      ({ item, prepared }, idx) =>
+        `=== CĂN HỘ #${idx + 1} (id: "${item.id}") ===\n${prepared.itemBlock}`,
+    )
+    .join("\n\n");
+
+  let parsed: any = null;
+
+  // 1. Ưu tiên Gemini Flash Lite (nhanh, rẻ, output lớn) nếu có GEMINI_API_KEY
+  if (isGeminiAvailable()) {
+    try {
+      parsed = await callGeminiJson(BATCH_SYSTEM_PROMPT, userPrompt, 2600);
+    } catch {
+      parsed = null;
+    }
+  }
+
+  // 2. Fallback sang Groq gpt-oss-120b (không gửi batch lên Qwen vì OTPM ~1000)
+  if (!parsed && getGroqSlots().length > 0) {
+    const estimatedTokens =
+      Math.ceil((BATCH_SYSTEM_PROMPT.length + userPrompt.length) / 3) + 1800;
+    const { slot, entry } = await acquireGroqSlot(estimatedTokens);
+    try {
+      const response = await slot.client.chat.completions.create({
+        model: "openai/gpt-oss-120b",
+        messages: [
+          { role: "system", content: BATCH_SYSTEM_PROMPT },
+          { role: "user", content: userPrompt },
+        ],
+        response_format: { type: "json_object" },
+        temperature: 0.5,
+        top_p: 0.85,
+        max_completion_tokens: 2600,
+        reasoning_effort: "low",
+      });
+      if (response.usage?.total_tokens) {
+        entry.tokens = response.usage.total_tokens;
+      }
+      parsed = JSON.parse(response.choices[0]?.message?.content || "{}");
+    } catch (error: any) {
+      entry.tokens = 0;
+      if (isRateLimitError(error) || isQuotaExceededError(error)) {
+        slot.cooldownUntil =
+          Date.now() +
+          (isQuotaExceededError(error) ? 300_000 : parseRetryDelayMs(error, 15_000));
+      }
+      parsed = null;
+    }
+  }
+
+  const out: Record<string, AiSummaryResponse> = {};
+  const itemsArray = Array.isArray(parsed?.items) ? parsed.items : [];
+  const byId = new Map(chunk.map((c) => [c.item.id, c]));
+
+  for (const rawItem of itemsArray) {
+    const id = typeof rawItem?.id === "string" ? rawItem.id : "";
+    const entry = byId.get(id);
+    if (!entry) continue;
+    if (!rawItem?.seoTitle && !rawItem?.description) continue;
+
+    const normalized = normalizeSummary(rawItem, entry.prepared.safeLocation, {
+      district: entry.item.district,
+      tags: entry.prepared.activeTags,
+    });
+    setCachedSummary(entry.prepared.fingerprint, normalized);
+    out[id] = normalized;
+  }
+
+  return out;
+}
+
+export async function generateListingSummariesBatch(
+  items: BatchSummaryItemInput[],
+  options?: { useCache?: boolean },
+): Promise<BatchSummaryResult> {
+  const useCache = options?.useCache !== false;
+  const results: Record<string, AiSummaryResponse> = {};
+  const errors: Record<string, string> = {};
+
+  if (!items.length) return { results, errors };
+
+  // Bước 1: Kiểm tra cache & gộp các căn có nội dung công khai giống hệt nhau
+  const fingerprintGroups = new Map<
+    string,
+    { representative: BatchSummaryItemInput; prepared: PreparedListing; ids: string[] }
+  >();
+
+  for (const item of items) {
+    const prepared = prepareListingInput(item);
+    if (useCache) {
+      const cached = getCachedSummary(prepared.fingerprint);
+      if (cached) {
+        results[item.id] = cached;
+        continue;
+      }
+    }
+    const existingGroup = fingerprintGroups.get(prepared.fingerprint);
+    if (existingGroup) {
+      existingGroup.ids.push(item.id);
+    } else {
+      fingerprintGroups.set(prepared.fingerprint, {
+        representative: item,
+        prepared,
+        ids: [item.id],
+      });
+    }
+  }
+
+  const uniqueEntries = Array.from(fingerprintGroups.values());
+  if (uniqueEntries.length === 0) {
+    return { results, errors };
+  }
+
+  // Tách riêng nhóm không có customPrompt để gộp batch 3 căn / request
+  const batchable: typeof uniqueEntries = [];
+  const singleOnly: typeof uniqueEntries = [];
+  for (const group of uniqueEntries) {
+    if (group.representative.customPrompt?.trim()) {
+      singleOnly.push(group);
+    } else {
+      batchable.push(group);
+    }
+  }
+
+  const chunks: Array<typeof uniqueEntries> = [];
+  for (let i = 0; i < batchable.length; i += BATCH_PROMPT_SIZE) {
+    chunks.push(batchable.slice(i, i + BATCH_PROMPT_SIZE));
+  }
+  for (const group of singleOnly) {
+    chunks.push([group]);
+  }
+
+  const concurrency = Math.min(3, Math.max(1, getGroqSlots().length || (isGeminiAvailable() ? 2 : 1)));
+
+  const assignGroupResult = (group: (typeof uniqueEntries)[number], res: AiSummaryResponse) => {
+    for (const targetId of group.ids) {
+      results[targetId] = { ...res, highlights: [...res.highlights] };
+    }
+  };
+
+  const assignGroupError = (group: (typeof uniqueEntries)[number], errMsg: string) => {
+    for (const targetId of group.ids) {
+      errors[targetId] = errMsg;
+    }
+  };
+
+  const processChunk = async (chunk: typeof uniqueEntries) => {
+    let missing = chunk;
+    if (chunk.length >= 2) {
+      const batchOut = await generateMultiItemChunk(
+        chunk.map((g) => ({ item: g.representative, prepared: g.prepared })),
+      );
+      const stillMissing: typeof uniqueEntries = [];
+      for (const group of chunk) {
+        const res = batchOut[group.representative.id];
+        if (res) {
+          assignGroupResult(group, res);
+        } else {
+          stillMissing.push(group);
+        }
+      }
+      missing = stillMissing;
+    }
+
+    if (missing.length > 0) {
+      await Promise.all(
+        missing.map(async (group) => {
+          try {
+            const res = await generateListingSummary(group.representative, {
+              useCache,
+            });
+            assignGroupResult(group, res);
+          } catch (err) {
+            assignGroupError(
+              group,
+              err instanceof Error ? err.message : "Không thể tạo nội dung AI.",
+            );
+          }
+        }),
+      );
+    }
+  };
+
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(concurrency, chunks.length) }, async () => {
+    while (cursor < chunks.length) {
+      const nextIdx = cursor++;
+      await processChunk(chunks[nextIdx]);
+    }
+  });
+  await Promise.all(workers);
+
+  return { results, errors };
 }

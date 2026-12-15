@@ -97,6 +97,22 @@ export const FirebaseProvider: React.FC<FirebaseProviderProps> = ({
     return () => unsubscribe();
   }, []);
 
+  useEffect(() => {
+    if (!firebaseApp || typeof window === "undefined") return;
+    let cancelled = false;
+    void import("firebase/analytics")
+      .then(async ({ isSupported, getAnalytics }) => {
+        if (cancelled) return;
+        if (await isSupported()) {
+          getAnalytics(firebaseApp);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const contextValue = useMemo((): FirebaseContextState => {
     const servicesAvailable = !!(firebaseApp && firestore && auth);
 

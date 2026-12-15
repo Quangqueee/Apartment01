@@ -29,7 +29,7 @@ export const SITE = {
   language: "vi-VN",
   description:
     process.env.NEXT_PUBLIC_SITE_DESCRIPTION?.trim() ||
-    "Nền tảng cho thuê căn hộ cao cấp và căn hộ dịch vụ tại Hà Nội, phục vụ khách Việt Nam và cộng đồng chuyên gia nước ngoài.",
+    "Hanoi Residences (Hanoi Residence) — Nền tảng cho thuê căn hộ cao cấp, căn hộ dịch vụ và chung cư tại Hà Nội, phục vụ khách Việt Nam và chuyên gia nước ngoài.",
   telephone: sitePhone,
   telephoneDisplay: sitePhoneDisplay,
   email:

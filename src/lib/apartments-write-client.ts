@@ -737,6 +737,43 @@ export async function applyAiMigrationClient(
   }
 }
 
+export async function applyAiMigrationBatchClient(
+  entries: Array<{
+    apartmentId: string;
+    aiContent: AiContent;
+    clearLegacyRoot?: boolean;
+  }>,
+) {
+  if (!entries.length) return { success: true as const, updatedCount: 0 };
+  try {
+    const CHUNK = 400;
+    const now = Timestamp.now();
+    for (let i = 0; i < entries.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      for (const item of entries.slice(i, i + CHUNK)) {
+        const payload: Record<string, unknown> = {
+          aiContent: {
+            ...item.aiContent,
+            updatedAt: now,
+          },
+        };
+        if (item.clearLegacyRoot) {
+          payload.listingSummary = deleteField();
+          payload.seoTitle = deleteField();
+          payload.seoDescription = deleteField();
+          payload.highlights = deleteField();
+        }
+        batch.update(doc(db, "apartments", item.apartmentId), payload);
+      }
+      await batch.commit();
+    }
+    return { success: true as const, updatedCount: entries.length };
+  } catch (error) {
+    console.error("applyAiMigrationBatchClient:", error);
+    return { error: "Không ghi được lô nội dung AI." };
+  }
+}
+
 export async function migrateSearchKeywordsBatchClient(
   batch: { id: string; textToSearch: string }[],
 ) {

@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import {
   BadgeCheck,
@@ -7,6 +8,8 @@ import {
   Check,
   Clock,
   Copy,
+  Eye,
+  FileText,
   Hash,
   LayoutGrid,
   MapPin,
@@ -35,8 +38,10 @@ interface ApartmentInformationProps {
   availability: ApartmentAvailabilityInfo;
   isCollaborator: boolean;
   isAdmin: boolean;
+  isDirector?: boolean;
   commissionLabel: string;
   onCopyInternalInfo: () => void;
+  onCopyField?: (value: string, label: string) => void;
 }
 
 const knownValue = (value?: string | null) => value?.trim() || "Chưa cập nhật";
@@ -52,9 +57,12 @@ export default function ApartmentInformation({
   availability,
   isCollaborator,
   isAdmin,
+  isDirector = false,
   commissionLabel,
   onCopyInternalInfo,
+  onCopyField,
 }: ApartmentInformationProps) {
+  const [adminNotesTab, setAdminNotesTab] = useState<"raw" | "seo">("raw");
   const roomType =
     ROOM_TYPES.find((item) => item.value === apartment.roomType)?.label ||
     apartment.roomType ||
@@ -79,15 +87,25 @@ export default function ApartmentInformation({
   );
 
   const facts = [
-    { label: "Diện tích", value: area, icon: Maximize },
-    { label: "Loại căn", value: roomType, icon: LayoutGrid },
-    { label: "Khu vực", value: district || "Hà Nội", icon: MapPin },
-    {
-      label: isCollaborator ? "Mã nguồn" : "Mã căn",
-      value: displayCode,
-      icon: Hash,
-      isCode: true,
-    },
+    { label: "Diện tích", value: area, icon: Maximize, isCode: false },
+    { label: "Loại căn", value: roomType, icon: LayoutGrid, isCode: false },
+    { label: "Khu vực", value: district || "Hà Nội", icon: MapPin, isCode: false },
+    isAdmin
+      ? {
+          label: apartment.deposit?.trim() ? "Đặt cọc" : "Hợp đồng",
+          value:
+            apartment.deposit?.trim() ||
+            apartment.minimumLease?.trim() ||
+            "Thỏa thuận",
+          icon: ShieldCheck,
+          isCode: false,
+        }
+      : {
+          label: isCollaborator ? "Mã nguồn" : "Mã căn",
+          value: displayCode,
+          icon: Hash,
+          isCode: true,
+        },
   ];
 
   const terms = [
@@ -116,7 +134,240 @@ export default function ApartmentInformation({
         ...(SHOW_LOCATION_SECTION ? [{ href: "#vi-tri", label: "Vị trí" }] : []),
       ];
 
-  const overviewSection = (
+  const resolvedInternalCode =
+    internalCode || apartment.sourceCode?.trim() || "Chưa có";
+  const resolvedPublicCode = publicCode || displayCode;
+  const resolvedAddress = knownValue(apartment.address);
+  const displayPhones = parsePhoneList(apartment.landlordPhoneNumber);
+
+  const overviewSection = isAdmin ? (
+    <section
+      id="tong-quan"
+      aria-labelledby="tong-quan-title"
+      className="scroll-mt-28 border-b border-stone-200 pb-8 md:pb-10"
+    >
+      <div className="overflow-hidden rounded-2xl border border-stone-200/90 bg-white shadow-[0_2px_14px_rgba(28,25,23,0.04)]">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-200/80 bg-[#faf8f4] px-5 py-3.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2
+              id="tong-quan-title"
+              className="text-sm md:text-base font-bold text-stone-900"
+            >
+              Hồ sơ nội bộ
+            </h2>
+            <span
+              className={
+                isDirector
+                  ? "inline-flex items-center rounded-md border border-[#cda533]/40 bg-[#faf7f0] px-2 py-0.5 text-[11px] font-semibold text-[#9b8052]"
+                  : "inline-flex items-center rounded-md border border-stone-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-stone-600"
+              }
+            >
+              {isDirector ? "Giám đốc" : "Quản trị viên"}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onCopyInternalInfo}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-800 transition-colors hover:border-[#cda533] hover:bg-stone-50"
+          >
+            <Copy className="h-3.5 w-3.5 text-[#9b8052]" /> Sao chép trọn bộ
+          </button>
+        </div>
+
+        <div className="space-y-4 p-4 md:p-5">
+          {/* Địa chỉ chính xác (nguồn duy nhất) */}
+          <div className="flex items-start justify-between gap-3 rounded-xl border border-stone-200/80 bg-stone-50/60 px-4 py-3">
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+                Địa chỉ chính xác
+              </p>
+              <p className="text-sm font-semibold leading-snug text-stone-900 break-words">
+                {resolvedAddress}
+              </p>
+            </div>
+            {apartment.address?.trim() && onCopyField && (
+              <button
+                type="button"
+                aria-label="Sao chép địa chỉ chính xác"
+                onClick={() =>
+                  onCopyField(apartment.address, "địa chỉ chính xác")
+                }
+                className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-stone-700 transition-colors hover:border-[#cda533] hover:text-stone-900"
+              >
+                <Copy className="h-3 w-3" /> Copy
+              </button>
+            )}
+          </div>
+
+          {/* 3 chỉ số định danh & hoa hồng */}
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div className="rounded-xl border border-stone-200/80 bg-white p-3.5">
+              <div className="flex items-center justify-between gap-1">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+                  Mã nội bộ
+                </p>
+                {apartment.sourceCode?.trim() && onCopyField && (
+                  <button
+                    type="button"
+                    aria-label="Sao chép mã nội bộ"
+                    onClick={() => onCopyField(resolvedInternalCode, "mã nội bộ")}
+                    className="text-stone-400 transition-colors hover:text-stone-900"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+              <p className="mt-1 font-mono text-sm font-bold text-stone-900 break-all">
+                {resolvedInternalCode}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-[#cda533]/35 bg-[#faf7f0]/70 p-3.5">
+              <div className="flex items-center justify-between gap-1">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#9b8052]">
+                  Mã Public
+                </p>
+                {resolvedPublicCode !== "Chưa cấp mã" && onCopyField && (
+                  <button
+                    type="button"
+                    aria-label="Sao chép mã public"
+                    onClick={() => onCopyField(resolvedPublicCode, "mã public")}
+                    className="text-[#9b8052] transition-colors hover:text-stone-900"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+              <p className="mt-1 font-mono text-sm font-bold text-stone-900 break-all">
+                {resolvedPublicCode}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-amber-200/80 bg-amber-50/40 p-3.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-900/75">
+                Hoa hồng CTV
+              </p>
+              <p className="mt-1 text-sm font-bold text-stone-900">
+                {commissionLabel}
+              </p>
+            </div>
+          </div>
+
+          {/* Liên hệ chủ nhà */}
+          <div
+            className={
+              isDirector ? "grid gap-3 md:grid-cols-2" : "grid gap-3 grid-cols-1"
+            }
+          >
+            <div className="rounded-xl border border-stone-200/80 bg-white p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-stone-800">
+                  Số liên hệ hiển thị
+                </p>
+                {displayPhones.length > 0 && onCopyField && (
+                  <button
+                    type="button"
+                    aria-label="Sao chép số liên hệ hiển thị"
+                    onClick={() =>
+                      onCopyField(displayPhones.join(", "), "số liên hệ")
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-stone-50 px-2 py-0.5 text-[11px] font-semibold text-stone-600 transition-colors hover:border-[#cda533] hover:text-stone-900"
+                  >
+                    <Copy className="h-3 w-3" /> Copy
+                  </button>
+                )}
+              </div>
+              {displayPhones.length === 0 ? (
+                <p className="text-xs font-medium text-stone-500">
+                  {knownValue(apartment.landlordPhoneNumber)}
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {displayPhones.map((phone, idx) => (
+                    <a
+                      key={`${phone}-${idx}`}
+                      href={`tel:${phone.replace(/[^0-9+]/g, "")}`}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs font-semibold text-stone-900 transition-colors hover:border-[#cda533] hover:bg-amber-50/60"
+                    >
+                      <Phone className="h-3 w-3 text-[#9b8052]" />
+                      {phone}
+                    </a>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {isDirector && (
+              <LandlordContact id={apartment.id} editable compactView />
+            )}
+          </div>
+
+          {/* Ghi chú chi tiết & Xem trước bản SEO */}
+          <div className="space-y-2.5 pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-bold uppercase tracking-wider text-stone-600">
+                Nội dung căn hộ
+              </p>
+              {description && (
+                <div
+                  role="tablist"
+                  aria-label="Chế độ xem nội dung căn hộ"
+                  className="inline-flex rounded-xl border border-stone-200 bg-stone-100/80 p-0.5"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={adminNotesTab === "raw"}
+                    onClick={() => setAdminNotesTab("raw")}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-all ${
+                      adminNotesTab === "raw"
+                        ? "bg-white text-stone-900 shadow-2xs"
+                        : "text-stone-500 hover:text-stone-800"
+                    }`}
+                  >
+                    <FileText className="h-3 w-3" />
+                    Ghi chú nội bộ
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={adminNotesTab === "seo"}
+                    onClick={() => setAdminNotesTab("seo")}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-all ${
+                      adminNotesTab === "seo"
+                        ? "bg-white text-stone-900 shadow-2xs"
+                        : "text-stone-500 hover:text-stone-800"
+                    }`}
+                  >
+                    <Eye className="h-3 w-3" />
+                    Bản khách thấy (SEO)
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {adminNotesTab === "seo" && description ? (
+              <div className="rounded-xl border border-stone-200/80 bg-[#faf9f6] p-4 md:p-5 prose prose-stone max-w-none text-[14px] leading-7 prose-headings:font-body prose-headings:font-bold prose-headings:tracking-tight prose-headings:text-stone-900 prose-h2:text-base prose-h2:mt-4 prose-h2:mb-2 prose-li:my-0.5">
+                <ReactMarkdown>{description}</ReactMarkdown>
+              </div>
+            ) : (
+              <div className="space-y-2.5 rounded-xl border border-stone-200/80 bg-stone-50/70 p-4 md:p-5">
+                {apartment.design?.trim() && (
+                  <p className="text-xs font-medium text-stone-700 border-b border-stone-200/70 pb-2">
+                    <strong className="text-stone-900">Thiết kế:</strong>{" "}
+                    {apartment.design}
+                  </p>
+                )}
+                <div className="whitespace-pre-wrap text-[14px] leading-7 text-stone-800">
+                  {apartment.details || "Chưa có ghi chú chi tiết."}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </section>
+  ) : (
     <section
       id="tong-quan"
       aria-labelledby="tong-quan-title"
@@ -143,7 +394,7 @@ export default function ApartmentInformation({
         <div className="overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-200/80 bg-[#faf7f0] px-5 py-3.5">
             <h3 className="text-sm md:text-base font-bold text-stone-900">
-              Thông tin nội bộ (CTV &amp; Quản trị)
+              Thông tin nội bộ (CTV)
             </h3>
             <button
               type="button"
@@ -154,71 +405,10 @@ export default function ApartmentInformation({
             </button>
           </div>
           <div className="space-y-4 p-4 md:p-5">
-            {isAdmin && (
-              <div className="grid gap-3 sm:grid-cols-3">
-                <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-3.5 sm:col-span-1">
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
-                    Mã nguồn nội bộ
-                  </p>
-                  <p className="mt-1 font-mono text-sm font-bold text-stone-900 break-all">
-                    {internalCode || apartment.sourceCode?.trim() || "Chưa có"}
-                  </p>
-                </div>
-                <div className="rounded-xl border border-[#cda533]/35 bg-[#faf7f0]/60 p-3.5 sm:col-span-1">
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#9b8052]">
-                    Mã nguồn Public
-                  </p>
-                  <p className="mt-1 font-mono text-sm font-bold text-stone-900 break-all">
-                    {publicCode || displayCode}
-                  </p>
-                </div>
-                <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-3.5 sm:col-span-1">
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
-                    Địa chỉ chính xác
-                  </p>
-                  <p className="mt-1 text-xs font-bold leading-5 text-stone-900 break-words">
-                    {knownValue(apartment.address)}
-                  </p>
-                </div>
-              </div>
-            )}
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="rounded-xl border border-amber-200 bg-amber-50/40 p-4">
-                <p className="text-xs font-medium text-amber-900/70">Hoa hồng CTV</p>
-                <p className="mt-1 font-semibold text-stone-900">{commissionLabel}</p>
-              </div>
-              {isAdmin && (
-                <div className="rounded-xl border border-stone-200 bg-white p-4">
-                  <p className="text-xs text-stone-500">Số liên hệ hiển thị</p>
-                  {(() => {
-                    const phones = parsePhoneList(apartment.landlordPhoneNumber);
-                    if (phones.length === 0) {
-                      return (
-                        <p className="mt-1 font-semibold text-stone-900">
-                          {knownValue(apartment.landlordPhoneNumber)}
-                        </p>
-                      );
-                    }
-                    return (
-                      <div className="mt-1.5 flex flex-wrap gap-1.5">
-                        {phones.map((phone, idx) => (
-                          <a
-                            key={`${phone}-${idx}`}
-                            href={`tel:${phone.replace(/[^0-9+]/g, "")}`}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs font-semibold text-stone-900 transition-colors hover:border-[#cda533] hover:bg-amber-50/60"
-                          >
-                            <Phone className="h-3 w-3 text-[#9b8052]" />
-                            {phone}
-                          </a>
-                        ))}
-                      </div>
-                    );
-                  })()}
-                </div>
-              )}
+            <div className="rounded-xl border border-amber-200 bg-amber-50/40 p-4">
+              <p className="text-xs font-medium text-amber-900/70">Hoa hồng CTV</p>
+              <p className="mt-1 font-semibold text-stone-900">{commissionLabel}</p>
             </div>
-            <LandlordContact id={apartment.id} editable />
             <div className="whitespace-pre-wrap rounded-xl border border-stone-200/80 bg-stone-50/80 p-4 md:p-5 text-[14px] md:text-[15px] leading-7 text-stone-700">
               {apartment.details || "Chưa có ghi chú chi tiết."}
             </div>
@@ -392,20 +582,22 @@ export default function ApartmentInformation({
           </div>
         </section>
 
-        <nav
-          aria-label="Mục thông tin căn hộ"
-          className="flex flex-wrap gap-2 border-b border-stone-200/80 pb-3"
-        >
-          {quickNav.map((item) => (
-            <a
-              key={item.href}
-              href={item.href}
-              className="rounded-full border border-stone-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-stone-700 transition-colors hover:border-[#cda533] hover:bg-[#faf7f0] hover:text-stone-900"
-            >
-              {item.label}
-            </a>
-          ))}
-        </nav>
+        {!isAdmin && (
+          <nav
+            aria-label="Mục thông tin căn hộ"
+            className="flex flex-wrap gap-2 border-b border-stone-200/80 pb-3"
+          >
+            {quickNav.map((item) => (
+              <a
+                key={item.href}
+                href={item.href}
+                className="rounded-full border border-stone-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-stone-700 transition-colors hover:border-[#cda533] hover:bg-[#faf7f0] hover:text-stone-900"
+              >
+                {item.label}
+              </a>
+            ))}
+          </nav>
+        )}
       </div>
 
       {/* Bố cục theo vai trò:

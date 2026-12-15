@@ -23,7 +23,6 @@ import {
   ShoppingBag,
   Pencil,
   ShieldCheck,
-  Hash,
 } from "lucide-react";
 import { Apartment } from "@/lib/types";
 import ClientFormattedDate from "@/components/client-formatted-date";
@@ -1072,6 +1071,99 @@ export default function ApartmentDetailsPageClient({
     "Xem nhà miễn phí",
   ];
 
+  const adminQuickControlsNode = isAdmin ? (
+    <div className="space-y-3">
+      <div className="space-y-1.5">
+        <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+          Trạng thái phòng
+        </p>
+        <div className="grid grid-cols-1 gap-1.5">
+          {(
+            [
+              {
+                state: "available" as const,
+                label: "Còn trống",
+                dotClass: "bg-emerald-500",
+                activeClass:
+                  "border-emerald-500/80 bg-emerald-50/90 text-emerald-950 ring-1 ring-emerald-500/20",
+              },
+              {
+                state: "unconfirmed" as const,
+                label: "Cần xác nhận",
+                dotClass: "bg-amber-500",
+                activeClass:
+                  "border-amber-500/80 bg-amber-50/90 text-amber-950 ring-1 ring-amber-500/20",
+              },
+              {
+                state: "rented" as const,
+                label: "Tạm hết (Đã thuê)",
+                dotClass: "bg-stone-500",
+                activeClass:
+                  "border-stone-500/80 bg-stone-100 text-stone-900 ring-1 ring-stone-400/30",
+              },
+            ] as const
+          ).map((opt) => {
+            const isCurrent = availability.state === opt.state;
+            const isSavingThis = adminStatusSaving === opt.state;
+            return (
+              <button
+                key={opt.state}
+                type="button"
+                aria-pressed={isCurrent}
+                disabled={!!adminStatusSaving || adminPushing}
+                onClick={() => void handleAdminStatusChange(opt.state)}
+                className={cn(
+                  "flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition-all active:scale-[0.99] disabled:opacity-60",
+                  isCurrent
+                    ? opt.activeClass
+                    : "border-stone-200 bg-white text-stone-700 hover:border-stone-300 hover:bg-stone-50",
+                )}
+              >
+                <span className="inline-flex items-center gap-2">
+                  {isSavingThis ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <span
+                      className={cn("h-2 w-2 rounded-full", opt.dotClass)}
+                    />
+                  )}
+                  <span>{opt.label}</span>
+                </span>
+                {isCurrent && <Check className="h-3.5 w-3.5 shrink-0" />}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2">
+        <Link
+          href={`/${ADMIN_PATH}/apartments/${apartment.id}/edit`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 text-xs font-semibold text-stone-800 transition-all hover:border-stone-900 hover:bg-stone-900 hover:text-white active:scale-[0.98]"
+        >
+          <Pencil className="h-3.5 w-3.5" />
+          Sửa căn hộ
+        </Link>
+
+        <button
+          type="button"
+          onClick={() => void handleAdminPush()}
+          disabled={adminPushing || !!adminStatusSaving}
+          className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[#cda533] bg-[#faf7f0] px-3 text-xs font-semibold text-stone-900 transition-all hover:bg-[#cda533] hover:text-stone-950 active:scale-[0.98] disabled:opacity-60"
+        >
+          {adminPushing ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <ArrowUpCircle className="h-3.5 w-3.5 text-[#9b8052]" />
+          )}
+          Push lên đầu
+        </button>
+      </div>
+    </div>
+  ) : null;
+
   return (
     <>
       <Header />
@@ -1176,32 +1268,7 @@ export default function ApartmentDetailsPageClient({
                       {statusLabel}
                     </span>
 
-                    {isAdmin ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void copyQuickField(internalSourceCode, "mã nội bộ")
-                          }
-                          title="Sao chép mã nguồn nội bộ"
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-2.5 py-1 font-mono text-xs font-bold text-white transition-colors hover:bg-stone-800"
-                        >
-                          <span>Nội bộ: {internalSourceCode}</span>
-                          <Copy className="h-3 w-3 text-stone-300" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void copyQuickField(publicListingCode, "mã public")
-                          }
-                          title="Sao chép mã public"
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#cda533]/50 bg-[#faf7f0] px-2.5 py-1 font-mono text-xs font-bold text-stone-900 transition-colors hover:bg-[#cda533]/20"
-                        >
-                          <span>Public: {publicListingCode}</span>
-                          <Copy className="h-3 w-3 text-[#9b8052]" />
-                        </button>
-                      </>
-                    ) : (
+                    {!isAdmin && (
                       <span className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-xs font-medium text-stone-500">
                         {isCollaborator ? "Mã nguồn:" : "Mã căn:"}{" "}
                         <strong className="font-bold tracking-wide text-stone-900">
@@ -1218,72 +1285,45 @@ export default function ApartmentDetailsPageClient({
                   </h1>
                 </div>
 
-                {/* Vị trí, địa chỉ chính xác (Admin/GĐ) & thời gian cập nhật */}
-                <div className="flex flex-col gap-1.5 text-sm text-stone-600">
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-                    <span className="inline-flex items-center gap-1.5 font-medium text-stone-700">
-                      <MapPin
-                        aria-hidden="true"
-                        className="h-4 w-4 text-stone-500 shrink-0"
-                      />
-                      {apartment.district
-                        ? `${apartment.district}, Hà Nội`
-                        : "Hà Nội"}
+                {/* Vị trí & thời gian cập nhật */}
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm text-stone-600">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-stone-700">
+                    <MapPin
+                      aria-hidden="true"
+                      className="h-4 w-4 text-stone-500 shrink-0"
+                    />
+                    {apartment.district
+                      ? `${apartment.district}, Hà Nội`
+                      : "Hà Nội"}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-xs text-stone-500">
+                    <Clock
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5 shrink-0"
+                    />
+                    Cập nhật: <ClientFormattedDate date={displayDate} />
+                  </span>
+                  <div className="hidden md:flex items-baseline gap-1 lg:hidden ml-auto">
+                    <span className="text-2xl font-bold tracking-tight text-stone-900">
+                      {formattedPrice}
                     </span>
-                    <span className="inline-flex items-center gap-1.5 text-xs text-stone-500">
-                      <Clock
-                        aria-hidden="true"
-                        className="h-3.5 w-3.5 shrink-0"
-                      />
-                      Cập nhật: <ClientFormattedDate date={displayDate} />
+                    <span className="text-sm font-normal text-stone-500">
+                      /tháng
                     </span>
-                    <div className="hidden md:flex items-baseline gap-1 lg:hidden ml-auto">
-                      <span className="text-2xl font-bold tracking-tight text-stone-900">
-                        {formattedPrice}
-                      </span>
-                      <span className="text-sm font-normal text-stone-500">
-                        /tháng
-                      </span>
-                    </div>
                   </div>
-
-                  {isAdmin && (
-                    <div className="inline-flex flex-wrap items-center gap-2 rounded-xl border border-amber-200/80 bg-[#faf7f0] px-3 py-2 text-xs text-stone-800">
-                      <span className="font-bold uppercase tracking-wider text-[#9b8052]">
-                        Địa chỉ chính xác:
-                      </span>
-                      <span className="font-semibold text-stone-900">
-                        {apartment.address?.trim() || "Chưa cập nhật"}
-                      </span>
-                      {apartment.address?.trim() && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void copyQuickField(
-                              apartment.address,
-                              "địa chỉ chính xác",
-                            )
-                          }
-                          className="ml-auto inline-flex items-center gap-1 rounded-md border border-[#cda533]/40 bg-white px-2 py-0.5 text-[11px] font-semibold text-stone-700 hover:bg-amber-50"
-                        >
-                          <Copy className="h-3 w-3" /> Copy
-                        </button>
-                      )}
-                    </div>
-                  )}
                 </div>
 
-                {/* Thanh hành động gọn gàng, nhóm trực quan */}
+                {/* Thanh hành động gọn gàng, đồng bộ kích thước */}
                 <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-stone-200/80 bg-stone-50/70 p-2">
                   <button
                     type="button"
                     onClick={handleFavoriteToggle}
                     disabled={isFavLoading}
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs md:text-[13px] font-semibold transition-all active:scale-[0.98]",
+                      "inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs md:text-[13px] font-semibold transition-all active:scale-[0.98]",
                       isFavorited
                         ? "border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100"
-                        : "border-stone-300 bg-white text-stone-800 hover:border-stone-400 hover:bg-stone-50",
+                        : "border-stone-200 bg-white text-stone-800 hover:border-stone-300 hover:bg-stone-50",
                     )}
                   >
                     <Heart
@@ -1300,10 +1340,10 @@ export default function ApartmentDetailsPageClient({
                     onClick={() => toggleCompare(apartment)}
                     aria-pressed={compared}
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs md:text-[13px] font-semibold transition-all active:scale-[0.98]",
+                      "inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs md:text-[13px] font-semibold transition-all active:scale-[0.98]",
                       compared
                         ? "border-[#cda533] bg-[#faf7f0] text-stone-900"
-                        : "border-stone-300 bg-white text-stone-800 hover:border-stone-400 hover:bg-stone-50",
+                        : "border-stone-200 bg-white text-stone-800 hover:border-stone-300 hover:bg-stone-50",
                     )}
                   >
                     <span
@@ -1322,7 +1362,7 @@ export default function ApartmentDetailsPageClient({
                   <button
                     type="button"
                     onClick={handleOpenShare}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-stone-300 bg-white px-3.5 py-1.5 text-xs md:text-[13px] font-semibold text-stone-800 transition-all hover:border-stone-400 hover:bg-stone-50 active:scale-[0.98]"
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 text-xs md:text-[13px] font-semibold text-stone-800 transition-all hover:border-stone-300 hover:bg-stone-50 active:scale-[0.98]"
                   >
                     <Share className="h-3.5 w-3.5 shrink-0" />
                     Chia sẻ
@@ -1335,7 +1375,7 @@ export default function ApartmentDetailsPageClient({
                         onClick={() => toggleViewingCart(apartment)}
                         aria-pressed={inViewingCart}
                         className={cn(
-                          "inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs md:text-[13px] font-semibold transition-all active:scale-[0.98]",
+                          "inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs md:text-[13px] font-semibold transition-all active:scale-[0.98]",
                           inViewingCart
                             ? "border-[#cda533] bg-[#faf7f0] text-stone-900"
                             : "border-stone-900 bg-stone-900 text-white hover:bg-stone-800",
@@ -1350,7 +1390,7 @@ export default function ApartmentDetailsPageClient({
                       {viewingCartItems.length > 0 && (
                         <Link
                           href="/gio-xem-nha"
-                          className="inline-flex items-center gap-1.5 rounded-full border border-[#cda533]/70 bg-[#cda533]/15 px-3.5 py-1.5 text-xs md:text-[13px] font-bold text-stone-900 hover:bg-[#cda533]/25 transition-colors"
+                          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#cda533]/70 bg-[#cda533]/15 px-3 text-xs md:text-[13px] font-bold text-stone-900 hover:bg-[#cda533]/25 transition-colors"
                         >
                           Đặt lịch ngay ({viewingCartItems.length})
                           <ArrowRight className="h-3.5 w-3.5" />
@@ -1369,7 +1409,7 @@ export default function ApartmentDetailsPageClient({
                       <button
                         type="button"
                         onClick={handleCopyZaloPost}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-[#cda533]/70 bg-[#faf7f0] px-3.5 py-1.5 text-xs md:text-[13px] font-semibold text-stone-900 transition-all hover:bg-[#cda533] hover:text-stone-950 active:scale-[0.98]"
+                        className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#cda533]/70 bg-[#faf7f0] px-3 text-xs md:text-[13px] font-semibold text-stone-900 transition-all hover:bg-[#cda533] hover:text-stone-950 active:scale-[0.98]"
                       >
                         {zaloCopied ? (
                           <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
@@ -1383,7 +1423,7 @@ export default function ApartmentDetailsPageClient({
                         type="button"
                         onClick={handleDownloadImages}
                         disabled={isDownloading}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-stone-300 bg-white px-3.5 py-1.5 text-xs md:text-[13px] font-semibold text-stone-800 transition-all hover:border-[#cda533] hover:bg-[#faf7f0] hover:text-[#9b8052] active:scale-[0.98] disabled:opacity-60"
+                        className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 text-xs md:text-[13px] font-semibold text-stone-800 transition-all hover:border-[#cda533] hover:bg-[#faf7f0] hover:text-[#9b8052] active:scale-[0.98] disabled:opacity-60"
                       >
                         {isDownloading ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
@@ -1401,10 +1441,10 @@ export default function ApartmentDetailsPageClient({
                         onClick={() => toggleProposalCart(apartment)}
                         aria-pressed={inProposalCart}
                         className={cn(
-                          "inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs md:text-[13px] font-semibold transition-all active:scale-[0.98]",
+                          "inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs md:text-[13px] font-semibold transition-all active:scale-[0.98]",
                           inProposalCart
                             ? "border-[#cda533] bg-[#faf7f0] text-stone-900"
-                            : "border-stone-300 bg-white text-stone-800 hover:border-[#cda533] hover:bg-[#faf7f0]",
+                            : "border-stone-200 bg-white text-stone-800 hover:border-[#cda533] hover:bg-[#faf7f0]",
                         )}
                       >
                         {inProposalCart ? (
@@ -1418,7 +1458,7 @@ export default function ApartmentDetailsPageClient({
                       <button
                         type="button"
                         onClick={() => setProposalOpen(true)}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-stone-900 bg-stone-900 px-3.5 py-1.5 text-xs md:text-[13px] font-semibold text-[#f3d684] transition-all hover:bg-stone-800 active:scale-[0.98]"
+                        className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-stone-900 bg-stone-900 px-3 text-xs md:text-[13px] font-semibold text-[#f3d684] transition-all hover:bg-stone-800 active:scale-[0.98]"
                       >
                         <LinkIcon className="h-3.5 w-3.5 shrink-0" />
                         Tạo link khách
@@ -1427,202 +1467,22 @@ export default function ApartmentDetailsPageClient({
                   )}
                 </div>
 
-                {/* Khối Quản trị nhanh chỉ dành cho Admin & Giám đốc */}
+                {/* Thanh điều hành nhanh cho Mobile/Tablet (Desktop hiển thị trong Sticky Sidebar bên phải) */}
                 {isAdmin && (
                   <section
-                    aria-label="Quản trị nhanh căn hộ"
-                    className="rounded-2xl border border-[#cda533]/45 bg-white p-4 shadow-[0_6px_24px_rgba(28,25,23,0.05)] space-y-3.5"
+                    aria-label="Điều hành nhanh căn hộ"
+                    className="lg:hidden rounded-2xl border border-stone-200/90 bg-white p-4 shadow-[0_2px_14px_rgba(28,25,23,0.04)] space-y-3"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-stone-100 pb-3">
-                      <div className="flex items-center gap-2">
-                        <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#faf7f0] text-[#9b8052] border border-[#cda533]/30">
-                          <ShieldCheck className="h-4 w-4" />
-                        </span>
-                        <div>
-                          <p className="text-xs font-bold uppercase tracking-wider text-stone-900">
-                            Quản trị nhanh (Admin / Giám đốc)
-                          </p>
-                          <p className="text-[11px] text-stone-500">
-                            Sửa trực tiếp, đổi trạng thái phòng hoặc Push lên đầu trang
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Link
-                          href={`/${ADMIN_PATH}/apartments/${apartment.id}/edit`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs font-bold text-stone-800 transition-all hover:border-stone-900 hover:bg-stone-900 hover:text-white active:scale-[0.98]"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                          Sửa nhanh
-                        </Link>
-
-                        <button
-                          type="button"
-                          onClick={() => void handleAdminPush()}
-                          disabled={adminPushing || !!adminStatusSaving}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition-all hover:bg-blue-700 active:scale-[0.98] disabled:opacity-60"
-                        >
-                          {adminPushing ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <ArrowUpCircle className="h-3.5 w-3.5" />
-                          )}
-                          Push lên đầu
-                        </button>
-                      </div>
+                    <div className="flex items-center justify-between gap-2 border-b border-stone-100 pb-2.5">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-stone-900">
+                        <ShieldCheck className="h-4 w-4 text-[#9b8052]" />
+                        Điều hành nhanh
+                      </span>
+                      <span className="text-[11px] font-semibold text-[#9b8052]">
+                        {userData?.role === "director" ? "Giám đốc" : "Quản trị viên"}
+                      </span>
                     </div>
-
-                    {/* Đổi nhanh 3 trạng thái */}
-                    <div className="space-y-1.5">
-                      <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
-                        Chỉnh nhanh trạng thái phòng
-                      </p>
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                        {(
-                          [
-                            {
-                              state: "available" as const,
-                              label: "Còn trống",
-                              dotClass: "bg-emerald-500",
-                              activeClass:
-                                "border-emerald-500 bg-emerald-50 text-emerald-900 ring-1 ring-emerald-500/30",
-                            },
-                            {
-                              state: "unconfirmed" as const,
-                              label: "Cần xác nhận",
-                              dotClass: "bg-amber-500",
-                              activeClass:
-                                "border-amber-500 bg-amber-50 text-amber-900 ring-1 ring-amber-500/30",
-                            },
-                            {
-                              state: "rented" as const,
-                              label: "Tạm hết (Đã thuê)",
-                              dotClass: "bg-stone-500",
-                              activeClass:
-                                "border-stone-500 bg-stone-100 text-stone-900 ring-1 ring-stone-400/40",
-                            },
-                          ] as const
-                        ).map((opt) => {
-                          const isCurrent = availability.state === opt.state;
-                          const isSavingThis = adminStatusSaving === opt.state;
-                          return (
-                            <button
-                              key={opt.state}
-                              type="button"
-                              disabled={!!adminStatusSaving || adminPushing}
-                              onClick={() =>
-                                void handleAdminStatusChange(opt.state)
-                              }
-                              className={cn(
-                                "flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition-all active:scale-[0.99] disabled:opacity-60",
-                                isCurrent
-                                  ? opt.activeClass
-                                  : "border-stone-200 bg-stone-50/70 text-stone-700 hover:border-stone-300 hover:bg-white",
-                              )}
-                            >
-                              <span className="inline-flex items-center gap-2">
-                                {isSavingThis ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                ) : (
-                                  <span
-                                    className={cn(
-                                      "h-2.5 w-2.5 rounded-full",
-                                      opt.dotClass,
-                                    )}
-                                  />
-                                )}
-                                <span>{opt.label}</span>
-                              </span>
-                              {isCurrent && <Check className="h-3.5 w-3.5" />}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {/* 3 ô thông tin nội bộ bắt buộc: Địa chỉ chính xác + Mã nguồn nội bộ + Mã nguồn Public */}
-                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                      <div className="rounded-xl border border-stone-200/80 bg-stone-50/70 p-3">
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="text-[11px] font-semibold text-stone-500">
-                            Địa chỉ chính xác
-                          </span>
-                          {apartment.address?.trim() && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void copyQuickField(
-                                  apartment.address,
-                                  "địa chỉ chính xác",
-                                )
-                              }
-                              className="text-stone-400 hover:text-stone-800"
-                              title="Sao chép địa chỉ"
-                            >
-                              <Copy className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
-                        <p className="mt-1 text-xs font-bold text-stone-900 break-words">
-                          {apartment.address?.trim() || "Chưa cập nhật"}
-                        </p>
-                      </div>
-
-                      <div className="rounded-xl border border-stone-200/80 bg-stone-50/70 p-3">
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-stone-500">
-                            <Hash className="h-3 w-3" /> Mã nguồn nội bộ
-                          </span>
-                          {apartment.sourceCode?.trim() && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void copyQuickField(
-                                  internalSourceCode,
-                                  "mã nội bộ",
-                                )
-                              }
-                              className="text-stone-400 hover:text-stone-800"
-                              title="Sao chép mã nội bộ"
-                            >
-                              <Copy className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
-                        <p className="mt-1 font-mono text-xs font-bold text-stone-900 break-all">
-                          {internalSourceCode}
-                        </p>
-                      </div>
-
-                      <div className="rounded-xl border border-[#cda533]/35 bg-[#faf7f0]/70 p-3">
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#9b8052]">
-                            <Hash className="h-3 w-3" /> Mã nguồn Public
-                          </span>
-                          {publicListingCode !== "Chưa cấp mã" && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void copyQuickField(
-                                  publicListingCode,
-                                  "mã public",
-                                )
-                              }
-                              className="text-[#9b8052] hover:text-stone-900"
-                              title="Sao chép mã public"
-                            >
-                              <Copy className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
-                        <p className="mt-1 font-mono text-xs font-bold text-stone-900 break-all">
-                          {publicListingCode}
-                        </p>
-                      </div>
-                    </div>
+                    {adminQuickControlsNode}
                   </section>
                 )}
 
@@ -1654,8 +1514,10 @@ export default function ApartmentDetailsPageClient({
                 availability={availability}
                 isCollaborator={isCollaborator}
                 isAdmin={isAdmin}
+                isDirector={userData?.role === "director"}
                 commissionLabel={formatCommission(apartment.commission)}
                 onCopyInternalInfo={handleCopyInternalInfo}
+                onCopyField={copyQuickField}
               />
             </div>
 
@@ -1671,6 +1533,7 @@ export default function ApartmentDetailsPageClient({
                 statusTextColor={statusTextColor}
                 statusDotColor={statusDotColor}
                 hideMobileBar={isGalleryLightboxOpen}
+                adminControls={adminQuickControlsNode}
               />
             </div>
           </div>

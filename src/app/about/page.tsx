@@ -1,5 +1,6 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import {
   Building,
   ShieldCheck,
@@ -12,6 +13,9 @@ import {
 import Link from "next/link";
 
 export default function AboutSection() {
+  const pathname = usePathname();
+  const HeadingTag = pathname === "/about" ? "h1" : "h2";
+
   return (
     <section className="bg-white font-sans text-gray-800">
       {/* 1. HERO SECTION (Giữ nguyên của bạn) */}
@@ -24,10 +28,10 @@ export default function AboutSection() {
             Since 2020
           </span>
 
-          <h1 className="font-headline text-4xl md:text-6xl font-bold leading-tight">
+          <HeadingTag className="font-headline text-4xl md:text-6xl font-bold leading-tight">
             Trải nghiệm sống <br />{" "}
             <span className="text-[#cda533] italic">Tiện Nghi & Văn Minh</span>
-          </h1>
+          </HeadingTag>
 
           <p className="max-w-3xl mx-auto text-gray-200 font-sans text-lg md:text-xl leading-relaxed font-medium">
             Hanoi Residences mang đến hệ thống căn hộ dịch vụ đa dạng, an ninh
