@@ -37,6 +37,16 @@ export function PwaHead() {
       />
       <link rel="manifest" href={PWA_MANIFEST_PATH} />
       <link rel="apple-touch-icon" href={PWA_APPLE_TOUCH_ICON} />
+      <link rel="preconnect" href="https://fonts.googleapis.com" />
+      <link
+        rel="preconnect"
+        href="https://fonts.gstatic.com"
+        crossOrigin="anonymous"
+      />
+      <link
+        rel="stylesheet"
+        href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800;900&family=Playfair+Display:ital,wght@0,400..800;1,400..800&display=swap"
+      />
     </head>
   );
 }

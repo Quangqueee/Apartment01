@@ -1,5 +1,4 @@
 import type { Metadata, Viewport } from "next";
-import { Be_Vietnam_Pro, Playfair_Display } from "next/font/google";
 import { GoogleAnalytics, GoogleTagManager } from "@next/third-parties/google";
 import { ClientToaster } from "@/components/client-toaster";
 import { FirebaseClientProvider } from "@/firebase/client-provider";
@@ -134,21 +133,6 @@ export const viewport: Viewport = {
   colorScheme: "light",
 };
 
-const beVietnamPro = Be_Vietnam_Pro({
-  subsets: ["latin", "vietnamese"],
-  weight: ["400", "500", "600", "700", "800", "900"],
-  display: "swap",
-  variable: "--font-body",
-});
-
-const playfairDisplay = Playfair_Display({
-  subsets: ["latin", "vietnamese"],
-  weight: ["400", "500", "600", "700", "800"],
-  style: ["normal", "italic"],
-  display: "swap",
-  variable: "--font-headline",
-});
-
 export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
@@ -160,8 +144,6 @@ export default function RootLayout({
         suppressHydrationWarning
         className={cn(
           "min-h-dvh bg-background font-body text-foreground antialiased overflow-x-clip",
-          beVietnamPro.variable,
-          playfairDisplay.variable,
         )}
       >
         <JsonLd id="schema-organization" data={buildOrganizationJsonLd()} />

@@ -3,6 +3,8 @@
 @tailwind utilities;
 
 :root {
+  --font-body: "Be Vietnam Pro";
+  --font-headline: "Playfair Display";
   /* Defined on :root so transformed overlays (dialog/sheet) still inherit insets */
   --safe-top: 0px;
   --safe-bottom: 0px;
