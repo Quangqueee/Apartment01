@@ -43,6 +43,8 @@ type FilterState = {
   category: ApartmentCategory;
   district: string[];
   roomType: string[];
+  available: boolean;
+  tags: string[];
   priceMinInput: string;
   priceMaxInput: string;
 };
@@ -52,6 +54,8 @@ const DEFAULT_FILTERS: FilterState = {
   category: "serviced_apartment",
   district: [],
   roomType: [],
+  available: false,
+  tags: [],
   priceMinInput: "",
   priceMaxInput: "",
 };
@@ -90,12 +94,20 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
       urlPriceRange.max === null || urlPriceRange.max === PRICE_FILTER_MAX;
     const urlCat = searchParams.get("category") || "";
     const validCat = APARTMENT_CATEGORIES.find((c) => c.value === urlCat)?.value;
+    const rawAvailable = searchParams.get("available");
 
     setFilters({
       query: searchParams.get("query") || "",
       category: validCat || "serviced_apartment",
       district: searchParams.get("district")?.split(",").filter(Boolean) || [],
       roomType: searchParams.get("roomType")?.split(",").filter(Boolean) || [],
+      available: rawAvailable === "1" || rawAvailable === "true",
+      tags:
+        searchParams
+          .get("tags")
+          ?.split(",")
+          .map((item) => item.trim())
+          .filter(Boolean) || [],
       priceMinInput: isDefaultMin ? "" : String(urlPriceRange.min),
       priceMaxInput: isDefaultMax ? "" : String(urlPriceRange.max),
     });
@@ -141,6 +153,8 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
           price:
             isNoPriceInput || isDefaultPrice ? undefined : serializedPrice,
           roomType: filters.roomType.join(","),
+          available: filters.available || undefined,
+          tags: filters.tags.length > 0 ? filters.tags.join(",") : undefined,
           sort: currentSort || undefined,
         }),
       );
@@ -167,6 +181,8 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
     categoryTouched ||
     filters.district.length > 0 ||
     filters.roomType.length > 0 ||
+    filters.available ||
+    filters.tags.length > 0 ||
     filters.priceMinInput.trim() !== "" ||
     filters.priceMaxInput.trim() !== "";
 
@@ -653,6 +669,46 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
             </button>
           </div>
         </div>
+
+        {rentalMode === "long" && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-stone-100 pt-3">
+            <button
+              type="button"
+              aria-pressed={filters.available}
+              onClick={() =>
+                setFilters((prev) => ({ ...prev, available: !prev.available }))
+              }
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors",
+                filters.available
+                  ? "border-[#1c3326] bg-[#1c3326] text-white"
+                  : "border-stone-200 bg-stone-50 text-stone-700 hover:border-stone-300",
+              )}
+            >
+              Chỉ xem căn đang trống
+            </button>
+            <button
+              type="button"
+              aria-pressed={filters.tags.includes("pet_friendly")}
+              onClick={() =>
+                setFilters((prev) => ({
+                  ...prev,
+                  tags: prev.tags.includes("pet_friendly")
+                    ? prev.tags.filter((item) => item !== "pet_friendly")
+                    : [...prev.tags, "pet_friendly"],
+                }))
+              }
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors",
+                filters.tags.includes("pet_friendly")
+                  ? "border-[#cda533] bg-[#cda533] text-white"
+                  : "border-stone-200 bg-stone-50 text-stone-700 hover:border-stone-300",
+              )}
+            >
+              Cho phép thú cưng
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { FieldValue } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { adminAuth, adminDb } from '@/firebase/admin-init';
+import { hydrateApartmentsWithPrivateServer } from '@/lib/apartment-pii-server';
 import { customerReadable } from '@/lib/customer-access-policy';
 import { grantId } from '@/lib/sharing-policy';
 import type { UserRole } from '@/lib/rbac';
@@ -502,11 +503,12 @@ export async function POST(request: NextRequest) {
       const apartmentCodes = new Map<string, { sourceCode: string; publicNumber?: number }>();
       for (let offset = 0; offset < apartmentIds.length; offset += 100) {
         const group = apartmentIds.slice(offset, offset + 100);
-        const apartments = await adminDb.getAll(...group.map(id => adminDb.doc(`apartments/${id}`)));
+        const aptSnaps = await adminDb.getAll(...group.map(id => adminDb.doc(`apartments/${id}`)));
+        const apartments = await hydrateApartmentsWithPrivateServer(aptSnaps);
         for (const apartment of apartments) {
-          if (apartment.exists) apartmentCodes.set(apartment.id, {
-            sourceCode: apartment.data()?.sourceCode || apartment.id,
-            publicNumber: apartment.data()?.publicNumber,
+          apartmentCodes.set(apartment.id, {
+            sourceCode: apartment.sourceCode || apartment.id,
+            publicNumber: apartment.publicNumber,
           });
         }
       }

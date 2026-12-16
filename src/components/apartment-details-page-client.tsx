@@ -59,6 +59,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { setApartmentFavorite } from "@/lib/favorites-client";
+import { getApartmentById } from "@/lib/data-client";
+import { maskPublicAddressInText } from "@/lib/seo-content-cleaner";
+import { buildSearchHref } from "@/lib/districts";
 import ApartmentCard from "@/components/apartment-card";
 import ApartmentImageGallery from "@/components/apartment-image-gallery";
 import ApartmentInformation from "@/components/apartment-information";
@@ -383,7 +386,7 @@ function RelatedApartments({ related }: { related: Apartment[] }) {
   if (related.length === 0) return null;
 
   return (
-    <div className="py-8 md:py-16">
+    <div id="similar-apartments" className="py-8 md:py-16 scroll-mt-20">
       <div className="container mx-auto px-4 md:px-6">
         <div className="rounded-[2.5rem] bg-gray-50/65 p-6 md:p-10 border border-gray-100/80 shadow-sm relative">
           <div className="flex items-center justify-between mb-4 md:mb-8">
@@ -462,9 +465,28 @@ export default function ApartmentDetailsPageClient({
   const router = useRouter();
 
   const [apartment, setApartment] = useState<Apartment>(initialApartment);
+  const isAdmin = userData?.role === "admin" || userData?.role === "director";
+  const isCollaborator =
+    userData?.role === "collaborator" || userData?.role === "agent" || isAdmin;
+  const canHydrateFull = Boolean(
+    user && (isCollaborator || userData?.role === "landlord"),
+  );
+
   useEffect(() => {
     setApartment(initialApartment);
-  }, [initialApartment]);
+    if (!canHydrateFull) return;
+    let cancelled = false;
+    void getApartmentById(initialApartment.id, { role: userData?.role }).then(
+      (fullApt) => {
+        if (!cancelled && fullApt) {
+          setApartment(fullApt);
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [initialApartment, canHydrateFull, userData?.role]);
   const apartmentId = apartment.id;
   const compared = isCompared(apartmentId);
   const inProposalCart = isInProposalCart(apartmentId);
@@ -508,8 +530,6 @@ export default function ApartmentDetailsPageClient({
     setShareOpen(true);
   };
 
-  const isAdmin = (userData?.role === "admin" || userData?.role === "director");
-  const isCollaborator = userData?.role === "collaborator" || userData?.role === "agent" || isAdmin;
   const displaySourceCode = getDisplaySourceCode(
     apartment.sourceCode,
     userData?.role,
@@ -1023,6 +1043,12 @@ export default function ApartmentDetailsPageClient({
   })();
 
   const availability = getApartmentAvailabilityStatus(apartment);
+  const isRented =
+    apartment.status === "rented" || availability.state === "rented";
+  const similarSearchHref = buildSearchHref({
+    districts: apartment.district ? [apartment.district] : [],
+    available: true,
+  });
   const formattedPrice =
     typeof apartment.price === "number"
       ? `₫${(apartment.price * 1000000).toLocaleString("vi-VN")}`
@@ -1248,6 +1274,41 @@ export default function ApartmentDetailsPageClient({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-0 lg:gap-10">
             <div className="lg:col-span-8">
               <div className="pt-5 pb-5 md:pt-1 md:pb-6 space-y-4">
+                {isRented && (
+                  <div
+                    role="status"
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/90 px-4 py-3.5 text-amber-950"
+                  >
+                    <div className="space-y-0.5">
+                      <p className="text-sm font-bold text-stone-900">
+                        Căn hộ này vừa được cho thuê
+                      </p>
+                      <p className="text-xs text-stone-600">
+                        {availability.expectedAvailableShort
+                          ? `Dự kiến trống từ ${availability.expectedAvailableShort}. Xem thêm các căn tương tự còn trống bên dưới.`
+                          : "Tham khảo các căn hộ tương tự cùng khu vực và tầm giá bên dưới."}
+                      </p>
+                    </div>
+                    {initialRelated.length > 0 ? (
+                      <a
+                        href="#similar-apartments"
+                        className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-stone-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-stone-800 transition-colors"
+                      >
+                        Xem căn hộ tương tự
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </a>
+                    ) : (
+                      <Link
+                        href={similarSearchHref}
+                        className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-stone-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-stone-800 transition-colors"
+                      >
+                        Xem căn hộ tương tự
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </Link>
+                    )}
+                  </div>
+                )}
+
                 {/* Dải meta trên tiêu đề: Hạng mục + Trạng thái + Mã căn */}
                 <div className="space-y-2.5">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1281,7 +1342,11 @@ export default function ApartmentDetailsPageClient({
                   <h1 className="text-[22px] md:text-[30px] font-bold text-stone-900 leading-[1.24] tracking-[-0.02em] font-airbnb">
                     {isCollaborator
                       ? apartment.title
-                      : apartment.aiContent?.seoTitle || apartment.title}
+                      : maskPublicAddressInText(
+                          apartment.aiContent?.seoTitle || apartment.title,
+                          apartment.district,
+                          apartment.address,
+                        )}
                   </h1>
                 </div>
 
@@ -1533,6 +1598,7 @@ export default function ApartmentDetailsPageClient({
                 statusTextColor={statusTextColor}
                 statusDotColor={statusDotColor}
                 hideMobileBar={isGalleryLightboxOpen}
+                hasSimilarApartments={initialRelated.length > 0}
                 adminControls={adminQuickControlsNode}
               />
             </div>

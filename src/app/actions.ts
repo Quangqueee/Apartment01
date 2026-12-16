@@ -4,13 +4,25 @@ import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { getStorage, ref, deleteObject } from "firebase/storage";
+import { FieldValue } from "firebase-admin/firestore";
+import { adminDb } from "@/firebase/admin-init";
+import {
+  maskPublicAddressInMultilineText,
+  splitApartmentWritePayload,
+} from "@/lib/apartment-pii";
+import {
+  getFullApartmentServer,
+  hydrateApartmentsWithPrivateServer,
+} from "@/lib/apartment-pii-server";
+import {
+  cleanSeoTitle,
+  dedupeApartmentHighlights,
+  maskPublicAddressInText,
+  stripSensitiveSeoText,
+} from "@/lib/seo-content-cleaner";
 import { generateSearchKeywords } from "@/lib/utils";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
 import {
-  createApartment,
-  updateApartment,
-  deleteApartment as deleteApartmentFromDb,
-  getApartmentById,
   getApartments,
   getCachedHomeApartmentsPage,
   getCachedLoadMoreApartments,
@@ -27,7 +39,7 @@ import {
 } from "@/ai/flows/generate-listing-summary";
 import { firebaseApp } from "@/firebase/server-init";
 import { Apartment } from "@/lib/types";
-import { Timestamp, doc, getDoc, setDoc, collection, getDocs, updateDoc, deleteField, writeBatch } from "firebase/firestore";
+import { Timestamp, doc, setDoc, collection, getDocs, updateDoc, writeBatch } from "firebase/firestore";
 import { ADMIN_PATH, MAX_APARTMENT_IMAGES } from "@/lib/constants";
 import { firestore } from "@/firebase/server-init";
 
@@ -191,36 +203,67 @@ export async function createOrUpdateApartmentAction(
   let apartmentId = id;
 
   try {
-    let existingApartment: any = null;
+    let existingApartment: Apartment | null = null;
     let existingImageUrls: string[] | undefined = undefined;
 
     if (apartmentId) {
-      existingApartment = await getApartmentById(apartmentId);
+      existingApartment = await getFullApartmentServer(apartmentId);
       existingImageUrls = existingApartment?.imageUrls;
     }
 
     const finalImageUrls = await uploadAndCleanupImages(parsedImageUrls.data, existingImageUrls);
-    const textToSearch = `${data.title} ${data.address} ${data.sourceCode}`.trim();
-    const searchKeywords = generateSearchKeywords(textToSearch);
-
-    const apartmentDataWithTimestamp = {
-      ...data,
-      aiContent: aiContent || null, 
-      imageUrls: finalImageUrls,
-      searchKeywords: searchKeywords,
-      updatedAt: Timestamp.now(),
-    };
+    const nowTs = FieldValue.serverTimestamp();
+    const batch = adminDb.batch();
 
     if (apartmentId) {
-      await updateApartment(apartmentId, apartmentDataWithTimestamp);
+      const { publicDoc, contactDoc, staffDoc } = splitApartmentWritePayload(
+        {
+          ...data,
+          aiContent: aiContent || null,
+          imageUrls: finalImageUrls,
+        },
+        {
+          publicNumber: existingApartment?.publicNumber ?? null,
+          updatedAt: nowTs,
+        },
+      );
+      const aptRef = adminDb.doc(`apartments/${apartmentId}`);
+      batch.set(
+        aptRef,
+        {
+          ...publicDoc,
+          address: FieldValue.delete(),
+          landlordPhoneNumber: FieldValue.delete(),
+          contactPhone: FieldValue.delete(),
+          sourceCode: FieldValue.delete(),
+          commission: FieldValue.delete(),
+          adminNotes: FieldValue.delete(),
+          listingSummary: FieldValue.delete(),
+          actualLandlordPhone: FieldValue.delete(),
+          ownerPhone: FieldValue.delete(),
+        },
+        { merge: true },
+      );
+      batch.set(adminDb.doc(`apartments/${apartmentId}/private/contact`), contactDoc, { merge: true });
+      batch.set(adminDb.doc(`apartments/${apartmentId}/private/staff`), staffDoc, { merge: true });
+      await batch.commit();
     } else {
-      const newApartmentData = {
-        ...apartmentDataWithTimestamp,
-        submissionStatus: "published" as const,
-        createdAt: Timestamp.now(),
-      };
-      const newApartment = await createApartment(newApartmentData as Omit<Apartment, "id">);
-      apartmentId = newApartment.id;
+      const newRef = adminDb.collection("apartments").doc();
+      apartmentId = newRef.id;
+      const { publicDoc, contactDoc, staffDoc } = splitApartmentWritePayload(
+        {
+          ...data,
+          aiContent: aiContent || null,
+          imageUrls: finalImageUrls,
+          submissionStatus: "published",
+          createdAt: nowTs,
+        },
+        { updatedAt: nowTs },
+      );
+      batch.create(newRef, publicDoc);
+      batch.set(adminDb.doc(`apartments/${apartmentId}/private/contact`), contactDoc);
+      batch.set(adminDb.doc(`apartments/${apartmentId}/private/staff`), staffDoc);
+      await batch.commit();
     }
   } catch (error) {
     console.error("Database error:", error);
@@ -234,7 +277,7 @@ export async function createOrUpdateApartmentAction(
 export async function deleteApartmentAction(id: string) {
   if (!id) return { error: "ID is required" };
   try {
-    const apartment = await getApartmentById(id);
+    const apartment = await getFullApartmentServer(id);
     if (apartment && apartment.imageUrls.length > 0) {
       await Promise.all(apartment.imageUrls.map(async (url) => {
         try {
@@ -247,7 +290,11 @@ export async function deleteApartmentAction(id: string) {
         }
       }));
     }
-    await deleteApartmentFromDb(id);
+    await Promise.all([
+      adminDb.doc(`apartments/${id}/private/contact`).delete().catch(() => {}),
+      adminDb.doc(`apartments/${id}/private/staff`).delete().catch(() => {}),
+    ]);
+    await adminDb.doc(`apartments/${id}`).delete();
     await revalidateApartmentListings(id);
     return { success: true };
   } catch (error) {
@@ -376,6 +423,8 @@ export async function fetchApartmentsAction(options: {
   category?: string;
   priceRange?: string;
   roomType?: string;
+  availability?: string;
+  tags?: string;
   page?: number;
   limit?: number;
   sortBy?: string;
@@ -392,6 +441,8 @@ export async function fetchApartmentsAction(options: {
       !options.category &&
       !options.priceRange &&
       !options.roomType &&
+      !options.availability &&
+      !options.tags &&
       (!options.sortBy || options.sortBy === "newest");
 
     let result;
@@ -407,6 +458,8 @@ export async function fetchApartmentsAction(options: {
         options.sortBy || "newest",
         options.cursor.trim(),
         (options.category || "").trim(),
+        (options.availability || "").trim(),
+        (options.tags || "").trim(),
       );
     } else if (isHomeDefault && !options.cursor && page > 1) {
       const homePage = await getCachedHomeApartmentsPage(page, pageSize);
@@ -421,6 +474,8 @@ export async function fetchApartmentsAction(options: {
         category: options.category,
         priceRange: options.priceRange,
         roomType: options.roomType,
+        availability: options.availability,
+        tags: options.tags,
         page,
         limit: pageSize,
         sortBy: options.sortBy,
@@ -543,16 +598,35 @@ export async function updateUserProfileAction(userId: string, values: z.infer<ty
 
 export async function getUnmigratedApartmentsAction() {
   try {
-    const apartmentsCol = collection(firestore, "apartments");
-    const querySnapshot = await getDocs(apartmentsCol);
+    const querySnapshot = await adminDb.collection("apartments").get();
     const unmigrated: { id: string; textToSearch: string }[] = [];
 
     for (const docSnap of querySnapshot.docs) {
       const data = docSnap.data();
       if (!data.searchKeywords || data.searchKeywords.length === 0) {
+        const district = typeof data.district === "string" ? data.district.trim() : "";
+        const publicTitle = maskPublicAddressInText(
+          typeof data.title === "string" ? data.title : "",
+          district,
+          typeof data.address === "string" ? data.address : "",
+        );
+        const pubNum = data.publicNumber;
+        const publicCodeTokens =
+          typeof pubNum === "number" && Number.isSafeInteger(pubNum) && pubNum > 0
+            ? `HR-${String(pubNum).padStart(6, "0")} HR${String(pubNum).padStart(6, "0")} ${pubNum}`
+            : "";
         unmigrated.push({
           id: docSnap.id,
-          textToSearch: `${data.title || ""} ${data.address || ""} ${data.sourceCode || ""}`.trim(),
+          textToSearch: [
+            publicTitle,
+            district,
+            typeof data.roomType === "string" ? data.roomType.trim() : "",
+            typeof data.category === "string" ? data.category.trim() : "",
+            publicCodeTokens,
+          ]
+            .filter(Boolean)
+            .join(" ")
+            .trim(),
         });
       }
     }
@@ -565,12 +639,14 @@ export async function getUnmigratedApartmentsAction() {
 
 export async function migrateApartmentsBatchAction(batch: { id: string; textToSearch: string }[]) {
   try {
-    const promises = batch.map(async (item) => {
+    const adminBatch = adminDb.batch();
+    for (const item of batch) {
       const searchKeywords = generateSearchKeywords(item.textToSearch);
-      const docRef = doc(firestore, "apartments", item.id);
-      await updateDoc(docRef, { searchKeywords });
-    });
-    await Promise.all(promises);
+      adminBatch.update(adminDb.doc(`apartments/${item.id}`), { searchKeywords });
+    }
+    if (batch.length > 0) {
+      await adminBatch.commit();
+    }
     return { success: true };
   } catch (error) {
     console.error("Lỗi khi đồng bộ Batch:", error);
@@ -584,34 +660,33 @@ export async function migrateApartmentsBatchAction(batch: { id: string; textToSe
 
 export async function getUnmigratedAiApartmentsAction() {
   try {
-    const apartmentsCol = collection(firestore, "apartments");
-    const querySnapshot = await getDocs(apartmentsCol);
-    const unmigrated: { id: string; aptData: any }[] = [];
-
-    for (const docSnap of querySnapshot.docs) {
+    const querySnapshot = await adminDb.collection("apartments").get();
+    const needsAiSnaps = querySnapshot.docs.filter((docSnap) => {
       const data = docSnap.data();
-
-      // Cần migration nếu chưa có aiContent HOẶC vẫn còn sót listingSummary/seoTitle ở cấp gốc
       const hasAiContent = data.aiContent && data.aiContent.description;
       const hasLegacyRootData = !!data.listingSummary || !!data.seoTitle || !!data.seoDescription;
+      return !hasAiContent || hasLegacyRootData;
+    });
+    const rawById = new Map(needsAiSnaps.map((d) => [d.id, d.data()]));
+    const hydrated = await hydrateApartmentsWithPrivateServer(needsAiSnaps);
+    const unmigrated: { id: string; aptData: any }[] = hydrated.map((apt) => {
+      const raw = rawById.get(apt.id) || {};
+      return {
+        id: apt.id,
+        aptData: {
+          ...raw,
+          ...apt,
+          title: apt.title || "Căn hộ cho thuê",
+          roomType: apt.roomType || "studio",
+          district: apt.district || "Hà Nội",
+          address: apt.address || "",
+          price: apt.price || 0,
+          area: apt.area || 0,
+          detailedInformation: apt.details || "",
+        },
+      };
+    });
 
-      if (!hasAiContent || hasLegacyRootData) {
-        unmigrated.push({
-          id: docSnap.id,
-          aptData: {
-            ...data, 
-            title: data.title || "Căn hộ cho thuê",
-            roomType: data.roomType || "studio",
-            district: data.district || "Hà Nội",
-            address: data.address || "",
-            price: data.price || 0,
-            area: data.area || 0,
-            detailedInformation: data.details || "",
-          },
-        });
-      }
-    }
-    
     return JSON.parse(JSON.stringify({ success: true, data: unmigrated }));
   } catch (error) {
     console.error("Lỗi khi quét danh sách căn hộ cho AI:", error);
@@ -642,9 +717,15 @@ export async function migrateAiApartmentsBatchAction(
     deposit?: string;
     minimumLease?: string;
   }> = [];
+  const metaById = new Map<string, { district: string; address: string; tags: string[] }>();
 
   for (const item of batch) {
     const data = item.aptData;
+    const district = typeof data.district === "string" ? data.district : "Hà Nội";
+    const address = typeof data.address === "string" ? data.address : "";
+    const tags = Array.isArray(data.tags) ? data.tags : [];
+    metaById.set(item.id, { district, address, tags });
+
     if (data.listingSummary || data.seoTitle || data.seoDescription) {
       legacyEntries.push({ id: item.id, data });
     } else {
@@ -652,13 +733,13 @@ export async function migrateAiApartmentsBatchAction(
         id: item.id,
         title: data.title || "Căn hộ cho thuê",
         roomType: data.roomType || "studio",
-        district: data.district || "Hà Nội",
-        address: data.title ? "" : data.address || "",
+        district,
+        address: data.title ? "" : address,
         price: Number(data.price) || 0,
         area: Number(data.area) || 0,
         detailedInformation: data.detailedInformation || data.details || "",
         category: data.category,
-        tags: Array.isArray(data.tags) ? data.tags : [],
+        tags,
         electricityFee: data.electricityFee,
         waterFee: data.waterFee,
         internetFee: data.internetFee,
@@ -678,27 +759,39 @@ export async function migrateAiApartmentsBatchAction(
   }
 
   try {
-    const firestoreBatch = writeBatch(firestore);
+    const adminBatch = adminDb.batch();
+    const nowTs = FieldValue.serverTimestamp();
     let writeCount = 0;
 
     for (const { id, data } of legacyEntries) {
+      const meta = metaById.get(id) || { district: "", address: "", tags: [] };
       const parsedHighlights: string[] = Array.isArray(data.highlights)
         ? data.highlights
         : typeof data.highlights === "string"
           ? data.highlights.split("\n").filter((h: string) => h.trim() !== "")
           : [];
-      firestoreBatch.update(doc(firestore, "apartments", id), {
+      adminBatch.update(adminDb.doc(`apartments/${id}`), {
         aiContent: {
-          seoTitle: data.seoTitle || data.title || "",
-          seoDescription: data.seoDescription || "",
-          description: data.listingSummary || "",
-          highlights: parsedHighlights,
-          updatedAt: Timestamp.now(),
+          seoTitle: cleanSeoTitle(
+            maskPublicAddressInText(data.seoTitle || data.title || "", meta.district, meta.address),
+            meta.district,
+          ),
+          seoDescription: stripSensitiveSeoText(
+            maskPublicAddressInText(data.seoDescription || "", meta.district, meta.address),
+          ),
+          description: stripSensitiveSeoText(
+            maskPublicAddressInMultilineText(data.listingSummary || "", meta.district, meta.address),
+          ),
+          highlights: dedupeApartmentHighlights(parsedHighlights, {
+            tags: meta.tags,
+            includeTagLabels: false,
+          }),
+          updatedAt: nowTs,
         },
-        listingSummary: deleteField(),
-        seoTitle: deleteField(),
-        seoDescription: deleteField(),
-        highlights: deleteField(),
+        listingSummary: FieldValue.delete(),
+        seoTitle: FieldValue.delete(),
+        seoDescription: FieldValue.delete(),
+        highlights: FieldValue.delete(),
       });
       writeCount += 1;
     }
@@ -706,20 +799,31 @@ export async function migrateAiApartmentsBatchAction(
     for (const target of aiTargets) {
       const aiResult = aiResultMap.results[target.id];
       if (!aiResult) continue;
-      firestoreBatch.update(doc(firestore, "apartments", target.id), {
+      const meta = metaById.get(target.id) || { district: target.district, address: "", tags: [] };
+      adminBatch.update(adminDb.doc(`apartments/${target.id}`), {
         aiContent: {
-          seoTitle: aiResult.seoTitle || "",
-          seoDescription: aiResult.seoDescription || "",
-          description: aiResult.description || "",
-          highlights: aiResult.highlights || [],
-          updatedAt: Timestamp.now(),
+          seoTitle: cleanSeoTitle(
+            maskPublicAddressInText(aiResult.seoTitle || "", meta.district, meta.address),
+            meta.district,
+          ),
+          seoDescription: stripSensitiveSeoText(
+            maskPublicAddressInText(aiResult.seoDescription || "", meta.district, meta.address),
+          ),
+          description: stripSensitiveSeoText(
+            maskPublicAddressInMultilineText(aiResult.description || "", meta.district, meta.address),
+          ),
+          highlights: dedupeApartmentHighlights(aiResult.highlights || [], {
+            tags: meta.tags,
+            includeTagLabels: false,
+          }),
+          updatedAt: nowTs,
         },
       });
       writeCount += 1;
     }
 
     if (writeCount > 0) {
-      await firestoreBatch.commit();
+      await adminBatch.commit();
     }
   } catch (error) {
     console.error("Lỗi khi ghi batch AI migration:", error);

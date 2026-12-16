@@ -6,6 +6,8 @@ import { getApartmentAvailabilityStatus } from "./apartment-availability";
 import { getPublicListingCode } from "./source-code";
 import {
   dedupeApartmentHighlights,
+  maskPublicAddressInText,
+  sanitizeDisplayAddressFromExact,
   stripSensitiveSeoText,
 } from "./seo-content-cleaner";
 import type { Apartment } from "./types";
@@ -50,13 +52,15 @@ export function buildSafePublicLocation(
     return cleanDistrict ? `Khu vực ${cleanDistrict}, Hà Nội` : "Hà Nội";
   }
 
-  // Che số nhà + ngõ/ngách đầu dòng (VD: "12/34/56 Lạc Long Quân, Tây Hồ" -> "Khu vực Lạc Long Quân, Tây Hồ")
-  const stripped = rawTitle
+  // Dùng lại bộ che & chuẩn hóa địa chỉ công khai cho cả đầu chuỗi lẫn giữa câu, bỏ thêm ngõ có số để không lộ ngõ trong link chia sẻ
+  const masked = maskPublicAddressInText(rawTitle, cleanDistrict);
+  const stripped = sanitizeDisplayAddressFromExact(masked)
     .replace(
-      /^(?:số\s*nhà|so\s*nha|số|so|sn)?\s*\d+[a-zA-Z]?(?:[\s/\-.]+\d+[a-zA-Z]?)*\s*(?:(?:ngõ|ngo|ngách|ngach|hẻm|hem)\s*\d+[a-zA-Z]?(?:[\s/\-.]+\d+[a-zA-Z]?)*\s*)?(?:đường|duong|phố|pho)?\s*/i,
+      /(?:^|(?<=[\s,;(\-–—]))(?:ng[oõ]|ngo)\s+\d+[a-zA-Z]?(?:\s*,\s*|\s+)/gi,
       "",
     )
-    .replace(/^[,.\-\s]+/, "")
+    .replace(/\s{2,}/g, " ")
+    .replace(/^[,.\-\s]+|[,.\-\s]+$/g, "")
     .trim();
 
   if (stripped.length >= 4) {

@@ -24,7 +24,7 @@ import {
 import { unstable_cache } from "next/cache";
 import { firestore } from "@/firebase/server-init";
 import { adminDb } from "@/firebase/admin-init";
-import { Apartment, ApartmentCategory, Favorite, UserProfile } from "./types";
+import { Apartment, ApartmentCategory, Favorite, FeatureTag, UserProfile } from "./types";
 import {
   planApartmentTextSearch,
   matchesAllSearchTokens,
@@ -71,6 +71,8 @@ export async function getApartments(
     category?: string;
     priceRange?: string;
     roomType?: string;
+    availability?: string;
+    tags?: string | string[];
     page?: number;
     limit?: number;
     sortBy?: string;
@@ -87,6 +89,8 @@ export async function getApartments(
     category,
     priceRange,
     roomType,
+    availability,
+    tags,
     page = 1,
     limit: pageSize = 9,
     sortBy = "newest",
@@ -122,6 +126,23 @@ export async function getApartments(
   const matchesCategory = (apt: Apartment) =>
     categoryArray.length === 0 ||
     categoryArray.includes(normalizeApartmentCategory(apt.category));
+  const onlyAvailable = availability === "available" || sortBy === "available";
+  const tagsArray = (
+    Array.isArray(tags)
+      ? tags
+      : typeof tags === "string"
+        ? tags.split(",")
+        : []
+  )
+    .map((t) => t.trim())
+    .filter((t) => t && t !== "all");
+  const matchesAvailability = (apt: Apartment) =>
+    !onlyAvailable || getApartmentAvailabilityStatus(apt).state === "available";
+  const matchesTags = (apt: Apartment) =>
+    tagsArray.length === 0 ||
+    tagsArray.every(
+      (tag) => Array.isArray(apt.tags) && apt.tags.includes(tag as FeatureTag),
+    );
 
   // Firestore giới hạn toán tử 'in' tối đa 30 giá trị/query — chặn sớm thay vì
   // tự ý chia nhỏ thành nhiều query (cần bàn thêm nếu gặp trường hợp này).
@@ -174,7 +195,8 @@ export async function getApartments(
             && (!roomTypeArray.length || roomTypeArray.includes(apartment.roomType))
             && matchesCategory(apartment)
             && (!price || isPriceInRange(apartment.price, price))
-            && (sortBy !== "available" || getApartmentAvailabilityStatus(apartment).state === "available");
+            && matchesAvailability(apartment)
+            && matchesTags(apartment);
           return { apartments: match && page <= 1 ? [apartment] : [], totalResults: match ? 1 : 0, nextCursor: null };
         }
       }
@@ -193,7 +215,8 @@ export async function getApartments(
           && (!roomTypeArray.length || roomTypeArray.includes(apartment.roomType))
           && matchesCategory(apartment)
           && (!price || isPriceInRange(apartment.price, price))
-          && (sortBy !== "available" || getApartmentAvailabilityStatus(apartment).state === "available");
+          && matchesAvailability(apartment)
+          && matchesTags(apartment);
         return { apartments: matches && page <= 1 ? [apartment] : [], totalResults: matches ? 1 : 0, nextCursor: null };
       }
     } catch (error) { console.error("Public listing code lookup failed:", error); }
@@ -294,6 +317,9 @@ export async function getApartments(
     if (parsedPriceRange && !isPriceInRange(apt.price, parsedPriceRange)) {
       return false;
     }
+    if (!matchesAvailability(apt) || !matchesTags(apt)) {
+      return false;
+    }
     return true;
   };
 
@@ -307,11 +333,6 @@ export async function getApartments(
     );
     const snap = await getDocs(simpleBase);
     let matched = snap.docs.map(toApartment).filter(matchesAllFiltersInMemory);
-    if (sortBy === "available") {
-      matched = matched.filter(
-        (apt) => getApartmentAvailabilityStatus(apt).state === "available",
-      );
-    }
     if (searchPlan) {
       const scored = matched
         .map((apt) => ({
@@ -347,7 +368,19 @@ export async function getApartments(
         return b.score - a.score;
       });
       matched = scored.map((entry) => entry.apt);
-    } else if (sortBy === "available" || sortBy === "newest" || !sortBy) {
+    } else if (sortBy === "price-asc") {
+      matched.sort(
+        (a, b) =>
+          (a.price || 0) - (b.price || 0) ||
+          getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
+      );
+    } else if (sortBy === "price-desc") {
+      matched.sort(
+        (a, b) =>
+          (b.price || 0) - (a.price || 0) ||
+          getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
+      );
+    } else {
       matched.sort(
         (a, b) => getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
       );
@@ -380,11 +413,8 @@ export async function getApartments(
       const rankCandidates = (pool: Apartment[]) =>
         pool
           .filter(matchesCategory)
-          .filter(
-            (apt) =>
-              sortBy !== "available" ||
-              getApartmentAvailabilityStatus(apt).state === "available",
-          )
+          .filter(matchesAvailability)
+          .filter(matchesTags)
           .map((apt) => ({
             apt,
             score: scoreApartmentSearchMatch(
@@ -451,17 +481,31 @@ export async function getApartments(
   if (categoryArray.length > 0 && !pushCategoryToFirestore) {
     try {
       const snapshot = await getDocs(buildSortedQuery());
-      let matched = snapshot.docs.map(toApartment).filter(matchesCategory);
-      if (sortBy === "available") {
-        matched = matched
-          .filter(
-            (apt) => getApartmentAvailabilityStatus(apt).state === "available",
-          )
-          .sort(
-            (a, b) =>
-              getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
-          );
-      } else if (isFilteringPrice && sortBy !== "price-asc" && sortBy !== "price-desc") {
+      const matched = snapshot.docs
+        .map(toApartment)
+        .filter(
+          (apt) =>
+            matchesCategory(apt) &&
+            matchesAvailability(apt) &&
+            matchesTags(apt),
+        );
+      if (sortBy === "price-asc") {
+        matched.sort(
+          (a, b) =>
+            (a.price || 0) - (b.price || 0) ||
+            getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
+        );
+      } else if (sortBy === "price-desc") {
+        matched.sort(
+          (a, b) =>
+            (b.price || 0) - (a.price || 0) ||
+            getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
+        );
+      } else if (
+        onlyAvailable ||
+        tagsArray.length > 0 ||
+        (isFilteringPrice && sortBy !== "price-asc" && sortBy !== "price-desc")
+      ) {
         matched.sort(
           (a, b) => getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
         );
@@ -477,8 +521,8 @@ export async function getApartments(
     }
   }
 
-  // Trình xem chỉ các căn "Đang trống" (lọc theo availability state trên ứng dụng, giữ sắp xếp mới nhất)
-  if (sortBy === "available") {
+  // Lọc các căn "Đang trống" hoặc theo tag tiện ích (pet_friendly, lake_view) độc lập với sortBy
+  if (onlyAvailable || tagsArray.length > 0) {
     try {
       const snapshot = await getDocs(query(buildSortedQuery(), limit(2000)));
       const matched = snapshot.docs
@@ -486,14 +530,27 @@ export async function getApartments(
         .filter(
           (apt) =>
             matchesCategory(apt) &&
-            getApartmentAvailabilityStatus(apt).state === "available",
+            matchesAvailability(apt) &&
+            matchesTags(apt),
         )
-        .sort(
-          (a, b) => getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
-        );
+        .sort((a, b) => {
+          if (sortBy === "price-asc") {
+            return (
+              (a.price || 0) - (b.price || 0) ||
+              getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a)
+            );
+          }
+          if (sortBy === "price-desc") {
+            return (
+              (b.price || 0) - (a.price || 0) ||
+              getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a)
+            );
+          }
+          return getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a);
+        });
       return paginateSlice(matched, matched.length);
     } catch (error) {
-      console.error("Available-only apartment query failed, using fallback:", error);
+      console.error("Availability/tag-filtered apartment query failed, using fallback:", error);
       return await fallbackQueryAndFilter();
     }
   }
@@ -681,9 +738,12 @@ export const getCachedHomeApartments = unstable_cache(
       limit: 12,
       sortBy: "newest",
     });
-    return cloneListingPage(result);
+    return cloneListingPage({
+      ...result,
+      apartments: result.apartments.map(toApartmentCardPayload),
+    });
   },
-  ["home-apartments-v4"],
+  ["home-apartments-v5"],
   { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
 );
 
@@ -700,10 +760,11 @@ export const getCachedHomeApartmentsPage = unstable_cache(
     });
     return cloneListingPage({
       ...result,
+      apartments: result.apartments.map(toApartmentCardPayload),
       totalResults: home.totalResults,
     });
   },
-  ["home-apartments-page-v5"],
+  ["home-apartments-page-v6"],
   { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
 );
 
@@ -720,6 +781,8 @@ export const getCachedPublishedApartments = unstable_cache(
     cursor: string,
     before: string,
     category = "",
+    availability = "",
+    tags = "",
   ) => {
     const result = await getApartments({
       query: queryText || undefined,
@@ -727,15 +790,20 @@ export const getCachedPublishedApartments = unstable_cache(
       category: category || undefined,
       priceRange: priceRange || undefined,
       roomType: roomType || undefined,
+      availability: availability || undefined,
+      tags: tags || undefined,
       page,
       limit: pageSize,
       sortBy: sortBy || undefined,
       cursor: cursor || undefined,
       before: before || undefined,
     });
-    return cloneListingPage(result);
+    return cloneListingPage({
+      ...result,
+      apartments: result.apartments.map(toApartmentCardPayload),
+    });
   },
-  ["published-apartments-v4"],
+  ["published-apartments-v5"],
   { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
 );
 
@@ -756,6 +824,8 @@ export const getCachedLoadMoreApartments = unstable_cache(
     sortBy: string,
     cursor: string,
     category = "",
+    availability = "",
+    tags = "",
   ) => {
     const result = await getApartments({
       query: queryText || undefined,
@@ -763,6 +833,8 @@ export const getCachedLoadMoreApartments = unstable_cache(
       category: category || undefined,
       priceRange: priceRange || undefined,
       roomType: roomType || undefined,
+      availability: availability || undefined,
+      tags: tags || undefined,
       page,
       limit: pageSize,
       sortBy: sortBy || "newest",
@@ -775,7 +847,7 @@ export const getCachedLoadMoreApartments = unstable_cache(
       nextCursor: result.nextCursor,
     });
   },
-  ["apartments-load-more-v2"],
+  ["apartments-load-more-v3"],
   { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
 );
 
@@ -983,7 +1055,14 @@ export async function getRelatedApartments(currentApartment: Apartment): Promise
       });
     }
 
-    const scored = filtered.map((apt) => {
+    const isRented = (apt: Apartment) =>
+      apt.status === "rented" ||
+      getApartmentAvailabilityStatus(apt).state === "rented";
+
+    const nonRented = filtered.filter((apt) => !isRented(apt));
+    const candidatePool = nonRented.length >= 4 ? nonRented : filtered;
+
+    const scored = candidatePool.map((apt) => {
       let score = 0;
 
       if (apt.roomType === currentApartment.roomType) score += 5;
@@ -992,13 +1071,15 @@ export async function getRelatedApartments(currentApartment: Apartment): Promise
       const priceScore = Math.max(0, 3 - (priceDiff / priceLimit) * 3);
       score += priceScore;
 
-      return { ...apt, score };
+      return { ...apt, score, rented: isRented(apt) };
     });
 
-    scored.sort((a, b) => b.score - a.score);
+    scored.sort(
+      (a, b) => Number(a.rented) - Number(b.rented) || b.score - a.score,
+    );
 
     const result = scored.slice(0, 8).map((apt) => {
-      const { score, ...rest } = apt;
+      const { score: _score, rented: _rented, ...rest } = apt;
       return rest as Apartment;
     });
 

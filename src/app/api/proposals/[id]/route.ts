@@ -3,12 +3,14 @@ import { FieldValue } from "firebase-admin/firestore";
 import NodeCache from "node-cache";
 import { z } from "zod";
 import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { hydrateApartmentsWithPrivateServer } from "@/lib/apartment-pii-server";
 import {
   buildSafePublicLocation,
   sanitizePublicDetails,
 } from "@/lib/ctv-share-kit";
 import {
   dedupeApartmentHighlights,
+  maskPublicAddressInText,
   stripSensitiveSeoText,
 } from "@/lib/seo-content-cleaner";
 import { getPublicListingCode } from "@/lib/source-code";
@@ -177,7 +179,17 @@ export async function GET(
           : sanitizePublicDetails(a.aiContent?.seoTitle || a.title || "") ||
             buildSafePublicLocation(a.title, a.district);
 
-        const rawHighlights = dedupeApartmentHighlights(a.aiContent?.highlights, {
+        const sourceHighlights = Array.isArray(a.aiContent?.highlights)
+          ? hideAddr
+            ? a.aiContent.highlights.map((h: unknown) =>
+                typeof h === "string"
+                  ? maskPublicAddressInText(h, a.district, a.address)
+                  : h,
+              )
+            : a.aiContent.highlights
+          : a.aiContent?.highlights;
+
+        const rawHighlights = dedupeApartmentHighlights(sourceHighlights, {
           tags: Array.isArray(a.tags) ? a.tags : [],
           includeTagLabels: true,
           maxItems: 6,
@@ -327,23 +339,22 @@ export async function PATCH(
         const pickedSnaps = await adminDb.getAll(
           ...validSelection.map((aptId) => adminDb.doc(`apartments/${aptId}`)),
         );
+        const hydratedPicked = await hydrateApartmentsWithPrivateServer(pickedSnaps);
 
         const pickedCodes: string[] = [];
         const pickedApartmentsRaw: TelegramApartmentRawInfo[] = [];
         const batch = adminDb.batch();
 
-        for (const aptSnap of pickedSnaps) {
-          if (!aptSnap.exists) continue;
-          const apt = aptSnap.data() || {};
-          pickedApartmentsRaw.push(buildApartmentRawInfo(aptSnap.id, apt));
-          const publicCode = getPublicListingCode(aptSnap.id, apt.publicNumber);
+        for (const apt of hydratedPicked) {
+          pickedApartmentsRaw.push(buildApartmentRawInfo(apt.id, apt));
+          const publicCode = getPublicListingCode(apt.id, apt.publicNumber);
           const readablePublicCode =
             publicCode && publicCode !== "Chưa cấp mã"
               ? publicCode
-              : `HR-${aptSnap.id.slice(0, 6).toUpperCase()}`;
+              : `HR-${apt.id.slice(0, 6).toUpperCase()}`;
           pickedCodes.push(readablePublicCode);
 
-          const bookingDocId = `proposal_${id}_${aptSnap.id}`;
+          const bookingDocId = `proposal_${id}_${apt.id}`;
           const noteLines = [
             `[Xác nhận từ giỏ đề xuất ${id}]`,
             parsed.clientFeedback ? parsed.clientFeedback : "",
@@ -354,11 +365,11 @@ export async function PATCH(
             : String(apt.ownerAdminId || "");
 
           const commonFields = {
-            apartmentId: aptSnap.id,
+            apartmentId: apt.id,
             ...(ownerAdminId ? { ownerAdminId } : {}),
-            apartmentCode: String(apt.sourceCode || aptSnap.id),
+            apartmentCode: String(apt.sourceCode || apt.id),
             apartmentPublicNumber: apt.publicNumber || null,
-            apartmentLink: `${origin}/apartments/${aptSnap.id}`,
+            apartmentLink: `${origin}/apartments/${apt.id}`,
             dateTime: effectiveDateTime,
             viewingPreferences: {
               mode: parsed.viewingMode,

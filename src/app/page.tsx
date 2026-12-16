@@ -17,11 +17,26 @@ import { SHORT_TERM_PUBLIC_ACCESS } from "@/lib/constants";
 /** Không nướng HTML lúc build. Data listing nằm trong unstable_cache (tag apartments). */
 export const dynamic = "force-dynamic";
 
+const FALLBACK_DISTRICTS = ["Tây Hồ", "Ba Đình", "Đống Đa", "Cầu Giấy"].map(
+  (name) => ({ name, count: 0 }),
+);
+
 export default async function Home() {
-  const [{ apartments, totalResults }, districtStats] = await Promise.all([
-    getCachedHomeApartments(),
-    getCachedFeaturedDistrictStats(),
-  ]);
+  let apartments: Awaited<ReturnType<typeof getCachedHomeApartments>>["apartments"] = [];
+  let totalResults = 0;
+  let districtStats = FALLBACK_DISTRICTS;
+
+  try {
+    const [homeResult, statsResult] = await Promise.all([
+      getCachedHomeApartments(),
+      getCachedFeaturedDistrictStats(),
+    ]);
+    apartments = homeResult.apartments;
+    totalResults = homeResult.totalResults;
+    districtStats = statsResult;
+  } catch (error) {
+    console.error("Lỗi khi tải dữ liệu trang chủ:", error);
+  }
 
   return (
     <>

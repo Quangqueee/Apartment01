@@ -21,6 +21,12 @@ import { getUnavailableDatesClient } from "@/lib/short-term-data-client";
 import { getStayBookedIntervalsAction } from "@/app/stay-actions";
 import { ROOM_TYPES } from "@/lib/constants";
 import { getDownloadListingCode } from "@/lib/source-code";
+import { maskPublicAddressInMultilineText } from "@/lib/apartment-pii";
+import { sanitizePublicDetails } from "@/lib/ctv-share-kit";
+import {
+  maskPublicAddressInText,
+  stripSensitiveSeoText,
+} from "@/lib/seo-content-cleaner";
 import type { ShortTermApartment } from "@/lib/types";
 
 export default function ShortTermDetailClient({
@@ -51,6 +57,22 @@ export default function ShortTermDetailClient({
   const roomTypeLabel =
     ROOM_TYPES.find((type) => type.value === apartment.roomType)?.label ||
     apartment.roomType;
+  const displayTitle =
+    maskPublicAddressInText(
+      apartment.title,
+      apartment.district,
+      apartment.address,
+    ) ||
+    (apartment.district
+      ? `Căn hộ ngắn hạn tại ${apartment.district}`
+      : "Căn hộ ngắn hạn");
+  const displayDetails = stripSensitiveSeoText(
+    maskPublicAddressInMultilineText(
+      sanitizePublicDetails(apartment.details),
+      apartment.district,
+      apartment.address,
+    ),
+  );
 
   return (
     <div className="flex min-h-screen flex-col bg-white overflow-x-clip">
@@ -75,12 +97,12 @@ export default function ShortTermDetailClient({
                 Căn hộ ngắn hạn · theo giờ / đêm / tuần
               </span>
               <h1 className="text-2xl md:text-3xl font-black tracking-tight text-gray-900">
-                {apartment.title}
+                {displayTitle}
               </h1>
               <p className="mt-2 flex items-center gap-1.5 text-sm text-gray-500">
                 <MapPin className="h-4 w-4" /> {apartment.district}, Hà Nội
               </p>
-              {apartment.buildingName ? <p className="mt-1 text-sm text-gray-600">{apartment.buildingName}{apartment.unitCode ? ` · Phòng ${apartment.unitCode}` : ""}</p> : null}
+              {apartment.buildingName ? <p className="mt-1 text-sm text-gray-600">{apartment.buildingName}</p> : null}
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -149,7 +171,7 @@ export default function ShortTermDetailClient({
                 Mô tả chi tiết
               </h2>
               <p className="whitespace-pre-line text-[15px] leading-relaxed text-gray-600">
-                {apartment.details}
+                {displayDetails}
               </p>
             </div>
 

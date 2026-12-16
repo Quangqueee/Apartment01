@@ -1167,7 +1167,7 @@ export default function ApartmentsPage() {
     const legacyItems: typeof unmigratedAi = [];
     const aiItems: typeof unmigratedAi = [];
     for (const item of unmigratedAi) {
-      const d = item.aptData;
+      const d = item.aptData as Record<string, any>;
       if (d.listingSummary || d.seoTitle || d.seoDescription) {
         legacyItems.push(item);
       } else {
@@ -1180,7 +1180,7 @@ export default function ApartmentsPage() {
         const chunk = legacyItems.slice(i, i + 100);
         const writeRes = await applyAiMigrationBatchClient(
           chunk.map((item) => {
-            const d = item.aptData;
+            const d = item.aptData as Record<string, any>;
             const parsedHighlights: string[] = Array.isArray(d.highlights)
               ? d.highlights
               : typeof d.highlights === "string"

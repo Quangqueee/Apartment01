@@ -4,9 +4,15 @@ const pathModule = require('node:path');
 const { test, before, beforeEach, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { initializeTestEnvironment, assertSucceeds, assertFails } = require('@firebase/rules-unit-testing');
-const { doc, getDoc, setDoc, updateDoc, deleteDoc, collection, query, where, getDocs, serverTimestamp } = require('firebase/firestore');
+const { doc, getDoc, setDoc, updateDoc, deleteDoc, collection, collectionGroup, query, where, getDocs, writeBatch, serverTimestamp } = require('firebase/firestore');
 let env;
-const db = uid => uid ? env.authenticatedContext(uid).firestore() : env.unauthenticatedContext().firestore();
+// Cache one Firestore instance per uid: writeBatch(db(uid)) and doc(db(uid), …) must share the same instance.
+const dbCache = new Map();
+const db = uid => {
+  const key = uid || '__anon__';
+  if (!dbCache.has(key)) dbCache.set(key, uid ? env.authenticatedContext(uid).firestore() : env.unauthenticatedContext().firestore());
+  return dbCache.get(key);
+};
 const path = (uid, name) => doc(db(uid), name);
 before(async () => {
   if (!process.env.FIRESTORE_EMULATOR_HOST) throw new Error('Run with Firebase emulators:exec; live Firebase is never used.');
@@ -22,8 +28,12 @@ beforeEach(async () => {
       'users/customer_a': { role: 'user', ownerAdminId: 'admin_a' },
       'users/ctv_a': { role: 'collaborator', ownerAdminId: 'admin_a' },
       'users/unowned': { role: 'user' },
-      'apartments/apt': { ownerAdminId: 'admin_a', landlordId: 'landlord', submissionStatus: 'published', landlordPhoneNumber: 'DISPLAY' },
-      'apartments/pending': { landlordId: 'landlord', submissionStatus: 'pending' },
+      'apartments/apt': { ownerAdminId: 'admin_a', landlordId: 'landlord', submissionStatus: 'published', title: 'Studio Giáp Nhị', district: 'Hoàng Mai' },
+      'apartments/apt/private/contact': { address: 'Số 4 Ngõ 213 Giáp Nhị', landlordPhoneNumber: 'DISPLAY', contactPhone: '0987654321', adminNotes: 'Internal', landlordId: 'landlord' },
+      'apartments/apt/private/staff': { sourceCode: 'SRC-101', commission: '50%', details: 'Raw details', rawTitle: 'Studio Số 4 Ngõ 213 Giáp Nhị' },
+      'apartments/pending': { landlordId: 'landlord', submissionStatus: 'pending', title: 'Pending studio' },
+      'apartments/pending/private/contact': { address: 'Số 9 Pending', landlordPhoneNumber: '0909998888', landlordId: 'landlord' },
+      'apartments/pending/private/staff': { sourceCode: 'SRC-PEND', commission: '40%' },
       'short_term_apartments/apt': { submissionStatus: 'published', landlordId: 'landlord' },
       'landlordContacts/apartments~apt': { phone: 'PRIVATE' },
       'landlordContacts/short_term_apartments~apt': { phone: 'PRIVATE_SHORT' },
@@ -58,7 +68,15 @@ test('only director reads private phone by ID/list; admin and all other roles fa
   await assertFails(getDocs(collection(db('admin_a'), 'landlordContacts')));
   for (const uid of ['director', 'admin_a', 'viewer']) await assertFails(setDoc(path(uid, 'landlordContacts/apartments~apt'), { phone: '123456789' }));
   const publicDoc = await assertSucceeds(getDoc(path(null, 'apartments/apt')));
-  assert.equal(publicDoc.data().landlordPhoneNumber, 'DISPLAY'); assert.ok(!JSON.stringify(publicDoc.data()).includes('PRIVATE'));
+  const viewerDoc = await assertSucceeds(getDoc(path('viewer', 'apartments/apt')));
+  for (const snap of [publicDoc, viewerDoc]) {
+    const data = snap.data();
+    for (const piiKey of ['address', 'landlordPhoneNumber', 'contactPhone', 'sourceCode', 'commission', 'adminNotes', 'actualLandlordPhone', 'ownerPhone']) {
+      assert.equal(piiKey in data, false, `Public root apartment must omit ${piiKey}`);
+    }
+    assert.ok(!JSON.stringify(data).includes('PRIVATE'));
+    assert.ok(!JSON.stringify(data).includes('DISPLAY'));
+  }
   await assertFails(updateDoc(path('admin_a', 'apartments/apt'), { actualLandlordPhone: '123456789' }));
 });
 test('admin has full operational read/write on customers and schedules while never reading private phone or audit logs', async () => {
@@ -393,4 +411,95 @@ test('agent role only reads/updates assigned bookings and assigned customers in 
   await assertFails(getDoc(path('agent_1', 'landlordContacts/apartments~apt')));
   await assertFails(getDocs(collection(db('agent_1'), 'accessAudit')));
   await assertFails(setDoc(path('agent_1', 'customerWork/users~customer_a'), { assignedAdminId: 'agent_1', status: 'completed', revision: 2 }));
+});
+
+test('apartments root forbids PII fields; /private/{contact,staff} & collectionGroup enforce role/status; guest_consultations create denied', async () => {
+  await env.withSecurityRulesDisabled(async context => {
+    const fsDb = context.firestore();
+    await setDoc(doc(fsDb, 'users/agent_1'), { role: 'agent' });
+    await setDoc(doc(fsDb, 'users/landlord_other'), { role: 'landlord' });
+  });
+
+  // 1. Anonymous & viewer cannot read private/contact or private/staff or collectionGroup('private')
+  for (const uid of [null, 'viewer']) {
+    await assertFails(getDoc(path(uid, 'apartments/apt/private/contact')));
+    await assertFails(getDoc(path(uid, 'apartments/apt/private/staff')));
+    await assertFails(getDocs(collectionGroup(db(uid), 'private')));
+  }
+
+  // 2. CTV & agent read private/staff ONLY when parent apartment is published, fail on pending and private/contact
+  for (const uid of ['ctv_a', 'agent_1']) {
+    await assertSucceeds(getDoc(path(uid, 'apartments/apt/private/staff')));
+    await assertFails(getDoc(path(uid, 'apartments/pending/private/staff')));
+    await assertFails(getDoc(path(uid, 'apartments/apt/private/contact')));
+    await assertFails(getDoc(path(uid, 'apartments/pending/private/contact')));
+    await assertFails(setDoc(path(uid, 'apartments/apt/private/staff'), { sourceCode: 'FORGED' }));
+    await assertFails(getDocs(collectionGroup(db(uid), 'private')));
+  }
+
+  // 3. Landlord batch-creates root + private/contact (getAfter), reads/updates own private/contact, deletes private/* before parent, fails private/staff write
+  const batch = writeBatch(db('landlord'));
+  batch.set(path('landlord', 'apartments/landlord_batch'), {
+    landlordId: 'landlord',
+    submissionStatus: 'pending',
+    title: 'Studio Hoàng Mai',
+  });
+  batch.set(path('landlord', 'apartments/landlord_batch/private/contact'), {
+    address: 'Số 10 Ngõ 5',
+    landlordPhoneNumber: '0912345678',
+    landlordId: 'landlord',
+  });
+  await assertSucceeds(batch.commit());
+  await assertSucceeds(getDoc(path('landlord', 'apartments/landlord_batch/private/contact')));
+  await assertSucceeds(updateDoc(path('landlord', 'apartments/landlord_batch/private/contact'), { contactPhone: '0987654321' }));
+  await assertFails(setDoc(path('landlord', 'apartments/landlord_batch/private/staff'), { sourceCode: 'FORGED' }));
+  await assertFails(updateDoc(path('landlord', 'apartments/apt/private/staff'), { commission: '99%' }));
+  await assertFails(getDoc(path('landlord', 'apartments/apt/private/staff')));
+  await assertFails(getDoc(path('landlord_other', 'apartments/apt/private/contact')));
+  await assertFails(deleteDoc(path('landlord_other', 'apartments/apt/private/contact')));
+
+  // Seed private/staff on landlord_batch so landlord can verify deleting private/contact + private/staff before parent doc
+  await env.withSecurityRulesDisabled(async context => {
+    await setDoc(doc(context.firestore(), 'apartments/landlord_batch/private/staff'), { sourceCode: 'LL-1' });
+  });
+  await assertSucceeds(deleteDoc(path('landlord', 'apartments/landlord_batch/private/contact')));
+  await assertSucceeds(deleteDoc(path('landlord', 'apartments/landlord_batch/private/staff')));
+  await assertSucceeds(deleteDoc(path('landlord', 'apartments/landlord_batch')));
+
+  // 4. Admin & director read/write private/contact, private/staff & collectionGroup('private'), while invalid docId fails
+  for (const uid of ['admin_a', 'director']) {
+    await assertSucceeds(getDoc(path(uid, 'apartments/apt/private/contact')));
+    await assertSucceeds(getDoc(path(uid, 'apartments/apt/private/staff')));
+    await assertSucceeds(updateDoc(path(uid, 'apartments/apt/private/contact'), { adminNotes: `Updated by ${uid}` }));
+    await assertSucceeds(updateDoc(path(uid, 'apartments/apt/private/staff'), { commission: '60%' }));
+    await assertSucceeds(getDocs(collectionGroup(db(uid), 'private')));
+    await assertFails(setDoc(path(uid, 'apartments/apt/private/other'), { foo: 'bar' }));
+  }
+
+  // 5. Root apartments create/update reject every ROOT_PII_FORBIDDEN_FIELDS key
+  for (const piiKey of ['address', 'landlordPhoneNumber', 'contactPhone', 'sourceCode', 'commission', 'adminNotes']) {
+    await assertFails(setDoc(path('admin_a', `apartments/forged_${piiKey}`), {
+      ownerAdminId: 'admin_a',
+      title: 'Clean',
+      [piiKey]: 'leak',
+    }));
+    await assertFails(updateDoc(path('admin_a', 'apartments/apt'), { [piiKey]: 'leak' }));
+    await assertFails(setDoc(path('landlord', `apartments/ll_forged_${piiKey}`), {
+      landlordId: 'landlord',
+      submissionStatus: 'pending',
+      title: 'Clean',
+      [piiKey]: 'leak',
+    }));
+    await assertFails(updateDoc(path('landlord', 'apartments/pending'), { [piiKey]: 'leak' }));
+  }
+
+  // 6. guest_consultations direct client create is completely blocked (server API only)
+  for (const uid of [null, 'viewer', 'admin_a']) {
+    await assertFails(setDoc(path(uid, 'guest_consultations/client_forged'), {
+      name: 'Guest',
+      phone: '0912345678',
+      apartmentId: 'apt',
+      status: 'pending',
+    }));
+  }
 });

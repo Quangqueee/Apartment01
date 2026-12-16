@@ -10,6 +10,8 @@ export const PARTNER_SYNC_HEADERS = {
 
 export const PARTNER_SYNC_MAX_CLOCK_SKEW_MS = 5 * 60 * 1000; // 5 phút chống replay
 
+export type PartnerSyncPayloadMode = "sanitized" | "trusted";
+
 export interface PartnerSyncConfig {
   enabled: boolean;
   siteId: string;
@@ -17,6 +19,7 @@ export interface PartnerSyncConfig {
   targetUrls: string[];
   secret: string;
   allowedOriginSites: string[];
+  payloadMode: PartnerSyncPayloadMode;
 }
 
 export const PARTNER_SYNC_ENDPOINT_PATH = "/api/partner-sync/apartments";
@@ -136,6 +139,13 @@ export function getPartnerSyncConfig(
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
+  const rawPayloadMode = (env.PARTNER_SYNC_PAYLOAD_MODE || "")
+    .trim()
+    .toLowerCase();
+  // Mặc định `trusted`: đối tác (site anh em) nhận đầy đủ thông tin nguồn căn hộ.
+  // Chỉ chuyển sang `sanitized` khi cấu hình rõ PARTNER_SYNC_PAYLOAD_MODE=sanitized.
+  const payloadMode: PartnerSyncPayloadMode =
+    rawPayloadMode === "sanitized" ? "sanitized" : "trusted";
 
   return {
     enabled,
@@ -144,6 +154,7 @@ export function getPartnerSyncConfig(
     targetUrls,
     secret,
     allowedOriginSites,
+    payloadMode,
   };
 }
 
@@ -203,6 +214,22 @@ export type PartnerSyncApartmentPayload = z.infer<
   typeof partnerSyncApartmentPayloadSchema
 >;
 
+export type PartnerSyncOutboundApartmentPayload = Omit<
+  PartnerSyncApartmentPayload,
+  "apartment"
+> & {
+  apartment: Omit<
+    PartnerSyncApartmentPayload["apartment"],
+    "sourceCode" | "address" | "landlordPhoneNumber" | "commission"
+  > &
+    Partial<
+      Pick<
+        PartnerSyncApartmentPayload["apartment"],
+        "sourceCode" | "address" | "landlordPhoneNumber" | "commission"
+      >
+    >;
+};
+
 export type PartnerInboxReviewStatus = "pending" | "approved" | "rejected";
 
 export interface PartnerApartmentInboxItem {
@@ -255,6 +282,9 @@ export const partnerSyncStatusEventItemSchema = z.object({
   title: z.string().trim().max(300).optional().default(""),
   sourceCode: z.string().trim().max(100).optional().default(""),
   address: z.string().trim().max(500).optional().default(""),
+  landlordPhoneNumber: z.string().trim().max(200).optional(),
+  commission: z.union([z.string().max(100), z.number().finite()]).optional(),
+  details: z.string().max(50000).optional(),
   district: z.string().trim().max(150).optional().default(""),
   price: z.number().finite().nonnegative().optional().default(0),
   availabilityCheckedAt: z.string().trim().max(20).optional().default(""),
@@ -290,6 +320,9 @@ export interface PartnerStatusReminderItem {
   title: string;
   sourceCode?: string;
   address?: string;
+  landlordPhoneNumber?: string;
+  commission?: string | number;
+  details?: string;
   district?: string;
   price?: number;
   action: PartnerStatusReminderAction;

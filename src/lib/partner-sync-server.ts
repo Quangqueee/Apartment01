@@ -4,6 +4,8 @@ import {
   adminStorage,
   adminStorageBucketName,
 } from "@/firebase/admin-init";
+import { maskPublicAddressInMultilineText, mergeApartmentPrivateDocs } from "@/lib/apartment-pii";
+import { sanitizePublicDetails } from "@/lib/ctv-share-kit";
 import {
   PARTNER_SYNC_HEADERS,
   PARTNER_SYNC_STATUS_ENDPOINT_PATH,
@@ -15,14 +17,133 @@ import {
   type PartnerStatusReminderAction,
   type PartnerStatusReminderState,
   type PartnerSyncApartmentPayload,
+  type PartnerSyncOutboundApartmentPayload,
   type PartnerSyncOutboxItem,
+  type PartnerSyncPayloadMode,
   type PartnerSyncStatusEventPayload,
 } from "@/lib/partner-sync";
 import { fitPhoneListToLength } from "@/lib/phone-list";
+import {
+  cleanSeoTitle,
+  dedupeApartmentHighlights,
+  maskPublicAddressInText,
+  stripSensitiveSeoText,
+} from "@/lib/seo-content-cleaner";
+import type { Apartment } from "@/lib/types";
 
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024; // 15MB — khớp storage.rules
 const IMAGE_FETCH_TIMEOUT_MS = 15_000;
 const OUTBOUND_FETCH_TIMEOUT_MS = 8_000;
+const PRIVATE_DOCS_CHUNK_SIZE = 100; // 100 căn = 200 refs / lần getAll
+
+type ApartmentPrivateDocs = {
+  contact: Record<string, unknown> | null;
+  staff: Record<string, unknown> | null;
+};
+
+/**
+ * Đọc `/apartments/{id}/private/contact` + `/private/staff` theo lô (Admin SDK).
+ * Sau khi `migrate-apartment-pii.cjs --apply` xóa PII ở root, đây là nguồn duy nhất
+ * của address / landlordPhoneNumber / sourceCode / commission / details thô / rawTitle.
+ */
+async function loadApartmentPrivateDocs(
+  ids: string[],
+): Promise<Map<string, ApartmentPrivateDocs>> {
+  const out = new Map<string, ApartmentPrivateDocs>();
+  const uniqueIds = Array.from(
+    new Set(ids.map((id) => String(id || "").trim()).filter(Boolean)),
+  );
+  for (let i = 0; i < uniqueIds.length; i += PRIVATE_DOCS_CHUNK_SIZE) {
+    const chunk = uniqueIds.slice(i, i + PRIVATE_DOCS_CHUNK_SIZE);
+    const refs = chunk.flatMap((id) => [
+      adminDb.doc(`apartments/${id}/private/contact`),
+      adminDb.doc(`apartments/${id}/private/staff`),
+    ]);
+    const snaps = await adminDb.getAll(...refs);
+    chunk.forEach((id, j) => {
+      const contactSnap = snaps[j * 2];
+      const staffSnap = snaps[j * 2 + 1];
+      out.set(id, {
+        contact: contactSnap?.exists
+          ? ((contactSnap.data() || {}) as Record<string, unknown>)
+          : null,
+        staff: staffSnap?.exists
+          ? ((staffSnap.data() || {}) as Record<string, unknown>)
+          : null,
+      });
+    });
+  }
+  return out;
+}
+
+/**
+ * Ghép dữ liệu root + `/private/{contact,staff}` trước khi đóng gói payload gửi đối tác.
+ * Dữ liệu private được ưu tiên (giống `mergeApartmentPrivateDocs`), root chỉ làm fallback.
+ * Lỗi đọc private không chặn đồng bộ: giữ nguyên dữ liệu caller đã truyền (caller hiện đều truyền bản đã hydrate).
+ */
+export async function hydrateApartmentDataForPartnerSync(
+  apartmentId: string,
+  apartmentData: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  try {
+    const entry = (await loadApartmentPrivateDocs([apartmentId])).get(
+      apartmentId.trim(),
+    );
+    if (!entry || (!entry.contact && !entry.staff)) return apartmentData;
+    return mergeApartmentPrivateDocs(
+      apartmentData as Partial<Apartment>,
+      entry.contact,
+      entry.staff,
+    ) as unknown as Record<string, unknown>;
+  } catch (err) {
+    console.error("partner sync: failed reading apartment private docs:", err);
+    return apartmentData;
+  }
+}
+
+/** Bổ sung đầy đủ thông tin nguồn từ `/private/{contact,staff}` cho từng item nhắc trạng thái. */
+async function enrichStatusItemsWithPrivate(
+  items: PartnerSyncStatusEventPayload["items"],
+): Promise<PartnerSyncStatusEventPayload["items"]> {
+  let privateMap = new Map<string, ApartmentPrivateDocs>();
+  try {
+    privateMap = await loadApartmentPrivateDocs(items.map((it) => it.apartmentId));
+  } catch (err) {
+    console.error("partner sync: failed reading private docs for status items:", err);
+  }
+  return items.map((item) => {
+    const entry = privateMap.get(item.apartmentId.trim());
+    const contact = entry?.contact || {};
+    const staff = entry?.staff || {};
+    const pickString = (value: unknown, fallback: unknown) =>
+      typeof value === "string" && value.trim()
+        ? value
+        : typeof fallback === "string"
+          ? fallback
+          : "";
+    const commissionRaw =
+      staff.commission !== undefined && staff.commission !== null
+        ? staff.commission
+        : item.commission;
+    return {
+      ...item,
+      title: pickString(staff.rawTitle, item.title).trim().slice(0, 300),
+      sourceCode: pickString(staff.sourceCode, item.sourceCode).trim().slice(0, 100),
+      address: pickString(contact.address, item.address).trim().slice(0, 500),
+      landlordPhoneNumber: fitPhoneListToLength(
+        pickString(contact.landlordPhoneNumber, item.landlordPhoneNumber),
+        200,
+      ),
+      commission:
+        typeof commissionRaw === "number" && Number.isFinite(commissionRaw)
+          ? commissionRaw
+          : typeof commissionRaw === "string"
+            ? commissionRaw.slice(0, 100)
+            : "",
+      details: pickString(staff.details, item.details).slice(0, 50000),
+    };
+  });
+}
 
 function extensionFromContentType(contentType: string): string {
   const lower = contentType.toLowerCase();
@@ -64,18 +185,80 @@ function normalizeAiContentForSync(
   };
 }
 
+function sanitizeAiContentForOutbound(
+  raw: unknown,
+  district: string,
+  rawAddress: string,
+  tags: string[],
+): PartnerSyncApartmentPayload["apartment"]["aiContent"] {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const seoTitle = cleanSeoTitle(
+    maskPublicAddressInText(
+      typeof obj.seoTitle === "string" ? obj.seoTitle : "",
+      district,
+      rawAddress,
+    ),
+    district,
+  );
+  const seoDescription = stripSensitiveSeoText(
+    maskPublicAddressInText(
+      typeof obj.seoDescription === "string" ? obj.seoDescription : "",
+      district,
+      rawAddress,
+    ),
+  );
+  const description = stripSensitiveSeoText(
+    maskPublicAddressInMultilineText(
+      typeof obj.description === "string" ? obj.description : "",
+      district,
+      rawAddress,
+    ),
+  );
+  const maskedHighlights = Array.isArray(obj.highlights)
+    ? obj.highlights.map((h) =>
+        typeof h === "string"
+          ? maskPublicAddressInText(h, district, rawAddress)
+          : h,
+      )
+    : [];
+  const highlights = dedupeApartmentHighlights(maskedHighlights, {
+    tags,
+    includeTagLabels: false,
+  });
+
+  return normalizeAiContentForSync({
+    seoTitle,
+    seoDescription,
+    description,
+    highlights,
+  });
+}
+
 /**
  * Đóng gói dữ liệu kho căn hộ để gửi sang đối tác.
- * Bao gồm đầy đủ thông tin kho phòng (địa chỉ, mã nguồn, SĐT hiển thị, hoa hồng, chi phí, ảnh)
- * nhưng TUYỆT ĐỐI loại bỏ actualLandlordPhone (landlordContacts) và mọi dữ liệu khách hàng.
+ * - `trusted` (mặc định): gửi đầy đủ thông tin nguồn căn hộ (address, landlordPhoneNumber, sourceCode,
+ *   commission, details thô) cho site anh em tin cậy. Không bao giờ gửi actualLandlordPhone,
+ *   contactPhone, adminNotes hay dữ liệu khách hàng/leads.
+ * - `sanitized`: loại bỏ hoàn toàn address, landlordPhoneNumber, sourceCode, commission,
+ *   che địa chỉ chính xác trong title/details/aiContent và lọc bỏ hoa hồng/SĐT/mã nguồn.
+ *
+ * `apartmentData` phải là bản đã ghép `/private/{contact,staff}` (xem `hydrateApartmentDataForPartnerSync`).
  */
 export function buildOutboundApartmentPayload(params: {
   apartmentId: string;
   publicNumber?: number | null;
   apartmentData: Record<string, unknown>;
   originSiteId: string;
-}): PartnerSyncApartmentPayload {
-  const { apartmentId, publicNumber, apartmentData, originSiteId } = params;
+  mode?: PartnerSyncPayloadMode;
+}): PartnerSyncOutboundApartmentPayload {
+  const {
+    apartmentId,
+    publicNumber,
+    apartmentData,
+    originSiteId,
+    mode = "trusted",
+  } = params;
 
   const rawCategory = String(apartmentData.category || "serviced_apartment");
   const category = (
@@ -113,11 +296,84 @@ export function buildOutboundApartmentPayload(params: {
         .slice(0, 50)
     : [];
 
-  const commissionRaw = apartmentData.commission;
-  const commission =
-    typeof commissionRaw === "number" || typeof commissionRaw === "string"
-      ? commissionRaw
-      : "";
+  const rawDistrict = String(apartmentData.district || "").trim();
+  const district = rawDistrict || "Hà Nội";
+  const rawAddress = String(apartmentData.address || "").trim();
+  const rawTitle = String(apartmentData.title || "").trim();
+  const rawDetails = String(apartmentData.details || "");
+
+  const basePublicFields = {
+    category,
+    roomType,
+    district,
+    area: Math.max(0, Number(apartmentData.area) || 0),
+    price: Math.max(0, Number(apartmentData.price) || 0),
+    status: (apartmentData.status === "rented" ? "rented" : "available") as
+      | "available"
+      | "rented",
+    tags: rawTags,
+    imageUrls,
+    serviceFees: String(apartmentData.serviceFees || ""),
+    electricityFee: String(apartmentData.electricityFee || ""),
+    waterFee: String(apartmentData.waterFee || ""),
+    internetFee: String(apartmentData.internetFee || ""),
+    deposit: String(apartmentData.deposit || ""),
+    minimumLease: String(apartmentData.minimumLease || ""),
+    availabilityCheckedAt: String(apartmentData.availabilityCheckedAt || ""),
+    expectedAvailableDate: String(apartmentData.expectedAvailableDate || ""),
+  };
+
+  if (mode === "trusted") {
+    const commissionRaw = apartmentData.commission;
+    const commission =
+      typeof commissionRaw === "number" || typeof commissionRaw === "string"
+        ? commissionRaw
+        : "";
+
+    return {
+      originSiteId,
+      originApartmentId: apartmentId,
+      originPublicNumber:
+        typeof publicNumber === "number" && Number.isSafeInteger(publicNumber)
+          ? publicNumber
+          : null,
+      sentAt: new Date().toISOString(),
+      apartment: {
+        ...basePublicFields,
+        title: rawTitle || "Căn hộ cho thuê",
+        sourceCode: String(apartmentData.sourceCode || "").trim(),
+        details: rawDetails,
+        address: rawAddress,
+        landlordPhoneNumber: fitPhoneListToLength(
+          String(apartmentData.landlordPhoneNumber || ""),
+          200,
+        ),
+        commission,
+        aiContent: normalizeAiContentForSync(apartmentData.aiContent),
+      },
+    };
+  }
+
+  const safeTitle = (
+    maskPublicAddressInText(rawTitle, rawDistrict, rawAddress) ||
+    (rawDistrict ? `Căn hộ tại ${rawDistrict}` : "Căn hộ cho thuê")
+  ).slice(0, 300);
+
+  const sanitizedAiContent = sanitizeAiContentForOutbound(
+    apartmentData.aiContent,
+    rawDistrict,
+    rawAddress,
+    rawTags,
+  );
+  const safeDetails = sanitizedAiContent?.description
+    ? ""
+    : stripSensitiveSeoText(
+        maskPublicAddressInMultilineText(
+          sanitizePublicDetails(rawDetails),
+          rawDistrict,
+          rawAddress,
+        ),
+      ).slice(0, 50000);
 
   return {
     originSiteId,
@@ -128,32 +384,10 @@ export function buildOutboundApartmentPayload(params: {
         : null,
     sentAt: new Date().toISOString(),
     apartment: {
-      title: String(apartmentData.title || "").trim() || "Căn hộ cho thuê",
-      sourceCode: String(apartmentData.sourceCode || "").trim(),
-      category,
-      roomType,
-      district: String(apartmentData.district || "").trim() || "Hà Nội",
-      area: Math.max(0, Number(apartmentData.area) || 0),
-      price: Math.max(0, Number(apartmentData.price) || 0),
-      details: String(apartmentData.details || ""),
-      address: String(apartmentData.address || "").trim(),
-      landlordPhoneNumber: fitPhoneListToLength(
-        String(apartmentData.landlordPhoneNumber || ""),
-        40,
-      ),
-      commission,
-      status: apartmentData.status === "rented" ? "rented" : "available",
-      tags: rawTags,
-      imageUrls,
-      serviceFees: String(apartmentData.serviceFees || ""),
-      electricityFee: String(apartmentData.electricityFee || ""),
-      waterFee: String(apartmentData.waterFee || ""),
-      internetFee: String(apartmentData.internetFee || ""),
-      deposit: String(apartmentData.deposit || ""),
-      minimumLease: String(apartmentData.minimumLease || ""),
-      availabilityCheckedAt: String(apartmentData.availabilityCheckedAt || ""),
-      expectedAvailableDate: String(apartmentData.expectedAvailableDate || ""),
-      aiContent: normalizeAiContentForSync(apartmentData.aiContent),
+      ...basePublicFields,
+      title: safeTitle,
+      details: safeDetails,
+      aiContent: sanitizedAiContent,
     },
   };
 }
@@ -198,13 +432,13 @@ export async function dispatchApartmentToPartner(params: {
   const {
     apartmentId,
     publicNumber,
-    apartmentData,
+    apartmentData: callerApartmentData,
     forceRecordOnDisabled = false,
   } = params;
   const config = getPartnerSyncConfig();
 
   // Lớp bảo vệ chống vòng lặp vô hạn
-  if (!isEligibleForOutboundPartnerSync(apartmentData, config.siteId)) {
+  if (!isEligibleForOutboundPartnerSync(callerApartmentData, config.siteId)) {
     return {
       status: "skipped",
       error: "Căn hộ có nguồn từ đối tác nên không bắn ngược lại.",
@@ -228,11 +462,18 @@ export async function dispatchApartmentToPartner(params: {
   const attempts = (Number(prevData.attempts) || 0) + 1;
   const nowIso = new Date().toISOString();
 
+  // Luôn ghép `/private/{contact,staff}` trước khi đóng gói: root `apartments` không còn PII sau migrate.
+  const apartmentData = await hydrateApartmentDataForPartnerSync(
+    apartmentId,
+    callerApartmentData,
+  );
+
   const payload = buildOutboundApartmentPayload({
     apartmentId,
     publicNumber,
     apartmentData,
     originSiteId: config.siteId,
+    mode: config.payloadMode,
   });
 
   const rawBody = JSON.stringify(payload);
@@ -352,7 +593,9 @@ export async function dispatchApartmentToPartner(params: {
     publicNumber:
       typeof publicNumber === "number" ? publicNumber : null,
     title: payload.apartment.title,
-    sourceCode: payload.apartment.sourceCode,
+    sourceCode:
+      payload.apartment.sourceCode ||
+      String(apartmentData.sourceCode || "").trim(),
     district: payload.apartment.district,
     price: payload.apartment.price,
     targetUrl: effectiveTargetUrl,
@@ -548,8 +791,31 @@ export async function dispatchStatusReminderToPartner(params: {
 
   for (let i = 0; i < items.length; i += CHUNK_SIZE) {
     const chunk = items.slice(i, i + CHUNK_SIZE);
+    const outboundItems =
+      config.payloadMode === "sanitized"
+        ? chunk.map(
+            ({
+              sourceCode: _sourceCode,
+              address: rawAddress,
+              landlordPhoneNumber: _landlordPhoneNumber,
+              commission: _commission,
+              details: _details,
+              ...rest
+            }) => {
+              const district = String(rest.district || "").trim();
+              return {
+                ...rest,
+                title: (
+                  maskPublicAddressInText(rest.title, district, rawAddress) ||
+                  (district ? `Căn hộ tại ${district}` : "Căn hộ cho thuê")
+                ).slice(0, 300),
+              };
+            },
+          )
+        : // `trusted`: gửi đầy đủ address / landlordPhoneNumber / sourceCode / commission / details thô
+          await enrichStatusItemsWithPrivate(chunk);
     const eventId = randomUUID();
-    const payload: PartnerSyncStatusEventPayload = {
+    const payload = {
       originSiteId: config.siteId,
       sentAt: new Date().toISOString(),
       action,
@@ -559,7 +825,7 @@ export async function dispatchStatusReminderToPartner(params: {
       syncHop: 0,
       triggerSource,
       suggestedPush: Boolean(suggestedPush || action === "push"),
-      items: chunk,
+      items: outboundItems,
     };
     const rawBody = JSON.stringify(payload);
     const deliveryId = randomUUID();

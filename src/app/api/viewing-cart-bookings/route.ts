@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { z } from "zod";
 import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { hydrateApartmentsWithPrivateServer } from "@/lib/apartment-pii-server";
 import {
   formatViewingPhone,
   validViewingDate,
@@ -147,14 +148,11 @@ export async function POST(request: NextRequest) {
     );
     const aptRefs = uniqueIds.map((id) => adminDb.doc(`apartments/${id}`));
     const aptSnaps = await adminDb.getAll(...aptRefs);
+    const hydratedApts = await hydrateApartmentsWithPrivateServer(aptSnaps);
 
-    const validApartments = aptSnaps
-      .filter((snap) => {
-        if (!snap.exists) return false;
-        const d = snap.data() || {};
-        return d.submissionStatus === "published" && d.status !== "rented";
-      })
-      .map((snap) => ({ id: snap.id, data: snap.data()! }));
+    const validApartments = hydratedApts
+      .filter((apt) => apt.submissionStatus === "published" && apt.status !== "rented")
+      .map((apt) => ({ id: apt.id, data: apt as unknown as Record<string, unknown> }));
 
     if (validApartments.length === 0) {
       return NextResponse.json(
@@ -177,7 +175,10 @@ export async function POST(request: NextRequest) {
 
     for (const apt of validApartments) {
       const bookingDocId = `cart_${input.requestId.slice(0, 12)}_${apt.id}`;
-      const rawPublicCode = getPublicListingCode(apt.id, apt.data.publicNumber);
+      const rawPublicCode = getPublicListingCode(
+        apt.id,
+        typeof apt.data.publicNumber === "number" ? apt.data.publicNumber : null,
+      );
       const readableCode =
         rawPublicCode && rawPublicCode !== "Chưa cấp mã"
           ? rawPublicCode

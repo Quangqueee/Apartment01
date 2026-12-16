@@ -1,5 +1,6 @@
 import { unstable_cache } from "next/cache";
 import { adminDb } from "@/firebase/admin-init";
+import { hydrateApartmentsWithPrivateServer } from "@/lib/apartment-pii-server";
 import type { ExistingApartmentLite } from "@/lib/apartment-duplicate";
 
 export const DUPLICATE_CANDIDATES_CACHE_TAG = "duplicate-district-candidates";
@@ -81,8 +82,9 @@ const getNextCachedDistrictCandidates = unstable_cache(
       .limit(800)
       .get();
 
-    return snap.docs.map((doc) =>
-      toDuplicateLiteCandidate(doc.id, doc.data() as Record<string, unknown>),
+    const hydrated = await hydrateApartmentsWithPrivateServer(snap.docs);
+    return hydrated.map((apt) =>
+      toDuplicateLiteCandidate(apt.id, apt as unknown as Record<string, unknown>),
     );
   },
   ["duplicate-district-candidates-v3"],

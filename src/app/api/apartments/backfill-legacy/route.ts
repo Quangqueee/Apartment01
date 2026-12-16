@@ -4,6 +4,10 @@ import { z } from "zod";
 import { adminAuth, adminDb } from "@/firebase/admin-init";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
 import {
+  hydrateAllApartmentsWithPrivateServer,
+  hydrateApartmentsWithPrivateServer,
+} from "@/lib/apartment-pii-server";
+import {
   APARTMENT_CATEGORIES,
   DEFAULT_APARTMENT_CATEGORY,
 } from "@/lib/constants";
@@ -174,6 +178,7 @@ export async function POST(request: NextRequest) {
     const rangeStart = docsNeedingNumber.length > 0 ? nextNumber + 1 : null;
 
     const updates = new Map<string, Record<string, unknown>>();
+    const staffUpdates = new Map<string, Record<string, unknown>>();
 
     for (const docSnap of docsNeedingNumber) {
       nextNumber += 1;
@@ -191,23 +196,31 @@ export async function POST(request: NextRequest) {
     }
 
     let leaseTermsCount = 0;
-    for (const docSnap of docsNeedingLeaseTerms) {
-      const data = docSnap.data();
+    const hydratedLeaseTermDocs =
+      docsNeedingLeaseTerms.length > 0
+        ? docsNeedingLeaseTerms.length > 200
+          ? await hydrateAllApartmentsWithPrivateServer(docsNeedingLeaseTerms)
+          : await hydrateApartmentsWithPrivateServer(docsNeedingLeaseTerms)
+        : [];
+    const rawDocById = new Map(docsNeedingLeaseTerms.map((d) => [d.id, d.data()]));
+
+    for (const apt of hydratedLeaseTermDocs) {
+      const rawData = rawDocById.get(apt.id) || {};
       const currentTerms = Object.fromEntries(
         LEASE_TERM_FIELDS.map((field) => [
           field,
-          typeof data[field] === "string" ? data[field] : "",
+          typeof rawData[field] === "string" ? rawData[field] : "",
         ]),
       ) as Record<LeaseTermField, string>;
 
       const extraction = extractLeaseTerms({
-        details: typeof data.details === "string" ? data.details : "",
+        details: typeof apt.details === "string" ? apt.details : "",
         aiDescription:
-          typeof data.aiContent?.description === "string"
-            ? data.aiContent.description
+          typeof apt.aiContent?.description === "string"
+            ? apt.aiContent.description
             : "",
         legacyDescription:
-          typeof data.listingSummary === "string" ? data.listingSummary : "",
+          typeof rawData.listingSummary === "string" ? rawData.listingSummary : "",
       });
 
       const { values: filledValues, filled } = fillMissingLeaseTerms(
@@ -224,34 +237,41 @@ export async function POST(request: NextRequest) {
       }
 
       // Bổ sung thông số cơ bản (hoa hồng, diện tích, giá) nếu đang trống và tìm thấy trong tin gốc
-      if (typeof data.details === "string" && data.details.trim()) {
+      let hasStaffPatch = false;
+      if (typeof apt.details === "string" && apt.details.trim()) {
         const specs = extractApartmentSpecs(
-          data.details,
-          `${data.title || ""} ${data.address || ""}`,
+          apt.details,
+          `${apt.title || ""} ${apt.address || ""}`,
         );
         if (
           specs.commission &&
-          (data.commission === undefined ||
-            data.commission === null ||
-            String(data.commission).trim() === "")
+          (apt.commission === undefined ||
+            apt.commission === null ||
+            String(apt.commission).trim() === "")
         ) {
-          patch.commission = specs.commission;
+          hasStaffPatch = true;
+          staffUpdates.set(apt.id, {
+            ...(staffUpdates.get(apt.id) || {}),
+            commission: specs.commission,
+          });
         }
-        if (specs.area && (!data.area || Number(data.area) <= 0)) {
+        if (specs.area && (!apt.area || Number(apt.area) <= 0)) {
           patch.area = specs.area;
         }
         if (
           specs.price !== undefined &&
-          (data.price === undefined || Number(data.price) <= 0)
+          (apt.price === undefined || Number(apt.price) <= 0)
         ) {
           patch.price = specs.price;
         }
       }
 
-      if (Object.keys(patch).length > 0) {
+      if (Object.keys(patch).length > 0 || hasStaffPatch) {
         leaseTermsCount += 1;
-        updates.set(docSnap.id, {
-          ...(updates.get(docSnap.id) || {}),
+      }
+      if (Object.keys(patch).length > 0) {
+        updates.set(apt.id, {
+          ...(updates.get(apt.id) || {}),
           ...patch,
         });
       }
@@ -259,14 +279,29 @@ export async function POST(request: NextRequest) {
 
     const rangeEnd = docsNeedingNumber.length > 0 ? nextNumber : null;
 
-    if (updates.size > 0) {
-      const entries = Array.from(updates.entries());
-      const CHUNK_SIZE = 400;
-      for (let i = 0; i < entries.length; i += CHUNK_SIZE) {
-        const chunk = entries.slice(i, i + CHUNK_SIZE);
+    const allUpdatedIds = Array.from(
+      new Set([...updates.keys(), ...staffUpdates.keys()]),
+    );
+
+    if (allUpdatedIds.length > 0) {
+      const CHUNK_SIZE = 200;
+      const nowTs = FieldValue.serverTimestamp();
+      for (let i = 0; i < allUpdatedIds.length; i += CHUNK_SIZE) {
+        const chunkIds = allUpdatedIds.slice(i, i + CHUNK_SIZE);
         const batch = adminDb.batch();
-        for (const [docId, payload] of chunk) {
-          batch.update(adminDb.doc(`apartments/${docId}`), payload);
+        for (const docId of chunkIds) {
+          const rootPayload = updates.get(docId);
+          if (rootPayload && Object.keys(rootPayload).length > 0) {
+            batch.update(adminDb.doc(`apartments/${docId}`), rootPayload);
+          }
+          const staffPayload = staffUpdates.get(docId);
+          if (staffPayload && Object.keys(staffPayload).length > 0) {
+            batch.set(
+              adminDb.doc(`apartments/${docId}/private/staff`),
+              { ...staffPayload, updatedAt: nowTs },
+              { merge: true },
+            );
+          }
         }
         await batch.commit();
       }
@@ -287,10 +322,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (updates.size > 0) {
-      const updatedIds = Array.from(updates.keys());
+    if (allUpdatedIds.length > 0) {
       await revalidateApartmentListings(
-        updatedIds.length <= 50 ? updatedIds : undefined,
+        allUpdatedIds.length <= 50 ? allUpdatedIds : undefined,
       );
     }
 

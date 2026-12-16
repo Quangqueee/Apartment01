@@ -14,6 +14,18 @@ import {
 } from "firebase/firestore";
 import { deleteObject, ref as storageRef } from "firebase/storage";
 import { auth, db, storage } from "@/firebase";
+import { toApartment } from "@/lib/apartment-mapper";
+import {
+  maskPublicAddressInMultilineText,
+  mergeApartmentPrivateDocs,
+  splitApartmentWritePayload,
+} from "@/lib/apartment-pii";
+import {
+  cleanSeoTitle,
+  dedupeApartmentHighlights,
+  maskPublicAddressInText,
+  stripSensitiveSeoText,
+} from "@/lib/seo-content-cleaner";
 import { generateSearchKeywords } from "@/lib/utils";
 import { notifyAdmins } from "@/lib/notifications";
 import { ADMIN_PATH } from "@/lib/constants";
@@ -96,10 +108,6 @@ async function createApartmentWithNumber(
   };
 }
 
-function searchText(parts: Array<string | undefined>) {
-  return generateSearchKeywords(parts.filter(Boolean).join(" ").trim());
-}
-
 async function tryDeleteImages(imageUrls: string[] | undefined) {
   if (!imageUrls?.length) return;
   await Promise.all(
@@ -124,43 +132,57 @@ export async function saveAdminApartmentClient(
   partnerSync?: PartnerSyncCreateResult | null;
 }> {
   try {
-    const payload = {
-      title: input.title,
-      sourceCode: input.sourceCode,
-      category: input.category || "serviced_apartment",
-      roomType: input.roomType,
-      district: input.district,
-      area: input.area,
-      price: input.price,
-      commission: input.commission ?? "",
-      details: input.details,
-      aiContent: input.aiContent ?? null,
-      address: input.address,
-      landlordPhoneNumber: input.landlordPhoneNumber,
-      status: input.status || "available",
-      tags: input.tags || [],
-      imageUrls: input.imageUrls,
-      serviceFees: input.serviceFees || "",
-      electricityFee: input.electricityFee || "",
-      waterFee: input.waterFee || "",
-      internetFee: input.internetFee || "",
-      deposit: input.deposit || "",
-      minimumLease: input.minimumLease || "",
-      availabilityCheckedAt: input.availabilityCheckedAt || "",
-      expectedAvailableDate: input.expectedAvailableDate || "",
-      manualUnconfirmed: false,
-      searchKeywords: searchText([
-        input.title,
-        input.address,
-        input.district,
-        input.sourceCode,
-        input.landlordPhoneNumber,
-      ]),
-      updatedAt: serverTimestamp(),
-    };
-
     if (apartmentId) {
-      await updateDoc(doc(db, "apartments", apartmentId), payload);
+      const aptRef = doc(db, "apartments", apartmentId);
+      const existingSnap = await getDoc(aptRef);
+      const nowTs = serverTimestamp();
+      const { publicDoc, contactDoc, staffDoc } = splitApartmentWritePayload(
+        {
+          title: input.title,
+          sourceCode: input.sourceCode,
+          category: input.category || "serviced_apartment",
+          roomType: input.roomType,
+          district: input.district,
+          area: input.area,
+          price: input.price,
+          commission: input.commission ?? "",
+          details: input.details,
+          aiContent: input.aiContent ?? null,
+          address: input.address,
+          landlordPhoneNumber: input.landlordPhoneNumber,
+          status: input.status || "available",
+          tags: input.tags || [],
+          imageUrls: input.imageUrls,
+          serviceFees: input.serviceFees || "",
+          electricityFee: input.electricityFee || "",
+          waterFee: input.waterFee || "",
+          internetFee: input.internetFee || "",
+          deposit: input.deposit || "",
+          minimumLease: input.minimumLease || "",
+          availabilityCheckedAt: input.availabilityCheckedAt || "",
+          expectedAvailableDate: input.expectedAvailableDate || "",
+          manualUnconfirmed: false,
+        },
+        {
+          publicNumber: existingSnap.exists()
+            ? (existingSnap.data()?.publicNumber ?? null)
+            : null,
+          updatedAt: nowTs,
+        },
+      );
+      const batch = writeBatch(db);
+      batch.update(aptRef, {
+        ...publicDoc,
+        address: deleteField(),
+        landlordPhoneNumber: deleteField(),
+        contactPhone: deleteField(),
+        sourceCode: deleteField(),
+        commission: deleteField(),
+        adminNotes: deleteField(),
+      });
+      batch.set(doc(db, "apartments", apartmentId, "private", "contact"), contactDoc, { merge: true });
+      batch.set(doc(db, "apartments", apartmentId, "private", "staff"), staffDoc, { merge: true });
+      await batch.commit();
       return { id: apartmentId };
     }
 
@@ -184,27 +206,63 @@ export async function saveLandlordApartmentClient(
   requestId = crypto.randomUUID(),
 ): Promise<{ id: string }> {
   try {
-    const payload = {
-      title: input.title,
-      category: input.category || "serviced_apartment",
-      roomType: input.roomType,
-      district: input.district,
-      area: input.area,
-      price: input.price,
-      details: input.details,
-      commission: input.commission ?? "",
-      contactPhone: input.contactPhone,
-      status: input.status || "available",
-      imageUrls: input.imageUrls,
-      aiContent: input.aiContent ?? null,
-      address: input.district,
-      landlordPhoneNumber: input.contactPhone,
-      searchKeywords: searchText([input.title, input.district]),
-      updatedAt: serverTimestamp(),
-    };
-
     if (apartmentId) {
-      await updateDoc(doc(db, "apartments", apartmentId), payload);
+      const aptRef = doc(db, "apartments", apartmentId);
+      const contactRef = doc(db, "apartments", apartmentId, "private", "contact");
+      const [existingSnap, existingContactSnap] = await Promise.all([
+        getDoc(aptRef),
+        getDoc(contactRef).catch(() => null),
+      ]);
+      const existingContact = existingContactSnap?.exists()
+        ? existingContactSnap.data()
+        : null;
+      const nowTs = serverTimestamp();
+      const { publicDoc, contactDoc } = splitApartmentWritePayload(
+        {
+          title: input.title,
+          category: input.category || "serviced_apartment",
+          roomType: input.roomType,
+          district: input.district,
+          area: input.area,
+          price: input.price,
+          details: input.details,
+          commission: input.commission ?? "",
+          contactPhone: input.contactPhone,
+          status: input.status || "available",
+          imageUrls: input.imageUrls,
+          aiContent: input.aiContent ?? null,
+          address:
+            typeof existingContact?.address === "string" && existingContact.address.trim()
+              ? existingContact.address
+              : input.district,
+          landlordPhoneNumber:
+            typeof existingContact?.landlordPhoneNumber === "string" &&
+            existingContact.landlordPhoneNumber.trim()
+              ? existingContact.landlordPhoneNumber
+              : input.contactPhone,
+          landlordId: uid,
+        },
+        {
+          publicNumber: existingSnap.exists()
+            ? (existingSnap.data()?.publicNumber ?? null)
+            : null,
+          updatedAt: nowTs,
+        },
+      );
+
+      // Chủ nhà chỉ có quyền ghi /private/contact (không ghi /private/staff)
+      const batch = writeBatch(db);
+      batch.update(aptRef, {
+        ...publicDoc,
+        address: deleteField(),
+        landlordPhoneNumber: deleteField(),
+        contactPhone: deleteField(),
+        sourceCode: deleteField(),
+        commission: deleteField(),
+        adminNotes: deleteField(),
+      });
+      batch.set(contactRef, contactDoc, { merge: true });
+      await batch.commit();
       return { id: apartmentId };
     }
 
@@ -222,6 +280,10 @@ export async function deleteApartmentClient(
 ) {
   try {
     await tryDeleteImages(imageUrls);
+    await Promise.all([
+      deleteDoc(doc(db, "apartments", apartmentId, "private", "contact")).catch(() => {}),
+      deleteDoc(doc(db, "apartments", apartmentId, "private", "staff")).catch(() => {}),
+    ]);
     await deleteDoc(doc(db, "apartments", apartmentId));
   } catch (error) {
     console.error("deleteApartmentClient:", error);
@@ -482,55 +544,116 @@ export async function syncDuplicateApartmentQuickClient(
 ) {
   try {
     const now = Timestamp.now();
-    const payload: Record<string, unknown> = { updatedAt: now };
+    const rootPayload: Record<string, unknown> = { updatedAt: now };
+    const contactPayload: Record<string, unknown> = {};
+    const staffPayload: Record<string, unknown> = {};
+
     if (typeof options.landlordPhoneNumber === "string") {
       const cleaned = options.landlordPhoneNumber.trim();
       if (!cleaned) return { error: "Số liên hệ mới đang trống." };
-      payload.landlordPhoneNumber = cleaned;
+      contactPayload.landlordPhoneNumber = cleaned;
     }
     if (typeof options.title === "string") {
       const cleanedTitle = options.title.trim();
       if (!cleanedTitle) return { error: "Địa chỉ hiển thị (tiêu đề) đang trống." };
-      payload.title = cleanedTitle;
+      staffPayload.rawTitle = cleanedTitle;
     }
     if (typeof options.address === "string") {
       const cleanedAddress = options.address.trim();
       if (!cleanedAddress) return { error: "Địa chỉ chính xác đang trống." };
-      payload.address = cleanedAddress;
+      contactPayload.address = cleanedAddress;
     }
-    if (
-      (typeof payload.title === "string" ||
-        typeof payload.address === "string" ||
-        typeof payload.landlordPhoneNumber === "string") &&
-      options.searchContext
-    ) {
-      payload.searchKeywords = searchText([
-        (payload.title as string | undefined) ?? options.searchContext.title,
-        (payload.address as string | undefined) ?? options.searchContext.address,
-        options.searchContext.district,
-        options.searchContext.sourceCode,
-        (payload.landlordPhoneNumber as string | undefined) ??
-          options.searchContext.landlordPhoneNumber,
-      ]);
+
+    const hasTextChange =
+      typeof staffPayload.rawTitle === "string" ||
+      typeof contactPayload.address === "string" ||
+      typeof contactPayload.landlordPhoneNumber === "string";
+
+    if (hasTextChange) {
+      const aptSnap = await getDoc(doc(db, "apartments", apartmentId));
+      const rootData = aptSnap.exists() ? aptSnap.data() : {};
+      const district = String(rootData.district || options.searchContext?.district || "").trim();
+      const nextRawTitle = String(
+        staffPayload.rawTitle ?? options.searchContext?.title ?? rootData.title ?? "",
+      ).trim();
+      const nextRawAddress = String(
+        contactPayload.address ?? options.searchContext?.address ?? rootData.address ?? "",
+      ).trim();
+
+      const publicTitle =
+        maskPublicAddressInText(nextRawTitle, district, nextRawAddress) ||
+        (district ? `Căn hộ tại ${district}` : "Căn hộ cho thuê");
+
+      if (typeof staffPayload.rawTitle === "string" || typeof contactPayload.address === "string") {
+        rootPayload.title = publicTitle;
+      }
+
+      const pubNum = rootData.publicNumber;
+      const publicCodeTokens =
+        typeof pubNum === "number" && Number.isSafeInteger(pubNum) && pubNum > 0
+          ? `HR-${String(pubNum).padStart(6, "0")} HR${String(pubNum).padStart(6, "0")} ${pubNum}`
+          : "";
+
+      rootPayload.searchKeywords = generateSearchKeywords(
+        [
+          publicTitle,
+          district,
+          String(rootData.roomType || ""),
+          String(rootData.category || ""),
+          publicCodeTokens,
+        ]
+          .filter(Boolean)
+          .join(" "),
+      );
     }
+
     if (
       typeof options.price === "number" &&
       Number.isFinite(options.price) &&
       options.price > 0
     ) {
-      payload.price = Math.round(options.price * 100) / 100;
+      rootPayload.price = Math.round(options.price * 100) / 100;
     }
     if (options.pushToTop) {
-      payload.status = "available";
-      payload.manualUnconfirmed = false;
-      payload.availabilityCheckedAt = todayVietnamIso();
-      payload.expectedAvailableDate = "";
-      payload.createdAt = now;
+      rootPayload.status = "available";
+      rootPayload.manualUnconfirmed = false;
+      rootPayload.availabilityCheckedAt = todayVietnamIso();
+      rootPayload.expectedAvailableDate = "";
+      rootPayload.createdAt = now;
     }
-    if (Object.keys(payload).length <= 1) {
+    if (
+      Object.keys(rootPayload).length <= 1 &&
+      Object.keys(contactPayload).length === 0 &&
+      Object.keys(staffPayload).length === 0
+    ) {
       return { error: "Không có thay đổi nào để cập nhật." };
     }
-    await updateDoc(doc(db, "apartments", apartmentId), payload);
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, "apartments", apartmentId), {
+      ...rootPayload,
+      address: deleteField(),
+      landlordPhoneNumber: deleteField(),
+      contactPhone: deleteField(),
+      sourceCode: deleteField(),
+      commission: deleteField(),
+      adminNotes: deleteField(),
+    });
+    if (Object.keys(contactPayload).length > 0) {
+      batch.set(
+        doc(db, "apartments", apartmentId, "private", "contact"),
+        { ...contactPayload, updatedAt: now },
+        { merge: true },
+      );
+    }
+    if (Object.keys(staffPayload).length > 0) {
+      batch.set(
+        doc(db, "apartments", apartmentId, "private", "staff"),
+        { ...staffPayload, updatedAt: now },
+        { merge: true },
+      );
+    }
+    await batch.commit();
     return { success: true as const };
   } catch (error) {
     console.error("syncDuplicateApartmentQuickClient:", error);
@@ -638,8 +761,12 @@ export async function updateLandlordApartmentStatusClient(
   newStatus: "available" | "rented",
 ) {
   try {
-    const snap = await getDoc(doc(db, "apartments", apartmentId));
+    const [snap, contactSnap] = await Promise.all([
+      getDoc(doc(db, "apartments", apartmentId)),
+      getDoc(doc(db, "apartments", apartmentId, "private", "contact")).catch(() => null),
+    ]);
     const apartmentData = snap.data();
+    const contactData = contactSnap?.exists() ? contactSnap.data() : null;
     if (apartmentData?.landlordId && apartmentData.landlordId !== landlordId) {
       return { error: "Bạn không có quyền chỉnh sửa căn hộ này." };
     }
@@ -653,7 +780,7 @@ export async function updateLandlordApartmentStatusClient(
     const statusText = newStatus === "available" ? "Còn trống" : "Tạm hết";
     await notifyAdmins({
       title: "Chủ nhà cập nhật trạng thái phòng",
-      message: `Căn hộ "${apartmentData?.address || apartmentData?.title || apartmentId}" vừa đổi trạng thái thành: ${statusText}.`,
+      message: `Căn hộ "${contactData?.address || apartmentData?.address || apartmentData?.title || apartmentId}" vừa đổi trạng thái thành: ${statusText}.`,
       type: "system",
       link: `/${ADMIN_PATH}/apartments`,
     });
@@ -682,33 +809,64 @@ export async function backfillSubmissionStatusClient() {
 export async function listUnmigratedAiApartmentsClient() {
   try {
     const snapshot = await getDocs(collection(db, "apartments"));
-    const unmigrated: { id: string; aptData: any }[] = [];
-    for (const docSnap of snapshot.docs) {
+    const targetDocs = snapshot.docs.filter((docSnap) => {
       const data = docSnap.data();
       const hasAiContent = data.aiContent && data.aiContent.description;
       const hasLegacyRootData =
         !!data.listingSummary || !!data.seoTitle || !!data.seoDescription;
-      if (!hasAiContent || hasLegacyRootData) {
-        unmigrated.push({
+      return !hasAiContent || hasLegacyRootData;
+    });
+
+    const unmigrated = await Promise.all(
+      targetDocs.map(async (docSnap) => {
+        const rawData = docSnap.data();
+        const [contactSnap, staffSnap] = await Promise.all([
+          getDoc(doc(db, "apartments", docSnap.id, "private", "contact")).catch(() => null),
+          getDoc(doc(db, "apartments", docSnap.id, "private", "staff")).catch(() => null),
+        ]);
+        const merged = mergeApartmentPrivateDocs(
+          toApartment(docSnap),
+          contactSnap?.exists() ? contactSnap.data() : null,
+          staffSnap?.exists() ? staffSnap.data() : null,
+        );
+        return {
           id: docSnap.id,
           aptData: {
-            ...data,
-            title: data.title || "Căn hộ cho thuê",
-            roomType: data.roomType || "studio",
-            district: data.district || "Hà Nội",
-            address: data.address || "",
-            price: data.price || 0,
-            area: data.area || 0,
-            detailedInformation: data.details || "",
+            ...rawData,
+            ...merged,
+            title: merged.title || "Căn hộ cho thuê",
+            roomType: merged.roomType || "studio",
+            district: merged.district || "Hà Nội",
+            address: merged.address || "",
+            price: merged.price || 0,
+            area: merged.area || 0,
+            detailedInformation: merged.details || "",
           },
-        });
-      }
-    }
+        };
+      }),
+    );
+
     return { success: true as const, data: unmigrated };
   } catch (error) {
     console.error("listUnmigratedAiApartmentsClient:", error);
     return { error: "Không thể lấy danh sách căn hộ chưa tối ưu AI." };
   }
+}
+
+function sanitizeClientAiContent(aiContent: AiContent, now: Timestamp) {
+  return {
+    seoTitle: cleanSeoTitle(maskPublicAddressInText(aiContent.seoTitle || "")),
+    seoDescription: stripSensitiveSeoText(
+      maskPublicAddressInText(aiContent.seoDescription || ""),
+    ),
+    description: stripSensitiveSeoText(
+      maskPublicAddressInMultilineText(aiContent.description || ""),
+    ),
+    highlights: dedupeApartmentHighlights(aiContent.highlights || [], {
+      includeTagLabels: false,
+    }),
+    updatedAt: now,
+  };
 }
 
 export async function applyAiMigrationClient(
@@ -717,11 +875,9 @@ export async function applyAiMigrationClient(
   clearLegacyRoot = false,
 ) {
   try {
+    const now = Timestamp.now();
     const payload: Record<string, unknown> = {
-      aiContent: {
-        ...aiContent,
-        updatedAt: Timestamp.now(),
-      },
+      aiContent: sanitizeClientAiContent(aiContent, now),
     };
     if (clearLegacyRoot) {
       payload.listingSummary = deleteField();
@@ -752,10 +908,7 @@ export async function applyAiMigrationBatchClient(
       const batch = writeBatch(db);
       for (const item of entries.slice(i, i + CHUNK)) {
         const payload: Record<string, unknown> = {
-          aiContent: {
-            ...item.aiContent,
-            updatedAt: now,
-          },
+          aiContent: sanitizeClientAiContent(item.aiContent, now),
         };
         if (item.clearLegacyRoot) {
           payload.listingSummary = deleteField();

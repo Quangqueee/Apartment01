@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { getFullApartmentServer } from "@/lib/apartment-pii-server";
 import { dispatchApartmentToPartner } from "@/lib/partner-sync-server";
 
 export const runtime = "nodejs";
@@ -34,20 +35,21 @@ export async function POST(
     }
 
     const { id } = await context.params;
-    const aptSnap = await adminDb.doc(`apartments/${id}`).get();
-    if (!aptSnap.exists) {
+    const apartment = await getFullApartmentServer(id);
+    if (!apartment) {
       return NextResponse.json(
         { error: "Không tìm thấy căn hộ gốc để gửi lại." },
         { status: 404 },
       );
     }
 
-    const aptData = aptSnap.data() || {};
     const result = await dispatchApartmentToPartner({
-      apartmentId: aptSnap.id,
+      apartmentId: apartment.id,
       publicNumber:
-        typeof aptData.publicNumber === "number" ? aptData.publicNumber : null,
-      apartmentData: aptData,
+        typeof apartment.publicNumber === "number"
+          ? apartment.publicNumber
+          : null,
+      apartmentData: apartment as unknown as Record<string, unknown>,
       forceRecordOnDisabled: true,
     });
 

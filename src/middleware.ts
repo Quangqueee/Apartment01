@@ -5,9 +5,12 @@ import type { NextRequest } from "next/server";
 const SEARCH_KEYS = [
   "query",
   "q",
+  "category",
   "district",
   "price",
   "roomType",
+  "available",
+  "tags",
   "sort",
   "page",
   "cursor",

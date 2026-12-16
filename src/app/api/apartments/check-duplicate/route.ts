@@ -1,13 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { maskPublicAddressInText } from "@/lib/seo-content-cleaner";
 import {
   findDuplicateApartments,
   normalizeSourceCode,
   type ExistingApartmentLite,
 } from "@/lib/apartment-duplicate";
 import {
-  DUPLICATE_LITE_FIELDS,
+  getPrivateParentApartmentId,
+} from "@/lib/apartment-pii";
+import { getFullApartmentServer } from "@/lib/apartment-pii-server";
+import {
   getDuplicateDistrictCandidates,
   toDuplicateLiteCandidate,
 } from "@/lib/duplicate-candidates-cache";
@@ -67,7 +71,7 @@ export async function POST(request: NextRequest) {
 
     const queries: Promise<void>[] = [];
 
-    // 1. Tra cứu trực tiếp theo sourceCode nếu có (tối đa vài doc, đề phòng mã trùng ở quận khác)
+    // 1. Tra cứu trực tiếp theo sourceCode qua collectionGroup("private")
     const cleanCode = body.sourceCode.trim();
     const upperCode = normalizeSourceCode(cleanCode);
     if (canSeeInternal && cleanCode.length >= 3) {
@@ -75,21 +79,31 @@ export async function POST(request: NextRequest) {
       for (const variant of codeVariants) {
         queries.push(
           adminDb
-            .collection("apartments")
+            .collectionGroup("private")
             .where("sourceCode", "==", variant)
-            .select(...DUPLICATE_LITE_FIELDS)
             .limit(20)
             .get()
-            .then((snap) => {
-              snap.docs.forEach((doc) => {
+            .then(async (snap) => {
+              const parentIds = Array.from(
+                new Set(
+                  snap.docs
+                    .map((doc) => getPrivateParentApartmentId(doc, "apartments"))
+                    .filter((id): id is string => Boolean(id)),
+                ),
+              );
+              const hydrated = await Promise.all(
+                parentIds.map((id) => getFullApartmentServer(id)),
+              );
+              for (const apt of hydrated) {
+                if (!apt) continue;
                 candidateMap.set(
-                  doc.id,
+                  apt.id,
                   toDuplicateLiteCandidate(
-                    doc.id,
-                    doc.data() as Record<string, unknown>,
+                    apt.id,
+                    apt as unknown as Record<string, unknown>,
                   ),
                 );
-              });
+              }
             })
             .catch(() => {}),
         );
@@ -129,8 +143,28 @@ export async function POST(request: NextRequest) {
       5,
     );
 
+    const sanitizeReasonForPublic = (reason: string): string => {
+      if (
+        reason.startsWith("Cùng tòa nhà (mã nguồn") ||
+        reason.includes("số nhà") ||
+        reason.includes("tuyến phố")
+      ) {
+        return "Thông tin vị trí tương đồng";
+      }
+      return maskPublicAddressInText(reason);
+    };
+
     const safeMatches = rawMatches.map((item) => ({
       ...item,
+      title: canSeeInternal
+        ? item.title
+        : maskPublicAddressInText(item.title, item.district, item.address) ||
+          (item.district ? `Căn hộ tại ${item.district}` : "Căn hộ cho thuê"),
+      reasons: canSeeInternal
+        ? item.reasons
+        : Array.from(
+            new Set(item.reasons.map(sanitizeReasonForPublic).filter(Boolean)),
+          ),
       sourceCode: canSeeInternal ? item.sourceCode : undefined,
       address: canSeeInternal ? item.address : undefined,
       landlordPhoneNumber: canSeeInternal ? item.landlordPhoneNumber : undefined,

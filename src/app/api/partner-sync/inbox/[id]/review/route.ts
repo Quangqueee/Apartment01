@@ -5,8 +5,8 @@ import { z } from "zod";
 import { adminAuth, adminDb } from "@/firebase/admin-init";
 import { todayVietnamIso } from "@/lib/apartment-availability";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
+import { splitApartmentWritePayload } from "@/lib/apartment-pii";
 import { mirrorPartnerImagesToLocalStorage } from "@/lib/partner-sync-server";
-import { generateSearchKeywords } from "@/lib/utils";
 import type { PartnerApartmentInboxItem } from "@/lib/partner-sync";
 
 export const runtime = "nodejs";
@@ -145,6 +145,10 @@ export async function POST(
     // Bước 2: Tạo căn hộ chính thức trong kho `apartments` + cấp `publicNumber` mới + gắn `syncMeta` chống bắn ngược
     const newApartmentId = randomUUID();
     const apartmentRef = adminDb.doc(`apartments/${newApartmentId}`);
+    const contactRef = adminDb.doc(
+      `apartments/${newApartmentId}/private/contact`,
+    );
+    const staffRef = adminDb.doc(`apartments/${newApartmentId}/private/staff`);
     const counterRef = adminDb.doc("listingCounters/apartments");
 
     const finalTitle = (parsed.title || src.title || "").trim();
@@ -191,9 +195,6 @@ export async function POST(
         src.availabilityCheckedAt || todayVietnamIso(),
       expectedAvailableDate: src.expectedAvailableDate || "",
       aiContent: src.aiContent ?? null,
-      searchKeywords: generateSearchKeywords(
-        `${finalTitle} ${finalAddress} ${src.district || ""} ${finalSourceCode}`.trim(),
-      ),
       submissionStatus: "published",
       ownerAdminId: auth.uid,
       // Khóa chống vòng lặp vô hạn: đánh dấu căn hộ nhận từ đối tác -> KHÔNG BAO GIỜ bắn ngược lại!
@@ -232,11 +233,20 @@ export async function POST(
         );
       }
       const publicNumber = last + 1;
+      const { publicDoc, contactDoc, staffDoc } = splitApartmentWritePayload(
+        {
+          ...apartmentPayload,
+          publicNumber,
+        },
+        {
+          publicNumber,
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+      );
 
-      tx.create(apartmentRef, {
-        ...apartmentPayload,
-        publicNumber,
-      });
+      tx.create(apartmentRef, publicDoc);
+      tx.create(contactRef, contactDoc);
+      tx.create(staffRef, staffDoc);
       tx.update(counterRef, {
         last: publicNumber,
         updatedAt: FieldValue.serverTimestamp(),

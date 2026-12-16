@@ -13,8 +13,8 @@ import { firestore } from "@/firebase/server-init";
 import { DISTRICT_LANDINGS } from "@/lib/districts";
 import { SITE, SITE_PATHS, absoluteUrl } from "@/lib/site";
 
-/** Giữ sitemap đến khi có thay đổi tin (revalidateApartmentListings). Literal bắt buộc — Next.js không theo dõi import (invalid-page-config). */
-export const revalidate = false;
+/** Tự làm mới tối đa mỗi 1 giờ + purge tức thì khi có thay đổi tin (revalidateApartmentListings). Literal bắt buộc — Next.js không theo dõi import (invalid-page-config). */
+export const revalidate = 3600;
 
 const PAGE_SIZE = 100;
 const MAX_PAGES = 20;

@@ -20,6 +20,7 @@ import { db } from "@/firebase";
 import { useAuth } from "@/context/auth-context";
 import { useToast } from "@/hooks/use-toast";
 import { ADMIN_PATH } from "@/lib/constants";
+import { hydrateShortTermApartmentsWithPrivateClient } from "@/lib/short-term-data-client";
 import { toShortTermApartment } from "@/lib/short-term-mapper";
 import { deleteShortTermApartmentClient } from "@/lib/short-term-write-client";
 import type { ShortTermApartment } from "@/lib/types";
@@ -70,6 +71,8 @@ export default function AdminShortTermPage() {
 
   useEffect(() => {
     if (loading || (userData?.role !== "admin" && userData?.role !== "director")) return;
+    let cancelled = false;
+    let hydrationSeq = 0;
     const q = query(
       collection(db, "short_term_apartments"),
       orderBy("createdAt", "desc"),
@@ -77,8 +80,21 @@ export default function AdminShortTermPage() {
     const unsubscribe = watchQuery(
       q,
       (snap) => {
-        setApartments(snap.docs.map(toShortTermApartment));
-        setIsLoading(false);
+        const seq = ++hydrationSeq;
+        const baseList = snap.docs.map(toShortTermApartment);
+        void hydrateShortTermApartmentsWithPrivateClient(baseList, {
+          role: userData?.role,
+        })
+          .then((hydrated) => {
+            if (cancelled || seq !== hydrationSeq) return;
+            setApartments(hydrated);
+            setIsLoading(false);
+          })
+          .catch(() => {
+            if (cancelled || seq !== hydrationSeq) return;
+            setApartments(baseList);
+            setIsLoading(false);
+          });
       },
       (error) => {
         console.error("AdminShortTermPage snapshot:", error);
@@ -90,7 +106,10 @@ export default function AdminShortTermPage() {
         });
       },
     );
-    return () => unsubscribe();
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, [loading, userData?.role, toast]);
 
   const filtered = useMemo(() => {

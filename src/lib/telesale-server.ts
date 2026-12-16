@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { fetchApartmentPrivateMapsServer } from "@/lib/apartment-pii-server";
 import { getApartmentAvailabilityStatus } from "@/lib/apartment-availability";
 import { normalizeApartmentCategory } from "@/lib/constants";
 import {
@@ -186,28 +187,31 @@ export async function getCachedTelesaleApartments(
     return cached.items;
   }
 
-  const snap = await adminDb
-    .collection("apartments")
-    .select(
-      "title",
-      "address",
-      "district",
-      "category",
-      "roomType",
-      "area",
-      "price",
-      "sourceCode",
-      "publicNumber",
-      "landlordPhoneNumber",
-      "status",
-      "manualUnconfirmed",
-      "availabilityCheckedAt",
-      "expectedAvailableDate",
-      "createdAt",
-      "updatedAt",
-      "submissionStatus",
-    )
-    .get();
+  const [snap, { contactMap, staffMap }] = await Promise.all([
+    adminDb
+      .collection("apartments")
+      .select(
+        "title",
+        "address",
+        "district",
+        "category",
+        "roomType",
+        "area",
+        "price",
+        "sourceCode",
+        "publicNumber",
+        "landlordPhoneNumber",
+        "status",
+        "manualUnconfirmed",
+        "availabilityCheckedAt",
+        "expectedAvailableDate",
+        "createdAt",
+        "updatedAt",
+        "submissionStatus",
+      )
+      .get(),
+    fetchApartmentPrivateMapsServer("apartments"),
+  ]);
 
   const items: TelesaleApartmentItem[] = [];
 
@@ -217,6 +221,9 @@ export async function getCachedTelesaleApartments(
     if (subStatus === "rejected" || subStatus === "pending") {
       continue;
     }
+
+    const contact = contactMap.get(doc.id);
+    const staff = staffMap.get(doc.id);
 
     const createdAtMs = toMillis(data.createdAt);
     const updatedAtMs = toMillis(data.updatedAt);
@@ -237,7 +244,11 @@ export async function getCachedTelesaleApartments(
       nowMs,
     );
 
-    const landlordPhoneNumber = String(data.landlordPhoneNumber || "").trim();
+    const landlordPhoneNumber = (
+      typeof contact?.landlordPhoneNumber === "string"
+        ? contact.landlordPhoneNumber
+        : String(data.landlordPhoneNumber || "")
+    ).trim();
     const extracted = extractNormalizedPhones(landlordPhoneNumber);
     const normalizedPhones = extracted.map((p) => p.normalized);
     const primaryPhoneKey =
@@ -249,16 +260,32 @@ export async function getCachedTelesaleApartments(
         ? publicNumberRaw
         : null;
 
+    const title = (
+      typeof staff?.rawTitle === "string" && staff.rawTitle.trim()
+        ? staff.rawTitle
+        : String(data.title || "")
+    ).trim();
+    const address = (
+      typeof contact?.address === "string"
+        ? contact.address
+        : String(data.address || "")
+    ).trim();
+    const sourceCode = (
+      typeof staff?.sourceCode === "string"
+        ? staff.sourceCode
+        : String(data.sourceCode || "")
+    ).trim();
+
     items.push({
       id: doc.id,
-      title: String(data.title || "").trim(),
-      address: String(data.address || "").trim(),
+      title,
+      address,
       district: String(data.district || "").trim(),
       category: normalizeApartmentCategory(String(data.category || "")),
       roomType: (String(data.roomType || "studio") as RoomType) || "studio",
       area: Math.max(0, Number(data.area) || 0),
       price: Math.max(0, Number(data.price) || 0),
-      sourceCode: String(data.sourceCode || "").trim(),
+      sourceCode,
       publicNumber,
       landlordPhoneNumber,
       normalizedPhones,

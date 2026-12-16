@@ -1,18 +1,21 @@
 "use client";
 
 import {
-  addDoc,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   serverTimestamp,
-  updateDoc,
   writeBatch,
 } from "firebase/firestore";
 import { deleteObject, ref as storageRef } from "firebase/storage";
 import { auth, db, storage } from "@/firebase";
-import { generateSearchKeywords } from "@/lib/utils";
+import {
+  mergeShortTermPrivateDocs,
+  splitShortTermWritePayload,
+} from "@/lib/apartment-pii";
+import { toShortTermApartment } from "@/lib/short-term-mapper";
 import { createNotification, notifyAdmins } from "@/lib/notifications";
 import { ADMIN_PATH } from "@/lib/constants";
 import type { AiContent, ApartmentStatus, RoomType } from "@/lib/types";
@@ -74,10 +77,6 @@ export type LandlordShortTermWriteInput = {
   aiContent?: AiContent | null;
 };
 
-function searchText(parts: Array<string | undefined>) {
-  return generateSearchKeywords(parts.filter(Boolean).join(" ").trim());
-}
-
 async function tryDeleteImages(imageUrls: string[] | undefined) {
   if (!imageUrls?.length) return;
   await Promise.all(
@@ -97,44 +96,65 @@ export async function saveAdminShortTermClient(
   apartmentId?: string,
 ): Promise<{ id: string }> {
   try {
-    const payload = {
-      title: input.title,
-      sourceCode: input.sourceCode,
-      roomType: input.roomType,
-      district: input.district,
-      area: input.area,
-      nightlyPrice: input.nightlyPrice,
-      hourlyPrice: input.hourlyPrice || 0,
-      weeklyPrice: input.weeklyPrice || 0,
-      minHours: input.minHours || 2,
-      buildingName: input.buildingName || "",
-      unitCode: input.unitCode || "",
-      operationModel: input.operationModel || "self",
-      distributionChannels: input.distributionChannels || ["website", "ctv"],
-      minNights: input.minNights,
-      maxGuests: input.maxGuests,
-      checkInTime: input.checkInTime,
-      checkOutTime: input.checkOutTime,
-      amenities: input.amenities,
-      blockedDates: input.blockedDates,
-      details: input.details,
-      address: input.address,
-      landlordPhoneNumber: input.landlordPhoneNumber,
-      status: input.status || "available",
-      imageUrls: input.imageUrls,
-      aiContent: input.aiContent ?? null,
-      searchKeywords: searchText([
-        input.title,
-        input.address,
-        input.sourceCode,
-      ]),
-      updatedAt: serverTimestamp(),
-    };
+    const nowTs = serverTimestamp();
+    const { publicDoc, contactDoc, staffDoc } = splitShortTermWritePayload(
+      {
+        title: input.title,
+        sourceCode: input.sourceCode,
+        roomType: input.roomType,
+        district: input.district,
+        area: input.area,
+        nightlyPrice: input.nightlyPrice,
+        hourlyPrice: input.hourlyPrice || 0,
+        weeklyPrice: input.weeklyPrice || 0,
+        minHours: input.minHours || 2,
+        buildingName: input.buildingName || "",
+        unitCode: input.unitCode || "",
+        operationModel: input.operationModel || "self",
+        distributionChannels: input.distributionChannels || ["website", "ctv"],
+        minNights: input.minNights,
+        maxGuests: input.maxGuests,
+        checkInTime: input.checkInTime,
+        checkOutTime: input.checkOutTime,
+        amenities: input.amenities,
+        blockedDates: input.blockedDates,
+        details: input.details,
+        address: input.address,
+        landlordPhoneNumber: input.landlordPhoneNumber,
+        status: input.status || "available",
+        imageUrls: input.imageUrls,
+        aiContent: input.aiContent ?? null,
+      },
+      { updatedAt: nowTs },
+    );
 
     if (apartmentId) {
       const batch = writeBatch(db);
-      batch.update(doc(db, SHORT_TERM_COLLECTION, apartmentId), payload);
-      batch.set(doc(db, "short_term_commissions", apartmentId), { commission: input.commission || "", updatedAt: serverTimestamp() }, { merge: true });
+      batch.update(doc(db, SHORT_TERM_COLLECTION, apartmentId), {
+        ...publicDoc,
+        address: deleteField(),
+        unitCode: deleteField(),
+        landlordPhoneNumber: deleteField(),
+        contactPhone: deleteField(),
+        sourceCode: deleteField(),
+        commission: deleteField(),
+        adminNotes: deleteField(),
+      });
+      batch.set(
+        doc(db, SHORT_TERM_COLLECTION, apartmentId, "private", "contact"),
+        contactDoc,
+        { merge: true },
+      );
+      batch.set(
+        doc(db, SHORT_TERM_COLLECTION, apartmentId, "private", "staff"),
+        staffDoc,
+        { merge: true },
+      );
+      batch.set(
+        doc(db, "short_term_commissions", apartmentId),
+        { commission: input.commission || "", updatedAt: nowTs },
+        { merge: true },
+      );
       await batch.commit();
       return { id: apartmentId };
     }
@@ -142,12 +162,23 @@ export async function saveAdminShortTermClient(
     const created = doc(collection(db, SHORT_TERM_COLLECTION));
     const batch = writeBatch(db);
     batch.set(created, {
-      ...payload,
+      ...publicDoc,
       submissionStatus: "published",
       ownerAdminId: auth.currentUser!.uid,
-      createdAt: serverTimestamp(),
+      createdAt: nowTs,
     });
-    batch.set(doc(db, "short_term_commissions", created.id), { commission: input.commission || "", updatedAt: serverTimestamp() });
+    batch.set(
+      doc(db, SHORT_TERM_COLLECTION, created.id, "private", "contact"),
+      contactDoc,
+    );
+    batch.set(
+      doc(db, SHORT_TERM_COLLECTION, created.id, "private", "staff"),
+      staffDoc,
+    );
+    batch.set(doc(db, "short_term_commissions", created.id), {
+      commission: input.commission || "",
+      updatedAt: nowTs,
+    });
     await batch.commit();
     return { id: created.id };
   } catch (error) {
@@ -163,51 +194,120 @@ export async function saveLandlordShortTermClient(
   apartmentId?: string,
 ): Promise<{ id: string }> {
   try {
-    const payload = {
-      title: input.title,
-      roomType: input.roomType,
-      district: input.district,
-      area: input.area,
-      nightlyPrice: input.nightlyPrice,
-      hourlyPrice: input.hourlyPrice || 0,
-      weeklyPrice: input.weeklyPrice || 0,
-      minHours: input.minHours || 2,
-      buildingName: input.buildingName || "",
-      unitCode: input.unitCode || "",
-      operationModel: "partner",
-      distributionChannels: input.distributionChannels || ["website", "ctv"],
-      minNights: input.minNights,
-      maxGuests: input.maxGuests,
-      checkInTime: input.checkInTime,
-      checkOutTime: input.checkOutTime,
-      amenities: input.amenities,
-      blockedDates: input.blockedDates,
-      details: input.details,
-      contactPhone: input.contactPhone,
-      status: input.status || "available",
-      imageUrls: input.imageUrls,
-      aiContent: input.aiContent ?? null,
-      address: input.district,
-      landlordPhoneNumber: input.contactPhone,
-      searchKeywords: searchText([input.title, input.district]),
-      updatedAt: serverTimestamp(),
-    };
+    const nowTs = serverTimestamp();
 
     if (apartmentId) {
-      await updateDoc(doc(db, SHORT_TERM_COLLECTION, apartmentId), {
-        ...payload,
-        submissionStatus: "pending",
+      const contactRef = doc(
+        db,
+        SHORT_TERM_COLLECTION,
+        apartmentId,
+        "private",
+        "contact",
+      );
+      const existingContactSnap = await getDoc(contactRef).catch(() => null);
+      const existingContact = existingContactSnap?.exists()
+        ? existingContactSnap.data()
+        : null;
+
+      const { publicDoc, contactDoc } = splitShortTermWritePayload(
+        {
+          title: input.title,
+          roomType: input.roomType,
+          district: input.district,
+          area: input.area,
+          nightlyPrice: input.nightlyPrice,
+          hourlyPrice: input.hourlyPrice || 0,
+          weeklyPrice: input.weeklyPrice || 0,
+          minHours: input.minHours || 2,
+          buildingName: input.buildingName || "",
+          unitCode: input.unitCode || "",
+          operationModel: "partner",
+          distributionChannels: input.distributionChannels || ["website", "ctv"],
+          minNights: input.minNights,
+          maxGuests: input.maxGuests,
+          checkInTime: input.checkInTime,
+          checkOutTime: input.checkOutTime,
+          amenities: input.amenities,
+          blockedDates: input.blockedDates,
+          details: input.details,
+          contactPhone: input.contactPhone,
+          status: input.status || "available",
+          imageUrls: input.imageUrls,
+          aiContent: input.aiContent ?? null,
+          address:
+            typeof existingContact?.address === "string" && existingContact.address.trim()
+              ? existingContact.address
+              : input.district,
+          landlordPhoneNumber:
+            typeof existingContact?.landlordPhoneNumber === "string" &&
+            existingContact.landlordPhoneNumber.trim()
+              ? existingContact.landlordPhoneNumber
+              : input.contactPhone,
+          landlordId: uid,
+          submissionStatus: "pending",
+        },
+        { updatedAt: nowTs },
+      );
+
+      // Chủ nhà chỉ được tạo/sửa /private/contact (không ghi /private/staff)
+      const batch = writeBatch(db);
+      batch.update(doc(db, SHORT_TERM_COLLECTION, apartmentId), {
+        ...publicDoc,
+        address: deleteField(),
+        unitCode: deleteField(),
+        landlordPhoneNumber: deleteField(),
+        contactPhone: deleteField(),
+        sourceCode: deleteField(),
+        commission: deleteField(),
+        adminNotes: deleteField(),
       });
+      batch.set(contactRef, contactDoc, { merge: true });
+      await batch.commit();
       return { id: apartmentId };
     }
 
-    const created = await addDoc(collection(db, SHORT_TERM_COLLECTION), {
-      ...payload,
-      sourceCode: "",
-      submissionStatus: "pending",
-      landlordId: uid,
-      createdAt: serverTimestamp(),
-    });
+    const { publicDoc, contactDoc } = splitShortTermWritePayload(
+      {
+        title: input.title,
+        roomType: input.roomType,
+        district: input.district,
+        area: input.area,
+        nightlyPrice: input.nightlyPrice,
+        hourlyPrice: input.hourlyPrice || 0,
+        weeklyPrice: input.weeklyPrice || 0,
+        minHours: input.minHours || 2,
+        buildingName: input.buildingName || "",
+        unitCode: input.unitCode || "",
+        operationModel: "partner",
+        distributionChannels: input.distributionChannels || ["website", "ctv"],
+        minNights: input.minNights,
+        maxGuests: input.maxGuests,
+        checkInTime: input.checkInTime,
+        checkOutTime: input.checkOutTime,
+        amenities: input.amenities,
+        blockedDates: input.blockedDates,
+        details: input.details,
+        contactPhone: input.contactPhone,
+        status: input.status || "available",
+        imageUrls: input.imageUrls,
+        aiContent: input.aiContent ?? null,
+        address: input.district,
+        landlordPhoneNumber: input.contactPhone,
+        submissionStatus: "pending",
+        landlordId: uid,
+        createdAt: nowTs,
+      },
+      { updatedAt: nowTs },
+    );
+
+    const createdRef = doc(collection(db, SHORT_TERM_COLLECTION));
+    const batch = writeBatch(db);
+    batch.set(createdRef, publicDoc);
+    batch.set(
+      doc(db, SHORT_TERM_COLLECTION, createdRef.id, "private", "contact"),
+      contactDoc,
+    );
+    await batch.commit();
 
     await notifyAdmins({
       title: "Tin căn hộ ngắn hạn mới",
@@ -216,7 +316,7 @@ export async function saveLandlordShortTermClient(
       link: `/${ADMIN_PATH}/submissions`,
     });
 
-    return { id: created.id };
+    return { id: createdRef.id };
   } catch (error) {
     console.error("saveLandlordShortTermClient:", error);
     throw error;
@@ -229,6 +329,10 @@ export async function deleteShortTermApartmentClient(
 ) {
   try {
     await tryDeleteImages(imageUrls);
+    await Promise.all([
+      deleteDoc(doc(db, SHORT_TERM_COLLECTION, apartmentId, "private", "contact")).catch(() => {}),
+      deleteDoc(doc(db, SHORT_TERM_COLLECTION, apartmentId, "private", "staff")).catch(() => {}),
+    ]);
     await deleteDoc(doc(db, SHORT_TERM_COLLECTION, apartmentId));
     try { await deleteDoc(doc(db, "short_term_commissions", apartmentId)); } catch { /* old listing without private terms */ }
   } catch (error) {
@@ -249,33 +353,78 @@ export async function reviewShortTermSubmissionClient(
   },
 ) {
   try {
-    const snap = await getDoc(doc(db, SHORT_TERM_COLLECTION, apartmentId));
-    const data = snap.data();
-    await updateDoc(doc(db, SHORT_TERM_COLLECTION, apartmentId), {
-      submissionStatus: action === "publish" ? "published" : "rejected",
-      adminNotes: adminNotes || "",
-      ...(adminFields?.sourceCode !== undefined && {
-        sourceCode: adminFields.sourceCode,
-      }),
-      ...(adminFields?.address !== undefined && {
-        address: adminFields.address,
-      }),
-      ...(adminFields?.landlordPhoneNumber !== undefined && {
-        landlordPhoneNumber: adminFields.landlordPhoneNumber,
-      }),
-      updatedAt: serverTimestamp(),
-    });
-    if (data?.landlordId) {
+    const aptRef = doc(db, SHORT_TERM_COLLECTION, apartmentId);
+    const contactRef = doc(db, SHORT_TERM_COLLECTION, apartmentId, "private", "contact");
+    const staffRef = doc(db, SHORT_TERM_COLLECTION, apartmentId, "private", "staff");
+    const [snap, contactSnap, staffSnap] = await Promise.all([
+      getDoc(aptRef),
+      getDoc(contactRef).catch(() => null),
+      getDoc(staffRef).catch(() => null),
+    ]);
+    if (!snap.exists()) {
+      return { error: "Không tìm thấy căn hộ ngắn hạn." };
+    }
+    const merged = mergeShortTermPrivateDocs(
+      toShortTermApartment(snap),
+      contactSnap?.exists() ? contactSnap.data() : null,
+      staffSnap?.exists() ? staffSnap.data() : null,
+    );
+
+    const nextSubmissionStatus = action === "publish" ? "published" : "rejected";
+    const nowTs = serverTimestamp();
+    const { publicDoc, contactDoc, staffDoc } = splitShortTermWritePayload(
+      {
+        ...merged,
+        adminNotes: adminNotes || "",
+        ...(adminFields?.sourceCode !== undefined && {
+          sourceCode: adminFields.sourceCode,
+        }),
+        ...(adminFields?.address !== undefined && {
+          address: adminFields.address,
+        }),
+        ...(adminFields?.landlordPhoneNumber !== undefined && {
+          landlordPhoneNumber: adminFields.landlordPhoneNumber,
+        }),
+        submissionStatus: nextSubmissionStatus,
+      },
+      { updatedAt: nowTs },
+    );
+
+    const rootUpdate: Record<string, unknown> = {
+      title: publicDoc.title,
+      details: publicDoc.details,
+      searchKeywords: publicDoc.searchKeywords,
+      submissionStatus: nextSubmissionStatus,
+      updatedAt: nowTs,
+      address: deleteField(),
+      unitCode: deleteField(),
+      landlordPhoneNumber: deleteField(),
+      contactPhone: deleteField(),
+      sourceCode: deleteField(),
+      commission: deleteField(),
+      adminNotes: deleteField(),
+    };
+    if (publicDoc.aiContent !== undefined) {
+      rootUpdate.aiContent = publicDoc.aiContent;
+    }
+
+    const batch = writeBatch(db);
+    batch.update(aptRef, rootUpdate);
+    batch.set(contactRef, contactDoc, { merge: true });
+    batch.set(staffRef, staffDoc, { merge: true });
+    await batch.commit();
+
+    if (merged.landlordId) {
       await createNotification({
-        recipientId: data.landlordId,
+        recipientId: merged.landlordId,
         title:
           action === "publish"
             ? "Tin căn hộ ngắn hạn được duyệt"
             : "Tin căn hộ ngắn hạn bị từ chối",
         message:
           action === "publish"
-            ? `Tin "${data.title}" đã được đăng công khai.`
-            : `Tin "${data.title}" chưa được duyệt.${adminNotes ? ` Lý do: ${adminNotes}` : ""}`,
+            ? `Tin "${merged.title}" đã được đăng công khai.`
+            : `Tin "${merged.title}" chưa được duyệt.${adminNotes ? ` Lý do: ${adminNotes}` : ""}`,
         type: "submission_reviewed",
         link: "/profile/apartments",
       });

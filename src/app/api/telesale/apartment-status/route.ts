@@ -2,6 +2,7 @@ import { NextRequest, NextResponse, after } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { z } from "zod";
 import { adminDb } from "@/firebase/admin-init";
+import { hydrateApartmentsWithPrivateServer } from "@/lib/apartment-pii-server";
 import {
   getApartmentAvailabilityStatus,
   todayVietnamIso,
@@ -82,6 +83,9 @@ export async function POST(request: NextRequest) {
         { status: 404 },
       );
     }
+
+    const hydratedApartments =
+      await hydrateApartmentsWithPrivateServer(existingSnaps);
 
     const patchData: Record<string, unknown> =
       body.action === "push_available"
@@ -212,11 +216,11 @@ export async function POST(request: NextRequest) {
           ? "price_change"
           : "status_change";
 
-    const firstSnapData = existingSnaps[0]?.data() || {};
+    const firstSnapData = hydratedApartments[0];
     const fallbackState: PartnerStatusReminderState =
-      firstSnapData.status === "rented"
+      firstSnapData?.status === "rented"
         ? "rented"
-        : firstSnapData.manualUnconfirmed
+        : firstSnapData?.manualUnconfirmed
           ? "unconfirmed"
           : "available";
 
@@ -236,30 +240,29 @@ export async function POST(request: NextRequest) {
               : "available";
 
     const partnerItems: PartnerSyncStatusEventPayload["items"] =
-      existingSnaps.map((snap) => {
-        const data = snap.data() || {};
-        const syncMeta = (data.syncMeta || {}) as {
+      hydratedApartments.map((apt) => {
+        const syncMeta = (apt.syncMeta || {}) as {
           originSiteId?: string;
           originApartmentId?: string;
         };
-        const pubNum = Number(data.publicNumber);
+        const pubNum = Number(apt.publicNumber);
         const itemPrice =
           body.action === "update_price" && typeof body.price === "number"
             ? body.price
-            : Math.max(0, Number(data.price) || 0);
+            : Math.max(0, Number(apt.price) || 0);
         return {
-          apartmentId: snap.id,
+          apartmentId: apt.id,
           publicNumber:
             Number.isSafeInteger(pubNum) && pubNum > 0 ? pubNum : null,
-          title: String(data.title || "").slice(0, 300),
-          sourceCode: String(data.sourceCode || "").slice(0, 100),
-          address: String(data.address || "").slice(0, 500),
-          district: String(data.district || "").slice(0, 150),
+          title: String(apt.title || "").slice(0, 300),
+          sourceCode: String(apt.sourceCode || "").slice(0, 100),
+          address: String(apt.address || "").slice(0, 500),
+          district: String(apt.district || "").slice(0, 150),
           price: itemPrice,
           availabilityCheckedAt:
             body.action === "push_available" || body.action === "available"
               ? today
-              : String(data.availabilityCheckedAt || "").slice(0, 20),
+              : String(apt.availabilityCheckedAt || "").slice(0, 20),
           linkedOriginSiteId: String(syncMeta.originSiteId || "").slice(0, 80),
           linkedOriginApartmentId: String(syncMeta.originApartmentId || "").slice(
             0,

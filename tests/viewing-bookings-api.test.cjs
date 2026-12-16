@@ -2,17 +2,44 @@ const { test, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const load = require('./load-typescript.cjs');
 
-const apartment = { submissionStatus: 'published', status: 'available', ownerAdminId: 'admin', sourceCode: 'INTERNAL-1', publicNumber: 1304 };
+const apartment = { submissionStatus: 'published', status: 'available', ownerAdminId: 'admin', publicNumber: 1304, title: 'Studio Tây Hồ', district: 'Tây Hồ' };
 const records = new Map();
 beforeEach(() => { records.clear(); records.set('apartments/apt', apartment);
+  records.set('apartments/apt/private/contact', { address: '123 Trích Sài, Tây Hồ', landlordPhoneNumber: '0912345678' });
+  records.set('apartments/apt/private/staff', { sourceCode: 'INTERNAL-1', commission: '50%', details: 'Raw details', rawTitle: 'Studio Tây Hồ' });
   records.set('users/admin', { role: 'admin', displayName: 'Admin' });
   records.set('users/ctv', { role: 'collaborator', displayName: 'CTV', ownerAdminId: 'admin' });
   records.set('users/other_ctv', { role: 'collaborator', ownerAdminId: 'other' });
 });
-const snap = path => ({ exists: records.has(path), data: () => records.get(path) });
+const snap = path => ({ id: path.split('/').at(-1), exists: records.has(path), data: () => records.get(path) });
+const makeDocRef = path => ({
+  path,
+  id: path.split('/').at(-1),
+  get: async () => snap(path),
+  collection: sub => ({ doc: docId => makeDocRef(`${path}/${sub}/${docId}`) }),
+});
+const makeQuery = (name, filters = [], max = Infinity) => ({
+  where: (field, op, values) => makeQuery(name, [...filters, { field, op, values }], max),
+  limit: n => makeQuery(name, filters, n),
+  get: async () => ({
+    docs: [...records.entries()]
+      .filter(([path, data]) =>
+        path.startsWith(`${name}/`) &&
+        path.split('/').length === 2 &&
+        filters.every(({ field, op, values }) =>
+          op === 'in'
+            ? Array.isArray(values) && values.includes(data[field])
+            : data[field] === values,
+        ),
+      )
+      .slice(0, max)
+      .map(([path, data]) => ({ id: path.split('/').at(-1), data: () => data })),
+  }),
+});
 const db = {
-  doc: path => ({ path, id: path.split('/').at(-1), get: async () => snap(path) }),
-  collection: name => ({ where: (field, operator, values) => ({ get: async () => ({ docs: [...records.entries()].filter(([path, data]) => path.startsWith(`${name}/`) && values.includes(data[field])).map(([path, data]) => ({ id: path.split('/').at(-1), data: () => data })) }) }) }),
+  doc: makeDocRef,
+  getAll: (...refs) => Promise.all(refs.map(ref => ref.get())),
+  collection: name => makeQuery(name),
   runTransaction: async callback => callback({
     get: async ref => snap(ref.path),
     create: (ref, data) => { if (records.has(ref.path)) throw new Error('duplicate create'); records.set(ref.path, data); },

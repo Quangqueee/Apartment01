@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { hydrateApartmentsWithPrivateServer } from "@/lib/apartment-pii-server";
 import { dispatchStatusReminderToPartner } from "@/lib/partner-sync-server";
 import type { PartnerSyncStatusEventPayload } from "@/lib/partner-sync";
 
@@ -64,28 +65,27 @@ export async function POST(request: NextRequest) {
       const chunkIds = uniqueIds.slice(i, i + GET_ALL_CHUNK);
       const refs = chunkIds.map((id) => adminDb.doc(`apartments/${id}`));
       const snaps = await adminDb.getAll(...refs);
+      const apartments = await hydrateApartmentsWithPrivateServer(snaps);
 
-      for (const snap of snaps) {
-        if (!snap.exists) continue;
-        const data = snap.data() || {};
-        const syncMeta = (data.syncMeta || {}) as {
+      for (const apt of apartments) {
+        const syncMeta = (apt.syncMeta || {}) as {
           originSiteId?: string;
           originApartmentId?: string;
         };
         items.push({
-          apartmentId: snap.id,
+          apartmentId: apt.id,
           publicNumber:
-            typeof data.publicNumber === "number" &&
-            Number.isSafeInteger(data.publicNumber) &&
-            data.publicNumber > 0
-              ? data.publicNumber
+            typeof apt.publicNumber === "number" &&
+            Number.isSafeInteger(apt.publicNumber) &&
+            apt.publicNumber > 0
+              ? apt.publicNumber
               : null,
-          title: String(data.title || "").slice(0, 300),
-          sourceCode: String(data.sourceCode || "").slice(0, 100),
-          address: String(data.address || "").slice(0, 500),
-          district: String(data.district || "").slice(0, 150),
-          price: Math.max(0, Number(data.price) || 0),
-          availabilityCheckedAt: String(data.availabilityCheckedAt || "").slice(
+          title: String(apt.title || "").slice(0, 300),
+          sourceCode: String(apt.sourceCode || "").slice(0, 100),
+          address: String(apt.address || "").slice(0, 500),
+          district: String(apt.district || "").slice(0, 150),
+          price: Math.max(0, Number(apt.price) || 0),
+          availabilityCheckedAt: String(apt.availabilityCheckedAt || "").slice(
             0,
             20,
           ),

@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { db } from "@/firebase";
 import { useToast } from "@/hooks/use-toast";
+import { hydrateShortTermApartmentsWithPrivateClient } from "@/lib/short-term-data-client";
 import { toShortTermApartment } from "@/lib/short-term-mapper";
 import { deleteShortTermApartmentClient } from "@/lib/short-term-write-client";
 import type { ShortTermApartment } from "@/lib/types";
@@ -73,7 +74,9 @@ export default function LandlordShortTermList({ uid }: { uid: string }) {
         orderBy("createdAt", "desc"),
       );
       const snap = await getDocs(q);
-      setApartments(snap.docs.map(toShortTermApartment));
+      const baseList = snap.docs.map(toShortTermApartment);
+      const hydrated = await hydrateShortTermApartmentsWithPrivateClient(baseList);
+      setApartments(hydrated);
     } catch (error) {
       console.error("LandlordShortTermList:", error);
       toast({

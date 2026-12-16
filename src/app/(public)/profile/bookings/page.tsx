@@ -176,12 +176,36 @@ export default function BookingsManagementPage() {
           try { return await getDoc(doc(db, "apartments", id)); }
           catch { return null; }
         }));
+        const staffByApartmentId = new Map<string, Record<string, unknown>>();
+        if (canSeeInternalCode) {
+          await Promise.all(apartmentIds.map(async (id, index) => {
+            const aptData = apartmentSnapshots[index]?.data();
+            const canReadStaff =
+              role === "admin" ||
+              role === "director" ||
+              (role === "agent" && aptData?.submissionStatus === "published");
+            if (!canReadStaff) return;
+            try {
+              const staffSnap = await getDoc(doc(db, "apartments", id, "private", "staff"));
+              if (staffSnap.exists()) {
+                staffByApartmentId.set(id, staffSnap.data() as Record<string, unknown>);
+              }
+            } catch {
+              // ignore missing/unauthorized private doc
+            }
+          }));
+        }
         const apartmentById = new Map(apartmentIds.map((id, index) => [id, apartmentSnapshots[index]?.data()]));
         fetchedData = fetchedData.map(booking => {
           const apartment = apartmentById.get(booking.apartmentId);
+          const staffData = staffByApartmentId.get(booking.apartmentId);
+          const internalCode =
+            typeof staffData?.sourceCode === "string" && staffData.sourceCode.trim()
+              ? staffData.sourceCode
+              : apartment?.sourceCode;
           return { ...booking,
             apartmentPublicNumber: apartment?.publicNumber || booking.apartmentPublicNumber,
-            apartmentInternalCode: apartment?.sourceCode || booking.apartmentInternalCode };
+            apartmentInternalCode: internalCode || booking.apartmentInternalCode };
         });
 
         fetchedData.sort((a, b) => {

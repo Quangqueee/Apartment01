@@ -41,6 +41,15 @@ export default function SearchMobileBar({
     searchParams.get("district")?.split(",").filter(Boolean) || [];
   const roomTypes =
     searchParams.get("roomType")?.split(",").filter(Boolean) || [];
+  const availableParam = searchParams.get("available") || "";
+  const availableOnly = availableParam === "1" || availableParam === "true";
+  const tags =
+    searchParams
+      .get("tags")
+      ?.split(",")
+      .map((item) => item.trim())
+      .filter(Boolean) || [];
+  const petFriendly = tags.includes("pet_friendly");
   const priceParam = searchParams.get("price") || "";
   const urlPrice = parsePriceRange(priceParam);
   const hasPrice =
@@ -48,11 +57,18 @@ export default function SearchMobileBar({
     (urlPrice.min > PRICE_FILTER_MIN ||
       (urlPrice.max !== null && urlPrice.max < PRICE_FILTER_MAX));
   const filterCount =
-    categories.length + districts.length + roomTypes.length + (hasPrice ? 1 : 0);
+    categories.length +
+    districts.length +
+    roomTypes.length +
+    (hasPrice ? 1 : 0) +
+    (availableOnly ? 1 : 0) +
+    tags.length;
 
   const navigateWith = (next: {
     query?: string;
     category?: string;
+    available?: boolean;
+    tags?: string;
     clearAllFilters?: boolean;
   }) => {
     startTransition(() => {
@@ -67,6 +83,16 @@ export default function SearchMobileBar({
           districts: next.clearAllFilters ? [] : districts,
           price: next.clearAllFilters ? undefined : priceParam || undefined,
           roomType: next.clearAllFilters ? undefined : roomTypes.join(","),
+          available: next.clearAllFilters
+            ? undefined
+            : next.available !== undefined
+              ? next.available
+              : availableOnly,
+          tags: next.clearAllFilters
+            ? undefined
+            : next.tags !== undefined
+              ? next.tags
+              : tags.join(","),
           sort: searchParams.get("sort") || undefined,
         }),
       );
@@ -199,6 +225,37 @@ export default function SearchMobileBar({
               </button>
             );
           })}
+          <button
+            type="button"
+            aria-pressed={availableOnly}
+            onClick={() => navigateWith({ available: !availableOnly })}
+            className={cn(
+              "shrink-0 rounded-full border px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap",
+              availableOnly
+                ? "border-[#1c3326] bg-[#1c3326] text-white"
+                : "border-stone-200 bg-stone-50 text-stone-600",
+            )}
+          >
+            Chỉ xem căn đang trống
+          </button>
+          <button
+            type="button"
+            aria-pressed={petFriendly}
+            onClick={() => {
+              const nextTags = petFriendly
+                ? tags.filter((item) => item !== "pet_friendly")
+                : [...tags, "pet_friendly"];
+              navigateWith({ tags: nextTags.join(",") });
+            }}
+            className={cn(
+              "shrink-0 rounded-full border px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap",
+              petFriendly
+                ? "border-[#cda533] bg-[#cda533] text-white"
+                : "border-stone-200 bg-stone-50 text-stone-600",
+            )}
+          >
+            Cho phép thú cưng
+          </button>
         </div>
       </div>
 

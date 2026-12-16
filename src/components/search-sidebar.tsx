@@ -61,6 +61,8 @@ export default function SearchSidebar({
   const [categories, setCategories] = useState<string[]>([]);
   const [districts, setDistricts] = useState<string[]>([]);
   const [roomTypes, setRoomTypes] = useState<string[]>([]);
+  const [availableOnly, setAvailableOnly] = useState(false);
+  const [tags, setTags] = useState<string[]>([]);
   const [priceMinInput, setPriceMinInput] = useState("");
   const [priceMaxInput, setPriceMaxInput] = useState("");
 
@@ -69,6 +71,7 @@ export default function SearchSidebar({
     const isDefaultMin = urlPriceRange.min === PRICE_FILTER_MIN;
     const isDefaultMax =
       urlPriceRange.max === null || urlPriceRange.max === PRICE_FILTER_MAX;
+    const rawAvailable = searchParams.get("available");
 
     setQuery(searchParams.get("query") || "");
     setCategories(searchParams.get("category")?.split(",").filter(Boolean) || []);
@@ -79,6 +82,14 @@ export default function SearchSidebar({
       fromQuery.length > 0 ? fromQuery : fromPath ? [fromPath] : [],
     );
     setRoomTypes(searchParams.get("roomType")?.split(",").filter(Boolean) || []);
+    setAvailableOnly(rawAvailable === "1" || rawAvailable === "true");
+    setTags(
+      searchParams
+        .get("tags")
+        ?.split(",")
+        .map((item) => item.trim())
+        .filter(Boolean) || [],
+    );
     setPriceMinInput(isDefaultMin ? "" : String(urlPriceRange.min));
     setPriceMaxInput(isDefaultMax ? "" : String(urlPriceRange.max));
   }, [pathname, searchParams]);
@@ -110,6 +121,8 @@ export default function SearchSidebar({
                 })
               : undefined,
           roomType: roomTypes.join(","),
+          available: availableOnly || undefined,
+          tags: tags.length > 0 ? tags.join(",") : undefined,
           sort: currentSort || undefined,
         }),
       );
@@ -126,6 +139,8 @@ export default function SearchSidebar({
     setCategories([]);
     setDistricts([]);
     setRoomTypes([]);
+    setAvailableOnly(false);
+    setTags([]);
     setPriceMinInput("");
     setPriceMaxInput("");
     startTransition(() => {
@@ -285,6 +300,40 @@ export default function SearchSidebar({
             })}
           </div>
         )}
+      </div>
+
+      <div className="space-y-2">
+        <p className="text-[11px] font-bold uppercase tracking-wider text-gray-500">
+          Tùy chọn nhanh
+        </p>
+        <div className="flex flex-wrap gap-1.5 overflow-x-hidden">
+          <button
+            type="button"
+            aria-pressed={availableOnly}
+            onClick={() => setAvailableOnly((prev) => !prev)}
+            className={cn(
+              "inline-flex h-8 max-w-full items-center rounded-full border px-3 text-xs font-semibold transition-colors",
+              availableOnly
+                ? "border-[#1c3326] bg-[#1c3326] text-white"
+                : "border-gray-200 bg-white text-gray-700 hover:border-gray-300",
+            )}
+          >
+            Chỉ xem căn đang trống
+          </button>
+          <button
+            type="button"
+            aria-pressed={tags.includes("pet_friendly")}
+            onClick={() => setTags(toggleValue(tags, "pet_friendly"))}
+            className={cn(
+              "inline-flex h-8 max-w-full items-center rounded-full border px-3 text-xs font-semibold transition-colors",
+              tags.includes("pet_friendly")
+                ? "border-[#cda533] bg-[#cda533] text-white"
+                : "border-gray-200 bg-white text-gray-700 hover:border-gray-300",
+            )}
+          >
+            Cho phép thú cưng
+          </button>
+        </div>
       </div>
 
       <div className="space-y-1">

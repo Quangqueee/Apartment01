@@ -13,6 +13,8 @@ type SearchPaginationProps = {
   category?: string;
   price: string;
   roomType: string;
+  available?: string;
+  tags?: string;
   sort: string;
   basePath?: string;
 };
@@ -23,6 +25,8 @@ const buildHref = ({
   category,
   price,
   roomType,
+  available,
+  tags,
   sort,
   page,
   cursor,
@@ -34,6 +38,8 @@ const buildHref = ({
   category?: string;
   price: string;
   roomType: string;
+  available?: string;
+  tags?: string;
   sort: string;
   page: number;
   cursor?: string | null;
@@ -54,6 +60,8 @@ const buildHref = ({
     districts: district ? district.split(",").filter(Boolean) : [],
     price,
     roomType,
+    available: available === "1" || available === "true",
+    tags: tags || undefined,
     sort,
     page,
     cursor,
@@ -71,12 +79,24 @@ export default function SearchPagination({
   category,
   price,
   roomType,
+  available,
+  tags,
   sort,
   basePath,
 }: SearchPaginationProps) {
   if (totalPages <= 1) return null;
 
-  const shared = { query, district, category, price, roomType, sort, basePath };
+  const shared = {
+    query,
+    district,
+    category,
+    price,
+    roomType,
+    available,
+    tags,
+    sort,
+    basePath,
+  };
 
   return (
     <nav

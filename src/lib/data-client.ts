@@ -18,24 +18,139 @@ import { getFirestore } from "firebase/firestore";
 import { initializeFirebase } from "@/firebase";
 import { Apartment, UserProfile } from "./types";
 import { toApartment } from "./apartment-mapper";
+import { mergeApartmentPrivateDocs } from "./apartment-pii";
 import { matchesApartmentSearch } from "./utils";
 import { isPriceInRange, parsePriceRange } from "./price-range";
 import { mergeFavoriteIds } from "./favorites";
 
 
 // Initialize Firebase on the client
-const { firestore } = initializeFirebase();
+const { auth, firestore } = initializeFirebase();
 const apartmentsCollection = collection(firestore, "apartments");
 const usersCollection = collection(firestore, "users");
 
+const ROLE_CACHE_TTL_MS = 30_000;
+let cachedRoleEntry: { uid: string; role: string | null; fetchedAt: number } | null = null;
+let pendingRoleFetch: { uid: string; promise: Promise<string | null> } | null = null;
+
+export async function getCurrentClientUserRole(
+  explicitRole?: string | null,
+): Promise<{ uid: string | null; role: string | null }> {
+  const uid = auth.currentUser?.uid ?? null;
+  if (!uid) {
+    cachedRoleEntry = null;
+    pendingRoleFetch = null;
+    return { uid: null, role: null };
+  }
+  if (typeof explicitRole === "string" && explicitRole.trim()) {
+    const normalized = explicitRole.trim();
+    cachedRoleEntry = { uid, role: normalized, fetchedAt: Date.now() };
+    return { uid, role: normalized };
+  }
+  const now = Date.now();
+  if (
+    cachedRoleEntry &&
+    cachedRoleEntry.uid === uid &&
+    now - cachedRoleEntry.fetchedAt < ROLE_CACHE_TTL_MS
+  ) {
+    return { uid, role: cachedRoleEntry.role };
+  }
+  if (pendingRoleFetch && pendingRoleFetch.uid === uid) {
+    const role = await pendingRoleFetch.promise;
+    return { uid, role };
+  }
+  const promise = getDoc(doc(usersCollection, uid))
+    .then((snap) => {
+      const r = snap.exists() ? (snap.data()?.role as unknown) : null;
+      const role = typeof r === "string" && r.trim() ? r.trim() : null;
+      cachedRoleEntry = { uid, role, fetchedAt: Date.now() };
+      return role;
+    })
+    .catch(() => null)
+    .finally(() => {
+      if (pendingRoleFetch?.uid === uid) {
+        pendingRoleFetch = null;
+      }
+    });
+  pendingRoleFetch = { uid, promise };
+  const role = await promise;
+  return { uid, role };
+}
+
+async function hydrateSingleApartmentWithPrivate(
+  apt: Apartment,
+  access: { uid: string | null; role: string | null },
+): Promise<Apartment> {
+  if (!access.uid) return apt;
+  const isAdmin = access.role === "admin" || access.role === "director";
+  const isCtvOrAgent =
+    access.role === "collaborator" || access.role === "agent";
+  const isOwnerLandlord = Boolean(
+    apt.landlordId && apt.landlordId === access.uid,
+  );
+  const canReadContact = isAdmin || isOwnerLandlord;
+  const canReadStaff =
+    isAdmin || (isCtvOrAgent && apt.submissionStatus === "published");
+
+  if (!canReadContact && !canReadStaff) return apt;
+
+  const [contactSnap, staffSnap] = await Promise.all([
+    canReadContact
+      ? getDoc(doc(firestore, "apartments", apt.id, "private", "contact")).catch(
+          () => null,
+        )
+      : Promise.resolve(null),
+    canReadStaff
+      ? getDoc(doc(firestore, "apartments", apt.id, "private", "staff")).catch(
+          () => null,
+        )
+      : Promise.resolve(null),
+  ]);
+
+  return mergeApartmentPrivateDocs(
+    apt,
+    contactSnap?.exists()
+      ? (contactSnap.data() as Record<string, unknown>)
+      : null,
+    staffSnap?.exists()
+      ? (staffSnap.data() as Record<string, unknown>)
+      : null,
+  );
+}
+
+export async function hydrateApartmentsWithPrivateClient(
+  apartments: Apartment[],
+  options?: { role?: string | null },
+): Promise<Apartment[]> {
+  if (apartments.length === 0) return [];
+  const access = await getCurrentClientUserRole(options?.role);
+  if (!access.uid) return apartments;
+
+  const hydrated: Apartment[] = [];
+  const CHUNK_SIZE = 20;
+  for (let i = 0; i < apartments.length; i += CHUNK_SIZE) {
+    const chunk = apartments.slice(i, i + CHUNK_SIZE);
+    const results = await Promise.all(
+      chunk.map((apt) => hydrateSingleApartmentWithPrivate(apt, access)),
+    );
+    hydrated.push(...results);
+  }
+  return hydrated;
+}
+
 // This function is intended to run on the client side.
-export async function getApartmentById(id: string): Promise<Apartment | null> {
+export async function getApartmentById(
+  id: string,
+  options?: { role?: string | null },
+): Promise<Apartment | null> {
   if (!id) return null;
   const docRef = doc(firestore, "apartments", id);
   try {
     const docSnap = await getDoc(docRef);
     if (docSnap.exists()) {
-      return toApartment(docSnap);
+      const baseApt = toApartment(docSnap);
+      const access = await getCurrentClientUserRole(options?.role);
+      return await hydrateSingleApartmentWithPrivate(baseApt, access);
     }
     return null;
   } catch (error) {
@@ -58,6 +173,7 @@ export async function getApartments(
     sortBy?: string;
     searchBy?: "title" | "sourceCode" | "sourceCodeOrAddress" | "titleOrSourceCode";
     landlordId?: string;
+    role?: string | null;
   } = {}
 ) {
   const {
@@ -70,6 +186,7 @@ export async function getApartments(
     sortBy = "newest",
     searchBy = "sourceCodeOrAddress",
     landlordId,
+    role,
   } = options;
 
   let baseQuery: Query = apartmentsCollection;
@@ -92,7 +209,10 @@ export async function getApartments(
 
   // Initial fetch from Firestore
   const querySnapshot = await getDocs(baseQuery);
-  let allMatchingApartments = querySnapshot.docs.map(toApartment);
+  let allMatchingApartments = await hydrateApartmentsWithPrivateClient(
+    querySnapshot.docs.map(toApartment),
+    { role },
+  );
 
   // --- Client-side Price Filtering with rounding logic ---
   if (priceRange) {

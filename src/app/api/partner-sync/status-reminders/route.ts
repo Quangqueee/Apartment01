@@ -6,7 +6,13 @@ import {
   getApartmentAvailabilityStatus,
   type ApartmentAvailabilityState,
 } from "@/lib/apartment-availability";
+import { isRootApartmentParent } from "@/lib/apartment-pii";
+import {
+  getFullApartmentServer,
+  hydrateApartmentsWithPrivateServer,
+} from "@/lib/apartment-pii-server";
 import { ADMIN_PATH } from "@/lib/constants";
+import type { Apartment } from "@/lib/types";
 import {
   PARTNER_SYNC_HEADERS,
   buildPartnerStatusReminderId,
@@ -31,29 +37,20 @@ type MatchedLocalApartment = {
   availabilityCheckedAt: string;
 };
 
-function toMatchedLocal(
-  docSnap: FirebaseFirestore.DocumentSnapshot,
-): MatchedLocalApartment {
-  const d = docSnap.data() || {};
-  const availability = getApartmentAvailabilityStatus({
-    status: d.status === "rented" ? "rented" : "available",
-    availabilityCheckedAt: String(d.availabilityCheckedAt || ""),
-    manualUnconfirmed: Boolean(d.manualUnconfirmed),
-    createdAt: d.createdAt ?? null,
-    updatedAt: d.updatedAt ?? null,
-  } as Parameters<typeof getApartmentAvailabilityStatus>[0]);
+function toMatchedLocal(apt: Apartment): MatchedLocalApartment {
+  const availability = getApartmentAvailabilityStatus(apt);
 
   return {
-    id: docSnap.id,
+    id: apt.id,
     publicNumber:
-      typeof d.publicNumber === "number" && Number.isSafeInteger(d.publicNumber)
-        ? d.publicNumber
+      typeof apt.publicNumber === "number" && Number.isSafeInteger(apt.publicNumber)
+        ? apt.publicNumber
         : null,
-    title: String(d.title || ""),
-    sourceCode: String(d.sourceCode || ""),
-    price: Math.max(0, Number(d.price) || 0),
+    title: String(apt.title || ""),
+    sourceCode: String(apt.sourceCode || ""),
+    price: Math.max(0, Number(apt.price) || 0),
     availabilityState: availability.state,
-    availabilityCheckedAt: String(d.availabilityCheckedAt || ""),
+    availabilityCheckedAt: String(apt.availabilityCheckedAt || ""),
   };
 }
 
@@ -72,11 +69,11 @@ async function findLocalMatchedApartment(
       (!item.linkedOriginSiteId ||
         normalizePartnerSiteId(item.linkedOriginSiteId) === normLocalSite)
     ) {
-      const directSnap = await adminDb
-        .doc(`apartments/${item.linkedOriginApartmentId}`)
-        .get();
-      if (directSnap.exists) {
-        return toMatchedLocal(directSnap);
+      const directApt = await getFullApartmentServer(
+        item.linkedOriginApartmentId,
+      );
+      if (directApt) {
+        return toMatchedLocal(directApt);
       }
     }
 
@@ -87,12 +84,17 @@ async function findLocalMatchedApartment(
       .limit(5)
       .get();
     if (!byOriginSnap.empty) {
-      const exactSite = byOriginSnap.docs.find(
-        (d) =>
-          normalizePartnerSiteId(d.data()?.syncMeta?.originSiteId) ===
-          normOriginSite,
+      const hydrated = await hydrateApartmentsWithPrivateServer(
+        byOriginSnap.docs,
       );
-      return toMatchedLocal(exactSite || byOriginSnap.docs[0]);
+      if (hydrated.length > 0) {
+        const exactSite = hydrated.find(
+          (apt) =>
+            normalizePartnerSiteId(apt.syncMeta?.originSiteId) ===
+            normOriginSite,
+        );
+        return toMatchedLocal(exactSite || hydrated[0]);
+      }
     }
 
     // 3. Khớp theo publicNumber (chỉ nhận nếu không phải condo lệch nguồn và khớp mã nguồn/quận)
@@ -107,13 +109,15 @@ async function findLocalMatchedApartment(
         .limit(3)
         .get();
       if (!byPubSnap.empty) {
-        const matchedPub = byPubSnap.docs.find((d) => {
-          const data = d.data() || {};
-          if (data.category === "condo") return false;
-          const localCode = String(data.sourceCode || "").trim().toUpperCase();
+        const hydrated = await hydrateApartmentsWithPrivateServer(
+          byPubSnap.docs,
+        );
+        const matchedPub = hydrated.find((apt) => {
+          if (apt.category === "condo") return false;
+          const localCode = String(apt.sourceCode || "").trim().toUpperCase();
           const remoteCode = String(item.sourceCode || "").trim().toUpperCase();
           if (localCode && remoteCode && localCode === remoteCode) return true;
-          return !item.district || data.district === item.district;
+          return !item.district || apt.district === item.district;
         });
         if (matchedPub) {
           return toMatchedLocal(matchedPub);
@@ -121,28 +125,55 @@ async function findLocalMatchedApartment(
       }
     }
 
-    // 4. Fallback theo mã nguồn nội bộ + quận/tiêu đề
+    // 4. Fallback theo mã nguồn nội bộ (`private/staff` via collectionGroup + fallback root legacy)
     if (item.sourceCode) {
-      const byCodeSnap = await adminDb
-        .collection("apartments")
+      const privateCodeSnap = await adminDb
+        .collectionGroup("private")
         .where("sourceCode", "==", item.sourceCode)
-        .limit(5)
+        .limit(15)
         .get();
-      if (!byCodeSnap.empty) {
+
+      const parentIds = Array.from(
+        new Set(
+          privateCodeSnap.docs
+            .filter((docSnap) => isRootApartmentParent(docSnap, "apartments"))
+            .map((docSnap) => docSnap.ref.parent.parent?.id || "")
+            .filter(Boolean),
+        ),
+      ).slice(0, 5);
+
+      let candidates: Apartment[] = [];
+      if (parentIds.length > 0) {
+        const fetched = await Promise.all(
+          parentIds.map((id) => getFullApartmentServer(id)),
+        );
+        candidates = fetched.filter((apt): apt is Apartment => apt !== null);
+      } else {
+        const legacyCodeSnap = await adminDb
+          .collection("apartments")
+          .where("sourceCode", "==", item.sourceCode)
+          .limit(5)
+          .get();
+        if (!legacyCodeSnap.empty) {
+          candidates = await hydrateApartmentsWithPrivateServer(
+            legacyCodeSnap.docs,
+          );
+        }
+      }
+
+      if (candidates.length > 0) {
         const normTitle = item.title.trim().toLowerCase();
         const best =
-          byCodeSnap.docs.find((d) => {
-            const data = d.data() || {};
-            return (
-              (!item.district || data.district === item.district) &&
+          candidates.find(
+            (apt) =>
+              (!item.district || apt.district === item.district) &&
               (!normTitle ||
-                String(data.title || "").trim().toLowerCase() === normTitle)
-            );
-          }) ||
-          byCodeSnap.docs.find(
-            (d) => !item.district || d.data()?.district === item.district,
+                String(apt.title || "").trim().toLowerCase() === normTitle),
           ) ||
-          byCodeSnap.docs[0];
+          candidates.find(
+            (apt) => !item.district || apt.district === item.district,
+          ) ||
+          candidates[0];
         return toMatchedLocal(best);
       }
     }

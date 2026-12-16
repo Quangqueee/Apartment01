@@ -10,6 +10,7 @@ import {
   ROOM_TYPES,
 } from "@/lib/constants";
 import type { ShortTermApartment } from "@/lib/types";
+import { maskPublicAddressInText } from "@/lib/seo-content-cleaner";
 import {
   Select,
   SelectContent,
@@ -25,6 +26,16 @@ function roomTypeLabel(value: string) {
 }
 
 export function ShortTermCard({ apartment }: { apartment: ShortTermApartment }) {
+  const displayTitle =
+    maskPublicAddressInText(
+      apartment.title,
+      apartment.district,
+      apartment.address,
+    ) ||
+    (apartment.district
+      ? `Căn hộ ngắn hạn tại ${apartment.district}`
+      : "Căn hộ ngắn hạn");
+
   return (
     <Link
       href={`/can-ho-ngan-han/${apartment.id}`}
@@ -35,7 +46,7 @@ export function ShortTermCard({ apartment }: { apartment: ShortTermApartment }) 
         {apartment.imageUrls?.[0] ? (
           <Image
             src={apartment.imageUrls[0]}
-            alt={apartment.title}
+            alt={displayTitle}
             fill
             className="object-cover pointer-events-none select-none [-webkit-touch-callout:none] transition-transform duration-500 group-hover:scale-105"
             draggable={false}
@@ -55,9 +66,9 @@ export function ShortTermCard({ apartment }: { apartment: ShortTermApartment }) 
       </div>
       <div className="space-y-2 p-4">
         <h3 className="font-bold text-gray-900 line-clamp-2 leading-snug">
-          {apartment.title}
+          {displayTitle}
         </h3>
-        {apartment.buildingName ? <p className="text-xs font-medium text-gray-500">{apartment.buildingName}{apartment.unitCode ? ` · ${apartment.unitCode}` : ""}</p> : null}
+        {apartment.buildingName ? <p className="text-xs font-medium text-gray-500">{apartment.buildingName}</p> : null}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500">
           <span className="inline-flex items-center gap-1">
             <MapPin className="h-3.5 w-3.5" /> {apartment.district}

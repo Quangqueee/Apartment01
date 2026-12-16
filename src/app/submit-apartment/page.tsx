@@ -36,43 +36,55 @@ function SubmitApartmentContent() {
 
   // FETCH DỮ LIỆU CĂN HỘ NẾU LÀ CHẾ ĐỘ SỬA
   useEffect(() => {
-    if (editId) {
-      setIsFetching(true);
-      getApartmentById(editId)
-        .then((data) => {
-          if (data) {
-            // ĐỒNG BỘ DATA FLOW: Đảm bảo object AI SEO không bị lỗi undefined
-            if (!data.aiContent) {
-              data.aiContent = {
-                seoTitle: "",
-                seoDescription: "",
-                description: "",
-                highlights: [],
-              };
-            }
-            setApartmentData(data as Apartment);
+    if (loading || !user || !editId) return;
+    let cancelled = false;
+    setIsFetching(true);
+    getApartmentById(editId, { role: userData?.role })
+      .then((data) => {
+        if (cancelled) return;
+        if (data) {
+          // ĐỒNG BỘ DATA FLOW: Đảm bảo object AI SEO không bị lỗi undefined
+          if (!data.aiContent) {
+            data.aiContent = {
+              seoTitle: "",
+              seoDescription: "",
+              description: "",
+              highlights: [],
+            };
           }
-        })
-        .catch((error) => console.error("Lỗi lấy dữ liệu:", error))
-        .finally(() => setIsFetching(false));
-    }
-  }, [editId]);
+          setApartmentData(data as Apartment);
+        }
+      })
+      .catch((error) => console.error("Lỗi lấy dữ liệu:", error))
+      .finally(() => {
+        if (!cancelled) setIsFetching(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [editId, loading, user, userData?.role]);
 
   // FETCH DỮ LIỆU CĂN NGẮN HẠN NẾU SỬA TIN NGẮN HẠN
   useEffect(() => {
-    if (editShortId) {
-      setIsFetching(true);
-      getShortTermApartmentByIdClient(editShortId)
-        .then((data) => {
-          if (data) {
-            setShortTermData(data);
-            setRentalType("short");
-          }
-        })
-        .catch((error) => console.error("Lỗi lấy dữ liệu:", error))
-        .finally(() => setIsFetching(false));
-    }
-  }, [editShortId]);
+    if (loading || !user || !editShortId) return;
+    let cancelled = false;
+    setIsFetching(true);
+    getShortTermApartmentByIdClient(editShortId, { role: userData?.role })
+      .then((data) => {
+        if (cancelled) return;
+        if (data) {
+          setShortTermData(data);
+          setRentalType("short");
+        }
+      })
+      .catch((error) => console.error("Lỗi lấy dữ liệu:", error))
+      .finally(() => {
+        if (!cancelled) setIsFetching(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [editShortId, loading, user, userData?.role]);
 
   if (loading || isFetching) {
     return (

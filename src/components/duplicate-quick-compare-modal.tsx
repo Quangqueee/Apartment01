@@ -44,6 +44,7 @@ import {
   formatAvailabilityCheckedDate,
   getApartmentAvailabilityStatus,
 } from "@/lib/apartment-availability";
+import { mergeApartmentPrivateDocs } from "@/lib/apartment-pii";
 import {
   normalizePhoneListString,
   validatePhoneListString,
@@ -290,19 +291,20 @@ export default function DuplicateQuickCompareModal({
     }
 
     const id = activeMatch.id;
+    const cacheKey = `${id}:${isAdmin ? "admin" : "public"}`;
     setRightIdx(0);
     setExpandRightPhotos(false);
     setEditingAddress(false);
     setDetailError(null);
 
-    const cached = compareDetailCache.get(id);
+    const cached = compareDetailCache.get(cacheKey);
     if (cached && Date.now() - cached.fetchedAt < COMPARE_CACHE_TTL_MS) {
       setDetail(cached);
       setLoadingDetail(false);
       return;
     }
 
-    const broadHit = findAdminBroadCacheItem(id);
+    const broadHit = isAdmin ? findAdminBroadCacheItem(id) : null;
     if (broadHit) {
       const fromBroad: ExistingCompareDetail = {
         id,
@@ -324,7 +326,10 @@ export default function DuplicateQuickCompareModal({
         updatedAt: broadHit.updatedAt,
         createdAt: broadHit.createdAt,
         details: broadHit.details,
-        commission: readStr(broadHit.commission),
+        commission:
+          typeof broadHit.commission === "number"
+            ? String(broadHit.commission)
+            : readStr(broadHit.commission),
         electricityFee: readStr(broadHit.electricityFee),
         waterFee: readStr(broadHit.waterFee),
         internetFee: readStr(broadHit.internetFee),
@@ -333,7 +338,7 @@ export default function DuplicateQuickCompareModal({
         minimumLease: readStr(broadHit.minimumLease),
         imageUrls: cleanImageList(broadHit.imageUrls),
       };
-      compareDetailCache.set(id, fromBroad);
+      compareDetailCache.set(cacheKey, fromBroad);
       setDetail(fromBroad);
       setLoadingDetail(false);
       return;
@@ -345,7 +350,19 @@ export default function DuplicateQuickCompareModal({
 
     (async () => {
       try {
-        const snap = await getDoc(doc(db, "apartments", id));
+        const [snap, contactSnap, staffSnap] = await Promise.all([
+          getDoc(doc(db, "apartments", id)),
+          isAdmin
+            ? getDoc(doc(db, "apartments", id, "private", "contact")).catch(
+                () => null,
+              )
+            : Promise.resolve(null),
+          isAdmin
+            ? getDoc(doc(db, "apartments", id, "private", "staff")).catch(
+                () => null,
+              )
+            : Promise.resolve(null),
+        ]);
         if (cancelled) return;
         if (!snap.exists()) {
           const missing: ExistingCompareDetail = {
@@ -354,11 +371,20 @@ export default function DuplicateQuickCompareModal({
             fetchedAt: Date.now(),
             imageUrls: [],
           };
-          compareDetailCache.set(id, missing);
+          compareDetailCache.set(cacheKey, missing);
           setDetail(missing);
           return;
         }
-        const d = snap.data() || {};
+        const rootData = (snap.data() || {}) as Record<string, unknown>;
+        const d = mergeApartmentPrivateDocs(
+          { id, ...rootData } as Apartment,
+          contactSnap?.exists()
+            ? (contactSnap.data() as Record<string, unknown>)
+            : null,
+          staffSnap?.exists()
+            ? (staffSnap.data() as Record<string, unknown>)
+            : null,
+        );
         const loaded: ExistingCompareDetail = {
           id,
           exists: true,
@@ -382,7 +408,10 @@ export default function DuplicateQuickCompareModal({
           updatedAt: d.updatedAt as Apartment["updatedAt"],
           createdAt: d.createdAt as Apartment["createdAt"],
           details: readStr(d.details),
-          commission: readStr(d.commission),
+          commission:
+            typeof d.commission === "number"
+              ? String(d.commission)
+              : readStr(d.commission),
           electricityFee: readStr(d.electricityFee),
           waterFee: readStr(d.waterFee),
           internetFee: readStr(d.internetFee),
@@ -391,7 +420,7 @@ export default function DuplicateQuickCompareModal({
           minimumLease: readStr(d.minimumLease),
           imageUrls: cleanImageList(d.imageUrls),
         };
-        compareDetailCache.set(id, loaded);
+        compareDetailCache.set(cacheKey, loaded);
         setDetail(loaded);
       } catch (err) {
         if (!cancelled) {
@@ -411,7 +440,7 @@ export default function DuplicateQuickCompareModal({
     return () => {
       cancelled = true;
     };
-  }, [open, activeMatch?.id]);
+  }, [open, activeMatch?.id, isAdmin]);
 
   const rightImages = useMemo(() => {
     if (detail?.exists && detail.imageUrls.length > 0) return detail.imageUrls;
@@ -705,9 +734,11 @@ export default function DuplicateQuickCompareModal({
         ...(addressChanged ? { address: nextAddress } : {}),
       };
       patchAdminBroadCacheItem(matchId, patch);
-      const cached = compareDetailCache.get(matchId);
-      if (cached) {
-        compareDetailCache.set(matchId, { ...cached, ...patch });
+      for (const suffix of ["admin", "public"]) {
+        const cached = compareDetailCache.get(`${matchId}:${suffix}`);
+        if (cached) {
+          compareDetailCache.set(`${matchId}:${suffix}`, { ...cached, ...patch });
+        }
       }
       await revalidateApartmentCacheAction(matchId).catch(() => {});
       setLocalAddresses((prev) => ({
@@ -826,15 +857,17 @@ export default function DuplicateQuickCompareModal({
           ? { status: "available", manualUnconfirmed: false }
           : {}),
       });
-      const cached = compareDetailCache.get(matchId);
-      if (cached) {
-        compareDetailCache.set(matchId, {
-          ...cached,
-          landlordPhoneNumber: normalized,
-          ...(shouldPush
-            ? { status: "available", manualUnconfirmed: false }
-            : {}),
-        });
+      for (const suffix of ["admin", "public"]) {
+        const cached = compareDetailCache.get(`${matchId}:${suffix}`);
+        if (cached) {
+          compareDetailCache.set(`${matchId}:${suffix}`, {
+            ...cached,
+            landlordPhoneNumber: normalized,
+            ...(shouldPush
+              ? { status: "available", manualUnconfirmed: false }
+              : {}),
+          });
+        }
       }
       await revalidateApartmentCacheAction(matchId).catch(() => {});
       setLocalPhones((prev) => ({ ...prev, [matchId]: normalized }));
@@ -883,7 +916,8 @@ export default function DuplicateQuickCompareModal({
         throw new Error(data.error || "Không thể xóa căn hộ cũ.");
       }
       removeAdminBroadCacheItem(matchId);
-      compareDetailCache.delete(matchId);
+      compareDetailCache.delete(`${matchId}:admin`);
+      compareDetailCache.delete(`${matchId}:public`);
       setLocalDeleted((prev) => new Set(prev).add(matchId));
       setDetail((prev) =>
         prev && prev.id === matchId

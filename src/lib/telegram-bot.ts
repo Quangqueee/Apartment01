@@ -14,6 +14,10 @@ import {
   type DealRecord,
 } from "@/lib/deals";
 import { bookingSlot } from "@/lib/booking-workflow";
+import {
+  getPrivateParentApartmentId,
+  mergeApartmentPrivateDocs,
+} from "@/lib/apartment-pii";
 import { getPublicListingCode } from "@/lib/source-code";
 
 export interface TelegramConfig {
@@ -250,6 +254,41 @@ export function buildApartmentRawInfo(
   };
 }
 
+async function readFullApartmentDataWithPrivate(
+  adminDb: Firestore,
+  aptId: string,
+): Promise<Record<string, unknown> | null> {
+  const aptRef = adminDb.doc(`apartments/${aptId}`);
+  const contactRef = adminDb.doc(`apartments/${aptId}/private/contact`);
+  const staffRef = adminDb.doc(`apartments/${aptId}/private/staff`);
+
+  if (typeof adminDb.getAll === "function") {
+    const [aptSnap, contactSnap, staffSnap] = await adminDb.getAll(
+      aptRef,
+      contactRef,
+      staffRef,
+    );
+    if (!aptSnap.exists) return null;
+    return mergeApartmentPrivateDocs(
+      (aptSnap.data() || {}) as Record<string, unknown>,
+      contactSnap.exists ? (contactSnap.data() as Record<string, unknown>) : null,
+      staffSnap.exists ? (staffSnap.data() as Record<string, unknown>) : null,
+    );
+  }
+
+  const aptSnap = await aptRef.get();
+  if (!aptSnap.exists) return null;
+  const [contactSnap, staffSnap] = await Promise.all([
+    contactRef.get().catch(() => null),
+    staffRef.get().catch(() => null),
+  ]);
+  return mergeApartmentPrivateDocs(
+    (aptSnap.data() || {}) as Record<string, unknown>,
+    contactSnap?.exists ? (contactSnap.data() as Record<string, unknown>) : null,
+    staffSnap?.exists ? (staffSnap.data() as Record<string, unknown>) : null,
+  );
+}
+
 /**
  * Tra cứu nhanh thông tin nội bộ căn hộ từ Firestore theo `apartmentId` hoặc fallback theo `sourceCode`.
  * Không bao giờ throw để đảm bảo fail-safe.
@@ -262,25 +301,45 @@ export async function lookupApartmentRawInfo(
   try {
     const cleanId = String(apartmentId || "").trim();
     if (cleanId && typeof adminDb.doc === "function") {
-      const snap = await adminDb.doc(`apartments/${cleanId}`).get();
-      if (snap.exists) {
-        return buildApartmentRawInfo(snap.id, snap.data());
+      const merged = await readFullApartmentDataWithPrivate(adminDb, cleanId);
+      if (merged) {
+        return buildApartmentRawInfo(cleanId, merged);
       }
     }
     const cleanCode = String(fallbackSourceCode || "").trim();
-    if (
-      cleanCode &&
-      !cleanCode.startsWith("HR-") &&
-      typeof adminDb.collection === "function"
-    ) {
-      const qSnap = await adminDb
-        .collection("apartments")
-        .where("sourceCode", "==", cleanCode)
-        .limit(1)
-        .get();
-      if (!qSnap.empty) {
-        const docSnap = qSnap.docs[0];
-        return buildApartmentRawInfo(docSnap.id, docSnap.data());
+    if (cleanCode && !cleanCode.startsWith("HR-")) {
+      if (
+        typeof adminDb.collectionGroup === "function" &&
+        typeof adminDb.doc === "function"
+      ) {
+        const cgSnap = await adminDb
+          .collectionGroup("private")
+          .where("sourceCode", "==", cleanCode)
+          .limit(10)
+          .get();
+        for (const docSnap of cgSnap.docs) {
+          const parentId = getPrivateParentApartmentId(docSnap, "apartments");
+          if (!parentId) continue;
+          const merged = await readFullApartmentDataWithPrivate(adminDb, parentId);
+          if (merged) {
+            return buildApartmentRawInfo(parentId, merged);
+          }
+        }
+      }
+      if (typeof adminDb.collection === "function") {
+        const qSnap = await adminDb
+          .collection("apartments")
+          .where("sourceCode", "==", cleanCode)
+          .limit(1)
+          .get();
+        if (!qSnap.empty) {
+          const docSnap = qSnap.docs[0];
+          const merged =
+            typeof adminDb.doc === "function"
+              ? await readFullApartmentDataWithPrivate(adminDb, docSnap.id)
+              : null;
+          return buildApartmentRawInfo(docSnap.id, merged || docSnap.data());
+        }
       }
     }
   } catch {
@@ -1281,13 +1340,21 @@ export async function buildAndSendTelegramDailyDigest(
   );
   if (idsNeedingSourceCode.length > 0) {
     try {
-      const aptSnaps = await adminDb.getAll(
-        ...idsNeedingSourceCode.map((id) => adminDb.doc(`apartments/${id}`)),
-      );
+      const refs = idsNeedingSourceCode.flatMap((id) => [
+        adminDb.doc(`apartments/${id}`),
+        adminDb.doc(`apartments/${id}/private/staff`),
+      ]);
+      const snaps = await adminDb.getAll(...refs);
       const codeMap = new Map<string, string>();
-      aptSnaps.forEach((s) => {
-        if (s.exists && s.data()?.sourceCode) {
-          codeMap.set(s.id, String(s.data()!.sourceCode));
+      idsNeedingSourceCode.forEach((id, idx) => {
+        const aptSnap = snaps[idx * 2];
+        const staffSnap = snaps[idx * 2 + 1];
+        if (!aptSnap?.exists) return;
+        const code =
+          (staffSnap?.exists && staffSnap.data()?.sourceCode) ||
+          aptSnap.data()?.sourceCode;
+        if (code) {
+          codeMap.set(id, String(code));
         }
       });
       todayBookings.forEach((b) => {

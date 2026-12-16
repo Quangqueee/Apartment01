@@ -8,7 +8,10 @@ import {
   where,
 } from "firebase/firestore";
 import { firestore } from "@/firebase/server-init";
-import { toShortTermApartment } from "./short-term-mapper";
+import {
+  toPublicShortTermApartment,
+  toShortTermApartment,
+} from "./short-term-mapper";
 import type { ShortTermApartment } from "./types";
 
 const shortTermCollection = collection(firestore, "short_term_apartments");
@@ -19,7 +22,7 @@ function sortNewestFirst(apartments: ShortTermApartment[]) {
   );
 }
 
-/** Danh sách căn ngắn hạn đã publish, mới nhất trước. */
+/** Danh sách căn ngắn hạn đã publish, mới nhất trước (đã lọc an toàn công khai). */
 export async function getPublishedShortTermApartments(): Promise<
   ShortTermApartment[]
 > {
@@ -31,12 +34,18 @@ export async function getPublishedShortTermApartments(): Promise<
       orderBy("createdAt", "desc"),
     );
     const snap = await getDocs(q);
-    return snap.docs.map(toShortTermApartment);
+    return snap.docs.map((d) =>
+      toPublicShortTermApartment(toShortTermApartment(d)),
+    );
   } catch {
     // Composite index (submissionStatus + createdAt) có thể đang build sau deploy.
     try {
       const snap = await getDocs(query(shortTermCollection, published));
-      return sortNewestFirst(snap.docs.map(toShortTermApartment));
+      return sortNewestFirst(
+        snap.docs.map((d) =>
+          toPublicShortTermApartment(toShortTermApartment(d)),
+        ),
+      );
     } catch (fallbackError) {
       console.error(
         "getPublishedShortTermApartments:",
@@ -53,7 +62,7 @@ export async function getShortTermApartmentById(
   try {
     const snap = await getDoc(doc(firestore, "short_term_apartments", id));
     if (!snap.exists()) return null;
-    return toShortTermApartment(snap);
+    return toPublicShortTermApartment(toShortTermApartment(snap));
   } catch (error) {
     console.error(
       "getShortTermApartmentById:",

@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { z } from "zod";
 import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { getFullApartmentServer } from "@/lib/apartment-pii-server";
 import { formatViewingPhone, validViewingDate, validViewingPhone, validateViewingSlots } from "@/lib/viewing-booking";
 import { checkGuestBookingAntiAbuse, recordGuestBookingAttempt } from "@/lib/booking-anti-abuse";
 import { getPublicListingCode } from "@/lib/source-code";
@@ -68,6 +69,15 @@ export async function POST(request: NextRequest) {
     const isCtv = role === "collaborator" || role === "agent" || (isAdmin && input.adminBookingType === "ctv");
     if (isCtv && !input.clientConsent && !isAdmin) throw new BookingError(400, "Vui lòng xác nhận khách đã đồng ý chia sẻ số liên hệ.");
 
+    const collectionName = isCtv ? "ctv_bookings" : role === "user" || isAdmin ? "user_bookings" : "guest_consultations";
+    const ref = adminDb.doc(`${collectionName}/${input.requestId}`);
+    const fingerprint = createHash("sha256").update(JSON.stringify({ input, uid, collectionName })).digest("hex");
+    const existing = await ref.get();
+    if (existing.exists) {
+      if (existing.data()?.requestFingerprint !== fingerprint) throw new BookingError(409, "Nội dung yêu cầu đã thay đổi. Hãy tải lại trang rồi gửi lại.");
+      return NextResponse.json({ id: ref.id, status: existing.data()?.status, created: false });
+    }
+
     if (!isAdmin && !isCtv) {
       const antiAbuse = await checkGuestBookingAntiAbuse({
         db: adminDb,
@@ -81,18 +91,10 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const collectionName = isCtv ? "ctv_bookings" : role === "user" || isAdmin ? "user_bookings" : "guest_consultations";
-    const ref = adminDb.doc(`${collectionName}/${input.requestId}`);
-    const fingerprint = createHash("sha256").update(JSON.stringify({ input, uid, collectionName })).digest("hex");
-    const existing = await ref.get();
-    if (existing.exists) {
-      if (existing.data()?.requestFingerprint !== fingerprint) throw new BookingError(409, "Nội dung yêu cầu đã thay đổi. Hãy tải lại trang rồi gửi lại.");
-      return NextResponse.json({ id: ref.id, status: existing.data()?.status, created: false });
+    const apartment = await getFullApartmentServer(input.apartmentId);
+    if (!apartment || apartment.submissionStatus !== "published") {
+      throw new BookingError(404, "Không tìm thấy căn hộ đang đăng.");
     }
-
-    const aptSnap = await adminDb.doc(`apartments/${input.apartmentId}`).get();
-    if (!aptSnap.exists || aptSnap.data()?.submissionStatus !== "published") throw new BookingError(404, "Không tìm thấy căn hộ đang đăng.");
-    const apartment = aptSnap.data()!;
     if (apartment.status === "rented") throw new BookingError(409, "Căn hộ này đã cho thuê. Vui lòng chọn căn khác.");
 
     if (isAdmin && isCtv && input.ctvId && input.ctvId !== "manual_entry") {

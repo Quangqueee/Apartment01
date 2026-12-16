@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { z } from "zod";
 import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { splitApartmentWritePayload } from "@/lib/apartment-pii";
 import { todayVietnamIso } from "@/lib/apartment-availability";
 import { getPartnerSyncConfig } from "@/lib/partner-sync";
 import { dispatchApartmentToPartner } from "@/lib/partner-sync-server";
@@ -170,9 +171,20 @@ export async function POST(request: NextRequest) {
         throw new CreateError(503, "Hệ thống cấp mã căn chưa sẵn sàng. Vui lòng thử lại sau.");
       }
       const publicNumber = last + 1;
-      tx.create(apartmentRef, { ...payload, publicNumber, creationFingerprint: fingerprint,
-        createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
-      tx.update(counterRef, { last: publicNumber, updatedAt: FieldValue.serverTimestamp() });
+      const nowTs = FieldValue.serverTimestamp();
+      const { publicDoc, contactDoc, staffDoc } = splitApartmentWritePayload(
+        {
+          ...payload,
+          publicNumber,
+          creationFingerprint: fingerprint,
+          createdAt: nowTs,
+        },
+        { publicNumber, updatedAt: nowTs },
+      );
+      tx.create(apartmentRef, publicDoc);
+      tx.set(adminDb.doc(`apartments/${apartmentRef.id}/private/contact`), contactDoc);
+      tx.set(adminDb.doc(`apartments/${apartmentRef.id}/private/staff`), staffDoc);
+      tx.update(counterRef, { last: publicNumber, updatedAt: nowTs });
       if (actualLandlordPhone && actor?.role === "director") {
         const contactRef = adminDb.doc(`landlordContacts/apartments~${apartmentRef.id}`);
         tx.set(contactRef, {

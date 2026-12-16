@@ -1,11 +1,16 @@
+import { cache } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowLeft, Home, SearchX } from "lucide-react";
-import { getShortTermApartmentById } from "@/lib/short-term-data";
+import { getShortTermApartmentById as getShortTermApartmentByIdUncached } from "@/lib/short-term-data";
+import { toPublicShortTermApartment } from "@/lib/short-term-mapper";
+import { cleanSeoTitle, stripSensitiveSeoText } from "@/lib/seo-content-cleaner";
 import ShortTermDetailClient from "@/components/short-term-detail-client";
 import Header from "@/components/header";
 import Footer from "@/components/footer";
 import { SITE } from "@/lib/site";
+
+const getShortTermApartmentById = cache(getShortTermApartmentByIdUncached);
 
 type PageProps = {
   params: Promise<{ id: string }>;
@@ -28,9 +33,25 @@ export async function generateMetadata({
     };
   }
 
-  const title = `${apartment.title} - ${apartment.district} | Căn hộ ngắn hạn`;
+  const publicApartment = toPublicShortTermApartment(apartment);
+  const fallbackTitle = `${publicApartment.title} - ${publicApartment.district} | Căn hộ ngắn hạn`;
+  const title =
+    cleanSeoTitle(
+      publicApartment.aiContent?.seoTitle,
+      publicApartment.district,
+    ) || fallbackTitle;
+  const rawDescription =
+    publicApartment.aiContent?.seoDescription ||
+    publicApartment.aiContent?.description ||
+    publicApartment.details ||
+    "";
+  const cleanedDescription = stripSensitiveSeoText(rawDescription)
+    .replace(/\s+/g, " ")
+    .trim();
   const description =
-    apartment.details?.slice(0, 160) ||
+    (cleanedDescription.length > 160
+      ? `${cleanedDescription.slice(0, 157).trim()}...`
+      : cleanedDescription) ||
     "Căn hộ ngắn hạn theo đêm tại Hà Nội, đầy đủ nội thất. Gửi yêu cầu, đội ngũ xác nhận giúp bạn.";
   const canonicalPath = `/can-ho-ngan-han/${id}`;
 
@@ -42,8 +63,8 @@ export async function generateMetadata({
       description,
       url: `${SITE.url}${canonicalPath}`,
       siteName: SITE.name,
-      images: apartment.imageUrls?.[0]
-        ? [{ url: apartment.imageUrls[0], width: 1200, height: 630 }]
+      images: publicApartment.imageUrls?.[0]
+        ? [{ url: publicApartment.imageUrls[0], width: 1200, height: 630 }]
         : undefined,
       type: "article",
       locale: SITE.locale,
@@ -95,5 +116,6 @@ export default async function ShortTermDetailPage({ params }: PageProps) {
     );
   }
 
-  return <ShortTermDetailClient apartment={apartment} />;
+  const publicApartment = toPublicShortTermApartment(apartment);
+  return <ShortTermDetailClient apartment={publicApartment} />;
 }

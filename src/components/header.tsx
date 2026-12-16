@@ -123,7 +123,7 @@ type DropdownItem = {
   highlight?: boolean;
 };
 
-function HeaderDropdown({
+export function HeaderDropdown({
   label,
   items,
   variant = "default",
@@ -240,11 +240,11 @@ function HeaderDropdown({
                     : "text-stone-200 hover:bg-white/10 hover:text-white",
               )}
             >
-              <span>{item.label}</span>
+              <div className="leading-snug">{item.label}</div>
               {item.description && (
-                <span className="mt-0.5 block text-[11px] text-stone-400">
+                <div className="mt-0.5 text-[11px] leading-snug text-stone-400">
                   {item.description}
-                </span>
+                </div>
               )}
             </Link>
           ))}

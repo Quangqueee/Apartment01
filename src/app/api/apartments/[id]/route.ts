@@ -111,6 +111,10 @@ export async function DELETE(
       }
     }
 
+    await Promise.all([
+      adminDb.doc(`apartments/${id}/private/contact`).delete().catch(() => {}),
+      adminDb.doc(`apartments/${id}/private/staff`).delete().catch(() => {}),
+    ]);
     await aptRef.delete();
     await adminDb
       .doc(`landlordContacts/apartments~${id}`)

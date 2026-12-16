@@ -1,26 +1,29 @@
 "use server";
 
 import { z } from "zod";
-import { db } from "@/firebase/index";
+import { FieldValue } from "firebase-admin/firestore";
 import { revalidatePath } from "next/cache";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
 import { todayVietnamIso } from "@/lib/apartment-availability";
+import { adminDb } from "@/firebase/admin-init";
+import { splitApartmentWritePayload } from "@/lib/apartment-pii";
+import {
+  getFullApartmentServer,
+  hydrateApartmentsWithPrivateServer,
+} from "@/lib/apartment-pii-server";
 import {
   doc,
   getDoc,
   updateDoc,
   deleteField,
   Timestamp,
-  orderBy,
   query,
   collection,
   where,
   getDocs,
-  deleteDoc,
   writeBatch,
 } from "firebase/firestore";
 import { firestore } from "@/firebase/server-init";
-import { createApartment, updateApartment, getApartmentById } from "@/lib/data";
 import { Apartment, LandlordApartmentInput } from "@/lib/types";
 import { ADMIN_PATH, MAX_APARTMENT_IMAGES } from "@/lib/constants";
 import {
@@ -224,58 +227,90 @@ export async function submitApartmentByLandlord(
     }
 
     const data = validatedFields.data;
+    const nowTs = FieldValue.serverTimestamp();
 
     if (apartmentId) {
-      const existing = await getApartmentById(apartmentId);
+      const existing = await getFullApartmentServer(apartmentId);
       if (!existing || existing.landlordId !== uid) {
         return { error: "Không tìm thấy căn hộ hoặc không có quyền truy cập." };
       }
 
-      await updateApartment(apartmentId, {
-        title: data.title,
-        roomType: data.roomType,
-        district: data.district,
-        area: data.area,
-        price: data.price,
-        details: data.details,
-        commission: data.commission || "",
-        contactPhone: data.contactPhone || "",
-        status: data.status || "available",
-        imageUrls: data.imageUrls,
-        aiContent: data.aiContent || null, // Đóng gói đúng chuẩn
-        updatedAt: Timestamp.now(),
-      } as Partial<Apartment>);
+      const { publicDoc, contactDoc, staffDoc } = splitApartmentWritePayload(
+        {
+          title: data.title,
+          roomType: data.roomType,
+          district: data.district,
+          area: data.area,
+          price: data.price,
+          details: data.details,
+          commission: data.commission || "",
+          contactPhone: data.contactPhone || "",
+          address: existing.address || data.district,
+          landlordPhoneNumber: existing.landlordPhoneNumber || data.contactPhone || "",
+          status: data.status || "available",
+          imageUrls: data.imageUrls,
+          aiContent: data.aiContent || null,
+          landlordId: uid,
+        },
+        {
+          publicNumber: existing.publicNumber ?? null,
+          updatedAt: nowTs,
+        },
+      );
+
+      const batch = adminDb.batch();
+      batch.set(
+        adminDb.doc(`apartments/${apartmentId}`),
+        {
+          ...publicDoc,
+          address: FieldValue.delete(),
+          landlordPhoneNumber: FieldValue.delete(),
+          contactPhone: FieldValue.delete(),
+          sourceCode: FieldValue.delete(),
+          commission: FieldValue.delete(),
+          adminNotes: FieldValue.delete(),
+        },
+        { merge: true },
+      );
+      batch.set(adminDb.doc(`apartments/${apartmentId}/private/contact`), contactDoc, { merge: true });
+      batch.set(adminDb.doc(`apartments/${apartmentId}/private/staff`), staffDoc, { merge: true });
+      await batch.commit();
 
       revalidatePath(`/${ADMIN_PATH}/submissions`);
       revalidatePath(`/profile/apartments`);
       return { success: true, apartmentId };
     }
 
-    const newApartmentData = {
-      title: data.title,
-      roomType: data.roomType,
-      district: data.district,
-      area: data.area,
-      price: data.price,
-      details: data.details,
-      commission: data.commission,
-      contactPhone: data.contactPhone,
-      imageUrls: data.imageUrls,
-      sourceCode: "",
-      address: data.district,
-      landlordPhoneNumber: data.contactPhone,
-      status: data.status || "available",
-      submissionStatus: "pending" as const,
-      landlordId: uid,
-      aiContent: data.aiContent || null, // KHÔNG DÙNG listingSummary rời rạc
-      tags: [],
-      createdAt: Timestamp.now(),
-      updatedAt: Timestamp.now(),
-    };
-
-    const newApartment = await createApartment(
-      newApartmentData as Omit<Apartment, "id">,
+    const newRef = adminDb.collection("apartments").doc();
+    const { publicDoc, contactDoc, staffDoc } = splitApartmentWritePayload(
+      {
+        title: data.title,
+        roomType: data.roomType,
+        district: data.district,
+        area: data.area,
+        price: data.price,
+        details: data.details,
+        commission: data.commission ?? "",
+        contactPhone: data.contactPhone,
+        imageUrls: data.imageUrls,
+        sourceCode: "",
+        address: data.district,
+        landlordPhoneNumber: data.contactPhone,
+        status: data.status || "available",
+        submissionStatus: "pending",
+        landlordId: uid,
+        aiContent: data.aiContent || null,
+        tags: [],
+        createdAt: nowTs,
+      },
+      { updatedAt: nowTs },
     );
+
+    const batch = adminDb.batch();
+    batch.create(newRef, publicDoc);
+    batch.set(adminDb.doc(`apartments/${newRef.id}/private/contact`), contactDoc);
+    batch.set(adminDb.doc(`apartments/${newRef.id}/private/staff`), staffDoc);
+    await batch.commit();
 
     await notifyAdminsServer({
       title: "Tin đăng mới cần duyệt",
@@ -285,7 +320,7 @@ export async function submitApartmentByLandlord(
     });
 
     revalidatePath(`/${ADMIN_PATH}/submissions`);
-    return { success: true, apartmentId: newApartment.id };
+    return { success: true, apartmentId: newRef.id };
   } catch (error) {
     console.error("Failed to submit apartment by landlord:", error);
     return { error: "Không thể gửi tin đăng. Vui lòng thử lại." };
@@ -324,16 +359,51 @@ export async function reviewApartmentSubmission(
   }
 
   try {
-    const apartment = await getApartmentById(apartmentId);
+    const apartment = await getFullApartmentServer(apartmentId);
     if (!apartment) return { error: "Apartment not found." };
 
-    const updateData: Partial<Apartment> = {
-      ...validatedUpdates.data,
-      submissionStatus: decision,
-      updatedAt: Timestamp.now(),
-    };
+    const updatesData = validatedUpdates.data;
+    const nowTs = FieldValue.serverTimestamp();
+    const { publicDoc, contactDoc, staffDoc } = splitApartmentWritePayload(
+      {
+        ...apartment,
+        ...(updatesData.sourceCode !== undefined ? { sourceCode: updatesData.sourceCode } : {}),
+        ...(updatesData.address !== undefined ? { address: updatesData.address } : {}),
+        ...(updatesData.landlordPhoneNumber !== undefined
+          ? { landlordPhoneNumber: updatesData.landlordPhoneNumber }
+          : {}),
+        ...(updatesData.adminNotes !== undefined ? { adminNotes: updatesData.adminNotes } : {}),
+        ...(updatesData.aiContent !== undefined ? { aiContent: updatesData.aiContent } : {}),
+        submissionStatus: decision,
+      },
+      {
+        publicNumber: apartment.publicNumber ?? null,
+        updatedAt: nowTs,
+      },
+    );
 
-    await updateApartment(apartmentId, updateData);
+    const rootUpdate: Record<string, unknown> = {
+      title: publicDoc.title,
+      details: publicDoc.details,
+      searchKeywords: publicDoc.searchKeywords,
+      submissionStatus: decision,
+      updatedAt: nowTs,
+      address: FieldValue.delete(),
+      landlordPhoneNumber: FieldValue.delete(),
+      contactPhone: FieldValue.delete(),
+      sourceCode: FieldValue.delete(),
+      commission: FieldValue.delete(),
+      adminNotes: FieldValue.delete(),
+    };
+    if (publicDoc.aiContent !== undefined) {
+      rootUpdate.aiContent = publicDoc.aiContent;
+    }
+
+    const batch = adminDb.batch();
+    batch.update(adminDb.doc(`apartments/${apartmentId}`), rootUpdate);
+    batch.set(adminDb.doc(`apartments/${apartmentId}/private/contact`), contactDoc, { merge: true });
+    batch.set(adminDb.doc(`apartments/${apartmentId}/private/staff`), staffDoc, { merge: true });
+    await batch.commit();
 
     if (apartment.landlordId) {
       await createNotificationServer({
@@ -372,25 +442,12 @@ export async function getPendingSubmissionsAction(adminUid: string) {
   if (!isAdmin) return { error: "Not authorized.", apartments: [] };
 
   try {
-    const q = query(
-      collection(firestore, "apartments"),
-      where("submissionStatus", "==", "pending"),
-      orderBy("createdAt", "desc")
-    );
-    const snapshot = await getDocs(q);
-    const apartments = snapshot.docs.map((doc) => {
-      const data = doc.data();
-      return {
-        id: doc.id,
-        ...data,
-        createdAt: data.createdAt
-          ? { seconds: data.createdAt.seconds, nanoseconds: data.createdAt.nanoseconds }
-          : null,
-        updatedAt: data.updatedAt
-          ? { seconds: data.updatedAt.seconds, nanoseconds: data.updatedAt.nanoseconds }
-          : null,
-      };
-    }) as unknown as Apartment[];
+    const snapshot = await adminDb
+      .collection("apartments")
+      .where("submissionStatus", "==", "pending")
+      .orderBy("createdAt", "desc")
+      .get();
+    const apartments = await hydrateApartmentsWithPrivateServer(snapshot.docs);
 
     return { apartments };
   } catch (error) {
@@ -498,32 +555,11 @@ export async function getLandlordApartmentsAction(adminUid: string, landlordId: 
   if (!isAdmin) return { error: "Not authorized.", apartments: [] };
 
   try {
-    const q = query(
-      collection(firestore, "apartments"),
-      where("landlordId", "==", landlordId)
-    );
-    const snapshot = await getDocs(q);
-    const apartments = snapshot.docs.map((doc) => {
-      const data = doc.data();
-      return {
-        id: doc.id,
-        ...data,
-        createdAt: data.createdAt
-          ? { seconds: data.createdAt.seconds, nanoseconds: data.createdAt.nanoseconds }
-          : null,
-        updatedAt: data.updatedAt
-          ? { seconds: data.updatedAt.seconds, nanoseconds: data.updatedAt.nanoseconds }
-          : null,
-        aiContent: data.aiContent
-          ? {
-            ...data.aiContent,
-            updatedAt: data.aiContent.updatedAt
-              ? { seconds: data.aiContent.updatedAt.seconds, nanoseconds: data.aiContent.updatedAt.nanoseconds }
-              : null
-          }
-          : null
-      };
-    });
+    const snapshot = await adminDb
+      .collection("apartments")
+      .where("landlordId", "==", landlordId)
+      .get();
+    const apartments = await hydrateApartmentsWithPrivateServer(snapshot.docs);
 
     apartments.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
 
@@ -641,16 +677,20 @@ export async function terminatePartnershipAction(adminUid: string, targetUid: st
   if (!targetUid) return { error: "Thiếu ID đối tác." };
 
   try {
-    const apartmentsQuery = query(
-      collection(firestore, "apartments"),
-      where("landlordId", "==", targetUid)
-    );
-    const snapshot = await getDocs(apartmentsQuery);
+    const snapshot = await adminDb
+      .collection("apartments")
+      .where("landlordId", "==", targetUid)
+      .get();
 
-    const deletePromises = snapshot.docs.map(async (aptDoc) => {
-      await deleteDoc(doc(firestore, "apartments", aptDoc.id));
-    });
-    await Promise.all(deletePromises);
+    await Promise.all(
+      snapshot.docs.map(async (aptDoc) => {
+        await Promise.all([
+          adminDb.doc(`apartments/${aptDoc.id}/private/contact`).delete().catch(() => {}),
+          adminDb.doc(`apartments/${aptDoc.id}/private/staff`).delete().catch(() => {}),
+        ]);
+        await aptDoc.ref.delete();
+      }),
+    );
 
     const userRef = doc(firestore, "users", targetUid);
     await updateDoc(userRef, {
@@ -690,25 +730,21 @@ export async function updateLandlordApartmentStatusAction(
       return { error: "Thiếu thông tin xác thực hoặc mã căn hộ." };
     }
 
-    // FIX: Sử dụng `firestore` từ server-init thay vì `db`
-    const apartmentRef = doc(firestore, "apartments", apartmentId);
-    const docSnap = await getDoc(apartmentRef);
+    const apartmentData = await getFullApartmentServer(apartmentId);
 
-    if (!docSnap.exists()) {
+    if (!apartmentData) {
       return { error: "Không tìm thấy dữ liệu căn hộ." };
     }
 
-    const apartmentData = docSnap.data();
-
     // Kiểm tra quyền sở hữu
-    if (apartmentData?.landlordId !== landlordId) {
+    if (apartmentData.landlordId !== landlordId) {
       return { error: "Bạn không có quyền chỉnh sửa căn hộ này." };
     }
 
     // Cập nhật trạng thái
-    await updateDoc(apartmentRef, {
+    await adminDb.doc(`apartments/${apartmentId}`).update({
       status: newStatus,
-      updatedAt: Timestamp.now(), // Đồng bộ kiểu dữ liệu Timestamp
+      updatedAt: FieldValue.serverTimestamp(),
     });
     await revalidateApartmentListings(apartmentId);
 

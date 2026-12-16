@@ -149,6 +149,10 @@ export async function purgeDraftRecord(
           }
         }
       }
+      await Promise.all([
+        adminDb.doc(`apartments/${aptId}/private/contact`).delete().catch(() => {}),
+        adminDb.doc(`apartments/${aptId}/private/staff`).delete().catch(() => {}),
+      ]);
       await aptRef.delete();
       deletedApartmentId = aptId;
       removeDuplicateCandidateFromCache(aptId);

@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/auth-context";
 import { useCompare } from "@/context/compare-context";
 import { setApartmentFavorite } from "@/lib/favorites-client";
+import { getApartmentById } from "@/lib/data-client";
 import { useToast } from "@/hooks/use-toast";
 import AuthModal from "./auth-modal";
 import Link from "next/link";
@@ -36,6 +37,11 @@ import {
 } from "@/lib/source-code";
 import { useIsMobile } from "@/hooks/use-mobile";
 
+const staffApartmentCache = new Map<
+  string,
+  Apartment | null | Promise<Apartment | null>
+>();
+
 export default memo(function ApartmentCard({
   apartment,
   isFavorited: isFavoritedProp,
@@ -65,22 +71,68 @@ export default memo(function ApartmentCard({
   const [isFavoriteUpdating, setIsFavoriteUpdating] = useState(false);
   const { isCompared, toggleCompare, isInProposalCart, toggleProposalCart } =
     useCompare();
-  const isCollaboratorRole =
+  const isCollaborator =
     userData?.role === "collaborator" ||
     userData?.role === "agent" ||
     userData?.role === "admin" ||
     userData?.role === "director";
+  const [staffApt, setStaffApt] = useState<Apartment | null>(null);
+
+  useEffect(() => {
+    if (!user || !isCollaborator) {
+      setStaffApt(null);
+      return;
+    }
+    if (Object.prototype.hasOwnProperty.call(apartment, "sourceCode")) {
+      setStaffApt(null);
+      return;
+    }
+    const cached = staffApartmentCache.get(apartment.id);
+    if (cached !== undefined && !(cached instanceof Promise)) {
+      setStaffApt(cached);
+      return;
+    }
+    let cancelled = false;
+    let promise: Promise<Apartment | null>;
+    if (cached instanceof Promise) {
+      promise = cached;
+    } else {
+      if (staffApartmentCache.size > 500) {
+        staffApartmentCache.clear();
+      }
+      promise = getApartmentById(apartment.id)
+        .then((res) => {
+          staffApartmentCache.set(apartment.id, res);
+          return res;
+        })
+        .catch(() => {
+          staffApartmentCache.delete(apartment.id);
+          return null;
+        });
+      staffApartmentCache.set(apartment.id, promise);
+    }
+    void promise.then((res) => {
+      if (!cancelled && res) {
+        setStaffApt(res);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, isCollaborator, apartment]);
+
+  const cardApt = staffApt ?? apartment;
   const compared = isCompared(apartment.id);
   const inProposalCart = isInProposalCart(apartment.id);
-  const cardCartSelected = isCollaboratorRole ? inProposalCart : compared;
+  const cardCartSelected = isCollaborator ? inProposalCart : compared;
 
   const handleToggleCompare = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    if (isCollaboratorRole) {
-      toggleProposalCart(apartment);
+    if (isCollaborator) {
+      toggleProposalCart(cardApt);
     } else {
-      toggleCompare(apartment);
+      toggleCompare(cardApt);
     }
   };
 
@@ -92,7 +144,7 @@ export default memo(function ApartmentCard({
         ? `${window.location.origin}/apartments/${apartment.id}`
         : `/apartments/${apartment.id}`;
     const result = await copyOrShareText(url, {
-      title: apartment.title,
+      title: cardApt.title,
       url,
     });
     if (result === "copied") {
@@ -208,8 +260,6 @@ export default memo(function ApartmentCard({
     }
   };
 
-  const isCollaborator =
-    userData?.role === "collaborator" || userData?.role === "agent" || (userData?.role === "admin" || userData?.role === "director");
   const canViewCommission = isCollaborator;
 
   const initialFavoriteState =
@@ -383,7 +433,7 @@ export default memo(function ApartmentCard({
     openDetails();
   };
 
-  const displayCommission = formatCommission(apartment.commission);
+  const displayCommission = formatCommission(cardApt.commission);
   const timeToDisplay = timestampSeconds(apartment.updatedAt)
     ? apartment.updatedAt
     : apartment.createdAt;
@@ -392,7 +442,7 @@ export default memo(function ApartmentCard({
   let tagBgClass = "";
   let TagIcon = null;
 
-  const availability = getApartmentAvailabilityStatus(apartment);
+  const availability = getApartmentAvailabilityStatus(cardApt);
   const isRented = availability.state === "rented";
 
   if (isRented) {
@@ -424,8 +474,8 @@ export default memo(function ApartmentCard({
   const isAdminOrDirector =
     userData?.role === "admin" || userData?.role === "director";
   const publicListingCode = getPublicListingCode(
-    apartment.id,
-    apartment.publicNumber,
+    cardApt.id,
+    cardApt.publicNumber,
   );
   const showPublicCodeBadge =
     isAdminOrDirector &&
@@ -434,8 +484,8 @@ export default memo(function ApartmentCard({
 
   // Với Giám đốc / Admin: thay dòng địa chỉ hiển thị bằng địa chỉ thật (fallback về tiêu đề nếu trống)
   const displayTitle = isAdminOrDirector
-    ? apartment.address?.trim() || apartment.title
-    : apartment.title;
+    ? cardApt.address?.trim() || cardApt.title
+    : cardApt.title;
 
   return (
     <>
@@ -511,8 +561,8 @@ export default memo(function ApartmentCard({
             )}
           >
             Mã: {canViewInternalSourceCode(userData?.role)
-              ? getDisplaySourceCode(apartment.sourceCode, userData?.role, apartment.id, apartment.publicNumber)
-              : getReadableListingCode(getDisplaySourceCode(apartment.sourceCode, userData?.role, apartment.id, apartment.publicNumber))}
+              ? getDisplaySourceCode(cardApt.sourceCode, userData?.role, cardApt.id, cardApt.publicNumber)
+              : getReadableListingCode(getDisplaySourceCode(cardApt.sourceCode, userData?.role, cardApt.id, cardApt.publicNumber))}
           </div>
 
           {showPublicCodeBadge && (

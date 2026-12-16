@@ -207,6 +207,8 @@ export type SearchHrefInput = {
   category?: string;
   price?: string;
   roomType?: string;
+  available?: boolean;
+  tags?: string;
   sort?: string;
   page?: number;
   cursor?: string | null;
@@ -224,6 +226,8 @@ export function buildSearchHref(input: SearchHrefInput): string {
   }
   if (input.price) params.set("price", input.price);
   if (input.roomType) params.set("roomType", input.roomType);
+  if (input.available) params.set("available", "1");
+  if (input.tags) params.set("tags", input.tags);
   if (input.sort && input.sort !== "newest") params.set("sort", input.sort);
   if (input.page && input.page > 1) params.set("page", String(input.page));
   if (input.cursor && input.page && input.page > 1) {

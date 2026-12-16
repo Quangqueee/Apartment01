@@ -176,73 +176,186 @@ export function sanitizeInputForSeoAi(rawText?: string | null): string {
 
 /**
  * Chuẩn hóa địa chỉ hiển thị công khai từ địa chỉ chính xác:
- *  - Nếu không có 'ngõ'/'ngách' và bắt đầu bằng chuỗi xoẹt (VD: "92/31/2D Nguyễn Khánh Toàn", "28B/14 Đê La Thành", "88/61/? Giáp Nhị"):
- *    đoạn xoẹt cuối là số nhà chính xác -> bỏ đoạn cuối, phần còn lại ghi "Ngõ <...> <Tên phố>".
- *  - Nếu đã có 'ngõ' không kèm số nhà đứng trước và có >= 3 tầng xoẹt (VD: "Ngõ 92/31/2D Nguyễn Khánh Toàn") -> "Ngõ 92/31 Nguyễn Khánh Toàn".
- *  - Nếu chỉ có 1 số nhà đơn ở đầu (VD: "273 Tôn Đức Thắng") -> "Tôn Đức Thắng".
+ *  - Bỏ SĐT, số phòng/tầng ở cuối, số nhà đầu chuỗi (`Số nhà`, `Số`, `SN`, `\d+[a-zA-Z]?`)
+ *  - Bỏ mọi tầng ngách/hẻm/kiệt và ngõ có nhiều cấp xoẹt (`Ngõ 213/29/4`, `Ngõ 213/29`, `92/31/2D`)
+ *  - Giữ lại tối đa `Ngõ <số> <Tên phố>` nếu chỉ có 1 cấp ngõ đơn không lồng ngách/xoẹt; ngược lại chỉ giữ tên phố/khu vực.
  */
 export function sanitizeDisplayAddressFromExact(rawAddress?: string | null): string {
-  const raw = String(rawAddress || "")
+  let work = String(rawAddress || "")
     .replace(/[⁄∕]/g, "/")
     .replace(VN_PHONE_RE, "")
-    .replace(/\s*[-–—,:|]\s*(?:p\.?\s*|ph[oò]ng\s+|t[aầ]ng\s+)[a-z0-9,/\s]+$/i, "")
     .trim();
-  if (!raw) return "";
+  if (!work) return "";
 
-  let work = raw;
-  const ngoIdx = work.search(/(?:^|\s)ng[oõ](?![a-zA-ZÀ-ỹĐđ0-9])/i);
-  const ngachIdx = work.search(/(?:^|\s)(?:ng[aá]ch|h[eẻ]m|ki[eệ]t)(?![a-zA-ZÀ-ỹĐđ0-9])/i);
+  // Bỏ số phòng / tầng ở cuối chuỗi (hỗ trợ cả tiếng Việt có dấu như "- P.302, Tầng 3")
+  let prev = "";
+  while (work !== prev) {
+    prev = work;
+    work = work
+      .replace(
+        /\s*[-–—,:|]\s*(?:p\.?\s*[\p{L}]?\d[\p{L}0-9./\-]*|ph[oò]ng\s+[\p{L}0-9./\-]+|t[aầ]ng\s+[\p{L}0-9./\-]+(?:\s+(?:tum|th[uư][oợ]ng))?)\s*$/iu,
+        "",
+      )
+      .trim();
+  }
+  if (!work) return "";
 
-  if (ngoIdx >= 0 && (ngachIdx < 0 || ngoIdx <= ngachIdx)) {
-    const before = work.slice(0, ngoIdx).trim();
-    const hasPrefixNum = Boolean(before) && /^(?:s[oố]\s*nh[aà]|s[oố]|sn|nh[aà]|\d|\?)/i.test(before);
-    if (!before || hasPrefixNum) {
-      work = work.slice(ngoIdx).trim();
-      if (!hasPrefixNum) {
-        const mChain = work.match(
-          /^(?:ng[oõ])\s+([0-9]+[a-zA-Z]?(?:\s*\/\s*[0-9a-zA-Z?]+){2,})(?:\s*,\s*|\s+)(.+)$/i,
-        );
-        if (mChain) {
-          const segs = mChain[1].split("/").map((s) => s.trim()).filter(Boolean);
-          const tail = mChain[2].replace(/\/\?+/g, "").replace(/^\?+\s*/, "").trim();
-          const kept = segs.slice(0, -1).filter((s) => s !== "?");
-          if (kept.length > 0 && tail.replace(/[^a-zA-ZÀ-ỹĐđ]/g, "").length >= 4) {
-            work = `Ngõ ${kept.join("/")} ${tail}`;
-          }
-        }
-      }
-    }
-  } else if (
-    !/^(?:m[aặ]t\s*ph[oố]|ng[aá]ch|h[eẻ]m|ki[eệ]t|khu|chung\s*c[uư]|vinhomes|t[oò]a)/i.test(work)
-  ) {
-    const mSlash = work.match(
-      /^(?:(?:s[oố]\s*nh[aà]|s[oố]|sn)\s*\.?\s*)?([0-9]+[a-zA-Z]?(?:\s*\/\s*[0-9a-zA-Z?]+)+)(?:\s*,\s*|\s+)(.+)$/i,
-    );
-    if (mSlash) {
-      const segs = mSlash[1].split("/").map((s) => s.trim()).filter(Boolean);
-      const tail = mSlash[2].replace(/\/\?+/g, "").replace(/^\?+\s*/, "").trim();
-      const kept = segs.slice(0, -1).filter((s) => s !== "?");
-      if (kept.length > 0 && tail.replace(/[^a-zA-ZÀ-ỹĐđ]/g, "").length >= 4) {
-        work = `Ngõ ${kept.join("/")} ${tail}`;
-      }
-    } else {
-      const stripped = work
+  // Bỏ số nhà gắn sau "Mặt phố 273 ..." nếu có
+  work = work.replace(
+    /^(m[aặ]t\s*ph[oố]\s+)\d+[a-zA-Z]?\s+(?!pn\b|wc\b|m2\b|m²\b|tr\b|tri[eệ]u\b|th[aá]ng\b|t[aầ]ng\b|ph[oò]ng\b)/i,
+    "$1",
+  );
+
+  // Vòng lặp hội tụ có giới hạn để xử lý mọi thứ tự giữa số nhà, ngách/hẻm/kiệt và ngõ lồng nhau
+  let hadSubAlley = false;
+  for (let i = 0; i < 6; i += 1) {
+    const beforeIter = work;
+
+    // 1. Bỏ số nhà / chuỗi xoẹt ở đầu (VD: "273 Tôn Đức Thắng", "Số 15B Phố Huế", "92/31/2D Nguyễn Khánh Toàn", "Số 4 Giáp Nhị")
+    if (!/^(?:m[aặ]t\s*ph[oố]|khu|chung\s*c[uư]|vinhomes|t[oò]a)(?![a-zA-ZÀ-ỹĐđ0-9])/i.test(work)) {
+      work = work
         .replace(
-          /^(?:(?:s[oố]\s*nh[aà]|s[oố]|sn)\s*\.?\s*)?\d+[a-zA-Z]?(?:[\/\-][\da-zA-Z?]+)*\s*(?:,\s*|\s+)/i,
+          /^(?:(?:s[oố]\s*nh[aà]|s[oố]|sn|nh[aà](?:\s*s[oố])?)\s*\.?\s*)?(?:\d+[a-zA-Z]?|\?)(?:\s*\/\s*[\da-zA-Z?]+)*(?:\s*[-–]\s*\d+[a-zA-Z]?)?(?:\s*(?:[,.\s]\s*)+|$)/i,
           "",
         )
+        .replace(/^[,.\-\s]+/, "")
         .trim();
-      if (stripped.replace(/[^a-zA-ZÀ-ỹĐđ]/g, "").length >= 4) {
-        work = stripped;
+    }
+
+    // 2. Bỏ các tầng ngách/hẻm/kiệt ở đầu
+    if (/^(?:ng[aá]ch|h[eẻ]m|ki[eệ]t)(?![a-zA-ZÀ-ỹĐđ0-9])/i.test(work)) {
+      hadSubAlley = true;
+      work = work
+        .replace(
+          /^(?:ng[aá]ch|h[eẻ]m|ki[eệ]t)\s+[\da-zA-Z?]+(?:\s*\/\s*[\da-zA-Z?]+)*(?:\s*(?:[,.\s]\s*)+|$)/i,
+          "",
+        )
+        .replace(/^[,.\-\s]+/, "")
+        .trim();
+    }
+
+    // 3. Xử lý ngõ ở đầu
+    if (/^ng[oõ](?![a-zA-ZÀ-ỹĐđ0-9])/i.test(work)) {
+      if (hadSubAlley) {
+        // Sau ngách/hẻm/kiệt, bỏ luôn ngõ đứng sau (VD: "Ngách 29/4 Ngõ 213 Giáp Nhị" -> "Giáp Nhị")
+        work = work
+          .replace(
+            /^ng[oõ]\s+[\da-zA-Z?]+(?:\s*\/\s*[\da-zA-Z?]+)*(?:\s*(?:[,.\s]\s*)+|$)/i,
+            "",
+          )
+          .replace(/^[,.\-\s]+/, "")
+          .trim();
+      } else if (/^ng[oõ]\s+[\da-zA-Z?]+\s*\//i.test(work)) {
+        // Ngõ có chuỗi xoẹt (VD: "Ngõ 213/29/4 Giáp Nhị", "Ngõ 213/29, Số 4 Giáp Nhị") -> bỏ toàn bộ ngõ lồng
+        work = work
+          .replace(
+            /^ng[oõ]\s+[\da-zA-Z?]+(?:\s*\/\s*[\da-zA-Z?]+)+(?:\s*(?:[,.\s]\s*)+|$)/i,
+            "",
+          )
+          .replace(/^[,.\-\s]+/, "")
+          .trim();
+      } else if (/^ng[oõ]\s+[\da-zA-Z?]+[\s,.\-]+(?:ng[aá]ch|h[eẻ]m|ki[eệ]t)(?![a-zA-ZÀ-ỹĐđ0-9])/i.test(work)) {
+        // Ngõ theo sau bởi ngách/hẻm/kiệt (VD: "Ngõ 213, Ngách 29, Số 4 Giáp Nhị") -> bỏ ngõ, vòng lặp tiếp bỏ ngách & số nhà
+        work = work
+          .replace(
+            /^ng[oõ]\s+[\da-zA-Z?]+(?:\s*(?:[,.\s]\s*)+|$)/i,
+            "",
+          )
+          .replace(/^[,.\-\s]+/, "")
+          .trim();
+      } else {
+        // Ngõ 1 cấp đơn: nếu có số nhà phía sau "Ngõ 68" thì bỏ số nhà, giữ "Ngõ 68 <Phố>"
+        work = work
+          .replace(
+            /^(ng[oõ]\s+\d+[a-zA-Z]?)(?:\s*,\s*|\s+)(?:s[oố]\s*nh[aà]|s[oố]|sn|nh[aà](?:\s*s[oố])?)\s*\.?\s*\d+[a-zA-Z]?(?:\s*\/\s*[\da-zA-Z?]+)*(?:\s*(?:[,.\s]\s*)+|$)/i,
+            "$1 ",
+          )
+          .trim();
       }
     }
+
+    if (work === beforeIter) break;
   }
 
-  return work
+  work = work
     .replace(/\/\?+/g, "")
     .replace(/^\?+\s*/, "")
     .replace(/\s{2,}/g, " ")
     .replace(/^[,.\-\s]+|[,.\-\s]+$/g, "");
+
+  if (work.replace(/[^a-zA-ZÀ-ỹĐđ]/g, "").length < 4) {
+    return "";
+  }
+  return work;
+}
+
+/**
+ * Che địa chỉ chính xác (số nhà, ngách/hẻm/kiệt, ngõ lồng nhiều cấp) xuất hiện ở đầu hoặc giữa tiêu đề công khai.
+ * Đảm bảo tính bất biến (idempotent) và không cắt các thông số căn hộ hợp lệ (45m², 2PN/1WC, 10tr/tháng, 50%).
+ */
+export function maskPublicAddressInText(
+  text?: string | null,
+  district?: string | null,
+  exactAddress?: string | null,
+): string {
+  let out = String(text || "").replace(/[⁄∕]/g, "/").trim();
+  if (!out) return "";
+
+  const cleanDistrict = String(district || "").trim();
+  const rawExact = String(exactAddress || "").replace(/[⁄∕]/g, "/").trim();
+  if (rawExact) {
+    const safeExact = sanitizeDisplayAddressFromExact(rawExact) || cleanDistrict;
+    const escapedExact = rawExact
+      .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      .replace(/\s+/g, "\\s+");
+    out = out.replace(new RegExp(escapedExact, "gi"), safeExact);
+  }
+
+  if (
+    /^(?:(?:s[oố]\s*nh[aà]|s[oố]|sn|nh[aà](?:\s*s[oố])?)\s*\.?\s*\d|(?:ng[aá]ch|h[eẻ]m|ki[eệ]t)\s+[\da-zA-Z?]|ng[oõ]\s+\d+[a-zA-Z]?\s*\/|\d+[a-zA-Z]?(?:\s*\/\s*[\da-zA-Z?]+)+\s|\d+[a-zA-Z]?\s+(?!pn\b|wc\b|m2\b|m²\b|tr\b|tri[eệ]u\b|th[aá]ng\b|t[aầ]ng\b|ph[oò]ng\b|%|ng[uủ]\b|kh[aá]ch\b|c[aă]n\b|km\b|ph[uú]t\b|gi[oờ]\b))/i.test(
+      out,
+    )
+  ) {
+    const cleanedStart = sanitizeDisplayAddressFromExact(out);
+    if (cleanedStart) {
+      out = cleanedStart;
+    }
+  }
+
+  out = out
+    .replace(
+      /(?:^|(?<=[\s,;(\-–—]))(?:s[oố]\s*nh[aà]|s[oố]|sn)\s*\.?\s*\d+[a-zA-Z]?(?:\s*[\/\-]\s*[\da-zA-Z?]+)*(?![a-zA-ZÀ-ỹĐđ0-9])(?!\s*(?:pn|wc|m2|m²|tr|tri[eệ]u|th[aá]ng|%|ng[uủ]|ph[oò]ng)\b)/gi,
+      "",
+    )
+    .replace(
+      /(?:^|(?<=[\s,;(\-–—]))ng[oõ]\s+[\da-zA-Z?/]+(?:\s*,?\s*(?:ng[aá]ch|h[eẻ]m|ki[eệ]t)\s+[\da-zA-Z?/]+)+/gi,
+      "",
+    )
+    .replace(
+      /(?:^|(?<=[\s,;(\-–—]))(?:ng[aá]ch|h[eẻ]m|ki[eệ]t)\s+[\da-zA-Z?/]+(?:\s*,?\s*ng[oõ]\s+[\da-zA-Z?/]+)?/gi,
+      "",
+    )
+    .replace(
+      /(?:^|(?<=[\s,;(\-–—]))ng[oõ]\s+\d+[a-zA-Z]?(?:\s*\/\s*[\da-zA-Z?]+)+/gi,
+      "",
+    )
+    .replace(
+      /\b\d+[a-zA-Z]?(?:\s*\/\s*[\da-zA-Z?]+)+\b(?!\s*(?:pn|wc|m2|m²|tr|tri[eệ]u|th[aá]ng|%))/gi,
+      "",
+    )
+    .replace(
+      /((?:^|(?<=[\s,;(\-–—]))(?:t[aạ]i|[oở]|g[aầ]n|[đd][iị]a\s*ch[iỉ]|khu\s*v[uự]c|m[aặ]t\s*ph[oố]|ph[oố]|[đd][uư][oờ]ng)\s+)\d+[a-zA-Z]?\s+(?!pn\b|wc\b|m2\b|m²\b|m\b|km\b|ph[uú]t\b|gi[oờ]\b|tr\b|tri[eệ]u\b|th[aá]ng\b|t[aầ]ng\b|ph[oò]ng\b|ng[uủ]\b|%)/gi,
+      "$1",
+    );
+
+  return out
+    .replace(/\(\s*\)/g, "")
+    .replace(/\s+([.,;:!?])/g, "$1")
+    .replace(/([,;])\s*([.,;])+/g, "$2")
+    .replace(/(t[aạ]i|[oở]|khu\s*v[uự]c)\s*,\s*/gi, "$1 ")
+    .replace(/\s{2,}/g, " ")
+    .replace(/^[,.\-–—\s]+|[,.\-–—\s]+$/g, "")
+    .trim();
 }
 
 /**

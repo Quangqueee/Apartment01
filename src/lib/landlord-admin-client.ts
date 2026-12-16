@@ -12,9 +12,15 @@ import {
   Timestamp,
   updateDoc,
   where,
+  writeBatch,
 } from "firebase/firestore";
 import { customerAccessApi, accessApi } from "@/lib/access-client";
 import { db } from "@/firebase";
+import { toApartment } from "@/lib/apartment-mapper";
+import {
+  mergeApartmentPrivateDocs,
+  splitApartmentWritePayload,
+} from "@/lib/apartment-pii";
 import { createNotification, notifyAdmins } from "@/lib/notifications";
 import { triggerTelegramEvent } from "@/lib/telegram-client";
 import { todayVietnamIso } from "@/lib/apartment-availability";
@@ -114,17 +120,65 @@ export async function reviewApartmentSubmissionClient(
   },
 ) {
   try {
-    const snap = await getDoc(doc(db, "apartments", apartmentId));
+    const aptRef = doc(db, "apartments", apartmentId);
+    const contactRef = doc(db, "apartments", apartmentId, "private", "contact");
+    const staffRef = doc(db, "apartments", apartmentId, "private", "staff");
+    const [snap, contactSnap, staffSnap] = await Promise.all([
+      getDoc(aptRef),
+      getDoc(contactRef).catch(() => null),
+      getDoc(staffRef).catch(() => null),
+    ]);
     if (!snap.exists()) return { error: "Apartment not found." };
-    const apartment = snap.data();
-    await updateDoc(doc(db, "apartments", apartmentId), {
-      ...updates,
+    const apartment = mergeApartmentPrivateDocs(
+      toApartment(snap),
+      contactSnap?.exists() ? contactSnap.data() : null,
+      staffSnap?.exists() ? staffSnap.data() : null,
+    );
+
+    const nowTs = Timestamp.now();
+    const { publicDoc, contactDoc, staffDoc } = splitApartmentWritePayload(
+      {
+        ...apartment,
+        ...(updates.sourceCode !== undefined ? { sourceCode: updates.sourceCode } : {}),
+        ...(updates.address !== undefined ? { address: updates.address } : {}),
+        ...(updates.landlordPhoneNumber !== undefined
+          ? { landlordPhoneNumber: updates.landlordPhoneNumber }
+          : {}),
+        ...(updates.adminNotes !== undefined ? { adminNotes: updates.adminNotes } : {}),
+        submissionStatus: decision,
+      },
+      {
+        publicNumber: apartment.publicNumber ?? null,
+        updatedAt: nowTs,
+      },
+    );
+
+    const rootUpdate: Record<string, unknown> = {
+      title: publicDoc.title,
+      details: publicDoc.details,
+      searchKeywords: publicDoc.searchKeywords,
       ...(decision === "published" && apartment.status !== "rented"
         ? { status: "available", availabilityCheckedAt: todayVietnamIso() }
         : {}),
       submissionStatus: decision,
-      updatedAt: Timestamp.now(),
-    });
+      updatedAt: nowTs,
+      address: deleteField(),
+      landlordPhoneNumber: deleteField(),
+      contactPhone: deleteField(),
+      sourceCode: deleteField(),
+      commission: deleteField(),
+      adminNotes: deleteField(),
+    };
+    if (publicDoc.aiContent !== undefined) {
+      rootUpdate.aiContent = publicDoc.aiContent;
+    }
+
+    const batch = writeBatch(db);
+    batch.update(aptRef, rootUpdate);
+    batch.set(contactRef, contactDoc, { merge: true });
+    batch.set(staffRef, staffDoc, { merge: true });
+    await batch.commit();
+
     if (apartment.landlordId) {
       await createNotification({
         recipientId: apartment.landlordId,
@@ -159,15 +213,24 @@ export async function fetchPendingSubmissionsClient() {
       orderBy("createdAt", "desc"),
     );
     const snapshot = await getDocs(q);
-    const apartments = snapshot.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        ...data,
-        createdAt: stampOf(data.createdAt),
-        updatedAt: stampOf(data.updatedAt),
-      };
-    }) as unknown as Apartment[];
+    const apartments = await Promise.all(
+      snapshot.docs.map(async (d) => {
+        const [contactSnap, staffSnap] = await Promise.all([
+          getDoc(doc(db, "apartments", d.id, "private", "contact")).catch(() => null),
+          getDoc(doc(db, "apartments", d.id, "private", "staff")).catch(() => null),
+        ]);
+        const merged = mergeApartmentPrivateDocs(
+          toApartment(d),
+          contactSnap?.exists() ? contactSnap.data() : null,
+          staffSnap?.exists() ? staffSnap.data() : null,
+        );
+        return {
+          ...merged,
+          createdAt: stampOf(d.data().createdAt),
+          updatedAt: stampOf(d.data().updatedAt),
+        };
+      }),
+    ) as unknown as Apartment[];
     return { apartments };
   } catch (error) {
     console.error("fetchPendingSubmissionsClient:", error);
@@ -215,21 +278,31 @@ export async function fetchLandlordApartmentsClient(landlordId: string) {
       where("landlordId", "==", landlordId),
     );
     const snapshot = await getDocs(q);
-    const apartments = snapshot.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        ...data,
-        createdAt: stampOf(data.createdAt),
-        updatedAt: stampOf(data.updatedAt),
-        aiContent: data.aiContent
-          ? {
-              ...data.aiContent,
-              updatedAt: stampOf(data.aiContent.updatedAt),
-            }
-          : null,
-      };
-    });
+    const apartments = await Promise.all(
+      snapshot.docs.map(async (d) => {
+        const data = d.data();
+        const [contactSnap, staffSnap] = await Promise.all([
+          getDoc(doc(db, "apartments", d.id, "private", "contact")).catch(() => null),
+          getDoc(doc(db, "apartments", d.id, "private", "staff")).catch(() => null),
+        ]);
+        const merged = mergeApartmentPrivateDocs(
+          toApartment(d),
+          contactSnap?.exists() ? contactSnap.data() : null,
+          staffSnap?.exists() ? staffSnap.data() : null,
+        );
+        return {
+          ...merged,
+          createdAt: stampOf(data.createdAt),
+          updatedAt: stampOf(data.updatedAt),
+          aiContent: merged.aiContent
+            ? {
+                ...merged.aiContent,
+                updatedAt: stampOf(data.aiContent?.updatedAt ?? merged.aiContent.updatedAt),
+              }
+            : null,
+        };
+      }),
+    );
     apartments.sort(
       (a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0),
     );
@@ -248,7 +321,13 @@ export async function terminatePartnershipClient(targetUid: string) {
     );
     const snapshot = await getDocs(q);
     await Promise.all(
-      snapshot.docs.map((apt) => deleteDoc(doc(db, "apartments", apt.id))),
+      snapshot.docs.map(async (apt) => {
+        await Promise.all([
+          deleteDoc(doc(db, "apartments", apt.id, "private", "contact")).catch(() => {}),
+          deleteDoc(doc(db, "apartments", apt.id, "private", "staff")).catch(() => {}),
+        ]);
+        await deleteDoc(doc(db, "apartments", apt.id));
+      }),
     );
     await updateDoc(doc(db, "users", targetUid), {
       role: "user",

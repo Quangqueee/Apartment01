@@ -22,6 +22,10 @@ env:
     value: "https://www.thuenhahanoi.com.vn/api/partner-sync/apartments,https://hunganhland--hunganhland-94ddc.asia-southeast1.hosted.app/api/partner-sync/apartments,https://hunganhland-94ddc.web.app/api/partner-sync/apartments,https://hunganhland-94ddc.firebaseapp.com/api/partner-sync/apartments"
   - variable: PARTNER_SYNC_ALLOWED_SITES
     value: "hunganhland,thuenhahanoi"
+  # trusted = gửi đầy đủ thông tin nguồn căn hộ (address, SĐT chủ nhà, mã nguồn, hoa hồng, details thô) cho đối tác.
+  # Đổi sang "sanitized" nếu cần che PII khi đồng bộ.
+  - variable: PARTNER_SYNC_PAYLOAD_MODE
+    value: "trusted"
   - variable: PARTNER_SYNC_SECRET
     secret: PARTNER_SYNC_SECRET
     availability:

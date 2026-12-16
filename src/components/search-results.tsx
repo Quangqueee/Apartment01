@@ -68,6 +68,9 @@ export default async function SearchResults({
   const category = toParamString(searchParams.category);
   const price = toParamString(searchParams.price);
   const roomType = toParamString(searchParams.roomType);
+  const available = toParamString(searchParams.available);
+  const availableOnly = available === "1" || available === "true";
+  const tags = toParamString(searchParams.tags);
   const sort = toParamString(searchParams.sort);
   const cursor = toParamString(searchParams.cursor);
   const before = toParamString(searchParams.before);
@@ -91,7 +94,15 @@ export default async function SearchResults({
   try {
     // Cùng bộ dữ liệu/khóa cache với trang chủ khi không có bộ lọc.
     // Cursor cũ trên URL vẫn điều hướng theo page để số lượng luôn đồng bộ.
-    const defaultListing = !query && !district && !category && !price && !roomType && (!sort || sort === "newest");
+    const defaultListing =
+      !query &&
+      !district &&
+      !category &&
+      !price &&
+      !roomType &&
+      !availableOnly &&
+      !tags &&
+      (!sort || sort === "newest");
     const [result, counts] = await Promise.all([
       defaultListing
         ? requestedPage === 1
@@ -101,6 +112,8 @@ export default async function SearchResults({
             query, district, price, roomType,
             cursor || before ? 1 : requestedPage,
             SEARCH_PAGE_SIZE, sort, cursor, before, category,
+            availableOnly ? "available" : "",
+            tags,
           ),
       getCachedPublishedCategoryCounts().catch(() => undefined),
     ]);
@@ -124,12 +137,6 @@ export default async function SearchResults({
 
       <main className="flex-1 overflow-x-clip">
         <section className="mx-auto w-full max-w-[1920px] overflow-x-clip px-4 py-4 lg:px-8 md:py-5">
-          <SearchResultsHeading
-            title={headingTitle}
-            totalResults={totalResults}
-            className="lg:hidden"
-          />
-
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-[340px_minmax(0,1fr)]">
             <aside className="hidden lg:block">
               <div className="sticky top-[calc(var(--site-header-height)+1rem)] max-h-[calc(100dvh-var(--site-header-height)-2rem)] overflow-x-hidden overflow-y-auto rounded-2xl border border-gray-100 bg-gray-50/80 p-4">
@@ -149,7 +156,6 @@ export default async function SearchResults({
               <SearchResultsHeading
                 title={headingTitle}
                 totalResults={totalResults}
-                className="hidden lg:flex"
               />
               {apartments.length > 0 ? (
                 <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:gap-8 2xl:grid-cols-4">
@@ -180,6 +186,8 @@ export default async function SearchResults({
                 category={category}
                 price={price}
                 roomType={roomType}
+                available={available}
+                tags={tags}
                 sort={sort}
               />
             </div>

@@ -1,4 +1,12 @@
 import type { DocumentData } from "firebase/firestore";
+import { maskPublicAddressInMultilineText } from "./apartment-pii";
+import { sanitizePublicDetails } from "./ctv-share-kit";
+import {
+  cleanSeoTitle,
+  dedupeApartmentHighlights,
+  maskPublicAddressInText,
+  stripSensitiveSeoText,
+} from "./seo-content-cleaner";
 import type { ShortTermApartment } from "./types";
 
 const toPlainTimestamp = (ts: any) => {
@@ -44,5 +52,98 @@ export const toShortTermApartment = (
     createdAt: toPlainTimestamp(data.createdAt),
     updatedAt: toPlainTimestamp(data.updatedAt),
     aiContent,
+  } as ShortTermApartment;
+};
+
+/**
+ * Tạo bản ghi căn hộ ngắn hạn công khai an toàn cho SSR/RSC/Metadata:
+ * loại bỏ SĐT, địa chỉ chính xác, unitCode, mã nguồn, hoa hồng, ghi chú nội bộ và làm sạch title/details/aiContent.
+ */
+export const toPublicShortTermApartment = (
+  apt: ShortTermApartment,
+): ShortTermApartment => {
+  const {
+    address: _address,
+    landlordPhoneNumber: _landlordPhoneNumber,
+    contactPhone: _contactPhone,
+    sourceCode: _sourceCode,
+    adminNotes: _adminNotes,
+    unitCode: _unitCode,
+    searchKeywords: _searchKeywords,
+    ownerAdminId: _ownerAdminId,
+    landlordId: _landlordId,
+    commission: _commission,
+    listingSummary: _listingSummary,
+    actualLandlordPhone: _actualLandlordPhone,
+    ownerPhone: _ownerPhone,
+    ...rest
+  } = apt as ShortTermApartment & {
+    commission?: unknown;
+    listingSummary?: unknown;
+    actualLandlordPhone?: unknown;
+    ownerPhone?: unknown;
+  };
+
+  const publicTitle =
+    maskPublicAddressInText(apt.title, apt.district, apt.address) ||
+    (apt.district ? `Căn hộ ngắn hạn tại ${apt.district}` : "Căn hộ ngắn hạn");
+
+  const publicAiContent = apt.aiContent
+    ? {
+        seoTitle: cleanSeoTitle(
+          maskPublicAddressInText(
+            apt.aiContent.seoTitle,
+            apt.district,
+            apt.address,
+          ),
+          apt.district,
+        ),
+        seoDescription: stripSensitiveSeoText(
+          maskPublicAddressInText(
+            apt.aiContent.seoDescription,
+            apt.district,
+            apt.address,
+          ),
+        ),
+        description: stripSensitiveSeoText(
+          maskPublicAddressInMultilineText(
+            apt.aiContent.description,
+            apt.district,
+            apt.address,
+          ),
+        ),
+        highlights: dedupeApartmentHighlights(
+          Array.isArray(apt.aiContent.highlights)
+            ? apt.aiContent.highlights.map((h) =>
+                typeof h === "string"
+                  ? maskPublicAddressInText(h, apt.district, apt.address)
+                  : h,
+              )
+            : apt.aiContent.highlights,
+          {
+            includeTagLabels: false,
+          },
+        ),
+        updatedAt: apt.aiContent.updatedAt ?? null,
+      }
+    : null;
+
+  // Trang chi tiết ngắn hạn đọc trực tiếp `apartment.details`, nên giữ bản đã làm sạch.
+  const publicDetails = stripSensitiveSeoText(
+    maskPublicAddressInMultilineText(
+      sanitizePublicDetails(apt.details),
+      apt.district,
+      apt.address,
+    ),
+  );
+
+  return {
+    ...rest,
+    title: publicTitle,
+    details: publicDetails,
+    amenities: Array.isArray(apt.amenities) ? apt.amenities : [],
+    blockedDates: Array.isArray(apt.blockedDates) ? apt.blockedDates : [],
+    imageUrls: Array.isArray(apt.imageUrls) ? apt.imageUrls : [],
+    aiContent: publicAiContent,
   } as ShortTermApartment;
 };

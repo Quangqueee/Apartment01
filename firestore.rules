@@ -52,8 +52,22 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/users/$(request.auth.uid));
     }
 
+    // get()/getAfter() trả về null khi document không tồn tại → truy cập `.data` sẽ gây
+    // "Null value error". Các helper dưới đây trả về map rỗng để mọi phép so sánh
+    // phía sau chỉ ra false (deny), không bao giờ ném lỗi đánh giá.
+    function docData(p) {
+      let d = get(p);
+      return d == null ? {} : d.data;
+    }
+
+    function docDataAfter(p) {
+      let d = getAfter(p);
+      return d == null ? {} : d.data;
+    }
+
     function userRole() {
-      return userDoc().data.role;
+      let d = userDoc();
+      return d == null ? '' : d.data.get('role', '');
     }
 
     function isAdmin() {
@@ -75,14 +89,13 @@ service cloud.firestore {
       return isLegacyAdmin() && exists(/databases/$(database)/documents/legacyBookingAccess/$(key))
         && get(/databases/$(database)/documents/legacyBookingAccess/$(key)).data.get('enabled', false) == true;
     }
-    function ownsManaged(data) {
-      return isAdmin() && data.get('ownerAdminId', '') == request.auth.uid;
-    }
+    // Thiết kế dùng chung giữa các Admin/Director: mọi tài khoản Admin/Director đều chia sẻ quyền xử lý lịch hẹn,
+    // trong khi non-admin bị chặn, ownershipUnchanged() khóa metadata bàn giao và thu hồi role có hiệu lực ngay.
     function manages(data) { return isAdmin(); }
     function shared(data, kind) {
       let owner = data.get('ownerAdminId', '');
       return signedIn() && (kind != 'bookings' || isAdmin()) && owner != ''
-        && get(/databases/$(database)/documents/shareGrants/$(owner + '~' + kind + '~' + request.auth.uid)).data.active == true;
+        && docData(/databases/$(database)/documents/shareGrants/$(owner + '~' + kind + '~' + request.auth.uid)).get('active', false) == true;
     }
     function ownershipUnchanged() {
       return !request.resource.data.diff(resource.data).affectedKeys()
@@ -107,13 +120,22 @@ service cloud.firestore {
     function noPrivatePhone(data) {
       return !data.keys().hasAny(['actualLandlordPhone', 'ownerPhone']);
     }
+    function noRootPiiFields(data) {
+      return !data.keys().hasAny([
+        'address', 'landlordPhoneNumber', 'contactPhone',
+        'sourceCode', 'commission', 'adminNotes'
+      ]);
+    }
+    function noShortTermRootPiiFields(data) {
+      return noRootPiiFields(data) && !data.keys().hasAny(['unitCode']);
+    }
     function adminBookingCreate(data) {
-      return isAdmin() && noAssignment(data) && data.ownerAdminId == request.auth.uid
+      return isAdmin() && noAssignment(data) && data.get('ownerAdminId', '') == request.auth.uid
         && (!('createdByAdminId' in data) || data.createdByAdminId == request.auth.uid);
     }
     function bookingOwnerFromApartment(data) {
       return data.get('ownerAdminId', '') ==
-        get(/databases/$(database)/documents/apartments/$(data.apartmentId)).data.get('ownerAdminId', '')
+        docData(/databases/$(database)/documents/apartments/$(data.apartmentId)).get('ownerAdminId', '')
         && !('createdByAdminId' in data);
     }
     function customerLegacy(userId) {
@@ -137,9 +159,9 @@ service cloud.firestore {
     }
     function userReadOk(userId, data) {
       return isAdmin()
-        || (isAgent() && data.role == 'user' && customerAssigned('users~' + userId))
-        || (data.role == 'user' && customerLegacy(userId) && shared(data, 'customers'))
-        || (data.role == 'collaborator' && shared(data, 'collaborators'));
+        || (isAgent() && data.get('role', '') == 'user' && customerAssigned('users~' + userId))
+        || (data.get('role', '') == 'user' && customerLegacy(userId) && shared(data, 'customers'))
+        || (data.get('role', '') == 'collaborator' && shared(data, 'collaborators'));
     }
     function userProtectedUnchanged() {
       return !request.resource.data.diff(resource.data).affectedKeys()
@@ -159,7 +181,7 @@ service cloud.firestore {
     }
 
     function isPublished() {
-      return resource.data.submissionStatus == 'published';
+      return resource != null && resource.data.get('submissionStatus', '') == 'published';
     }
 
     function stringLen(value, minLen, maxLen) {
@@ -190,36 +212,6 @@ service cloud.firestore {
       return data.role == 'user'
         && (!('email' in data) || data.email is string)
         && (!('displayName' in data) || data.displayName is string);
-    }
-
-    function guestHasOnlyAllowedKeys() {
-      return request.resource.data.keys().hasOnly([
-        'ownerAdminId',
-        'apartmentId',
-        'apartmentCode',
-        'apartmentLink',
-        'notes',
-        'createdAt',
-        'updatedAt',
-        'status',
-        'name',
-        'phone',
-        'budget',
-        'dateTime',
-      ]);
-    }
-
-    function isValidGuestConsultation(data) {
-      return guestHasOnlyAllowedKeys()
-        && data.status == 'pending'
-        && stringLen(data.name, 2, 80)
-        && isValidPhone(data.phone)
-        && stringLen(data.apartmentId, 1, 128)
-        && stringLen(data.dateTime, 8, 40)
-        && (!('notes' in data) || data.notes is string && data.notes.size() <= 2000)
-        && (!('budget' in data) || data.budget is string && data.budget.size() <= 200)
-        && (!('apartmentCode' in data) || data.apartmentCode is string && data.apartmentCode.size() <= 80)
-        && (!('apartmentLink' in data) || data.apartmentLink is string && data.apartmentLink.size() <= 500);
     }
 
     function userBookingCreateOk(data) {
@@ -264,8 +256,8 @@ service cloud.firestore {
     }
 
     function landlordKeepsOwnership() {
-      return resource.data.landlordId == request.auth.uid
-        && request.resource.data.landlordId == resource.data.landlordId;
+      return resource.data.get('landlordId', '') == request.auth.uid
+        && request.resource.data.get('landlordId', '') == resource.data.get('landlordId', '');
     }
 
     function landlordDoesNotSelfPublish() {
@@ -275,22 +267,20 @@ service cloud.firestore {
     }
 
     // ——— apartments ———
-    // Firestore không ẩn từng field trên cùng 1 document.
-    // INTERIM: public chỉ đọc tin published (cả doc, gồm PII).
-    // Chọn (a) private subcollection hoặc (b) callable filtered view
-    // trước khi coi P0 field-mask là xong.
+    // Root doc chỉ lưu dữ liệu công khai đã che địa chỉ chính xác; PII/nội bộ nằm ở `/private/{contact,staff}`.
     match /apartments/{apartmentId} {
-      // Guest/user: chỉ tin published (vẫn là FULL document — PII chưa tách).
+      // Guest/user: chỉ tin published (không chứa PII).
       // Chủ nhà: tin của mình (kể cả pending). Admin: tất cả.
       allow get, list: if isPublished()
         || isAdmin()
-        || (signedIn() && resource.data.landlordId == request.auth.uid);
+        || (signedIn() && resource != null && resource.data.get('landlordId', '') == request.auth.uid);
 
       // New web listings use the server API. Legacy clients may still create an
       // unnumbered document; only Admin SDK may allocate publicNumber.
       allow create: if noPrivatePhone(request.resource.data)
+        && noRootPiiFields(request.resource.data)
         && !request.resource.data.keys().hasAny(['publicNumber', 'creationFingerprint'])
-        && (isAdmin() && request.resource.data.ownerAdminId == request.auth.uid
+        && (isAdmin() && request.resource.data.get('ownerAdminId', '') == request.auth.uid
         || (
           signedIn()
           && request.resource.data.landlordId == request.auth.uid
@@ -298,7 +288,9 @@ service cloud.firestore {
           && !('ownerAdminId' in request.resource.data)
         ));
 
-      allow update: if noPrivatePhone(request.resource.data) && ownershipUnchanged()
+      allow update: if noPrivatePhone(request.resource.data)
+        && noRootPiiFields(request.resource.data)
+        && ownershipUnchanged()
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['publicNumber', 'creationFingerprint']) && (isAdmin()
         || (
           signedIn()
@@ -309,30 +301,59 @@ service cloud.firestore {
       allow delete: if isAdmin()
         || (
           signedIn()
-          && resource.data.landlordId == request.auth.uid
+          && resource != null && resource.data.get('landlordId', '') == request.auth.uid
         );
 
-      // Skeleton cho phương án (a) — trống cho đến khi migrate.
       // contact: address / SĐT / adminNotes / landlordId
-      // staff: commission / sourceCode nội bộ (admin + CTV)
+      // staff: commission / sourceCode / details thô / rawTitle (admin + CTV khi đã published)
       match /private/{docId} {
         allow read: if isAdmin()
           || (
-            signedIn()
-            && get(/databases/$(database)/documents/apartments/$(apartmentId)).data.landlordId
+            docId == 'contact'
+            && signedIn()
+            && docData(/databases/$(database)/documents/apartments/$(apartmentId)).get('landlordId', '')
               == request.auth.uid
           )
-          || (docId == 'staff' && isCtvOrAgent());
-
-        allow create, update: if noPrivatePhone(request.resource.data) && (isAdmin()
           || (
-            signedIn()
-            && get(/databases/$(database)/documents/apartments/$(apartmentId)).data.landlordId
-              == request.auth.uid
-            && docId == 'contact'
-          ));
+            docId == 'staff'
+            && isCtvOrAgent()
+            && docData(/databases/$(database)/documents/apartments/$(apartmentId)).get('submissionStatus', '')
+              == 'published'
+          );
 
-        allow delete: if isAdmin();
+        allow create: if noPrivatePhone(request.resource.data)
+          && docId in ['contact', 'staff']
+          && (
+            isAdmin()
+            || (
+              docId == 'contact'
+              && signedIn()
+              && docDataAfter(/databases/$(database)/documents/apartments/$(apartmentId)).get('landlordId', '')
+                == request.auth.uid
+            )
+          );
+
+        allow update: if noPrivatePhone(request.resource.data)
+          && docId in ['contact', 'staff']
+          && (
+            isAdmin()
+            || (
+              docId == 'contact'
+              && signedIn()
+              && docData(/databases/$(database)/documents/apartments/$(apartmentId)).get('landlordId', '')
+                == request.auth.uid
+            )
+          );
+
+        allow delete: if docId in ['contact', 'staff']
+          && (
+            isAdmin()
+            || (
+              signedIn()
+              && docData(/databases/$(database)/documents/apartments/$(apartmentId)).get('landlordId', '')
+                == request.auth.uid
+            )
+          );
       }
     }
 
@@ -349,13 +370,13 @@ service cloud.firestore {
       allow get: if isOwner(userId) || userReadOk(userId, resource.data);
       allow list: if userReadOk(userId, resource.data);
       allow update: if userProtectedUnchanged() && (
-        (isAdmin() && !(resource.data.role in ['admin', 'director']))
+        (isAdmin() && !(resource.data.get('role', '') in ['admin', 'director']))
         || (isOwner(userId)
           && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['landlordApprovalStatus'])
             || request.resource.data.landlordApprovalStatus == 'pending')
           && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['landlordRejectionReason', 'collaboratorStatus']))
       );
-      allow delete: if isAdmin() && !(resource.data.role in ['admin', 'director']);
+      allow delete: if isAdmin() && !(resource.data.get('role', '') in ['admin', 'director']);
       match /favorites/{apartmentId} {
         allow get, list: if isOwner(userId) || isAdmin();
         allow create, delete: if isOwner(userId);
@@ -408,7 +429,7 @@ service cloud.firestore {
       allow write: if false;
     }
     match /shareGrants/{grantId} {
-      allow read: if isAdmin() || (signedIn() && resource.data.recipientUid == request.auth.uid);
+      allow read: if isAdmin() || (signedIn() && resource.data.get('recipientUid', '') == request.auth.uid);
       allow write: if false;
     }
     match /accessAudit/{eventId} {
@@ -420,14 +441,14 @@ service cloud.firestore {
     match /notifications/{notificationId} {
       allow read: if signedIn()
         && (
-          resource.data.recipientId == request.auth.uid
+          resource.data.get('recipientId', '') == request.auth.uid
           || isAdmin()
         );
 
       allow create: if false;
 
       allow update: if signedIn()
-        && resource.data.recipientId == request.auth.uid
+        && resource.data.get('recipientId', '') == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys()
             .hasOnly(['isRead']);
 
@@ -436,31 +457,30 @@ service cloud.firestore {
 
     // ——— user_bookings ———
     match /user_bookings/{bookingId} {
-      allow read: if legacyBooking('user_bookings~' + bookingId) || leadReadable('user_bookings~' + bookingId) || assignedBooking(resource.data) || manages(resource.data) || shared(resource.data, 'bookings') || (signedIn() && resource.data.userId == request.auth.uid);
+      allow read: if legacyBooking('user_bookings~' + bookingId) || leadReadable('user_bookings~' + bookingId) || assignedBooking(resource.data) || manages(resource.data) || shared(resource.data, 'bookings') || (signedIn() && resource.data.get('userId', '') == request.auth.uid);
       allow create: if freshBookingKey('user_bookings~' + bookingId) && (adminBookingCreate(request.resource.data)
         || ((signedIn() && userBookingCreateOk(request.resource.data)) && bookingOwnerFromApartment(request.resource.data)));
       allow update: if ownershipUnchanged() && (manages(resource.data)
         || assignedBookingUpdate()
-         || ((signedIn() && resource.data.userId == request.auth.uid) && resource.data.status in ['pending', 'approved'] && userBookingMutableKeysOnly()));
+         || ((signedIn() && resource.data.get('userId', '') == request.auth.uid) && resource.data.get('status', '') in ['pending', 'approved'] && userBookingMutableKeysOnly()));
       allow delete: if manages(resource.data);
     }
 
     // ——— ctv_bookings ———
     match /ctv_bookings/{bookingId} {
-      allow read: if legacyBooking('ctv_bookings~' + bookingId) || leadReadable('ctv_bookings~' + bookingId) || assignedBooking(resource.data) || manages(resource.data) || shared(resource.data, 'bookings') || (isCtvOrAgent() && resource.data.ctvId == request.auth.uid);
+      allow read: if legacyBooking('ctv_bookings~' + bookingId) || leadReadable('ctv_bookings~' + bookingId) || assignedBooking(resource.data) || manages(resource.data) || shared(resource.data, 'bookings') || (isCtvOrAgent() && resource.data.get('ctvId', '') == request.auth.uid);
       allow create: if freshBookingKey('ctv_bookings~' + bookingId) && (adminBookingCreate(request.resource.data)
         || ((isCtvOrAgent() && ctvBookingCreateOk(request.resource.data)) && bookingOwnerFromApartment(request.resource.data)));
       allow update: if ownershipUnchanged() && (manages(resource.data)
         || assignedBookingUpdate()
-         || ((isCtvOrAgent() && resource.data.ctvId == request.auth.uid) && resource.data.status in ['pending', 'approved'] && ctvBookingMutableKeysOnly()));
+         || ((isCtvOrAgent() && resource.data.get('ctvId', '') == request.auth.uid) && resource.data.get('status', '') in ['pending', 'approved'] && ctvBookingMutableKeysOnly()));
       allow delete: if manages(resource.data);
     }
 
     // ——— guest_consultations ———
-    // Create ẩn danh + validate field. KHÔNG rate-limit được ở rules.
-    // Bổ sung App Check (app) / reCAPTCHA (web) + callable nếu spam.
+    // Tạo mới chỉ đi qua Server API (/api/viewing-bookings, /api/viewing-cart-bookings) hoặc Cloud Function callable có chống spam.
     match /guest_consultations/{bookingId} {
-      allow create: if freshBookingKey('guest_consultations~' + bookingId) && isValidGuestConsultation(request.resource.data) && bookingOwnerFromApartment(request.resource.data);
+      allow create: if false;
       allow read: if legacyBooking('guest_consultations~' + bookingId) || leadReadable('guest_consultations~' + bookingId) || assignedBooking(resource.data) || manages(resource.data) || shared(resource.data, 'bookings');
       allow update: if ownershipUnchanged() && (manages(resource.data) || assignedBookingUpdate());
       allow delete: if manages(resource.data);
@@ -475,15 +495,15 @@ service cloud.firestore {
 
     // ——— short_term_apartments (căn hộ ngắn hạn) ———
     // Tách hoàn toàn khỏi `apartments` dài hạn. Cùng workflow duyệt tin:
-    // landlord tạo pending, admin publish.
+    // landlord tạo pending, admin publish. PII/unitCode nằm trong `/private/{contact,staff}`.
     match /short_term_apartments/{apartmentId} {
       allow get, list: if isPublished()
         || isAdmin()
-        || (signedIn() && resource.data.landlordId == request.auth.uid);
+        || (signedIn() && resource != null && resource.data.get('landlordId', '') == request.auth.uid);
 
       allow create: if noPrivatePhone(request.resource.data)
-        && !request.resource.data.keys().hasAny(['commission'])
-        && (isAdmin() && request.resource.data.ownerAdminId == request.auth.uid
+        && noShortTermRootPiiFields(request.resource.data)
+        && (isAdmin() && request.resource.data.get('ownerAdminId', '') == request.auth.uid
         || (
           signedIn()
           && request.resource.data.landlordId == request.auth.uid
@@ -493,7 +513,7 @@ service cloud.firestore {
         ));
 
       allow update: if noPrivatePhone(request.resource.data)
-        && !request.resource.data.keys().hasAny(['commission'])
+        && noShortTermRootPiiFields(request.resource.data)
         && ownershipUnchanged() && (isAdmin()
         || (
           signedIn()
@@ -505,14 +525,68 @@ service cloud.firestore {
       allow delete: if isAdmin()
         || (
           signedIn()
-          && resource.data.landlordId == request.auth.uid
+          && resource != null && resource.data.get('landlordId', '') == request.auth.uid
         );
+
+      match /private/{docId} {
+        allow read: if isAdmin()
+          || (
+            docId == 'contact'
+            && signedIn()
+            && docData(/databases/$(database)/documents/short_term_apartments/$(apartmentId)).get('landlordId', '')
+              == request.auth.uid
+          )
+          || (
+            docId == 'staff'
+            && isCtvOrAgent()
+            && docData(/databases/$(database)/documents/short_term_apartments/$(apartmentId)).get('submissionStatus', '')
+              == 'published'
+          );
+
+        allow create: if noPrivatePhone(request.resource.data)
+          && docId in ['contact', 'staff']
+          && (
+            isAdmin()
+            || (
+              docId == 'contact'
+              && signedIn()
+              && docDataAfter(/databases/$(database)/documents/short_term_apartments/$(apartmentId)).get('landlordId', '')
+                == request.auth.uid
+            )
+          );
+
+        allow update: if noPrivatePhone(request.resource.data)
+          && docId in ['contact', 'staff']
+          && (
+            isAdmin()
+            || (
+              docId == 'contact'
+              && signedIn()
+              && docData(/databases/$(database)/documents/short_term_apartments/$(apartmentId)).get('landlordId', '')
+                == request.auth.uid
+            )
+          );
+
+        allow delete: if docId in ['contact', 'staff']
+          && (
+            isAdmin()
+            || (
+              signedIn()
+              && docData(/databases/$(database)/documents/short_term_apartments/$(apartmentId)).get('landlordId', '')
+                == request.auth.uid
+            )
+          );
+      }
+    }
+
+    match /{path=**}/private/{docId} {
+      allow read: if isAdmin();
     }
 
     // Hoa hồng tách khỏi document public vì Firestore không che từng field.
     match /short_term_commissions/{apartmentId} {
       allow get: if isAdmin() || (isCtvOrAgent()
-        && get(/databases/$(database)/documents/short_term_apartments/$(apartmentId)).data.submissionStatus == 'published');
+        && docData(/databases/$(database)/documents/short_term_apartments/$(apartmentId)).get('submissionStatus', '') == 'published');
       allow list: if isAdmin();
       allow create, update, delete: if isAdmin();
     }
@@ -528,7 +602,7 @@ service cloud.firestore {
     // hoặc admin — client thường không tự confirm được.
     match /stay_bookings/{bookingId} {
       allow read: if isAdmin()
-        || (signedIn() && resource.data.userId == request.auth.uid);
+        || (signedIn() && resource.data.get('userId', '') == request.auth.uid);
 
       allow create: if isAdmin()
         || (
@@ -552,7 +626,7 @@ service cloud.firestore {
       allow update: if isAdmin()
         || (
           signedIn()
-          && resource.data.userId == request.auth.uid
+          && resource.data.get('userId', '') == request.auth.uid
           && (
             (
               request.resource.data.diff(resource.data).affectedKeys()
@@ -576,7 +650,7 @@ service cloud.firestore {
     // Ghi CHỈ qua Admin SDK (API route server). Client đọc giao dịch của mình.
     match /payments/{paymentId} {
       allow read: if isAdmin()
-        || (signedIn() && resource.data.userId == request.auth.uid);
+        || (signedIn() && resource.data.get('userId', '') == request.auth.uid);
       allow write: if false;
     }
   }

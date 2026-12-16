@@ -2,6 +2,7 @@
 
 import {
   collection,
+  collectionGroup,
   doc,
   getCountFromServer,
   getDoc,
@@ -19,6 +20,10 @@ import {
   getApartmentAvailabilityStatus,
   type ApartmentAvailabilityState,
 } from "@/lib/apartment-availability";
+import {
+  getPrivateParentApartmentId,
+  mergeApartmentPrivateDocs,
+} from "@/lib/apartment-pii";
 import { isMissingLeaseTerms } from "@/lib/lease-terms-extractor";
 import {
   planApartmentTextSearch,
@@ -109,20 +114,99 @@ async function getCachedAdminBroadList(): Promise<Apartment[]> {
   ) {
     return adminBroadCache.items;
   }
-  const snap = await getDocs(
-    query(
-      apartmentsCol(),
-      orderBy("createdAt", "desc"),
-      limit(ADMIN_BROAD_CACHE_LIMIT),
+  const [snap, privateSnap] = await Promise.all([
+    getDocs(
+      query(
+        apartmentsCol(),
+        orderBy("createdAt", "desc"),
+        limit(ADMIN_BROAD_CACHE_LIMIT),
+      ),
+    ),
+    getDocs(collectionGroup(db, "private")).catch((err) => {
+      console.warn("getCachedAdminBroadList private collectionGroup:", err);
+      return null;
+    }),
+  ]);
+
+  const rootIdSet = new Set(snap.docs.map((d) => d.id));
+  const contactByAptId = new Map<string, Record<string, unknown>>();
+  const staffByAptId = new Map<string, Record<string, unknown>>();
+
+  for (const pDoc of privateSnap?.docs ?? []) {
+    const parentId = getPrivateParentApartmentId(pDoc, COLLECTION);
+    if (!parentId || !rootIdSet.has(parentId)) continue;
+    if (pDoc.id === "contact") {
+      contactByAptId.set(parentId, pDoc.data() as Record<string, unknown>);
+    } else if (pDoc.id === "staff") {
+      staffByAptId.set(parentId, pDoc.data() as Record<string, unknown>);
+    }
+  }
+
+  const items = snap.docs.map((d) =>
+    mergeApartmentPrivateDocs(
+      mapApartment(d),
+      contactByAptId.get(d.id),
+      staffByAptId.get(d.id),
     ),
   );
-  const items = snap.docs.map(mapApartment);
   adminBroadCache = { fetchedAt: now, items };
   return items;
 }
 
 function mapApartment(docSnap: { id: string; data: () => unknown }): Apartment {
   return { id: docSnap.id, ...(docSnap.data() as object) } as Apartment;
+}
+
+async function hydrateAdminApartment(
+  apt: Apartment,
+  preloaded?: {
+    contact?: Record<string, unknown> | null;
+    staff?: Record<string, unknown> | null;
+  },
+): Promise<Apartment> {
+  const [contactSnap, staffSnap] = await Promise.all([
+    preloaded?.contact !== undefined
+      ? Promise.resolve(null)
+      : getDoc(doc(db, COLLECTION, apt.id, "private", "contact")).catch(
+          () => null,
+        ),
+    preloaded?.staff !== undefined
+      ? Promise.resolve(null)
+      : getDoc(doc(db, COLLECTION, apt.id, "private", "staff")).catch(
+          () => null,
+        ),
+  ]);
+
+  const contactData =
+    preloaded?.contact !== undefined
+      ? preloaded.contact
+      : contactSnap?.exists()
+        ? (contactSnap.data() as Record<string, unknown>)
+        : null;
+  const staffData =
+    preloaded?.staff !== undefined
+      ? preloaded.staff
+      : staffSnap?.exists()
+        ? (staffSnap.data() as Record<string, unknown>)
+        : null;
+
+  return mergeApartmentPrivateDocs(apt, contactData, staffData);
+}
+
+async function hydrateAdminApartmentsByGetDoc(
+  apartments: Apartment[],
+): Promise<Apartment[]> {
+  if (apartments.length === 0) return [];
+  const out: Apartment[] = [];
+  const CHUNK_SIZE = 20;
+  for (let i = 0; i < apartments.length; i += CHUNK_SIZE) {
+    const chunk = apartments.slice(i, i + CHUNK_SIZE);
+    const results = await Promise.all(
+      chunk.map((apt) => hydrateAdminApartment(apt)),
+    );
+    out.push(...results);
+  }
+  return out;
 }
 
 function apartmentsCol() {
@@ -225,14 +309,63 @@ function sortAdminApartments(
   return copy;
 }
 
-async function allWhereEqual(
-  field: "sourceCode" | "landlordPhoneNumber" | "publicNumber",
-  value: string | number,
+async function allRootWherePublicNumber(value: number): Promise<Apartment[]> {
+  const snap = await getDocs(
+    query(apartmentsCol(), where("publicNumber", "==", value), limit(200)),
+  );
+  return hydrateAdminApartmentsByGetDoc(snap.docs.map(mapApartment));
+}
+
+async function allPrivateWhereEqual(
+  field: "sourceCode" | "landlordPhoneNumber",
+  value: string,
 ): Promise<Apartment[]> {
   const snap = await getDocs(
-    query(apartmentsCol(), where(field, "==", value), limit(200)),
-  );
-  return snap.docs.map(mapApartment);
+    query(collectionGroup(db, "private"), where(field, "==", value), limit(200)),
+  ).catch((err) => {
+    console.warn(`allPrivateWhereEqual(${field}):`, err);
+    return null;
+  });
+  if (!snap || snap.empty) return [];
+
+  const preloadedByParent = new Map<
+    string,
+    { contact?: Record<string, unknown>; staff?: Record<string, unknown> }
+  >();
+  for (const pDoc of snap.docs) {
+    const parentId = getPrivateParentApartmentId(pDoc, COLLECTION);
+    if (!parentId) continue;
+    const entry = preloadedByParent.get(parentId) ?? {};
+    if (pDoc.id === "contact") {
+      entry.contact = pDoc.data() as Record<string, unknown>;
+    } else if (pDoc.id === "staff") {
+      entry.staff = pDoc.data() as Record<string, unknown>;
+    }
+    preloadedByParent.set(parentId, entry);
+  }
+
+  const parentIds = [...preloadedByParent.keys()];
+  const hydrated: Apartment[] = [];
+  const CHUNK_SIZE = 20;
+  for (let i = 0; i < parentIds.length; i += CHUNK_SIZE) {
+    const chunk = parentIds.slice(i, i + CHUNK_SIZE);
+    const results = await Promise.all(
+      chunk.map(async (parentId) => {
+        const parentSnap = await getDoc(doc(db, COLLECTION, parentId)).catch(
+          () => null,
+        );
+        if (!parentSnap || !parentSnap.exists()) return null;
+        return hydrateAdminApartment(
+          mapApartment(parentSnap),
+          preloadedByParent.get(parentId),
+        );
+      }),
+    );
+    for (const apt of results) {
+      if (apt) hydrated.push(apt);
+    }
+  }
+  return hydrated;
 }
 
 async function findExactAdminApartments(raw: string): Promise<Apartment[]> {
@@ -240,34 +373,34 @@ async function findExactAdminApartments(raw: string): Promise<Apartment[]> {
   if (!trimmed) return [];
 
   const lookups: Array<Promise<Apartment[]>> = [
-    allWhereEqual("sourceCode", trimmed),
+    allPrivateWhereEqual("sourceCode", trimmed),
   ];
 
   const upper = trimmed.toUpperCase();
   if (upper !== trimmed) {
-    lookups.push(allWhereEqual("sourceCode", upper));
+    lookups.push(allPrivateWhereEqual("sourceCode", upper));
   }
 
   if (/^[A-Za-z0-9_-]{16,}$/.test(trimmed)) {
     lookups.push(
-      getDoc(doc(db, COLLECTION, trimmed)).then((snap) =>
-        snap.exists() ? [mapApartment(snap)] : [],
+      getDoc(doc(db, COLLECTION, trimmed)).then(async (snap) =>
+        snap.exists() ? [await hydrateAdminApartment(mapApartment(snap))] : [],
       ),
     );
   }
 
   const hrMatch = /^(?:HR[- ]?|#)0*(\d{1,12})$/i.exec(trimmed);
   if (hrMatch) {
-    lookups.push(allWhereEqual("publicNumber", Number(hrMatch[1])));
+    lookups.push(allRootWherePublicNumber(Number(hrMatch[1])));
   } else if (/^\d{1,6}$/.test(trimmed)) {
-    lookups.push(allWhereEqual("publicNumber", Number(trimmed)));
+    lookups.push(allRootWherePublicNumber(Number(trimmed)));
   }
 
   const digits = trimmed.replace(/\D/g, "");
   if (digits.length >= 8) {
-    lookups.push(allWhereEqual("landlordPhoneNumber", trimmed));
+    lookups.push(allPrivateWhereEqual("landlordPhoneNumber", trimmed));
     if (digits !== trimmed) {
-      lookups.push(allWhereEqual("landlordPhoneNumber", digits));
+      lookups.push(allPrivateWhereEqual("landlordPhoneNumber", digits));
     }
   }
 
@@ -375,17 +508,18 @@ export async function listAdminApartmentsPage(options: {
       const snap = await getDocs(
         query(col, where("isPushRequested", "==", true)),
       );
-      let items = snap.docs
-        .map(mapApartment)
-        .filter(
-          (apt) =>
-            matchesAdminCategoryFilter(apt, categoryFilter) &&
-            matchesAdminExtraFilters(apt, {
-              districtFilter,
-              availabilityFilter,
-              roomTypeFilter,
-            }),
-        );
+      const hydratedPushItems = await hydrateAdminApartmentsByGetDoc(
+        snap.docs.map(mapApartment),
+      );
+      let items = hydratedPushItems.filter(
+        (apt) =>
+          matchesAdminCategoryFilter(apt, categoryFilter) &&
+          matchesAdminExtraFilters(apt, {
+            districtFilter,
+            availabilityFilter,
+            roomTypeFilter,
+          }),
+      );
       const relevanceById = new Map<string, number>();
       if (plan) {
         items = items.filter((apt) => {
@@ -457,7 +591,9 @@ export async function listAdminApartmentsPage(options: {
         countPromise,
       ]);
 
-      const apartments = pageSnap.docs.map(mapApartment);
+      const apartments = await hydrateAdminApartmentsByGetDoc(
+        pageSnap.docs.map(mapApartment),
+      );
       const last = pageSnap.docs[pageSnap.docs.length - 1];
       return {
         apartments,
@@ -499,9 +635,21 @@ export async function listAdminApartmentsPage(options: {
             ),
           ),
         );
+        const missingDocs: Apartment[] = [];
         for (const kwSnap of keywordSnaps) {
           for (const d of kwSnap.docs) {
-            if (!byId.has(d.id)) byId.set(d.id, mapApartment(d));
+            if (!byId.has(d.id)) {
+              const base = mapApartment(d);
+              byId.set(d.id, base);
+              missingDocs.push(base);
+            }
+          }
+        }
+        if (missingDocs.length > 0) {
+          const hydratedMissing =
+            await hydrateAdminApartmentsByGetDoc(missingDocs);
+          for (const apt of hydratedMissing) {
+            byId.set(apt.id, apt);
           }
         }
       }

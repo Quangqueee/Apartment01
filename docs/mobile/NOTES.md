@@ -68,6 +68,42 @@ apps/mobile       Expo
 
 Chưa tách monorepo thì copy có kiểm soát các file `src/lib/*` trên, không copy component React DOM.
 
+## Chặng 2 — Tách PII sang `/private/{contact,staff}` & Siết `firestore.rules`
+
+Từ Chặng 2, toàn bộ PII/dữ liệu nội bộ bị cấm ghi lên document gốc của `apartments` và `short_term_apartments` (`noRootPiiFields` / `noShortTermRootPiiFields` trong `firestore.rules`).
+
+### Schema mới cho `apartments/{id}` & `short_term_apartments/{id}`
+
+- **Root `apartments/{id}` (Công khai, không PII):** chỉ chứa trường công khai đã che số nhà/ngõ lồng (`title`, `aiContent`, `details` đã làm sạch hoặc `""`, `searchKeywords` chỉ từ trường công khai — không chứa `sourceCode`, `address`, SĐT), cùng `ownerAdminId`, `landlordId`, `publicNumber`, `submissionStatus`. Cấm tuyệt đối 6 key: `address`, `landlordPhoneNumber`, `contactPhone`, `sourceCode`, `commission`, `adminNotes` (và `actualLandlordPhone`, `ownerPhone`).
+- **`apartments/{id}/private/contact`:** `{ address, landlordPhoneNumber, contactPhone, adminNotes, landlordId, updatedAt }`. Quyền đọc/ghi: `admin`/`director`, hoặc `landlord` sở hữu căn hộ (`create` kiểm tra `getAfter(...)`, `update`/`delete` kiểm tra `get(...)`).
+- **`apartments/{id}/private/staff`:** `{ sourceCode, commission, details (thô), rawTitle, updatedAt }`. Quyền đọc: `admin`/`director`, hoặc `collaborator`/`agent` **chỉ khi căn hộ cha có `submissionStatus == "published"`**. Quyền tạo/sửa: `admin`/`director`; quyền xóa: `admin`/`director` hoặc `landlord` sở hữu căn (khi xóa căn, xóa `/private/contact` + `/private/staff` **trước** khi xóa document cha).
+- **Root `short_term_apartments/{id}` (Công khai, không PII):** ngoài 6 key cấm trên còn **cấm `unitCode`** ở root (và bỏ hiển thị `unitCode` trên màn công khai).
+- **`short_term_apartments/{id}/private/contact`:** `{ address, unitCode, landlordPhoneNumber, contactPhone, adminNotes, landlordId, updatedAt }` (`unitCode` chuyển từ root vào đây).
+- **`short_term_apartments/{id}/private/staff`:** `{ sourceCode, details (thô), rawTitle, updatedAt }` (`commission` tiếp tục giữ riêng ở `short_term_commissions/{id}`).
+
+### Tác động tương thích ngược trên `hanoi-residences-app`
+
+1. **Khách & User thường (`user` / chưa đăng nhập):** Tương thích 100% ngay lập tức (vẫn query `apartments` và `short_term_apartments` như cũ, nhận dữ liệu đã che địa chỉ).
+2. **CTV / Agent (`collaborator` / `agent`):** Màn chi tiết phải đọc thêm `apartments/{id}/private/staff` (`commission`, `sourceCode`, `details` thô) và `short_term_apartments/{id}/private/staff` (`sourceCode`, `details` thô) khi tin `published`.
+3. **Chủ nhà (`landlord`):** Tạo/sửa tin phải tách ghi PII vào `/private/contact` (bắt buộc không gửi `address`, `landlordPhoneNumber`, `contactPhone`, `sourceCode`, `commission`, `adminNotes`, `unitCode` lên root). Khi xóa tin, xóa `/private/contact` + `/private/staff` trước khi xóa doc cha.
+4. **Admin (`admin` / `director`):** Đọc hợp nhất root + `/private/contact` + `/private/staff`; `collectionGroup("private")` phải lọc `snap.ref.parent.parent.parent.id === "apartments"` (hoặc `"short_term_apartments"`) để tránh đụng độ chéo và bỏ qua doc mồ côi.
+5. **Đặt lịch khách (`guest_consultations`):** `firestore.rules` khóa `allow create: if false;`. App mobile **không** được `setDoc` trực tiếp vào `guest_consultations`; phải gọi Cloud Function callable hoặc endpoint `/api/viewing-bookings` (có App Check / chống spam).
+
+### Thứ tự triển khai bắt buộc (Zero-Downtime + Minimum-Version Gate)
+
+1. **Deploy Web Chặng 2:** Web chuyển sang split-write root + `/private/*` và đọc fallback an toàn cả root cũ lẫn `/private/*`.
+2. **Chạy Backfill & Kiểm tra Zero-Legacy:**
+   - Dry-run: `node scripts/migrate-apartment-pii.cjs --project quang-apartment`
+   - Apply: `node scripts/migrate-apartment-pii.cjs --project quang-apartment --apply`
+   - Đảm bảo cổng kiểm tra `--verify-only` trả exit code `0` (không còn root doc nào giữ key PII cấm).
+3. **Đồng bộ `firestore.rules` & Minimum-Version Gate trên Mobile:**
+   - Copy `firestore.rules` từ repo web sang `hanoi-residences-app/firestore.rules`.
+   - Phát hành bản `hanoi-residences-app` mới (đọc/ghi `/private/*` + booking qua callable/API) và bật **minimum-version gate / forced update** buộc các máy cũ nâng cấp *trước* khi deploy rules mới (tránh bản app cũ ghi root bị rules `noRootPiiFields` hoặc `guest_consultations: allow create: if false` chặn do trễ store).
+4. **Deploy Indexes & Rules theo thứ tự:**
+   - `firebase deploy --only firestore:indexes` (tạo `fieldOverrides` `COLLECTION_GROUP` cho `private.sourceCode` và `private.landlordPhoneNumber`).
+   - Xác nhận lại `node scripts/migrate-apartment-pii.cjs --project quang-apartment --verify-only` pass.
+   - `firebase deploy --only firestore:rules`.
+
 ## Graphify
 
 Sau khi sửa code: `graphify update .`  

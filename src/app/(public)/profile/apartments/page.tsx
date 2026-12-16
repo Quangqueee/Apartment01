@@ -142,6 +142,7 @@ function LandlordApartmentsContent() {
           limit: 10,
           searchBy: "sourceCodeOrAddress",
           landlordId: user.uid,
+          role: userData?.role,
         });
         const myApartments = result.apartments.filter(
           (apt: any) => apt.landlordId === user.uid,
@@ -156,7 +157,7 @@ function LandlordApartmentsContent() {
         });
       }
     });
-  }, [searchParams, currentPage, user, toast]);
+  }, [searchParams, currentPage, user, userData?.role, toast]);
 
   useEffect(() => {
     if (!loading && !user) router.push("/login?redirect=/profile/apartments");

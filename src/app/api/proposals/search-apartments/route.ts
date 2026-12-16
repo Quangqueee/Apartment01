@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { hydrateApartmentsWithPrivateServer } from "@/lib/apartment-pii-server";
 import { getPublicListingCode } from "@/lib/source-code";
 import { normalizeVietnameseText } from "@/lib/apartment-duplicate";
 
@@ -70,35 +71,34 @@ export async function GET(request: NextRequest) {
           .limit(400);
 
     const snap = await baseQuery.get();
+    const publishedDocs = snap.docs.filter((doc) => {
+      const sub = doc.data()?.submissionStatus;
+      return sub !== "rejected" && sub !== "pending";
+    });
+    const hydrated = await hydrateApartmentsWithPrivateServer(publishedDocs);
 
-    const mapped = snap.docs
-      .map((doc) => {
-        const d = doc.data() || {};
-        if (d.submissionStatus === "rejected" || d.submissionStatus === "pending") {
-          return null;
-        }
-        const rawCode = getPublicListingCode(doc.id, d.publicNumber);
-        const publicCode =
-          rawCode && rawCode !== "Chưa cấp mã"
-            ? rawCode
-            : `HR-${doc.id.slice(0, 6).toUpperCase()}`;
+    const mapped = hydrated.map((apt) => {
+      const rawCode = getPublicListingCode(apt.id, apt.publicNumber);
+      const publicCode =
+        rawCode && rawCode !== "Chưa cấp mã"
+          ? rawCode
+          : `HR-${apt.id.slice(0, 6).toUpperCase()}`;
 
-        return {
-          id: doc.id,
-          title: String(d.title || "Căn hộ"),
-          district: String(d.district || ""),
-          price: Number(d.price) || 0,
-          area: Number(d.area) || 0,
-          roomType: String(d.roomType || ""),
-          category: String(d.category || "serviced_apartment"),
-          sourceCode: String(d.sourceCode || ""),
-          publicCode,
-          status: String(d.status || "available"),
-          imageUrl: Array.isArray(d.imageUrls) ? d.imageUrls[0] : undefined,
-          updatedSeconds: d.updatedAt?.seconds || 0,
-        };
-      })
-      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+      return {
+        id: apt.id,
+        title: String(apt.title || "Căn hộ"),
+        district: String(apt.district || ""),
+        price: Number(apt.price) || 0,
+        area: Number(apt.area) || 0,
+        roomType: String(apt.roomType || ""),
+        category: String(apt.category || "serviced_apartment"),
+        sourceCode: String(apt.sourceCode || ""),
+        publicCode,
+        status: String(apt.status || "available"),
+        imageUrl: Array.isArray(apt.imageUrls) ? apt.imageUrls[0] : undefined,
+        updatedSeconds: apt.updatedAt?.seconds || 0,
+      };
+    });
 
     const filtered = normQ
       ? mapped.filter((item) => {

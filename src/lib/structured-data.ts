@@ -2,8 +2,12 @@ import type { Apartment, RoomType } from "@/lib/types";
 import type { DistrictLanding } from "@/lib/districts";
 import { FAQ_ITEMS } from "@/lib/faq";
 import { SITE, SITE_PATHS, absoluteUrl } from "@/lib/site";
+import { sanitizePublicDetails } from "@/lib/ctv-share-kit";
 import {
+  cleanSeoTitle,
   dedupeApartmentHighlights,
+  maskPublicAddressInText,
+  sanitizeDisplayAddressFromExact,
   stripSensitiveSeoText,
 } from "@/lib/seo-content-cleaner";
 
@@ -193,13 +197,36 @@ export function buildApartmentJsonLd(apartment: Apartment) {
     typeof apartment.price === "number"
       ? apartment.price * 1_000_000
       : apartment.price;
-  const description =
-    stripSensitiveSeoText(
-      apartment.aiContent?.seoDescription ||
-        apartment.listingSummary ||
-        apartment.details?.slice(0, 200) ||
-        "",
-    ) || SITE.description;
+  const rawDescription =
+    apartment.aiContent?.seoDescription ||
+    apartment.listingSummary ||
+    (apartment.details
+      ? sanitizePublicDetails(apartment.details).slice(0, 200)
+      : "") ||
+    "";
+  const description = stripSensitiveSeoText(rawDescription) || SITE.description;
+  const publicTitle =
+    cleanSeoTitle(
+      maskPublicAddressInText(
+        apartment.title,
+        apartment.district,
+        apartment.address,
+      ),
+      apartment.district,
+    ) || (apartment.district ? `Căn hộ tại ${apartment.district}` : "Căn hộ cho thuê");
+  const publicName =
+    cleanSeoTitle(
+      maskPublicAddressInText(
+        apartment.aiContent?.seoTitle || apartment.title,
+        apartment.district,
+        apartment.address,
+      ),
+      apartment.district,
+    ) || publicTitle;
+  const publicStreetAddress =
+    sanitizeDisplayAddressFromExact(apartment.address) ||
+    sanitizeDisplayAddressFromExact(apartment.title) ||
+    (apartment.district ? `${apartment.district}, Hà Nội` : "Hà Nội");
   const images = (apartment.imageUrls || []).filter(Boolean);
   const bedrooms = getBedroomCount(apartment.roomType);
   const offerAvailability =
@@ -210,7 +237,7 @@ export function buildApartmentJsonLd(apartment: Apartment) {
   const apartmentNode: Record<string, unknown> = {
     "@type": "Apartment",
     "@id": `${pageUrl}#apartment`,
-    name: apartment.aiContent?.seoTitle || apartment.title,
+    name: publicName,
     url: pageUrl,
     description,
     numberOfRooms: getRoomCount(apartment.roomType),
@@ -222,7 +249,7 @@ export function buildApartmentJsonLd(apartment: Apartment) {
     },
     address: {
       "@type": "PostalAddress",
-      streetAddress: apartment.address || apartment.district,
+      streetAddress: publicStreetAddress,
       addressLocality: apartment.district,
       addressRegion: SITE.addressRegion,
       addressCountry: SITE.addressCountry,
@@ -280,7 +307,7 @@ export function buildApartmentJsonLd(apartment: Apartment) {
           {
             "@type": "ListItem",
             position: 3,
-            name: apartment.title,
+            name: publicTitle,
             item: pageUrl,
           },
         ],
@@ -318,7 +345,15 @@ export function buildDistrictSearchJsonLd({
           "@type": "ListItem",
           position: startPosition + index + 1,
           url: absoluteUrl(`/apartments/${apartment.id}`),
-          name: apartment.aiContent?.seoTitle || apartment.title,
+          name:
+            cleanSeoTitle(
+              maskPublicAddressInText(
+                apartment.aiContent?.seoTitle || apartment.title,
+                apartment.district,
+                apartment.address,
+              ),
+              apartment.district,
+            ) || apartment.title,
         })),
       },
       {
