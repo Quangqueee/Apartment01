@@ -66,7 +66,6 @@ import {
   pushApartmentsBatchClient,
   approveAndResolvePushClient,
   approveAndResolvePushBatchClient,
-  backfillSubmissionStatusClient,
   listUnmigratedAiApartmentsClient,
   applyAiMigrationBatchClient,
   updateAdminApartmentStatusClient,
@@ -120,10 +119,21 @@ import {
   ROOM_TYPES,
 } from "@/lib/constants";
 import { isMissingLeaseTerms } from "@/lib/lease-terms-extractor";
-import type { ApartmentCategory } from "@/lib/types";
+import type { Apartment, ApartmentCategory } from "@/lib/types";
 import { useAuth as useAuthContext } from "@/context/auth-context";
-import { db } from "@/firebase";
+import { auth, db } from "@/firebase";
 import { consumeApartmentDeleteQuota } from "@/lib/apartment-delete-quota";
+
+async function revalidateCacheWithAuth(apartmentIds?: string | string[]) {
+  const token = await auth.currentUser?.getIdToken();
+  if (!token) {
+    console.warn("revalidateApartmentCacheAction skipped: missing auth token");
+    return;
+  }
+  await revalidateApartmentCacheAction(token, apartmentIds).catch((err) => {
+    console.warn("revalidateApartmentCacheAction:", err);
+  });
+}
 
 export default function ApartmentsPage() {
   const { user: authUser } = useAuthContext();
@@ -132,7 +142,7 @@ export default function ApartmentsPage() {
   const pathname = usePathname();
   const { toast } = useToast();
 
-  const [apartments, setApartments] = useState<any[]>([]);
+  const [apartments, setApartments] = useState<Apartment[]>([]);
   const [loading, setLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isPending, startTransition] = useTransition();
@@ -202,7 +212,7 @@ export default function ApartmentsPage() {
   const currentApartments = apartments;
 
   const pageIds = useMemo(
-    () => currentApartments.map((apt: any) => apt.id as string),
+    () => currentApartments.map((apt) => apt.id),
     [currentApartments],
   );
   const selectedOnPage = pageIds.filter((id) => selectedIds.has(id)).length;
@@ -466,7 +476,7 @@ export default function ApartmentsPage() {
         return;
       }
       patchAdminBroadCacheItem(apt.id, { isFeatured: nextFeatured });
-      void revalidateApartmentCacheAction(apt.id);
+      void revalidateCacheWithAuth(apt.id);
       toast({
         title: nextFeatured
           ? "Đã đưa lên Căn hộ nổi bật trang chủ"
@@ -482,7 +492,7 @@ export default function ApartmentsPage() {
   };
 
   const handleQuickCategory = async (
-    apt: { id: string; category?: string },
+    apt: { id: string; category?: ApartmentCategory },
     nextCategory: ApartmentCategory,
   ) => {
     if (apt.category === nextCategory || savingCategoryId === apt.id) return;
@@ -541,7 +551,7 @@ export default function ApartmentsPage() {
         title: `Đã gán: ${catLabel}`,
         duration: 1800,
       });
-      void revalidateApartmentCacheAction(apt.id);
+      void revalidateCacheWithAuth(apt.id);
     } finally {
       setSavingCategoryId(null);
     }
@@ -573,7 +583,7 @@ export default function ApartmentsPage() {
       });
       clearSelection();
       await Promise.all([
-        revalidateApartmentCacheAction(ids.length <= 50 ? ids : undefined),
+        revalidateCacheWithAuth(ids.length <= 50 ? ids : undefined),
         refetchCurrent(),
         loadLegacySyncStats(true),
       ]);
@@ -607,8 +617,8 @@ export default function ApartmentsPage() {
 
   const orderedSelectedIds = () => {
     const onPage = currentApartments
-      .filter((apt: any) => selectedIds.has(apt.id))
-      .map((apt: any) => apt.id as string);
+      .filter((apt) => selectedIds.has(apt.id))
+      .map((apt) => apt.id);
     const rest = [...selectedIds].filter((id) => !onPage.includes(id));
     return [...onPage, ...rest];
   };
@@ -634,7 +644,7 @@ export default function ApartmentsPage() {
 
         const target = apartments.find((item) => item.id === apartmentToDelete);
         await deleteApartmentClient(apartmentToDelete, target?.imageUrls);
-        await revalidateApartmentCacheAction(apartmentToDelete);
+        await revalidateCacheWithAuth(apartmentToDelete);
         removeAdminBroadCacheItem(apartmentToDelete);
         setApartments((prev) => prev.filter((item) => item.id !== apartmentToDelete));
         setSelectedIds((prev) => {
@@ -691,7 +701,7 @@ export default function ApartmentsPage() {
           }
           return prev.map((item) => (item.id === id ? updated : item));
         });
-        void revalidateApartmentCacheAction(id);
+        void revalidateCacheWithAuth(id);
         void notifyPartnerStatusChangeClient({
           apartmentIds: [id],
           action: "push",
@@ -769,7 +779,7 @@ export default function ApartmentsPage() {
         return;
       }
       patchAdminBroadCacheItem(apt.id, optimisticPatch);
-      void revalidateApartmentCacheAction(apt.id);
+      void revalidateCacheWithAuth(apt.id);
       void notifyPartnerStatusChangeClient({
         apartmentIds: [apt.id],
         action: "status_change",
@@ -841,7 +851,7 @@ export default function ApartmentsPage() {
         return;
       }
       patchAdminBroadCacheItem(apt.id, optimisticPatch);
-      void revalidateApartmentCacheAction(apt.id);
+      void revalidateCacheWithAuth(apt.id);
       toast({
         title: cleaned
           ? `Đã đặt dự kiến trống ${cleaned.split("-").reverse().join("/")}`
@@ -859,7 +869,7 @@ export default function ApartmentsPage() {
     startTransition(async () => {
       const result = await approveAndResolvePushClient(id);
       if (!result.error) {
-        await revalidateApartmentCacheAction(id);
+        await revalidateCacheWithAuth(id);
         await refetchCurrent();
         void notifyPartnerStatusChangeClient({
           apartmentIds: [id],
@@ -893,7 +903,7 @@ export default function ApartmentsPage() {
           if (!authUser) return;
           const result = await approveAndResolvePushBatchClient(ids);
           if (!result.error) {
-            await revalidateApartmentCacheAction(ids);
+            await revalidateCacheWithAuth(ids);
             await refetchCurrent();
             void notifyPartnerStatusChangeClient({
               apartmentIds: ids,
@@ -917,7 +927,7 @@ export default function ApartmentsPage() {
         } else {
           const result = await pushApartmentsBatchClient(ids);
           if (!result.error) {
-            await revalidateApartmentCacheAction(ids);
+            await revalidateCacheWithAuth(ids);
             await refetchCurrent();
             void notifyPartnerStatusChangeClient({
               apartmentIds: ids,
@@ -960,7 +970,7 @@ export default function ApartmentsPage() {
                   }
                 : { status: "rented" as const, manualUnconfirmed: false };
           ids.forEach((id) => patchAdminBroadCacheItem(id, patch));
-          await revalidateApartmentCacheAction(ids.length <= 50 ? ids : undefined);
+          await revalidateCacheWithAuth(ids.length <= 50 ? ids : undefined);
           await refetchCurrent();
           void notifyPartnerStatusChangeClient({
             apartmentIds: ids,
@@ -984,48 +994,6 @@ export default function ApartmentsPage() {
     });
   };
 
-  const handleMigrate = async () => {
-    const confirm = window.confirm(
-      "Đồng bộ trạng thái Published cho tất cả căn hộ cũ? Quá trình này sẽ giúp các căn hộ cũ hiển thị công khai trên hệ thống.",
-    );
-    if (!confirm) return;
-
-    const { id, update } = toast({
-      title: "Đang kiểm tra căn hộ cũ...",
-      description: "Đang quét các căn hộ thiếu trạng thái hiển thị.",
-      duration: 100000,
-    });
-
-    // Gọi trực tiếp server action backfillSubmissionStatusAction có sẵn trong actions.ts
-    const res = await backfillSubmissionStatusClient();
-    if (!res.error) {
-      await revalidateApartmentCacheAction();
-      await refetchCurrent();
-    }
-
-    if (res?.error) {
-      update({
-        id,
-        variant: "destructive",
-        title: "Lỗi",
-        description: res.error,
-      });
-      return;
-    }
-
-    const updatedCount = res.updatedCount || 0;
-
-    setTimeout(() => {
-      update({
-        id,
-        title: "Đồng bộ trạng thái thành công! 🎉",
-        description: `Đã cập nhật trạng thái Published cho ${updatedCount} căn hộ cũ.`,
-        duration: 4000,
-      });
-      router.refresh();
-    }, 500);
-  };
-
   const loadLegacySyncStats = useCallback(
     async (silent = false) => {
       if (!authUser) return;
@@ -1038,12 +1006,13 @@ export default function ApartmentsPage() {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Không thể quét dữ liệu.");
         setSyncStats(data);
-      } catch (error: any) {
+      } catch (error: unknown) {
         if (!silent) {
           toast({
             variant: "destructive",
             title: "Không quét được dữ liệu",
-            description: error?.message || "Vui lòng thử lại.",
+            description:
+              error instanceof Error ? error.message : "Vui lòng thử lại.",
           });
         }
       } finally {
@@ -1108,11 +1077,12 @@ export default function ApartmentsPage() {
         className: "bg-green-50 text-green-900 border-green-200",
       });
       await Promise.all([loadLegacySyncStats(true), refetchCurrent()]);
-    } catch (error: any) {
+    } catch (error: unknown) {
       toast({
         variant: "destructive",
         title: "Đồng bộ thất bại",
-        description: error?.message || "Vui lòng thử lại.",
+        description:
+          error instanceof Error ? error.message : "Vui lòng thử lại.",
       });
     } finally {
       setSyncRunningMode(null);
@@ -1122,7 +1092,11 @@ export default function ApartmentsPage() {
   const handleRefreshPublicCache = () => {
     startTransition(async () => {
       try {
-        await revalidateApartmentCacheAction();
+        const token = await auth.currentUser?.getIdToken();
+        if (!token) {
+          throw new Error("Vui lòng đăng nhập lại.");
+        }
+        await revalidateApartmentCacheAction(token);
         toast({
           title: "Đã làm mới cache website",
           description:
@@ -1211,7 +1185,7 @@ export default function ApartmentsPage() {
     const legacyItems: typeof unmigratedAi = [];
     const aiItems: typeof unmigratedAi = [];
     for (const item of unmigratedAi) {
-      const d = item.aptData as Record<string, any>;
+      const d = item.aptData as Record<string, unknown>;
       if (d.listingSummary || d.seoTitle || d.seoDescription) {
         legacyItems.push(item);
       } else {
@@ -1224,18 +1198,22 @@ export default function ApartmentsPage() {
         const chunk = legacyItems.slice(i, i + 100);
         const writeRes = await applyAiMigrationBatchClient(
           chunk.map((item) => {
-            const d = item.aptData as Record<string, any>;
+            const d = item.aptData as Record<string, unknown>;
             const parsedHighlights: string[] = Array.isArray(d.highlights)
-              ? d.highlights
+              ? d.highlights.filter((h): h is string => typeof h === "string")
               : typeof d.highlights === "string"
-                ? d.highlights.split("\n").filter((h: string) => h.trim())
+                ? d.highlights.split("\n").filter((h) => h.trim())
                 : [];
             return {
               apartmentId: item.id,
               aiContent: {
-                seoTitle: d.seoTitle || d.title || "",
-                seoDescription: d.seoDescription || "",
-                description: d.listingSummary || "",
+                seoTitle:
+                  (typeof d.seoTitle === "string" ? d.seoTitle : "") ||
+                  (typeof d.title === "string" ? d.title : ""),
+                seoDescription:
+                  typeof d.seoDescription === "string" ? d.seoDescription : "",
+                description:
+                  typeof d.listingSummary === "string" ? d.listingSummary : "",
                 highlights: parsedHighlights,
               },
               clearLegacyRoot: true,
@@ -1255,6 +1233,13 @@ export default function ApartmentsPage() {
     // 2. Tạo AI theo lô 6 căn / request + ghi Firestore theo batch
     for (let i = 0; i < aiItems.length; i += BATCH_SIZE_AI) {
       const batch = aiItems.slice(i, i + BATCH_SIZE_AI);
+      const batchToken = await auth.currentUser?.getIdToken();
+      if (!batchToken) {
+        failedAi += batch.length;
+        processedAi += batch.length;
+        updateAiProgressToast(processedAi);
+        continue;
+      }
       const aiRes = await generateSummariesBatchAction(
         batch.map((item) => {
           const d = item.aptData;
@@ -1277,6 +1262,7 @@ export default function ApartmentsPage() {
             minimumLease: d.minimumLease,
           };
         }),
+        batchToken,
       );
 
       const writeEntries: Array<{
@@ -1320,7 +1306,7 @@ export default function ApartmentsPage() {
     }
 
     if (succeededAi > 0) {
-      await revalidateApartmentCacheAction();
+      await revalidateCacheWithAuth();
       await refetchCurrent();
     }
 
@@ -1411,10 +1397,6 @@ export default function ApartmentsPage() {
               <DropdownMenuItem onClick={handleAiMigrate} className="cursor-pointer text-purple-700 font-medium">
                 <Sparkles className="mr-2 h-4 w-4" />
                 Tối ưu SEO AI hàng loạt
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={handleMigrate} className="cursor-pointer text-blue-700 font-medium">
-                <CheckCircle className="mr-2 h-4 w-4" />
-                Đồng bộ Trạng thái Published
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -2012,7 +1994,7 @@ export default function ApartmentsPage() {
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-              {currentApartments.map((apt: any, index: number) => {
+              {currentApartments.map((apt, index) => {
                 const isSelected = selectedIds.has(apt.id);
                 const coverUrl =
                   Array.isArray(apt.imageUrls) && apt.imageUrls.length > 0

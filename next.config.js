@@ -95,7 +95,7 @@ const nextConfig = {
       },
     ],
     unoptimized: process.env.NODE_ENV !== 'production', // Disable image optimization in development mode
-    formats: ['image/webp'], // WebP nén nhanh trên Cloud Run 1 instance, vẫn nhẹ cho mobile
+    formats: ['image/avif', 'image/webp'], // AVIF + WebP tối ưu băng thông mobile 4G
     deviceSizes: [480, 640, 750, 828, 1080, 1200, 1920],
     minimumCacheTTL: 60 * 60 * 24 * 30, // 30 ngày — URL ảnh Firebase Storage bất biến
     qualities: [25, 45, 50, 60, 75, 90, 100],

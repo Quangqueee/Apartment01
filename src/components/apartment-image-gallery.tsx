@@ -2,8 +2,12 @@
 
 import { useState, useRef, useEffect } from "react";
 import Image from "next/image";
+import dynamic from "next/dynamic";
 import { cn } from "@/lib/utils";
-import ImageLightbox from "@/components/image-lightbox";
+
+const ImageLightbox = dynamic(() => import("@/components/image-lightbox"), {
+  ssr: false,
+});
 
 type ApartmentImageGalleryProps = {
   imageUrls: string[];
@@ -22,6 +26,7 @@ export default function ApartmentImageGallery({
   children,
 }: ApartmentImageGalleryProps) {
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [lightboxMounted, setLightboxMounted] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState(0);
   const [mobileIndex, setMobileIndex] = useState(0);
   const [hasLoadedAnyImage, setHasLoadedAnyImage] = useState(false);
@@ -64,6 +69,7 @@ export default function ApartmentImageGallery({
   }, [lightboxOpen, onLightboxChange]);
 
   const openLightbox = (index: number) => {
+    setLightboxMounted(true);
     setLightboxIndex(index);
     setLightboxOpen(true);
   };
@@ -178,10 +184,11 @@ export default function ApartmentImageGallery({
                 src={url}
                 alt={`Apartment photo ${idx + 1}`}
                 fill
-                sizes={idx === 0 ? "50vw" : "25vw"}
+                sizes={idx === 0 ? "(max-width: 1024px) 100vw, 50vw" : "25vw"}
                 quality={60}
                 priority={idx === 0}
-                loading="eager"
+                fetchPriority={idx === 0 ? "high" : undefined}
+                loading={idx === 0 ? "eager" : "lazy"}
                 onLoad={() => markImageLoaded(idx)}
                 onError={() => markImageLoaded(idx)}
                 className="object-cover [-webkit-touch-callout:default]"
@@ -201,13 +208,15 @@ export default function ApartmentImageGallery({
         {children}
       </div>
 
-      <ImageLightbox
-        images={imageUrls}
-        selectedIndex={lightboxIndex}
-        isOpen={lightboxOpen}
-        onClose={() => setLightboxOpen(false)}
-        apartmentCode={apartmentCode}
-      />
+      {lightboxMounted && (
+        <ImageLightbox
+          images={imageUrls}
+          selectedIndex={lightboxIndex}
+          isOpen={lightboxOpen}
+          onClose={() => setLightboxOpen(false)}
+          apartmentCode={apartmentCode}
+        />
+      )}
     </>
   );
 }

@@ -16,10 +16,7 @@ function normalizeApartmentIds(apartmentIds?: string | string[]): string[] {
   return Array.from(new Set(raw.filter(Boolean)));
 }
 
-const HEAVY_REVALIDATE_INTERVAL_MS = 10 * 60 * 1000; // 10 phút cho sitemap & 12 trang landing quận
-
 const globalRevalStore = globalThis as typeof globalThis & {
-  __hrLastHeavyRevalidateAt?: number;
   __hrPublicSearchPool?: unknown;
 };
 
@@ -33,27 +30,23 @@ function applyLocalRevalidate(apartmentIds?: string | string[]) {
   revalidatePath("/tim-kiem");
   unstable_expirePath("/tim-kiem");
   revalidatePath("/apartments");
+  revalidatePath("/can-ho-ngan-han");
+  unstable_expirePath("/can-ho-ngan-han");
   revalidatePath(`/${ADMIN_PATH}`);
   revalidatePath(`/${ADMIN_PATH}/apartments`);
+  revalidatePath("/sitemap.xml");
+  unstable_expirePath("/sitemap.xml");
 
-  const now = Date.now();
-  const lastHeavy = globalRevalStore.__hrLastHeavyRevalidateAt ?? 0;
-  if (now - lastHeavy >= HEAVY_REVALIDATE_INTERVAL_MS) {
-    globalRevalStore.__hrLastHeavyRevalidateAt = now;
-    revalidatePath("/sitemap.xml");
-    unstable_expirePath("/sitemap.xml");
-    for (const landing of DISTRICT_LANDINGS) {
-      revalidatePath(`/${landing.slug}`);
-      unstable_expirePath(`/${landing.slug}`);
-    }
-  } else {
-    // Đánh dấu nền nhẹ (không ép tái tạo tức thì toàn bộ sitemap + 12 trang quận khi duyệt liên tiếp)
-    revalidatePath("/sitemap.xml");
+  for (const landing of DISTRICT_LANDINGS) {
+    revalidatePath(`/${landing.slug}`);
+    unstable_expirePath(`/${landing.slug}`);
   }
 
   for (const id of normalizeApartmentIds(apartmentIds)) {
     revalidatePath(`/apartments/${id}`);
     unstable_expirePath(`/apartments/${id}`);
+    revalidatePath(`/can-ho-ngan-han/${id}`);
+    unstable_expirePath(`/can-ho-ngan-han/${id}`);
   }
 }
 

@@ -42,7 +42,7 @@ export type UserData = {
   favorites?: string[];
   role?: UserRole;
   landlordApprovalStatus?: "pending" | "approved" | "rejected";
-  lastActiveAt?: any;
+  lastActiveAt?: { seconds: number; nanoseconds?: number } | string | number | null;
 };
 
 type AuthContextValue = {

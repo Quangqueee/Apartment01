@@ -38,8 +38,8 @@ export async function getUnavailableStayDatesAction(
           unavailable.add(format(day, "yyyy-MM-dd"));
           day = addDays(day, 1);
         }
-      } catch {
-        // Bỏ qua booking có ngày không hợp lệ
+      } catch (err) {
+        console.warn("getUnavailableStayDatesAction: invalid booking date", docSnap.id, err instanceof Error ? err.message : err);
       }
     });
   } catch (error) {

@@ -73,6 +73,9 @@ export async function POST(request: NextRequest) {
     catch { throw new CreateError(401, "Phiên đăng nhập không hợp lệ."); }
     const input = schema.parse(await request.json());
     const actor = (await adminDb.doc(`users/${uid}`).get()).data();
+    if (actor?.disabled === true) {
+      throw new CreateError(403, "Tài khoản đã bị khóa.");
+    }
     if (input.kind === "admin" && (!actor || !["admin", "director"].includes(actor.role))) {
       throw new CreateError(403, "Tài khoản không có quyền tạo căn hộ quản trị.");
     }
@@ -225,6 +228,12 @@ export async function POST(request: NextRequest) {
     // (không gửi tin từ /submit-apartment và không làm lỗi giao dịch tạo căn nội bộ).
     let partnerSync: Awaited<ReturnType<typeof dispatchApartmentToPartner>> | null = null;
     if (input.kind === "admin" && result.created) {
+      try {
+        const { revalidateApartmentListings } = await import("@/lib/apartment-cache");
+        await revalidateApartmentListings(result.id);
+      } catch (revalError) {
+        console.warn("revalidateApartmentListings failed:", revalError);
+      }
       try {
         partnerSync = await dispatchApartmentToPartner({
           apartmentId: result.id,

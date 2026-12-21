@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  adminAuth,
   adminDb,
   adminStorage,
   adminStorageBucketName,
 } from "@/firebase/admin-init";
+import { authErrorResponse, requireAdmin } from "@/lib/server-auth";
 import {
   DRAFT_INBOX_COLLECTION,
   extractStorageObjectPathFromUrl,
@@ -24,44 +24,23 @@ export interface DraftAdminActor {
 export async function requireDraftAdmin(
   request: NextRequest,
 ): Promise<{ actor: DraftAdminActor } | { error: NextResponse }> {
-  const bearer = request.headers.get("authorization");
-  if (!bearer?.startsWith("Bearer ")) {
-    return {
-      error: NextResponse.json({ error: "Vui lòng đăng nhập." }, { status: 401 }),
-    };
-  }
-
-  let uid: string;
   try {
-    uid = (await adminAuth.verifyIdToken(bearer.slice(7), true)).uid;
-  } catch {
+    const actor = await requireAdmin(
+      request,
+      "Chỉ Admin hoặc Giám đốc mới có quyền truy cập hộp thư nháp.",
+    );
     return {
-      error: NextResponse.json(
-        { error: "Phiên đăng nhập không hợp lệ." },
-        { status: 401 },
-      ),
+      actor: {
+        uid: actor.uid,
+        role: actor.role as "admin" | "director",
+        displayName: actor.displayName || "Admin",
+      },
     };
+  } catch (error) {
+    const authErr = authErrorResponse(error);
+    if (authErr) return { error: authErr };
+    throw error;
   }
-
-  const snap = await adminDb.doc(`users/${uid}`).get();
-  const data = snap.data() || {};
-  const role = String(data.role || "").toLowerCase();
-  if (role !== "admin" && role !== "director") {
-    return {
-      error: NextResponse.json(
-        { error: "Chỉ Admin hoặc Giám đốc mới có quyền truy cập hộp thư nháp." },
-        { status: 403 },
-      ),
-    };
-  }
-
-  return {
-    actor: {
-      uid,
-      role: role as "admin" | "director",
-      displayName: String(data.displayName || data.email || "Admin"),
-    },
-  };
 }
 
 /**
@@ -176,8 +155,12 @@ export async function purgeDraftRecord(
         }
       }
       await Promise.all([
-        adminDb.doc(`apartments/${aptId}/private/contact`).delete().catch(() => {}),
-        adminDb.doc(`apartments/${aptId}/private/staff`).delete().catch(() => {}),
+        adminDb.doc(`apartments/${aptId}/private/contact`).delete().catch((err) => {
+          console.warn(`purgeDraftRecord(${aptId}): failed to delete private/contact:`, err);
+        }),
+        adminDb.doc(`apartments/${aptId}/private/staff`).delete().catch((err) => {
+          console.warn(`purgeDraftRecord(${aptId}): failed to delete private/staff:`, err);
+        }),
       ]);
       await aptRef.delete();
       deletedApartmentId = aptId;
@@ -185,8 +168,12 @@ export async function purgeDraftRecord(
       await adminDb
         .doc(`landlordContacts/apartments~${aptId}`)
         .delete()
-        .catch(() => {});
-      await revalidateApartmentListings(aptId).catch(() => {});
+        .catch((err) => {
+          console.warn(`purgeDraftRecord(${aptId}): failed to delete landlordContacts:`, err);
+        });
+      await revalidateApartmentListings(aptId).catch((err) => {
+        console.warn(`purgeDraftRecord(${aptId}): revalidateApartmentListings failed:`, err);
+      });
     }
 
     const res = await deleteDraftStorageObjects(

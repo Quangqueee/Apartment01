@@ -11,6 +11,7 @@ import React, {
 } from "react";
 import type { Apartment } from "@/lib/types";
 import { useToast } from "@/hooks/use-toast";
+import { trackEvent } from "@/lib/analytics";
 
 export const MAX_COMPARE_APARTMENTS = 4;
 export const MAX_PROPOSAL_CART_APARTMENTS = 8;
@@ -400,6 +401,13 @@ export function CompareProvider({ children }: { children: React.ReactNode }) {
       const next = [toLiteViewingSnapshot(apartment), ...current];
       viewingRef.current = next;
       setViewingCartItems(next);
+      trackEvent("add_to_viewing_cart", {
+        apartment_id: apartment.id,
+        public_number: apartment.publicNumber,
+        district: apartment.district,
+        price: apartment.price,
+        cart_size: next.length,
+      });
       toast({
         title: "Đã thêm vào Giỏ xem nhà",
         description: `Hiện có ${next.length} căn trong giỏ. Chọn tối đa ${MAX_VIEWING_BOOKING_SELECT} căn/lượt để đặt lịch xem.`,

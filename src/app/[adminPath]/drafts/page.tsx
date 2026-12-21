@@ -36,11 +36,23 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/context/auth-context";
 import { useToast } from "@/hooks/use-toast";
+import { auth } from "@/firebase";
 import {
   generateSummaryAction,
   generateSummariesBatchAction,
   revalidateApartmentCacheAction,
 } from "@/app/actions";
+
+async function revalidateCacheWithAuth(apartmentId?: string) {
+  const token = await auth.currentUser?.getIdToken();
+  if (!token) {
+    console.warn("revalidateApartmentCacheAction skipped: missing auth token");
+    return;
+  }
+  await revalidateApartmentCacheAction(token, apartmentId).catch((err) => {
+    console.warn("revalidateApartmentCacheAction:", err);
+  });
+}
 import {
   notifyPartnerStatusChangeClient,
   saveAdminApartmentClient,
@@ -939,7 +951,7 @@ export default function AdminDraftInboxPage() {
           });
           return;
         }
-        void revalidateApartmentCacheAction(aptId).catch(() => {});
+        void revalidateCacheWithAuth(aptId);
 
         const doneParts: string[] = [];
         if (pushToTop) {
@@ -1428,19 +1440,26 @@ export default function AdminDraftInboxPage() {
             )
           : [];
         try {
-          const aiRes = await generateSummaryAction({
-            title,
-            roomType,
-            district,
-            address: "",
-            area,
-            price,
-            detailedInformation: cleanDetails,
-            category,
-            tags: tagsList,
-            deposit: DEFAULT_DEPOSIT,
-            minimumLease: DEFAULT_MINIMUM_LEASE,
-          });
+          const token = await auth.currentUser?.getIdToken();
+          if (!token) {
+            throw new Error("Missing auth token");
+          }
+          const aiRes = await generateSummaryAction(
+            {
+              title,
+              roomType,
+              district,
+              address: "",
+              area,
+              price,
+              detailedInformation: cleanDetails,
+              category,
+              tags: tagsList,
+              deposit: DEFAULT_DEPOSIT,
+              minimumLease: DEFAULT_MINIMUM_LEASE,
+            },
+            token,
+          );
           if (!("error" in aiRes) || !aiRes.error) {
             const hlRaw = aiRes.highlights as unknown;
             const highlights = Array.isArray(hlRaw)
@@ -1595,7 +1614,7 @@ export default function AdminDraftInboxPage() {
           return next;
         });
         if (res.id) {
-          void revalidateApartmentCacheAction(res.id).catch(() => {});
+          void revalidateCacheWithAuth(res.id);
         }
         const hrLabel = res.publicNumber
           ? getPublicListingCode(res.id || "", res.publicNumber)
@@ -1873,6 +1892,10 @@ export default function AdminDraftInboxPage() {
                 : prev,
             );
             try {
+              const token = await auth.currentUser?.getIdToken();
+              if (!token) {
+                throw new Error("Missing auth token");
+              }
               const batchAiRes = await generateSummariesBatchAction(
                 aiTargets.map((p) => ({
                   id: p.cur.id,
@@ -1888,6 +1911,7 @@ export default function AdminDraftInboxPage() {
                   deposit: DEFAULT_DEPOSIT,
                   minimumLease: DEFAULT_MINIMUM_LEASE,
                 })),
+                token,
               );
               for (const p of aiTargets) {
                 const ai = batchAiRes.results[p.cur.id];
@@ -2062,7 +2086,7 @@ export default function AdminDraftInboxPage() {
         });
       }
       if (publishedIdsSet.size > 0) {
-        void revalidateApartmentCacheAction().catch(() => {});
+        void revalidateCacheWithAuth();
       }
 
       setBatchQuickApproveState((prev) =>

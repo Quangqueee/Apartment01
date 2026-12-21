@@ -88,26 +88,61 @@ const SEO_MODELS: SeoModelConfig[] = [
   { id: "openai/gpt-oss-120b", reasoningEffort: "low", maxCompletionTokens: 1600 },
 ];
 
-function providerErrorMessage(error: any): string {
-  return String(error?.error?.message || error?.message || "");
+type ProviderErrorShape = {
+  status?: number;
+  code?: string;
+  message?: string;
+  failed_generation?: string;
+  error?: {
+    code?: string;
+    message?: string;
+    failed_generation?: string;
+  };
+  headers?: {
+    "retry-after"?: string;
+    get?: (name: string) => string | null;
+  };
+};
+
+function asProviderError(error: unknown): ProviderErrorShape {
+  if (typeof error === "object" && error !== null) {
+    return error as ProviderErrorShape;
+  }
+  return {};
 }
 
-function isRequestTooLargeError(error: any): boolean {
+type RawSummaryPayload = {
+  id?: unknown;
+  seoTitle?: unknown;
+  seoDescription?: unknown;
+  description?: unknown;
+  highlights?: unknown;
+  items?: unknown;
+};
+
+function providerErrorMessage(error: unknown): string {
+  const err = asProviderError(error);
+  return String(err.error?.message || err.message || "");
+}
+
+function isRequestTooLargeError(error: unknown): boolean {
   const msg = providerErrorMessage(error).toLowerCase();
   return msg.includes("request too large") || msg.includes("otpm");
 }
 
-function isRateLimitError(error: any): boolean {
-  return error?.status === 429 && !isRequestTooLargeError(error);
+function isRateLimitError(error: unknown): boolean {
+  return asProviderError(error).status === 429 && !isRequestTooLargeError(error);
 }
 
-function isQuotaExceededError(error: any): boolean {
-  return error?.status === 402 || error?.error?.code === "insufficient_quota";
+function isQuotaExceededError(error: unknown): boolean {
+  const err = asProviderError(error);
+  return err.status === 402 || err.error?.code === "insufficient_quota";
 }
 
-function isModelUnavailableError(error: any): boolean {
-  const status = error?.status;
-  const code = String(error?.error?.code || error?.code || "").toLowerCase();
+function isModelUnavailableError(error: unknown): boolean {
+  const err = asProviderError(error);
+  const status = err.status;
+  const code = String(err.error?.code || err.code || "").toLowerCase();
   const msg = providerErrorMessage(error).toLowerCase();
   if (status === 404) return true;
   if (
@@ -125,15 +160,16 @@ function isModelUnavailableError(error: any): boolean {
   );
 }
 
-function extractOtpmLimit(error: any): number | null {
+function extractOtpmLimit(error: unknown): number | null {
   const match = providerErrorMessage(error).match(/Limit (\d+), Requested (\d+)/i);
   return match ? Number(match[1]) : null;
 }
 
-function parseRetryDelayMs(error: any, fallbackMs: number): number {
+function parseRetryDelayMs(error: unknown, fallbackMs: number): number {
+  const err = asProviderError(error);
   const retryAfterHeader =
-    error?.headers?.["retry-after"] ||
-    (typeof error?.headers?.get === "function" ? error.headers.get("retry-after") : null);
+    err.headers?.["retry-after"] ||
+    (typeof err.headers?.get === "function" ? err.headers.get("retry-after") : null);
   if (retryAfterHeader) {
     const sec = Number(retryAfterHeader);
     if (Number.isFinite(sec) && sec > 0) {
@@ -296,21 +332,35 @@ export interface BatchSummaryResult {
 }
 
 function normalizeSummary(
-  parsedData: any,
+  parsedData: RawSummaryPayload | null | undefined,
   fallbackTitle: string,
   options?: { district?: string; tags?: string[] },
 ): AiSummaryResponse {
-  const seoTitle = cleanSeoTitle(parsedData?.seoTitle || "", options?.district);
-  const seoDescription = stripSensitiveSeoText(parsedData?.seoDescription || "")
+  const seoTitle = cleanSeoTitle(
+    typeof parsedData?.seoTitle === "string" ? parsedData.seoTitle : "",
+    options?.district,
+  );
+  const seoDescription = stripSensitiveSeoText(
+    typeof parsedData?.seoDescription === "string" ? parsedData.seoDescription : "",
+  )
     .replace(/\n+/g, " ")
     .replace(/\s{2,}/g, " ")
     .trim();
-  const description = stripSensitiveSeoText(parsedData?.description || "");
-  const highlights = dedupeApartmentHighlights(parsedData?.highlights, {
-    tags: options?.tags,
-    includeTagLabels: false,
-    maxItems: 5,
-  });
+  const description = stripSensitiveSeoText(
+    typeof parsedData?.description === "string" ? parsedData.description : "",
+  );
+  const highlights = dedupeApartmentHighlights(
+    Array.isArray(parsedData?.highlights)
+      ? parsedData.highlights
+      : typeof parsedData?.highlights === "string"
+        ? parsedData.highlights.split("\n").map((s) => s.trim()).filter(Boolean)
+        : undefined,
+    {
+      tags: options?.tags,
+      includeTagLabels: false,
+      maxItems: 5,
+    },
+  );
 
   return {
     seoTitle,
@@ -322,7 +372,7 @@ function normalizeSummary(
 }
 
 /** Groq JSON mode đôi khi trả description bị tách thành string mồ côi — ghép lại rồi parse. */
-function salvageFailedGeneration(raw: unknown): any | null {
+function salvageFailedGeneration(raw: unknown): RawSummaryPayload | null {
   if (typeof raw !== "string" || !raw.trim()) return null;
 
   const candidates = [
@@ -336,8 +386,10 @@ function salvageFailedGeneration(raw: unknown): any | null {
 
   for (const candidate of candidates) {
     try {
-      const parsed = JSON.parse(candidate);
-      if (parsed && typeof parsed === "object") return parsed;
+      const parsed: unknown = JSON.parse(candidate);
+      if (parsed && typeof parsed === "object") {
+        return parsed as RawSummaryPayload;
+      }
     } catch {
       // thử candidate tiếp theo
     }
@@ -458,7 +510,7 @@ async function callGeminiJson(
   systemPrompt: string,
   userPrompt: string,
   maxTokens: number,
-): Promise<any> {
+): Promise<RawSummaryPayload> {
   const client = getGeminiClient();
   if (!client) {
     throw new Error("GEMINI_API_KEY chưa được cấu hình.");
@@ -476,9 +528,9 @@ async function callGeminiJson(
       max_tokens: maxTokens,
     });
     const content = response.choices[0]?.message?.content || "{}";
-    return JSON.parse(content);
-  } catch (error: any) {
-    const status = error?.status;
+    return JSON.parse(content) as RawSummaryPayload;
+  } catch (error: unknown) {
+    const status = asProviderError(error).status;
     if (status === 401 || status === 403 || status === 404) {
       geminiCooldownUntil = Date.now() + 10 * 60_000;
     } else if (status === 429) {
@@ -533,15 +585,19 @@ export async function generateListingSummary(
           }
 
           const content = response.choices[0]?.message?.content || "{}";
-          const result = normalizeSummary(JSON.parse(content), prepared.safeLocation, {
-            district: input.district,
-            tags: prepared.activeTags,
-          });
+          const result = normalizeSummary(
+            JSON.parse(content) as RawSummaryPayload,
+            prepared.safeLocation,
+            {
+              district: input.district,
+              tags: prepared.activeTags,
+            },
+          );
           if (options?.useCache) {
             setCachedSummary(prepared.fingerprint, result);
           }
           return result;
-        } catch (error: any) {
+        } catch (error: unknown) {
           lastError = error;
           entry.tokens = 0;
 
@@ -550,8 +606,9 @@ export async function generateListingSummary(
             break;
           }
 
+          const errObj = asProviderError(error);
           const failedGeneration =
-            error?.error?.failed_generation || error?.failed_generation;
+            errObj.error?.failed_generation || errObj.failed_generation;
           if (failedGeneration) {
             const salvaged = salvageFailedGeneration(failedGeneration);
             if (salvaged?.seoTitle || salvaged?.description) {
@@ -636,7 +693,7 @@ async function generateMultiItemChunk(
     )
     .join("\n\n");
 
-  let parsed: any = null;
+  let parsed: RawSummaryPayload | null = null;
 
   // 1. Ưu tiên Gemini Flash Lite (nhanh, rẻ, output lớn) nếu có GEMINI_API_KEY
   if (isGeminiAvailable()) {
@@ -668,8 +725,8 @@ async function generateMultiItemChunk(
       if (response.usage?.total_tokens) {
         entry.tokens = response.usage.total_tokens;
       }
-      parsed = JSON.parse(response.choices[0]?.message?.content || "{}");
-    } catch (error: any) {
+      parsed = JSON.parse(response.choices[0]?.message?.content || "{}") as RawSummaryPayload;
+    } catch (error: unknown) {
       entry.tokens = 0;
       if (isRateLimitError(error) || isQuotaExceededError(error)) {
         slot.cooldownUntil =

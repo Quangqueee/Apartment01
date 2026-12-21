@@ -18,8 +18,8 @@ import DesktopScrollTop from "@/components/desktop-scroll-top";
 import AboutSection from "@/app/about/page";
 import { SHORT_TERM_PUBLIC_ACCESS } from "@/lib/constants";
 
-/** Không nướng HTML lúc build. Data listing nằm trong unstable_cache (tag apartments). */
-export const dynamic = "force-dynamic";
+/** ISR 120s — literal bắt buộc cho Next.js segment config. Write paths bust cache tức thì qua tag apartments. */
+export const revalidate = 120;
 
 const FALLBACK_DISTRICTS = ["Tây Hồ", "Ba Đình", "Đống Đa", "Cầu Giấy"].map(
   (name) => ({ name, count: 0 }),

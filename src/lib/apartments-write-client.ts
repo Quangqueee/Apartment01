@@ -282,8 +282,12 @@ export async function deleteApartmentClient(
   try {
     await tryDeleteImages(imageUrls);
     await Promise.all([
-      deleteDoc(doc(db, "apartments", apartmentId, "private", "contact")).catch(() => {}),
-      deleteDoc(doc(db, "apartments", apartmentId, "private", "staff")).catch(() => {}),
+      deleteDoc(doc(db, "apartments", apartmentId, "private", "contact")).catch((err) => {
+        console.warn("Không xóa được private/contact:", err);
+      }),
+      deleteDoc(doc(db, "apartments", apartmentId, "private", "staff")).catch((err) => {
+        console.warn("Không xóa được private/staff:", err);
+      }),
     ]);
     await deleteDoc(doc(db, "apartments", apartmentId));
   } catch (error) {
@@ -804,24 +808,14 @@ export async function updateLandlordApartmentStatusClient(
       link: `/${ADMIN_PATH}/apartments`,
     });
     return { success: true as const };
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("updateLandlordApartmentStatusClient:", error);
-    return { error: error.message || "Không thể cập nhật trạng thái phòng." };
-  }
-}
-
-export async function backfillSubmissionStatusClient() {
-  try {
-    const snapshot = await getDocs(collection(db, "apartments"));
-    const missing = snapshot.docs.filter((d) => !d.data().submissionStatus);
-    await commitChunkedUpdates(
-      missing.map((d) => d.id),
-      () => ({ submissionStatus: "published" }),
-    );
-    return { success: true as const, updatedCount: missing.length };
-  } catch (error) {
-    console.error("backfillSubmissionStatusClient:", error);
-    return { error: "Không thể backfill trạng thái tin đăng." };
+    return {
+      error:
+        error instanceof Error && error.message
+          ? error.message
+          : "Không thể cập nhật trạng thái phòng.",
+    };
   }
 }
 

@@ -1,23 +1,28 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { doc, getDoc } from "firebase/firestore";
 import { format } from "date-fns";
 import type { DateRange } from "react-day-picker";
 import { CalendarDays, Loader2, Minus, Plus } from "lucide-react";
-import { db } from "@/firebase";
+import { auth, db } from "@/firebase";
 import { useAuth } from "@/context/auth-context";
 import { useToast } from "@/hooks/use-toast";
-import { createNotification, notifyAdmins } from "@/lib/notifications";
-import { ADMIN_PATH } from "@/lib/constants";
+import { useIsMobile } from "@/hooks/use-mobile";
+import { todayVietnamIso } from "@/lib/apartment-availability";
+import { trackEvent } from "@/lib/analytics";
+import {
+  getAttributionPayload,
+  type AttributionPayload,
+} from "@/lib/attribution";
 import { rangeHasConflict } from "@/lib/short-term-data-client";
 import { quoteStay, stayInterval, stayIntervalsOverlap, type StaySelection } from "@/lib/stay-pricing";
-import { createStayBooking } from "@/lib/stay-bookings-client";
 import type { ShortTermApartment } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
+import TurnstileWidget from "@/components/turnstile-widget";
 import {
   Dialog,
   DialogContent,
@@ -41,6 +46,7 @@ export default function StayBookingWidget({
 }: StayBookingWidgetProps) {
   const { user, userData } = useAuth();
   const { toast } = useToast();
+  const isMobile = useIsMobile();
   const router = useRouter();
   const pathname = usePathname();
 
@@ -57,16 +63,39 @@ export default function StayBookingWidget({
   const [guestName, setGuestName] = useState(isCtvRole ? "" : userData?.displayName || "");
   const [guestPhone, setGuestPhone] = useState(isCtvRole ? "" : userData?.phoneNumber || "");
   const [notes, setNotes] = useState("");
+  const [turnstileToken, setTurnstileToken] = useState("");
+  const [turnstileResetSignal, setTurnstileResetSignal] = useState(0);
+  const hasEditedContactRef = useRef(false);
+  const requestIdRef = useRef<string | null>(null);
+  const attributionRef = useRef<AttributionPayload | null>(null);
+  const isAdminActor =
+    userData?.role === "admin" || userData?.role === "director";
 
   const isPaused = apartment.status === "rented";
 
-  const selection: StaySelection | null = stayType === "hourly"
-    ? hourlyDate ? { stayType, checkIn: hourlyDate, startTime: hourlyStart, hours } : null
-    : range?.from && range?.to ? { stayType, checkIn: format(range.from, "yyyy-MM-dd"), checkOut: format(range.to, "yyyy-MM-dd") } : null;
+  const selection: StaySelection | null = useMemo(() => {
+    if (stayType === "hourly") {
+      return hourlyDate
+        ? { stayType, checkIn: hourlyDate, startTime: hourlyStart, hours }
+        : null;
+    }
+    return range?.from && range?.to
+      ? {
+          stayType,
+          checkIn: format(range.from, "yyyy-MM-dd"),
+          checkOut: format(range.to, "yyyy-MM-dd"),
+        }
+      : null;
+  }, [stayType, hourlyDate, hourlyStart, hours, range]);
+
   const quote = useMemo(() => {
     if (!selection) return null;
-    try { return quoteStay(apartment, selection); } catch { return null; }
-  }, [apartment, selection?.stayType, selection?.checkIn, selection?.stayType === "nightly" ? selection.checkOut : selection?.startTime, selection?.stayType === "hourly" ? selection.hours : 0]);
+    try {
+      return quoteStay(apartment, selection);
+    } catch {
+      return null;
+    }
+  }, [apartment, selection]);
   const nights = quote?.nights || 0;
   const totalAmount = quote?.totalAmount || 0;
   const selectedInterval = quote ? stayInterval({ ...quote, bookingSchemaVersion: 2, stayType,
@@ -77,16 +106,35 @@ export default function StayBookingWidget({
       selectedInterval && bookedIntervals.some(other => stayIntervalsOverlap(selectedInterval, other)));
 
   useEffect(() => {
-    if (!isCtvRole && userData?.role !== "admin" && userData?.role !== "director") return;
-    getDoc(doc(db, "short_term_commissions", apartment.id)).then(snap => setCommission(snap.data()?.commission || null)).catch(() => setCommission(null));
-  }, [apartment.id, userData?.role]);
+    if (hasEditedContactRef.current || !userData || isCtvRole) return;
+    setGuestName((prev) => prev || userData.displayName || "");
+    setGuestPhone((prev) => prev || userData.phoneNumber || "");
+  }, [userData, isCtvRole]);
 
+  const rangeFromMs = range?.from?.getTime() ?? null;
+  const rangeToMs = range?.to?.getTime() ?? null;
+  useEffect(() => {
+    requestIdRef.current = null;
+    attributionRef.current = null;
+  }, [apartment.id, stayType, hourlyDate, hourlyStart, hours, rangeFromMs, rangeToMs]);
+
+  useEffect(() => {
+    if (!isCtvRole && userData?.role !== "admin" && userData?.role !== "director") return;
+    getDoc(doc(db, "short_term_commissions", apartment.id))
+      .then((snap) => setCommission(snap.data()?.commission || null))
+      .catch((err) => {
+        console.warn("StayBookingWidget commission fetch:", err);
+        setCommission(null);
+      });
+  }, [apartment.id, userData?.role, isCtvRole]);
+
+  const todayIso = todayVietnamIso();
   const disabledDays = useMemo(() => {
     const blocked = Array.from(unavailableDates).map(
       (d) => new Date(`${d}T00:00:00`),
     );
-    return [{ before: new Date() }, ...blocked];
-  }, [unavailableDates]);
+    return [{ before: new Date(`${todayIso}T00:00:00`) }, ...blocked];
+  }, [unavailableDates, todayIso]);
 
   const validate = (): string | null => {
     if (!selection || !quote) return "Vui lòng chọn thời gian lưu trú hợp lệ.";
@@ -107,7 +155,7 @@ export default function StayBookingWidget({
   };
 
   const handleSubmit = async () => {
-    if (!user) return;
+    if (isSubmitting || !user) return;
     const errorMessage = validate();
     if (errorMessage) {
       toast({
@@ -119,22 +167,47 @@ export default function StayBookingWidget({
     }
     setIsSubmitting(true);
     try {
-      await createStayBooking({ apartmentId: apartment.id, selection: selection!, guestsCount: guests,
-        guestName: guestName.trim(), guestPhone: guestPhone.trim(), notes: notes.trim() });
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) throw new Error("Vui lòng đăng nhập.");
+      const isNewAttempt = !requestIdRef.current;
+      const requestId = requestIdRef.current || crypto.randomUUID();
+      requestIdRef.current = requestId;
+      if (isNewAttempt) {
+        attributionRef.current = getAttributionPayload();
+      }
+      const response = await fetch("/api/stay-bookings", {
+        method: "POST",
+        cache: "no-store",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          action: "create",
+          requestId,
+          apartmentId: apartment.id,
+          selection: selection!,
+          guestsCount: guests,
+          guestName: guestName.trim(),
+          guestPhone: guestPhone.trim(),
+          notes: notes.trim(),
+          ...(attributionRef.current ? { attribution: attributionRef.current } : {}),
+          ...(!isAdminActor && turnstileToken ? { turnstileToken } : {}),
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.error || "Không thể xử lý đặt phòng.");
+      }
 
-      await notifyAdmins({
-        title: "Yêu cầu đặt phòng ngắn hạn mới",
-        message: `Khách ${guestName.trim()} yêu cầu đặt "${apartment.title}" ${quote!.rateLabel} từ ${quote!.checkIn}.`,
-        type: "new_booking",
-        link: `/${ADMIN_PATH}/stay-bookings`,
-      });
-      await createNotification({
-        recipientId: user.uid,
-        title: "Đã gửi yêu cầu đặt phòng",
-        message: `Yêu cầu đặt "${apartment.title}" (${quote!.rateLabel}) đang chờ xác nhận. Chúng tôi sẽ phản hồi sớm nhất.`,
-        type: "new_booking",
-        link: "/profile/bookings?tab=stay",
-      });
+      if (result?.created !== false) {
+        trackEvent("generate_lead", {
+          lead_type: "stay",
+          apartment_id: apartment.id,
+          district: apartment.district,
+          price: totalAmount || apartment.nightlyPrice,
+        });
+      }
 
       toast({
         title: "Gửi yêu cầu thành công!",
@@ -142,6 +215,8 @@ export default function StayBookingWidget({
           "Đội ngũ sẽ xác nhận trong ngày và liên hệ với bạn để chốt lịch lưu trú.",
         className: "bg-green-50 text-green-900 border-green-200",
       });
+      requestIdRef.current = null;
+      attributionRef.current = null;
       setIsOpen(false);
       router.push("/profile/bookings?tab=stay");
     } catch (error) {
@@ -153,6 +228,8 @@ export default function StayBookingWidget({
       });
     } finally {
       setIsSubmitting(false);
+      setTurnstileToken("");
+      setTurnstileResetSignal((prev) => prev + 1);
     }
   };
 
@@ -160,14 +237,14 @@ export default function StayBookingWidget({
     "w-full border border-[#e2e2e2] rounded-lg px-3 py-2.5 text-base outline-none focus:border-[#cda533] focus:ring-1 focus:ring-[#cda533]";
   const labelClass = "text-sm font-semibold text-[#222222]";
 
-  const bookingForm = (
+  const renderBookingForm = (mountTurnstile: boolean) => (
     <div className="flex flex-col gap-4">
       {apartment.hourlyPrice ? <div className="grid grid-cols-2 gap-2 rounded-xl bg-gray-100 p-1">
         <Button type="button" variant={stayType === "nightly" ? "default" : "ghost"} onClick={() => setStayType("nightly")}>Theo ngày/đêm</Button>
         <Button type="button" variant={stayType === "hourly" ? "default" : "ghost"} onClick={() => setStayType("hourly")}>Theo giờ</Button>
       </div> : null}
       {stayType === "hourly" ? <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-        <label className={labelClass}>Ngày<input type="date" min={format(new Date(), "yyyy-MM-dd")} value={hourlyDate} onChange={e => setHourlyDate(e.target.value)} className={inputClass} /></label>
+        <label className={labelClass}>Ngày<input type="date" min={todayIso} value={hourlyDate} onChange={e => setHourlyDate(e.target.value)} className={inputClass} /></label>
         <label className={labelClass}>Giờ bắt đầu<input type="time" value={hourlyStart} onChange={e => setHourlyStart(e.target.value)} className={inputClass} /></label>
         <label className={labelClass}>Số giờ<input type="number" min={apartment.minHours || 2} max={12} value={hours} onChange={e => setHours(Number(e.target.value))} className={inputClass} /></label>
       </div> :
@@ -228,7 +305,10 @@ export default function StayBookingWidget({
             required
             type="text"
             value={guestName}
-            onChange={(e) => setGuestName(e.target.value)}
+            onChange={(e) => {
+              hasEditedContactRef.current = true;
+              setGuestName(e.target.value);
+            }}
             className={inputClass}
           />
         </div>
@@ -240,7 +320,10 @@ export default function StayBookingWidget({
             required
             type="tel"
             value={guestPhone}
-            onChange={(e) => setGuestPhone(e.target.value)}
+            onChange={(e) => {
+              hasEditedContactRef.current = true;
+              setGuestPhone(e.target.value);
+            }}
             className={inputClass}
           />
         </div>
@@ -275,6 +358,14 @@ export default function StayBookingWidget({
             Đội ngũ sẽ liên hệ để chốt sau khi xác nhận yêu cầu.
           </p>
         </div>
+      )}
+
+      {user && !isAdminActor && mountTurnstile && (
+        <TurnstileWidget
+          onToken={setTurnstileToken}
+          onExpire={() => setTurnstileToken("")}
+          resetSignal={turnstileResetSignal}
+        />
       )}
 
       {user ? (
@@ -324,7 +415,7 @@ export default function StayBookingWidget({
             {apartment.weeklyPrice ? <p className="text-xs text-[#757575] mt-1">7 đêm: {apartment.weeklyPrice.toLocaleString("vi-VN")}đ</p> : null}
             {commission ? <p className="text-sm font-semibold text-emerald-700 mt-2 rounded-lg bg-emerald-50 px-3 py-2">Hoa hồng CTV: {commission}</p> : null}
           </div>
-          {bookingForm}
+          {renderBookingForm(!isOpen && !isMobile)}
         </div>
       </div>
 
@@ -355,14 +446,20 @@ export default function StayBookingWidget({
       </div>
 
       {/* Mobile: dialog form đặt phòng */}
-      <Dialog open={isOpen} onOpenChange={setIsOpen}>
+      <Dialog
+        open={isOpen}
+        onOpenChange={(open) => {
+          setIsOpen(open);
+          setTurnstileToken("");
+        }}
+      >
         <DialogContent className="sm:max-w-[450px] rounded-2xl bg-white max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="text-xl font-bold">
               Đặt phòng ngắn hạn
             </DialogTitle>
           </DialogHeader>
-          {bookingForm}
+          {renderBookingForm(isOpen)}
         </DialogContent>
       </Dialog>
     </>

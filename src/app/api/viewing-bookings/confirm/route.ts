@@ -38,16 +38,20 @@ export async function POST(request: NextRequest) {
     if (!input.time || slotError) throw new ConfirmError(400, slotError || "Cần chọn giờ xem cụ thể.");
     const actor = (await adminDb.doc(`users/${uid}`).get()).data();
     if (!actor || !["admin", "director", "agent"].includes(actor.role)) throw new ConfirmError(403, "Chỉ Admin, Giám đốc hoặc Nhân viên dẫn khách được xác nhận lịch.");
+    if (actor.disabled === true) throw new ConfirmError(403, "Tài khoản đã bị khóa.");
+
+    const managersSnap =
+      actor.role === "agent" && typeof adminDb.collection === "function"
+        ? await adminDb
+            .collection("users")
+            .where("role", "in", ["admin", "director"])
+            .get()
+        : null;
 
     const ref = adminDb.doc(`${input.collection}/${input.bookingId}`);
     const dateTime = `${input.date}T${input.time}`;
     const result = await adminDb.runTransaction(async tx => {
-      const [snapshot, allUsers] = await Promise.all([
-        tx.get(ref),
-        actor.role === "agent" && typeof adminDb.collection === "function"
-          ? tx.get(adminDb.collection("users"))
-          : Promise.resolve(null),
-      ]);
+      const snapshot = await tx.get(ref);
       if (!snapshot.exists) throw new ConfirmError(404, "Không tìm thấy yêu cầu xem nhà.");
       const booking = snapshot.data()!;
       if (actor.role === "agent" && booking.assignedAdminId !== uid) {
@@ -73,9 +77,12 @@ export async function POST(request: NextRequest) {
           type: "status_update", link: "/profile/bookings", isRead: false, createdAt: FieldValue.serverTimestamp(),
         });
       }
-      if (actor.role === "agent" && allUsers && Array.isArray(allUsers.docs)) {
+      if (actor.role === "agent" && managersSnap && Array.isArray(managersSnap.docs)) {
         const clientLabel = booking.clientName || booking.name || "khách hàng";
-        const managers = allUsers.docs.filter((u: any) => ["admin", "director"].includes(u.data()?.role) && u.id !== uid);
+        const managers = managersSnap.docs.filter((u) => {
+          const role = String(u.data()?.role || "");
+          return (role === "admin" || role === "director") && u.id !== uid;
+        });
         for (const mgr of managers) {
           tx.create(adminDb.doc(`notifications/viewing_agent_confirmed_${input.collection}_${input.bookingId}_${mgr.id}_${nowMs}`), {
             recipientId: mgr.id,

@@ -112,19 +112,27 @@ export async function DELETE(
     }
 
     await Promise.all([
-      adminDb.doc(`apartments/${id}/private/contact`).delete().catch(() => {}),
-      adminDb.doc(`apartments/${id}/private/staff`).delete().catch(() => {}),
+      adminDb.doc(`apartments/${id}/private/contact`).delete().catch((err) => {
+        console.warn(`DELETE /api/apartments/${id}: failed to delete private/contact:`, err);
+      }),
+      adminDb.doc(`apartments/${id}/private/staff`).delete().catch((err) => {
+        console.warn(`DELETE /api/apartments/${id}: failed to delete private/staff:`, err);
+      }),
     ]);
     await aptRef.delete();
     await adminDb
       .doc(`landlordContacts/apartments~${id}`)
       .delete()
-      .catch(() => {});
+      .catch((err) => {
+        console.warn(`DELETE /api/apartments/${id}: failed to delete landlordContacts:`, err);
+      });
 
     const imgCleanup = await deleteDraftStorageObjects(imagePaths, [], true);
 
     removeDuplicateCandidateFromCache(id);
-    await revalidateApartmentListings(id).catch(() => {});
+    await revalidateApartmentListings(id).catch((err) => {
+      console.warn(`DELETE /api/apartments/${id}: revalidateApartmentListings failed:`, err);
+    });
 
     return NextResponse.json({
       ok: true,

@@ -17,6 +17,7 @@ import {
 } from "@/lib/apartment-pii";
 import { toShortTermApartment } from "@/lib/short-term-mapper";
 import { createNotification, notifyAdmins } from "@/lib/notifications";
+import { revalidateApartmentCacheAction } from "@/app/actions";
 import { ADMIN_PATH } from "@/lib/constants";
 import type { AiContent, ApartmentStatus, RoomType } from "@/lib/types";
 
@@ -90,12 +91,25 @@ async function tryDeleteImages(imageUrls: string[] | undefined) {
   );
 }
 
+async function revalidateShortTermCacheWithAuth(apartmentId?: string) {
+  const token = await auth.currentUser?.getIdToken();
+  if (!token) {
+    console.warn("revalidateApartmentCacheAction skipped: missing auth token");
+    return;
+  }
+  await revalidateApartmentCacheAction(token, apartmentId).catch((err) => {
+    console.warn("revalidateApartmentCacheAction:", err);
+  });
+}
+
 /** Admin tạo/sửa căn ngắn hạn — publish ngay. */
 export async function saveAdminShortTermClient(
   input: AdminShortTermWriteInput,
   apartmentId?: string,
 ): Promise<{ id: string }> {
   try {
+    const uid = auth.currentUser?.uid;
+    if (!uid) throw new Error("Vui lòng đăng nhập.");
     const nowTs = serverTimestamp();
     const { publicDoc, contactDoc, staffDoc } = splitShortTermWritePayload(
       {
@@ -156,6 +170,7 @@ export async function saveAdminShortTermClient(
         { merge: true },
       );
       await batch.commit();
+      await revalidateShortTermCacheWithAuth(apartmentId);
       return { id: apartmentId };
     }
 
@@ -164,7 +179,7 @@ export async function saveAdminShortTermClient(
     batch.set(created, {
       ...publicDoc,
       submissionStatus: "published",
-      ownerAdminId: auth.currentUser!.uid,
+      ownerAdminId: uid,
       createdAt: nowTs,
     });
     batch.set(
@@ -180,6 +195,7 @@ export async function saveAdminShortTermClient(
       updatedAt: nowTs,
     });
     await batch.commit();
+    await revalidateShortTermCacheWithAuth(created.id);
     return { id: created.id };
   } catch (error) {
     console.error("saveAdminShortTermClient:", error);
@@ -204,7 +220,10 @@ export async function saveLandlordShortTermClient(
         "private",
         "contact",
       );
-      const existingContactSnap = await getDoc(contactRef).catch(() => null);
+      const existingContactSnap = await getDoc(contactRef).catch((err) => {
+        console.warn("saveLandlordShortTermClient contact read:", err);
+        return null;
+      });
       const existingContact = existingContactSnap?.exists()
         ? existingContactSnap.data()
         : null;
@@ -328,13 +347,24 @@ export async function deleteShortTermApartmentClient(
   imageUrls?: string[],
 ) {
   try {
+    const uid = auth.currentUser?.uid;
+    if (!uid) throw new Error("Vui lòng đăng nhập.");
     await tryDeleteImages(imageUrls);
     await Promise.all([
-      deleteDoc(doc(db, SHORT_TERM_COLLECTION, apartmentId, "private", "contact")).catch(() => {}),
-      deleteDoc(doc(db, SHORT_TERM_COLLECTION, apartmentId, "private", "staff")).catch(() => {}),
+      deleteDoc(doc(db, SHORT_TERM_COLLECTION, apartmentId, "private", "contact")).catch((err) => {
+        console.warn("Không xóa được short_term private/contact:", err);
+      }),
+      deleteDoc(doc(db, SHORT_TERM_COLLECTION, apartmentId, "private", "staff")).catch((err) => {
+        console.warn("Không xóa được short_term private/staff:", err);
+      }),
     ]);
     await deleteDoc(doc(db, SHORT_TERM_COLLECTION, apartmentId));
-    try { await deleteDoc(doc(db, "short_term_commissions", apartmentId)); } catch { /* old listing without private terms */ }
+    try {
+      await deleteDoc(doc(db, "short_term_commissions", apartmentId));
+    } catch (err) {
+      console.warn("deleteShortTermApartmentClient commission cleanup:", err);
+    }
+    await revalidateShortTermCacheWithAuth(apartmentId);
   } catch (error) {
     console.error("deleteShortTermApartmentClient:", error);
     throw error;
@@ -358,8 +388,14 @@ export async function reviewShortTermSubmissionClient(
     const staffRef = doc(db, SHORT_TERM_COLLECTION, apartmentId, "private", "staff");
     const [snap, contactSnap, staffSnap] = await Promise.all([
       getDoc(aptRef),
-      getDoc(contactRef).catch(() => null),
-      getDoc(staffRef).catch(() => null),
+      getDoc(contactRef).catch((err) => {
+        console.warn("reviewShortTermSubmissionClient contact read:", err);
+        return null;
+      }),
+      getDoc(staffRef).catch((err) => {
+        console.warn("reviewShortTermSubmissionClient staff read:", err);
+        return null;
+      }),
     ]);
     if (!snap.exists()) {
       return { error: "Không tìm thấy căn hộ ngắn hạn." };
@@ -413,6 +449,7 @@ export async function reviewShortTermSubmissionClient(
     batch.set(contactRef, contactDoc, { merge: true });
     batch.set(staffRef, staffDoc, { merge: true });
     await batch.commit();
+    await revalidateShortTermCacheWithAuth(apartmentId);
 
     if (merged.landlordId) {
       await createNotification({

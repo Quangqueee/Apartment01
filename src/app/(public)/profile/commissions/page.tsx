@@ -42,9 +42,9 @@ export default function CtvCommissionsPage() {
 
   useEffect(() => {
     if (!userData) return;
-    setBankName((userData as any).bankName || "");
-    setBankAccountName((userData as any).bankAccountName || "");
-    setBankAccountNumber((userData as any).bankAccountNumber || "");
+    setBankName(userData.bankName || "");
+    setBankAccountName(userData.bankAccountName || "");
+    setBankAccountNumber(userData.bankAccountNumber || "");
   }, [userData]);
 
   const handleSaveBankInfo = async (e: React.FormEvent) => {

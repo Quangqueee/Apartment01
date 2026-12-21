@@ -1,8 +1,8 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { useUser } from "@/firebase/provider";
-import { db, auth } from "@/firebase";
+import { useAuth } from "@/context/auth-context";
+import { db } from "@/firebase";
 import { doc, updateDoc } from "firebase/firestore";
 import { changePassword } from "@/lib/auth-service";
 import { checkPasswordStrength, checkPasswordMatch } from "@/lib/password-utils";
@@ -36,13 +36,12 @@ import Header from "@/components/header";
 import Footer from "@/components/footer";
 
 export default function SettingsPage() {
-  const { user } = useUser() as any;
-  const userData = (useUser() as any).userData;
+  const { user, userData } = useAuth();
   const router = useRouter();
   const [isLoading, setIsLoading] = useState(false);
 
   const isSocialLogin = user?.providerData.some(
-    (p: any) =>
+    (p) =>
       p.providerId === "google.com" || p.providerId === "facebook.com",
   );
 
@@ -151,20 +150,24 @@ export default function SettingsPage() {
         confirmPassword: "",
       });
       setPasswordErrors([]);
-    } catch (error: any) {
-      console.error("Change Pass Error:", error.code);
+    } catch (error: unknown) {
+      const code =
+        typeof error === "object" && error !== null && "code" in error
+          ? (error as { code?: string }).code
+          : undefined;
+      console.error("Change Pass Error:", code);
       if (
-        error.code === "auth/invalid-credential" ||
-        error.code === "auth/wrong-password"
+        code === "auth/invalid-credential" ||
+        code === "auth/wrong-password"
       ) {
         showToast("Sai mật khẩu", "Mật khẩu hiện tại không đúng.", true);
-      } else if (error.code === "auth/requires-recent-login") {
+      } else if (code === "auth/requires-recent-login") {
         showToast(
           "Yêu cầu đăng nhập lại",
           "Vui lòng đăng xuất và đăng nhập lại để bảo mật.",
           true,
         );
-      } else if (error.code === "auth/too-many-requests") {
+      } else if (code === "auth/too-many-requests") {
         showToast(
           "Bị chặn tạm thời",
           "Bạn nhập sai quá nhiều lần. Vui lòng thử lại sau.",

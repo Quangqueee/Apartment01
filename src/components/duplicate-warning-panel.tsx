@@ -29,7 +29,19 @@ import DuplicateQuickCompareModal, {
 } from "@/components/duplicate-quick-compare-modal";
 import { useAuth } from "@/context/auth-context";
 import { useToast } from "@/hooks/use-toast";
+import { auth } from "@/firebase";
 import { revalidateApartmentCacheAction } from "@/app/actions";
+
+async function revalidateCacheWithAuth(apartmentId: string, context: string) {
+  const token = await auth.currentUser?.getIdToken();
+  if (!token) {
+    console.warn(`revalidateApartmentCacheAction (${context}) skipped: missing auth token`);
+    return;
+  }
+  await revalidateApartmentCacheAction(token, apartmentId).catch((err) => {
+    console.warn(`revalidateApartmentCacheAction (${context}):`, err);
+  });
+}
 import {
   notifyPartnerStatusChangeClient,
   pushApartmentClient,
@@ -256,7 +268,7 @@ function DuplicateMatchCard({
         });
         return;
       }
-      await revalidateApartmentCacheAction(match.id).catch(() => {});
+      await revalidateCacheWithAuth(match.id, "push");
       void notifyPartnerStatusChangeClient({
         apartmentIds: [match.id],
         action: "push",
@@ -318,7 +330,7 @@ function DuplicateMatchCard({
         landlordPhoneNumber: normalized,
         ...(alsoPush ? { status: "available", manualUnconfirmed: false } : {}),
       });
-      await revalidateApartmentCacheAction(match.id).catch(() => {});
+      await revalidateCacheWithAuth(match.id, "phone");
       setCurrentPhone(normalized);
       setPhoneSynced(true);
       onPhoneUpdated?.(match.id, normalized);

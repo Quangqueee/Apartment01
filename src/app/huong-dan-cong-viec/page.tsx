@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { useRouter } from "next/navigation";
+import { useAuth } from "@/context/auth-context";
 import { cn } from "@/lib/utils";
 import Link from "next/link";
 import {
@@ -65,14 +67,24 @@ import {
   MoreVertical,
   ImageDown,
   ChevronLeft,
+  Loader2,
+  type LucideIcon,
 } from "lucide-react";
+
+const ALLOWED_GUIDE_ROLES = new Set([
+  "director",
+  "admin",
+  "agent",
+  "collaborator",
+  "landlord",
+]);
 
 // --- CẤU TRÚC DỮ LIỆU CÂY THƯ MỤC ---
 type DocNode = {
   id: string;
   title: string;
   type: "folder" | "doc";
-  icon?: any;
+  icon?: LucideIcon;
   children?: DocNode[];
 };
 
@@ -189,6 +201,13 @@ const docsTree: DocNode[] = [
 ];
 
 export default function SOPDocsPage() {
+  const router = useRouter();
+  const { user, userData, loading: authLoading } = useAuth();
+  const normalizedRole = (userData?.role || "").toLowerCase();
+  const hasGuideAccess = Boolean(
+    user && ALLOWED_GUIDE_ROLES.has(normalizedRole),
+  );
+
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [activeModule, setActiveModule] = useState<string>("tam-nhin");
   const [activeChildId, setActiveChildId] = useState<string | null>(null);
@@ -205,6 +224,12 @@ export default function SOPDocsPage() {
   >({
     "module-1": false,
   });
+
+  useEffect(() => {
+    if (!authLoading && !user) {
+      router.replace("/login?redirect=/huong-dan-cong-viec");
+    }
+  }, [authLoading, user, router]);
 
   // Xử lý scroll để hiện nút Back to Top
   useEffect(() => {
@@ -354,7 +379,7 @@ export default function SOPDocsPage() {
                       </h3>
                       <p className="text-base text-gray-300">
                         Không chỉ đơn thuần là cho thuê phòng, mà là trao tặng
-                        "không gian sống hoàn hảo", nơi khách hàng chỉ cần xách
+                        &quot;không gian sống hoàn hảo&quot;, nơi khách hàng chỉ cần xách
                         vali vào và tận hưởng sự tiện nghi tuyệt đối.
                       </p>
                     </div>
@@ -866,8 +891,8 @@ export default function SOPDocsPage() {
                       size={20}
                     />{" "}
                     Tham gia ít nhất 20 hội nhóm cho thuê nhà trên Facebook
-                    (Theo từ khoá: "Cho thuê + Quận định làm", "Chung cư cao
-                    cấp", "Chung cư mini", ...) từ 30k thành viên trở lên.
+                    (Theo từ khoá: &quot;Cho thuê + Quận định làm&quot;, &quot;Chung cư cao
+                    cấp&quot;, &quot;Chung cư mini&quot;, ...) từ 30k thành viên trở lên.
                   </li>
                 </ul>
               </div>
@@ -969,7 +994,7 @@ export default function SOPDocsPage() {
             <div className="space-y-6">
               <div className="bg-blue-50 border-l-4 border-blue-500 p-6 rounded-r-2xl">
                 <h3 className="text-blue-900 font-bold text-xl mb-3">
-                  Hiểu Về "Doanh Số Nhận Về" (Theo tin đăng)
+                  Hiểu Về &quot;Doanh Số Nhận Về&quot; (Theo tin đăng)
                 </h3>
                 <ul className="list-disc pl-6 space-y-2 text-blue-800 text-base">
                   <li>
@@ -988,7 +1013,7 @@ export default function SOPDocsPage() {
                   </li>
                 </ul>
                 <p className="mt-4 italic text-sm opacity-80">
-                  * Lưu ý: Phần trăm trên tin đăng là "Doanh số của Deal", KHÔNG
+                  * Lưu ý: Phần trăm trên tin đăng là &quot;Doanh số của Deal&quot;, KHÔNG
                   PHẢI là số tiền thực nhận về tay bạn.
                 </p>
               </div>
@@ -1315,7 +1340,7 @@ export default function SOPDocsPage() {
                       <strong className="text-gray-900">
                         Tại sao xếp hạng S?
                       </strong>{" "}
-                      Đây là khu vực "mỏ vàng", tập trung phân khúc cao cấp, căn
+                      Đây là khu vực &quot;mỏ vàng&quot;, tập trung phân khúc cao cấp, căn
                       hộ đẹp, căn hộ dành cho người nước ngoài và khách hàng có
                       tài chính mạnh.
                     </p>
@@ -1370,7 +1395,7 @@ export default function SOPDocsPage() {
                       <strong className="text-gray-900">
                         Tại sao xếp hạng A?
                       </strong>{" "}
-                      Đây là "lõi trung tâm" của dân văn phòng và sinh viên các
+                      Đây là &quot;lõi trung tâm&quot; của dân văn phòng và sinh viên các
                       trường đại học lớn. Nhu cầu thuê phòng ở đây là{" "}
                       <strong className="text-blue-700">
                         khổng lồ và liên tục
@@ -1442,7 +1467,7 @@ export default function SOPDocsPage() {
                         <span>
                           <strong>Điểm mạnh:</strong> Rất dễ để chốt những hợp
                           đồng đầu tiên vì rào cản giá thấp. Phù hợp cho sale
-                          mới "lấy cảm giác" chốt khách và xây dựng sự tự tin.
+                          mới &quot;lấy cảm giác&quot; chốt khách và xây dựng sự tự tin.
                         </span>
                       </li>
                       <li className="flex items-start gap-2">
@@ -1572,7 +1597,7 @@ export default function SOPDocsPage() {
                       </div>
                       <p className="text-sm md:text-base text-gray-700">
                         <strong>Tránh bị khóa nick (Checkpoint):</strong> Nick
-                        mới mang về cần "ngâm" và tương tác nhẹ (lướt feed, like
+                        mới mang về cần &quot;ngâm&quot; và tương tác nhẹ (lướt feed, like
                         dạo, xem video) như người dùng thật từ 1-2 ngày trước
                         khi hành động.
                       </p>
@@ -1708,7 +1733,7 @@ export default function SOPDocsPage() {
                     <div className="relative pl-6 border-l-2 border-slate-300">
                       <div className="absolute -left-[9px] top-1 w-4 h-4 rounded-full bg-slate-400 ring-4 ring-white"></div>
                       <h4 className="font-bold text-gray-900 text-base mb-1">
-                        3. Bán "Trải nghiệm" & Sự an tâm
+                        3. Bán &quot;Trải nghiệm&quot; & Sự an tâm
                       </h4>
                       <p className="text-sm md:text-base text-gray-600">
                         Liệt kê thông số (Diện tích, Layout) thật chuẩn xác.
@@ -2033,7 +2058,7 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
                       <span className="font-bold">2</span>
                     </div>
                     <p className="text-gray-800 text-base md:text-lg">
-                      <strong>Quy tắc "Không Số Nhà":</strong>{" "}
+                      <strong>Quy tắc &quot;Không Số Nhà&quot;:</strong>{" "}
                       <span className="text-red-600 font-bold uppercase">
                         Tuyệt đối không gửi địa chỉ nhà cụ thể
                       </span>{" "}
@@ -2081,9 +2106,9 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
                   </p>
                   <div className="bg-blue-50 p-4 rounded-xl border border-blue-100">
                     <p className="text-blue-900 font-medium italic text-sm md:text-base">
-                      Comment: "Anh/chị check inbox em nhé. Hoặc anh chị add
+                      Comment: &quot;Anh/chị check inbox em nhé. Hoặc anh chị add
                       Zalo em <strong>[SĐT của bạn]</strong> em gửi full thông
-                      tin và ảnh nét cho mình tiện xem ạ!"
+                      tin và ảnh nét cho mình tiện xem ạ!&quot;
                     </p>
                   </div>
                 </div>
@@ -2097,11 +2122,11 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
                   </h3>
                   <p className="text-gray-600 mb-4 text-sm md:text-base">
                     Mới làm sẽ không thể nhớ hết giá và phòng. Đừng cuống đoán
-                    bừa, hãy dùng "Văn mẫu hoãn binh" này:
+                    bừa, hãy dùng &quot;Văn mẫu hoãn binh&quot; này:
                   </p>
                   <div className="bg-purple-50 p-4 rounded-xl border border-purple-100">
                     <p className="text-purple-900 font-medium italic text-sm md:text-base">
-                      "Dạ em chào anh/chị. Em đang đi đường không tiện nghe máy.
+                      &quot;Dạ em chào anh/chị. Em đang đi đường không tiện nghe máy.
                       Anh chị có sử dụng Zalo số này không ạ, để em gửi thông
                       tin cho anh/chị qua Zalo.
                     </p>
@@ -2190,7 +2215,7 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
                         tiên bạn cần làm là{" "}
                         <strong>CHỤP MÀN HÌNH (Cap màn hình)</strong> bài đăng
                         đó lại, sau đó trả lời comment:{" "}
-                        <em>"Dạ anh/chị check inbox em nhé!"</em>.
+                        <em>&quot;Dạ anh/chị check inbox em nhé!&quot;</em>.
                       </p>
                       <div className="bg-blue-50 p-4 rounded-xl border border-blue-100 text-sm text-blue-900 flex gap-3">
                         <Camera
@@ -2219,14 +2244,14 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
                           <span className="text-emerald-500 font-bold">✅</span>{" "}
                           <strong>HÃY</strong> gửi ảnh cap màn hình + Lời chào:{" "}
                           <em>
-                            "Dạ em chào anh/chị, anh chị đang quan tâm căn này
-                            đúng không ạ?"
+                            &quot;Dạ em chào anh/chị, anh chị đang quan tâm căn này
+                            đúng không ạ?&quot;
                           </em>
                         </li>
                         <li className="flex gap-2 items-start">
                           <span className="text-amber-500 font-bold">⏳</span>{" "}
                           <strong>ĐỢI KHÁCH REP:</strong> Phân khúc cao cấp cần
-                          sự điềm đạm, chuyên nghiệp. Khách "Dạ/Ừ em" xong mới
+                          sự điềm đạm, chuyên nghiệp. Khách &quot;Dạ/Ừ em&quot; xong mới
                           bắt đầu nhả thông tin.
                         </li>
                       </ul>
@@ -2260,7 +2285,7 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
                       </h4>
                       <p className="text-rose-700 text-sm mb-6 pb-4 border-b border-rose-100">
                         Dấu hiệu khách không đủ tài chính. Đừng đoán, hãy hỏi
-                        thẳng để lọc tệp và áp dụng nghệ thuật "Down-sale" (Giảm
+                        thẳng để lọc tệp và áp dụng nghệ thuật &quot;Down-sale&quot; (Giảm
                         kỳ vọng).
                       </p>
 
@@ -2273,8 +2298,8 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
                         </div>
                         <div className="flex justify-start">
                           <div className="bg-white border border-gray-200 text-gray-800 p-3 rounded-2xl rounded-tl-sm max-w-[90%] shadow-sm italic font-normal">
-                            (Khách đã xem và im lặng / hoặc nhắn "Anh/chị cảm
-                            ơn")
+                            (Khách đã xem và im lặng / hoặc nhắn &quot;Anh/chị cảm
+                            ơn&quot;)
                           </div>
                         </div>
 
@@ -2309,11 +2334,11 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
                         </strong>
                         <ul className="list-disc pl-5 space-y-2 text-gray-700 font-medium">
                           <li>
-                            Nâng tầm căn cũ ("9tr là VIP rồi") để tôn trọng
-                            khách, không nói "tiền nào của nấy".
+                            Nâng tầm căn cũ (&quot;9tr là VIP rồi&quot;) để tôn trọng
+                            khách, không nói &quot;tiền nào của nấy&quot;.
                           </li>
                           <li>
-                            Xác nhận lại ngân sách 7tr và lập tức đưa ra "Mồi"
+                            Xác nhận lại ngân sách 7tr và lập tức đưa ra &quot;Mồi&quot;
                             mới (2 căn Studio).
                           </li>
                           <li>
@@ -2348,9 +2373,9 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
                         Khách OK giá / Hỏi chi tiết
                       </h4>
                       <p className="text-emerald-700 text-sm mb-6 pb-4 border-b border-emerald-100">
-                        Khách thả tim hoặc hỏi thêm "Có máy giặt riêng không?".
+                        Khách thả tim hoặc hỏi thêm &quot;Có máy giặt riêng không?&quot;.
                         Đây là lúc tung quy trình{" "}
-                        <strong>"Khai thác & Chốt lịch 3 nhịp"</strong>.
+                        <strong>&quot;Khai thác & Chốt lịch 3 nhịp&quot;</strong>.
                       </p>
 
                       {/* Chat Flow B */}
@@ -2412,8 +2437,8 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
                           </li>
 
                           <li>
-                            <strong>Chốt hẹn A/B:</strong> Không hỏi "Bao giờ
-                            chị xem được?". Đưa ra 2 mốc (5h chiều hoặc 9h sáng)
+                            <strong>Chốt hẹn A/B:</strong> Không hỏi &quot;Bao giờ
+                            chị xem được?&quot;. Đưa ra 2 mốc (5h chiều hoặc 9h sáng)
                             để ép khách chọn 1 trong 2.
                           </li>
                         </ul>
@@ -2445,7 +2470,7 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
                   </strong>{" "}
                   Là vì không hướng được khách ĐI XEM THỰC TẾ. Khách có đi xem
                   nhà thì mới có tỉ lệ chốt và đảm bảo được thu nhập của AE.
-                  Đừng trở thành "người gửi ảnh dạo"!
+                  Đừng trở thành &quot;người gửi ảnh dạo&quot;!
                 </p>
 
                 <div className="space-y-6">
@@ -2456,20 +2481,20 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
                       (Option A or B)
                     </h4>
                     <p className="text-gray-600 text-sm mb-3">
-                      Đừng bao giờ hỏi "Bao giờ anh/chị đi xem được?". Hãy đưa
+                      Đừng bao giờ hỏi &quot;Bao giờ anh/chị đi xem được?&quot;. Hãy đưa
                       ra khung giờ cụ thể để ép khách vào thế phải chọn.
                     </p>
                     <div className="pl-4 border-l-2 border-emerald-400 space-y-2">
                       <p className="text-gray-800">
                         <strong>Khách:</strong>{" "}
-                        <em>"Ừ để mai anh rảnh anh qua xem nhé."</em> (Rất mông
+                        <em>&quot;Ừ để mai anh rảnh anh qua xem nhé.&quot;</em> (Rất mông
                         lung)
                       </p>
                       <p className="text-emerald-700 font-medium">
                         <strong>Bạn đáp:</strong>{" "}
                         <em>
-                          "Dạ vâng, vậy sáng mai tầm 9-10h hay chiều 3-4h anh
-                          qua được ạ, để em chuẩn bị trước ạ?"
+                          &quot;Dạ vâng, vậy sáng mai tầm 9-10h hay chiều 3-4h anh
+                          qua được ạ, để em chuẩn bị trước ạ?&quot;
                         </em>
                       </p>
                       <p className="text-gray-500 text-sm mt-1">
@@ -2494,11 +2519,11 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
                       <p className="text-emerald-700 font-medium">
                         <strong>Bạn đáp:</strong>{" "}
                         <em>
-                          "Dạ nhà ở ngõ 68 Đội Cấn. Anh chị lưu số em{" "}
+                          &quot;Dạ nhà ở ngõ 68 Đội Cấn. Anh chị lưu số em{" "}
                           <strong>[098x.xxx.xxx]</strong> nhé. Vì em hay chạy đi
                           dẫn khách qua các tòa khác nhau, nên lúc nào chuẩn bị
                           qua anh/chị cứ gọi hoặc nhắn trước cho em 1 tiếng để
-                          em sắp xếp có mặt dẫn anh/chị xem nhà nhé ạ!"
+                          em sắp xếp có mặt dẫn anh/chị xem nhà nhé ạ!&quot;
                         </em>
                       </p>
                     </div>
@@ -2838,7 +2863,7 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
                           KHÔNG hỏi ồ ạt với khách (Áp dụng khách Việt)
                         </span>
                         <span className="text-gray-400 text-sm leading-relaxed">
-                          Tuyệt đối không ném 1 cục câu hỏi dài ngoằng. Quy tắc: <strong>Gửi 1 thông tin 👉 Kèm 1 câu hỏi</strong> (VD: Gửi vài căn hộ xong hỏi luôn: "Mấy căn em gửi anh/chị có ưng không, nếu chưa cho em biết lưu ý của anh/chị để em gửi phòng phù hợp hơn nhé").
+                          Tuyệt đối không ném 1 cục câu hỏi dài ngoằng. Quy tắc: <strong>Gửi 1 thông tin 👉 Kèm 1 câu hỏi</strong> (VD: Gửi vài căn hộ xong hỏi luôn: &quot;Mấy căn em gửi anh/chị có ưng không, nếu chưa cho em biết lưu ý của anh/chị để em gửi phòng phù hợp hơn nhé&quot;).
                         </span>
                       </div>
                     </li>
@@ -2849,7 +2874,7 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
                           KHÔNG fix giá qua Điện thoại
                         </span>
                         <span className="text-gray-400 text-sm leading-relaxed">
-                         Nếu đã trao đổi nhưng khách vẫn muốn biết giá fix bao nhiêu. Bạn hãy nhắn: "Chủ bên này bình thường chỉ ra lộc khoảng 200- 300 thôi ạ, anh/chị cứ qua xem, nếu chủ ưng khách thì có thể cho anh chị giá ưu đãi hơn.
+                         Nếu đã trao đổi nhưng khách vẫn muốn biết giá fix bao nhiêu. Bạn hãy nhắn: &quot;Chủ bên này bình thường chỉ ra lộc khoảng 200- 300 thôi ạ, anh/chị cứ qua xem, nếu chủ ưng khách thì có thể cho anh chị giá ưu đãi hơn.
                         </span>
                       </div>
                     </li>
@@ -2880,7 +2905,7 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
                           LUÔN chốt hẹn bằng ngày giờ cụ thể
                         </span>
                         <span className="text-gray-400 text-sm leading-relaxed">
-                          Cấm hỏi <em>"Bao giờ anh/chị rảnh?"</em>. Phải đưa vào thế chọn: <strong>"Chiều nay 3h hay 5h anh/chị qua xem được ạ?"</strong>
+                          Cấm hỏi <em>&quot;Bao giờ anh/chị rảnh?&quot;</em>. Phải đưa vào thế chọn: <strong>&quot;Chiều nay 3h hay 5h anh/chị qua xem được ạ?&quot;</strong>
                         </span>
                       </div>
                     </li>
@@ -2891,7 +2916,7 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
                           LUÔN xin SĐT khách
                         </span>
                         <span className="text-gray-400 text-sm leading-relaxed">
-                          Nếu khách sợ phiền không cho SĐT, hãy mồi số của mình: <em>"Lúc nào qua anh/chị cứ gọi em số [SĐT] trước 30p để em qua mở cửa nhé".</em>
+                          Nếu khách sợ phiền không cho SĐT, hãy mồi số của mình: <em>&quot;Lúc nào qua anh/chị cứ gọi em số [SĐT] trước 30p để em qua mở cửa nhé&quot;.</em>
                         </span>
                       </div>
                     </li>
@@ -2926,7 +2951,7 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
                     <strong className="text-white">
                       tuyệt đối đừng nản chí
                     </strong>
-                    . Thuật toán của Facebook cần thời gian để "nhận diện", làm
+                    . Thuật toán của Facebook cần thời gian để &quot;nhận diện&quot;, làm
                     ấm tài khoản và phân phối bài đăng của nick mới đến đúng tệp
                     khách hàng tiềm năng. Đây là giai đoạn thử thách sự kiên trì
                     của một người làm nghề thực thụ.
@@ -2942,8 +2967,8 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
                     bài vẫn lẹt đẹt tương tác, hãy chậm lại một nhịp và tự đặt
                     câu hỏi:{" "}
                     <em className="text-gray-400">
-                      "Mình đã đăng đủ số lượng tin yêu cầu mỗi ngày chưa? Hình
-                      ảnh mình chọn đã nét chưa? Content có bị nhàm chán không?"
+                      &quot;Mình đã đăng đủ số lượng tin yêu cầu mỗi ngày chưa? Hình
+                      ảnh mình chọn đã nét chưa? Content có bị nhàm chán không?&quot;
                     </em>
                   </p>
                   <div className="bg-white/[0.03] p-8 rounded-2xl border border-white/10 mt-8 shadow-inner">
@@ -2964,10 +2989,10 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
 
                 <div className="border-t border-white/10 pt-10 text-center">
                   <p className="font-medium text-xl md:text-2xl italic leading-relaxed text-gray-400">
-                    "Đừng kỳ vọng quá nhiều để rồi thất vọng thật nhiều. Tỉ lệ
+                    &quot;Đừng kỳ vọng quá nhiều để rồi thất vọng thật nhiều. Tỉ lệ
                     trung bình là 10 người hỏi -&gt; 1 người xem -&gt; 10 người
                     xem -&gt; 1 người chốt. Hãy tự đặt KPI doanh số cá nhân và
-                    nỗ lực đạt được."
+                    nỗ lực đạt được.&quot;
                   </p>
                 </div>
               </div>
@@ -2986,6 +3011,40 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
     currentIndex >= 0 && currentIndex < docsTree.length - 1
       ? docsTree[currentIndex + 1]
       : null;
+
+  if (authLoading || !user) {
+    return (
+      <div className="flex min-h-[100dvh] items-center justify-center bg-[#faf9f6] text-stone-700">
+        <div className="flex items-center gap-2.5 text-sm font-semibold">
+          <Loader2 className="h-5 w-5 animate-spin text-[#cda533]" />
+          <span>Đang kiểm tra quyền truy cập...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!hasGuideAccess) {
+    return (
+      <div className="flex min-h-[100dvh] items-center justify-center bg-[#faf9f6] px-4 text-center">
+        <div className="max-w-md rounded-2xl border border-stone-200 bg-white p-8 shadow-sm space-y-4">
+          <ShieldAlert className="mx-auto h-10 w-10 text-rose-500" />
+          <h1 className="text-xl font-bold text-stone-900">
+            Không có quyền truy cập
+          </h1>
+          <p className="text-sm text-stone-600 leading-relaxed">
+            Tài liệu đào tạo và quy trình làm việc chỉ dành cho tài khoản nội
+            bộ (Cộng tác viên, Chủ nhà, Quản trị viên).
+          </p>
+          <Link
+            href="/"
+            className="inline-flex items-center justify-center rounded-xl bg-stone-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-[#cda533] transition-colors"
+          >
+            Về trang chủ
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="sop-guide flex flex-col lg:flex-row min-h-[100dvh] bg-[#faf9f6] text-stone-800 font-sans relative">

@@ -22,7 +22,11 @@ type PageProps = {
 };
 
 /** Literal bắt buộc — Next.js không theo dõi import (invalid-page-config). Đồng bộ với LISTING_REVALIDATE. */
-export const revalidate = 300;
+export const revalidate = 120;
+
+export function generateStaticParams() {
+  return [];
+}
 
 export async function generateMetadata({
   params,

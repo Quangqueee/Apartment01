@@ -15,6 +15,7 @@ import {
   endBefore,
   limitToLast,
   Query,
+  QueryConstraint,
   DocumentData,
   Timestamp,
   getCountFromServer,
@@ -27,7 +28,6 @@ import { adminDb } from "@/firebase/admin-init";
 import { Apartment, ApartmentCategory, Favorite, FeatureTag, UserProfile } from "./types";
 import {
   planApartmentTextSearch,
-  matchesAllSearchTokens,
   scoreApartmentSearchMatch,
 } from "./utils";
 import { isPriceInRange, parsePriceRange } from "./price-range";
@@ -197,7 +197,7 @@ export async function getApartments(
     totalHint,
   } = options;
 
-  let whereClauses: any[] = [];
+  const whereClauses: QueryConstraint[] = [];
 
   // Chỉ hiển thị công khai các tin đã published. Yêu cầu chạy
   // backfillSubmissionStatusAction() một lần trước khi filter này lên production,
@@ -568,7 +568,8 @@ export async function getApartments(
       console.error("Category-filtered apartment query failed, using fallback:", error);
       try {
         return await fallbackQueryAndFilter();
-      } catch {
+      } catch (fallbackErr) {
+        console.warn("Category-filtered apartment fallback query failed:", fallbackErr);
         return { apartments: [], totalResults: 0, nextCursor: null };
       }
     }
@@ -800,7 +801,10 @@ export const getCachedFeaturedHomeApartments = unstable_cache(
         .where("isFeatured", "==", true)
         .limit(40)
         .get()
-        .catch(() => null),
+        .catch((err) => {
+          console.warn("getCachedFeaturedHomeApartments:", err);
+          return null;
+        }),
     ]);
 
     const featured = (featuredSnap?.docs ?? [])
@@ -1120,36 +1124,55 @@ export async function getRelatedApartments(currentApartment: Apartment): Promise
       fetched.push(apt);
     });
 
-    const currentPrice = currentApartment.price;
-    const priceLimit = Math.max(currentPrice * 0.3, 3);
-
-    let filtered = fetched.filter((apt) => {
-      const priceDiff = Math.abs(apt.price - currentPrice);
-      return priceDiff <= priceLimit;
-    });
-
-    if (filtered.length < 4) {
-      const relaxedLimit = priceLimit * 1.5;
-      filtered = fetched.filter((apt) => {
-        const priceDiff = Math.abs(apt.price - currentPrice);
-        return priceDiff <= relaxedLimit;
-      });
-    }
-
     const isRented = (apt: Apartment) =>
       apt.status === "rented" ||
       getApartmentAvailabilityStatus(apt).state === "rented";
 
-    const nonRented = filtered.filter((apt) => !isRented(apt));
-    const candidatePool = nonRented.length >= 4 ? nonRented : filtered;
+    const currentPrice = Number(currentApartment.price) || 0;
+    const nonRentedAll = fetched.filter((apt) => !isRented(apt));
+
+    const filterWithinRatio = (
+      pool: Apartment[],
+      ratio: number,
+    ): Apartment[] => {
+      if (currentPrice <= 0) return pool;
+      const tolerance = currentPrice * ratio;
+      return pool.filter(
+        (apt) => Math.abs(apt.price - currentPrice) <= tolerance,
+      );
+    };
+
+    const strict15Pool = filterWithinRatio(nonRentedAll, 0.15);
+    let candidatePool = strict15Pool;
+
+    if (candidatePool.length < 4) {
+      candidatePool = filterWithinRatio(nonRentedAll, 0.3);
+    }
+    if (candidatePool.length < 4) {
+      candidatePool = filterWithinRatio(nonRentedAll, 0.45);
+    }
+    if (candidatePool.length < 4) {
+      candidatePool = nonRentedAll;
+    }
+    if (candidatePool.length < 2) {
+      candidatePool = fetched;
+    }
+
+    const strictPriceLimit =
+      currentPrice > 0 ? Math.max(currentPrice * 0.15, 1) : 3;
+    const scoreLimit = currentPrice > 0 ? Math.max(currentPrice * 0.45, 3) : 3;
 
     const scored = candidatePool.map((apt) => {
       let score = 0;
 
+      const priceDiff = Math.abs(apt.price - currentPrice);
+      if (currentPrice <= 0 || priceDiff <= strictPriceLimit) {
+        score += 4;
+      }
+
       if (apt.roomType === currentApartment.roomType) score += 5;
 
-      const priceDiff = Math.abs(apt.price - currentPrice);
-      const priceScore = Math.max(0, 3 - (priceDiff / priceLimit) * 3);
+      const priceScore = Math.max(0, 3 - (priceDiff / scoreLimit) * 3);
       score += priceScore;
 
       return { ...apt, score, rented: isRented(apt) };
@@ -1159,7 +1182,7 @@ export async function getRelatedApartments(currentApartment: Apartment): Promise
       (a, b) => Number(a.rented) - Number(b.rented) || b.score - a.score,
     );
 
-    const result = scored.slice(0, 8).map((apt) => {
+    const result = scored.slice(0, 6).map((apt) => {
       const { score: _score, rented: _rented, ...rest } = apt;
       return rest as Apartment;
     });

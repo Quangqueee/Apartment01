@@ -190,7 +190,7 @@ export async function getApartments(
   } = options;
 
   let baseQuery: Query = apartmentsCollection;
-  let whereClauses = [];
+  const whereClauses = [];
 
   // --- Build Where Clauses (excluding price) ---
   if (landlordId) {

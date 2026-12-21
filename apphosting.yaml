@@ -1,44 +1,117 @@
-# apphosting.yaml
-# Optional: set REVALIDATE_SECRET in App Hosting console (same value as local
-# .env) so localhost admin can bust production via POST /api/revalidate.
+# apphosting.yaml — Cấu hình Firebase App Hosting cho project quang-apartment (backend: hanoiresidences)
+# TUYỆT ĐỐI KHÔNG ghi giá trị thật của các biến bí mật vào file này.
+# Đồng bộ tự động giá trị NEXT_PUBLIC_* và đẩy secrets lên Secret Manager bằng: npm run env:sync
+
 runConfig:
   maxInstances: 1
 
 env:
+  # ============================================================================
+  # 1. BIẾN CÔNG KHAI (NEXT_PUBLIC_*) — Cấp cho cả BUILD và RUNTIME của Next.js
+  # ============================================================================
   - variable: NEXT_PUBLIC_BASE_URL
     value: "https://hanoiresidences.site"
-  - variable: NEXT_PUBLIC_GTM_ID
-    value: "GTM-WBW36JRV"
-  - variable: NEXT_PUBLIC_GA_ID
+    availability:
+      - BUILD
+      - RUNTIME
+
+  - variable: NEXT_PUBLIC_ADMIN_SECRET_PATH
+    value: "dhnatncnegzrag"
+    availability:
+      - BUILD
+      - RUNTIME
+
+  - variable: NEXT_PUBLIC_TURNSTILE_SITE_KEY
+    value: "0x4AAAAAAG6xhKUwddMnVNhO"
+    availability:
+      - BUILD
+      - RUNTIME
+
+  - variable: NEXT_PUBLIC_GA_MEASUREMENT_ID
     value: "G-4LKV4KFZW9"
+    availability:
+      - BUILD
+      - RUNTIME
+
+  - variable: NEXT_PUBLIC_META_PIXEL_ID
+    value: "1485306299840211"
+    availability:
+      - BUILD
+      - RUNTIME
+
+  # ============================================================================
+  # 2. CẤU HÌNH VẬN HÀNH KHÔNG BÍ MẬT (RUNTIME)
+  # ============================================================================
   - variable: PARTNER_SYNC_ENABLED
     value: "true"
+    availability:
+      - RUNTIME
+
   - variable: PARTNER_SYNC_SITE_ID
     value: "hanoiresidences"
-  # Tên miền chính thức của Apartment02 (Thuê Nhà Hà Nội) + các link dự phòng Firebase
+    availability:
+      - RUNTIME
+
   - variable: PARTNER_SYNC_TARGET_URL
     value: "https://thuenhahanoi.com.vn/api/partner-sync/apartments"
+    availability:
+      - RUNTIME
+
   - variable: PARTNER_SYNC_FALLBACK_URLS
     value: "https://www.thuenhahanoi.com.vn/api/partner-sync/apartments,https://hunganhland--hunganhland-94ddc.asia-southeast1.hosted.app/api/partner-sync/apartments,https://hunganhland-94ddc.web.app/api/partner-sync/apartments,https://hunganhland-94ddc.firebaseapp.com/api/partner-sync/apartments"
+    availability:
+      - RUNTIME
+
   - variable: PARTNER_SYNC_ALLOWED_SITES
     value: "hunganhland,thuenhahanoi"
-  # trusted = gửi đầy đủ thông tin nguồn căn hộ (address, SĐT chủ nhà, mã nguồn, hoa hồng, details thô) cho đối tác.
-  # Đổi sang "sanitized" nếu cần che PII khi đồng bộ.
+    availability:
+      - RUNTIME
+
   - variable: PARTNER_SYNC_PAYLOAD_MODE
     value: "trusted"
-  - variable: PARTNER_SYNC_SECRET
-    secret: PARTNER_SYNC_SECRET
     availability:
       - RUNTIME
+
   - variable: TELEGRAM_ENABLED
     value: "true"
-  - variable: TELEGRAM_CHAT_ID
-    value: "-1006086102947"
-  - variable: TELEGRAM_BOT_TOKEN
-    secret: TELEGRAM_BOT_TOKEN
     availability:
       - RUNTIME
+
+  - variable: TELEGRAM_CHAT_ID
+    value: "-1006086102947"
+    availability:
+      - RUNTIME
+
+  # ============================================================================
+  # 3. BIẾN BÍ MẬT (THAM CHIẾU FIREBASE SECRET MANAGER — KHÔNG LƯU PLAINTEXT)
+  # ============================================================================
+  - variable: TURNSTILE_SECRET_KEY
+    secret: TURNSTILE_SECRET_KEY
+    availability:
+      - RUNTIME
+
+  - variable: REVALIDATE_SECRET
+    secret: REVALIDATE_SECRET
+    availability:
+      - RUNTIME
+
   - variable: TELEGRAM_CRON_SECRET
     secret: TELEGRAM_CRON_SECRET
     availability:
       - RUNTIME
+
+  - variable: TELEGRAM_INTERNAL_SECRET
+    secret: TELEGRAM_INTERNAL_SECRET
+    availability:
+      - RUNTIME
+
+  - variable: PARTNER_SYNC_SECRET
+    secret: PARTNER_SYNC_SECRET
+    availability:
+      - RUNTIME
+
+  - variable: TELEGRAM_BOT_TOKEN
+    secret: TELEGRAM_BOT_TOKEN
+    availability:
+      - RUNTIME
+

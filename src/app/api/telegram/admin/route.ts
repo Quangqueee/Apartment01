@@ -1,10 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { adminDb } from "@/firebase/admin-init";
+import {
+  ServerAuthError,
+  authErrorResponse,
+  requireAdmin,
+} from "@/lib/server-auth";
 import {
   buildAndSendTelegramDailyDigest,
   getTelegramConfig,
   maskTelegramChatId,
+  runTelegramSlaCheck,
   sendTelegramTestMessage,
 } from "@/lib/telegram-bot";
 
@@ -12,66 +18,46 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const actionSchema = z.object({
-  action: z.enum(["test", "digest"]),
+  action: z.enum(["test", "digest", "sla_check"]),
 });
 
-async function requireAdminActor(request: NextRequest) {
-  const bearer = request.headers.get("authorization");
-  if (!bearer?.startsWith("Bearer ")) {
-    return {
-      error: NextResponse.json({ error: "Vui lòng đăng nhập." }, { status: 401 }),
-    };
-  }
-  let uid: string;
-  try {
-    uid = (await adminAuth.verifyIdToken(bearer.slice(7), true)).uid;
-  } catch {
-    return {
-      error: NextResponse.json(
-        { error: "Phiên đăng nhập không hợp lệ." },
-        { status: 401 },
-      ),
-    };
-  }
-  const userData = (await adminDb.doc(`users/${uid}`).get()).data() || {};
-  const role = String(userData.role || "").toLowerCase();
-  if (role !== "admin" && role !== "director") {
-    return {
-      error: NextResponse.json(
-        { error: "Chỉ Admin hoặc Giám đốc mới được thao tác Telegram Bot." },
-        { status: 403 },
-      ),
-    };
-  }
-  return {
-    uid,
-    role,
-    displayName: String(userData.displayName || userData.email || "Admin"),
-  };
-}
-
 export async function GET(request: NextRequest) {
-  const actor = await requireAdminActor(request);
-  if ("error" in actor && actor.error) return actor.error;
+  try {
+    await requireAdmin(
+      request,
+      "Chỉ Admin hoặc Giám đốc mới được thao tác Telegram Bot.",
+    );
 
-  const cfg = getTelegramConfig();
-  return NextResponse.json({
-    configured: cfg.configured,
-    enabled: cfg.enabled,
-    chatIdMasked: maskTelegramChatId(cfg.chatId),
-    hasCronSecret: Boolean(cfg.cronSecret),
-  });
+    const cfg = getTelegramConfig();
+    return NextResponse.json({
+      configured: cfg.configured,
+      enabled: cfg.enabled,
+      chatIdMasked: maskTelegramChatId(cfg.chatId),
+      hasCronSecret: Boolean(cfg.cronSecret),
+    });
+  } catch (error) {
+    const authErr = authErrorResponse(error);
+    if (authErr) return authErr;
+    console.error("GET /api/telegram/admin error:", error);
+    return NextResponse.json(
+      { error: "Lỗi tải cấu hình Telegram Bot." },
+      { status: 500 },
+    );
+  }
 }
 
 export async function POST(request: NextRequest) {
   try {
-    const actor = await requireAdminActor(request);
-    if ("error" in actor && actor.error) return actor.error;
+    const actor = await requireAdmin(
+      request,
+      "Chỉ Admin hoặc Giám đốc mới được thao tác Telegram Bot.",
+    );
+    const actorName = actor.displayName || "Admin";
 
     const body = actionSchema.parse(await request.json());
 
     if (body.action === "test") {
-      const result = await sendTelegramTestMessage(actor.displayName);
+      const result = await sendTelegramTestMessage(actorName);
       if (!result.ok) {
         return NextResponse.json(
           {
@@ -86,8 +72,35 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ ok: true, messageId: result.messageId });
     }
 
+    if (body.action === "sla_check") {
+      const sla = await runTelegramSlaCheck(adminDb);
+      if (!sla.ok) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              sla.error ||
+              "Không thể chạy kiểm tra SLA Telegram. Kiểm tra lại cấu hình bot.",
+            checkedCount: sla.checkedCount,
+            overdueCount: sla.overdueCount,
+            alertedCount: sla.alertedCount,
+          },
+          { status: sla.skipped ? 400 : 502 },
+        );
+      }
+
+      return NextResponse.json({
+        ok: true,
+        messageId: sla.messageId,
+        checkedCount: sla.checkedCount,
+        overdueCount: sla.overdueCount,
+        alertedCount: sla.alertedCount,
+        items: sla.items,
+      });
+    }
+
     const digest = await buildAndSendTelegramDailyDigest(adminDb, {
-      triggerLabel: `Gửi thủ công bởi ${actor.displayName}`,
+      triggerLabel: `Gửi thủ công bởi ${actorName}`,
     });
     if (!digest.ok) {
       return NextResponse.json(
@@ -108,6 +121,12 @@ export async function POST(request: NextRequest) {
       stats: digest.stats,
     });
   } catch (error) {
+    if (error instanceof ServerAuthError) {
+      return NextResponse.json(
+        { ok: false, error: error.message },
+        { status: error.status },
+      );
+    }
     if (error instanceof z.ZodError) {
       return NextResponse.json(
         { ok: false, error: "Yêu cầu không hợp lệ." },

@@ -1,9 +1,9 @@
 import { Metadata } from "next";
 import { getApartmentById as getApartmentByIdServer } from "@/lib/data";
-import { use } from "react";
 import ApartmentDetailsPageClient from "@/components/apartment-details-page-client";
 import { notFound } from "next/navigation";
 import { SITE, absoluteUrl } from "@/lib/site";
+import type { Apartment } from "@/lib/types";
 
 type PageProps = {
   params: Promise<{ id: string }>;
@@ -20,6 +20,7 @@ export async function generateMetadata({
       title: "Căn hộ không tồn tại | Hanoi Residences",
       description:
         "Rất tiếc, thông tin căn hộ bạn tìm kiếm không tồn tại hoặc đã bị gỡ bỏ.",
+      robots: { index: false, follow: false },
       openGraph: {
         title: "Căn hộ không tồn tại | Hanoi Residences",
         description:
@@ -30,7 +31,8 @@ export async function generateMetadata({
 
   const title = `${apartment.title} - ${apartment.district} | Hanoi Residences`;
   const description = (
-    apartment.listingSummary ||
+    apartment.aiContent?.seoDescription ||
+    apartment.aiContent?.description ||
     apartment.details ||
     ""
   ).slice(0, 155);
@@ -39,6 +41,7 @@ export async function generateMetadata({
   return {
     title: title,
     description: description,
+    robots: { index: false, follow: false },
     openGraph: {
       title: title,
       description: description,
@@ -84,6 +87,32 @@ export async function generateMetadata({
   };
 }
 
+function normalizeTimestamp(
+  value: unknown,
+): { seconds: number; nanoseconds: number } | null {
+  if (!value || typeof value !== "object") return null;
+  const candidate = value as {
+    seconds?: unknown;
+    nanoseconds?: unknown;
+    toDate?: () => Date;
+  };
+  if (typeof candidate.toDate === "function") {
+    const ms = candidate.toDate().getTime();
+    return {
+      seconds: Math.floor(ms / 1000),
+      nanoseconds: (ms % 1000) * 1e6,
+    };
+  }
+  if (typeof candidate.seconds === "number") {
+    return {
+      seconds: candidate.seconds,
+      nanoseconds:
+        typeof candidate.nanoseconds === "number" ? candidate.nanoseconds : 0,
+    };
+  }
+  return null;
+}
+
 export default async function ApartmentPage({ params }: PageProps) {
   const { id } = await params;
   const apartment = await getApartmentByIdServer(id);
@@ -92,41 +121,30 @@ export default async function ApartmentPage({ params }: PageProps) {
     notFound();
   }
 
-  const relatedApartments: any[] = [];
+  const relatedApartments: Apartment[] = [];
+  const fallbackStamp = { seconds: 0, nanoseconds: 0 };
 
-  function serializeTimestamps<T>(obj: T): T {
-    if (obj === null || obj === undefined) return obj;
-    if (typeof obj !== "object") return obj;
-
-    if (typeof (obj as any).toDate === "function") {
-      return (obj as any).toDate().toISOString() as unknown as T;
-    }
-
-    if ("seconds" in obj && typeof (obj as any).seconds === "number") {
-      return new Date(
-        (obj as any).seconds * 1000,
-      ).toISOString() as unknown as T;
-    }
-
-    if (Array.isArray(obj)) {
-      return obj.map((item) => serializeTimestamps(item)) as unknown as T;
-    }
-
-    const result: any = {};
-    for (const key in obj) {
-      result[key] = serializeTimestamps((obj as any)[key]);
-    }
-
-    return result;
-  }
-
-  const safeApartment = serializeTimestamps(apartment);
-  const safeRelatedApartments = serializeTimestamps(relatedApartments);
+  const safeApartment: Apartment = {
+    ...apartment,
+    createdAt: normalizeTimestamp(apartment.createdAt) ?? fallbackStamp,
+    updatedAt: normalizeTimestamp(apartment.updatedAt) ?? fallbackStamp,
+    aiContent: apartment.aiContent
+      ? {
+          ...apartment.aiContent,
+          updatedAt:
+            normalizeTimestamp(apartment.aiContent.updatedAt) ??
+            (typeof apartment.aiContent.updatedAt === "string" ||
+            typeof apartment.aiContent.updatedAt === "number"
+              ? apartment.aiContent.updatedAt
+              : null),
+        }
+      : null,
+  };
 
   return (
     <ApartmentDetailsPageClient
       initialApartment={safeApartment}
-      initialRelated={safeRelatedApartments}
+      initialRelated={relatedApartments}
     />
   );
 }

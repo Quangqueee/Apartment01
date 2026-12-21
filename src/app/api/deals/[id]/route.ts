@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { adminDb } from "@/firebase/admin-init";
+import { authErrorResponse, requireAdmin } from "@/lib/server-auth";
 import {
   addMonthsIso,
   todayIsoVietnam,
@@ -10,6 +11,16 @@ import {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const leadSourceEnum = z.enum([
+  "facebook_ads",
+  "google_ads",
+  "tiktok_ads",
+  "organic",
+  "ctv",
+  "zalo",
+  "other",
+]);
 
 const stageEnum = z.enum([
   "viewing",
@@ -91,40 +102,15 @@ const patchSchema = z.discriminatedUnion("action", [
     installments: z.array(installmentSchema).min(1).max(36).optional(),
     renewalStatus: z.enum(["none", "contacted", "renewed", "ended"]).optional(),
     renewalNote: z.string().trim().max(1000).optional(),
+    leadSource: leadSourceEnum.optional(),
+    utmCampaign: z.string().trim().max(150).optional(),
+    utmSource: z.string().trim().max(100).optional(),
+    utmMedium: z.string().trim().max(100).optional(),
+    sourceBookingId: z.string().trim().max(128).optional(),
+    sourceBookingCollection: z.string().trim().max(64).optional(),
     notes: z.string().trim().max(2000).optional(),
   }),
 ]);
-
-async function requireAdmin(request: NextRequest) {
-  const bearer = request.headers.get("authorization");
-  if (!bearer?.startsWith("Bearer ")) {
-    return {
-      error: NextResponse.json({ error: "Vui lòng đăng nhập." }, { status: 401 }),
-    };
-  }
-  let uid: string;
-  try {
-    uid = (await adminAuth.verifyIdToken(bearer.slice(7), true)).uid;
-  } catch {
-    return {
-      error: NextResponse.json(
-        { error: "Phiên đăng nhập không hợp lệ." },
-        { status: 401 },
-      ),
-    };
-  }
-  const snap = await adminDb.doc(`users/${uid}`).get();
-  const role = String(snap.data()?.role || "").toLowerCase();
-  if (role !== "admin" && role !== "director") {
-    return {
-      error: NextResponse.json(
-        { error: "Chỉ Admin hoặc Giám đốc mới có quyền thao tác." },
-        { status: 403 },
-      ),
-    };
-  }
-  return { uid, role };
-}
 
 function autoDeriveStageFromInstallments(
   currentStage: DealRecord["stage"],
@@ -167,8 +153,7 @@ export async function PATCH(
   context: { params: Promise<{ id: string }> },
 ) {
   try {
-    const auth = await requireAdmin(request);
-    if ("error" in auth && auth.error) return auth.error;
+    await requireAdmin(request, "Chỉ Admin hoặc Giám đốc mới có quyền thao tác.");
 
     const { id } = await context.params;
     const docRef = adminDb.doc(`deals/${id}`);
@@ -404,11 +389,15 @@ export async function PATCH(
           },
           { merge: true },
         )
-        .catch(() => {});
+        .catch((err) => {
+          console.warn(`PATCH /api/deals/${id}: failed to sync CTV bank info for ${effectiveCtvId}:`, err);
+        });
     }
 
     return NextResponse.json({ ok: true });
   } catch (error) {
+    const authErr = authErrorResponse(error);
+    if (authErr) return authErr;
     if (error instanceof z.ZodError) {
       return NextResponse.json(
         { error: error.issues[0]?.message || "Dữ liệu cập nhật không hợp lệ." },
@@ -428,8 +417,7 @@ export async function DELETE(
   context: { params: Promise<{ id: string }> },
 ) {
   try {
-    const auth = await requireAdmin(request);
-    if ("error" in auth && auth.error) return auth.error;
+    await requireAdmin(request, "Chỉ Admin hoặc Giám đốc mới có quyền thao tác.");
 
     const { id } = await context.params;
     const docRef = adminDb.doc(`deals/${id}`);
@@ -444,6 +432,8 @@ export async function DELETE(
     await docRef.delete();
     return NextResponse.json({ ok: true });
   } catch (error) {
+    const authErr = authErrorResponse(error);
+    if (authErr) return authErr;
     console.error("DELETE /api/deals/[id] error:", error);
     return NextResponse.json(
       { error: "Không thể xóa hợp đồng." },

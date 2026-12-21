@@ -10,7 +10,7 @@ import {
   CarouselApi,
 } from "@/components/ui/carousel";
 import { Download, Loader2, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "./ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -123,55 +123,60 @@ function LightboxZoomImage({
   const scaleRef = useRef(1);
   const translateRef = useRef({ x: 0, y: 0 });
   const lastZoomedRef = useRef(false);
+  const onZoomChangeRef = useRef(onZoomChange);
+  onZoomChangeRef.current = onZoomChange;
   const [scale, setScale] = useState(1);
   const [translate, setTranslate] = useState({ x: 0, y: 0 });
   const [gesturing, setGesturing] = useState(false);
 
-  const applyTransform = (
-    nextScale: number,
-    nextTranslate: { x: number; y: number },
-  ) => {
-    const normalizedScale = clamp(
-      nextScale,
-      LIGHTBOX_MIN_SCALE,
-      LIGHTBOX_MAX_SCALE,
-    );
-    const snappedScale = normalizedScale <= 1.01 ? 1 : normalizedScale;
-    const stage = stageRef.current;
-    const normalizedTranslate =
-      snappedScale <= 1
-        ? { x: 0, y: 0 }
-        : stage
-          ? clampTranslate(snappedScale, nextTranslate, stage)
-          : nextTranslate;
-    scaleRef.current = snappedScale;
-    translateRef.current = normalizedTranslate;
-    setScale(snappedScale);
-    setTranslate(normalizedTranslate);
-    const zoomed = snappedScale > 1.01;
-    if (lastZoomedRef.current !== zoomed) {
-      lastZoomedRef.current = zoomed;
-      onZoomChange?.(zoomed);
-    }
-  };
-
-  const zoomAtClientPoint = (nextScale: number, clientX: number, clientY: number) => {
-    const stage = stageRef.current;
-    if (!stage) {
-      applyTransform(nextScale, { x: 0, y: 0 });
-      return;
-    }
-    applyTransform(
-      nextScale,
-      translateForZoom(
+  const applyTransform = useCallback(
+    (nextScale: number, nextTranslate: { x: number; y: number }) => {
+      const normalizedScale = clamp(
         nextScale,
-        scaleRef.current,
-        translateRef.current,
-        { x: clientX, y: clientY },
-        stage,
-      ),
-    );
-  };
+        LIGHTBOX_MIN_SCALE,
+        LIGHTBOX_MAX_SCALE,
+      );
+      const snappedScale = normalizedScale <= 1.01 ? 1 : normalizedScale;
+      const stage = stageRef.current;
+      const normalizedTranslate =
+        snappedScale <= 1
+          ? { x: 0, y: 0 }
+          : stage
+            ? clampTranslate(snappedScale, nextTranslate, stage)
+            : nextTranslate;
+      scaleRef.current = snappedScale;
+      translateRef.current = normalizedTranslate;
+      setScale(snappedScale);
+      setTranslate(normalizedTranslate);
+      const zoomed = snappedScale > 1.01;
+      if (lastZoomedRef.current !== zoomed) {
+        lastZoomedRef.current = zoomed;
+        onZoomChangeRef.current?.(zoomed);
+      }
+    },
+    [],
+  );
+
+  const zoomAtClientPoint = useCallback(
+    (nextScale: number, clientX: number, clientY: number) => {
+      const stage = stageRef.current;
+      if (!stage) {
+        applyTransform(nextScale, { x: 0, y: 0 });
+        return;
+      }
+      applyTransform(
+        nextScale,
+        translateForZoom(
+          nextScale,
+          scaleRef.current,
+          translateRef.current,
+          { x: clientX, y: clientY },
+          stage,
+        ),
+      );
+    },
+    [applyTransform],
+  );
 
   useEffect(() => {
     if (active) return;
@@ -181,8 +186,7 @@ function LightboxZoomImage({
     panRef.current = null;
     pinchedRef.current = false;
     setGesturing(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, src]);
+  }, [active, src, applyTransform]);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -207,8 +211,7 @@ function LightboxZoomImage({
       stage.removeEventListener("touchmove", onTouchMove);
       stage.removeEventListener("wheel", onWheel);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [zoomAtClientPoint]);
 
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     pointersRef.current.set(event.pointerId, {

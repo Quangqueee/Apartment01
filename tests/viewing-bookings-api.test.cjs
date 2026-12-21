@@ -43,6 +43,15 @@ const db = {
   runTransaction: async callback => callback({
     get: async ref => snap(ref.path),
     create: (ref, data) => { if (records.has(ref.path)) throw new Error('duplicate create'); records.set(ref.path, data); },
+    set: (ref, data, options) => {
+      records.set(
+        ref.path,
+        options?.merge && records.has(ref.path) ? { ...records.get(ref.path), ...data } : data,
+      );
+    },
+    update: (ref, patch) => {
+      records.set(ref.path, { ...(records.get(ref.path) || {}), ...patch });
+    },
   }),
 };
 const { POST } = load('src/app/api/viewing-bookings/route.ts', {
@@ -50,6 +59,7 @@ const { POST } = load('src/app/api/viewing-bookings/route.ts', {
   'firebase-admin/firestore': { FieldValue: { serverTimestamp: () => 'timestamp' } },
   '@/firebase/admin-init': { adminDb: db, adminAuth: { verifyIdToken: async token => ({ uid: token }) } },
   '@/lib/viewing-booking': { validViewingPhone: () => true, validViewingDate: () => true, validateViewingSlots: () => null, formatViewingPhone: value => value },
+  '@/lib/turnstile': { verifyTurnstileToken: async () => ({ ok: true, skipped: true }) },
 });
 const requestId = '704a969a-bd89-45c5-af15-6e7c601e650e';
 const input = { requestId, apartmentId: 'apt', name: 'Guest Test', phone: '0812442111',

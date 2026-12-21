@@ -72,9 +72,12 @@ export default function PartnerRegisterPage() {
   const { toast } = useToast();
   const [isPending, startTransition] = useTransition();
 
+  const extendedUserData = userData as
+    | (typeof userData & { phone?: string; landlordRejectionReason?: string })
+    | null;
   const defaultPhoneNumber =
-    (userData as any)?.phoneNumber ||
-    (userData as any)?.phone ||
+    extendedUserData?.phoneNumber ||
+    extendedUserData?.phone ||
     user?.phoneNumber ||
     "";
 
@@ -200,10 +203,10 @@ export default function PartnerRegisterPage() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            {(userData as any)?.landlordApprovalStatus === "rejected" && (
+            {extendedUserData?.landlordApprovalStatus === "rejected" && (
               <div className="mb-6 p-4 bg-red-50 text-red-700 rounded-lg border border-red-100 text-sm">
                 <strong>Yêu cầu trước đó bị từ chối:</strong>{" "}
-                {(userData as any)?.landlordRejectionReason ||
+                {extendedUserData?.landlordRejectionReason ||
                   "Không đạt yêu cầu."}
                 <br />
                 Bạn có thể gửi lại yêu cầu mới ở bên dưới.

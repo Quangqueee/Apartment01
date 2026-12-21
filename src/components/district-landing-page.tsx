@@ -1,35 +1,24 @@
 import { getCachedPublishedApartments } from "@/lib/data";
 import Header from "@/components/header";
 import Footer from "@/components/footer";
-import SortControls from "@/components/sort-controls";
 import SearchPagination from "@/components/search-pagination";
 import ApartmentCard from "@/components/apartment-card";
+import CustomRequestForm from "@/components/custom-request-form";
 import DistrictLandingHero from "@/components/district-landing-hero";
 import { JsonLd } from "@/components/json-ld";
 import type { Apartment } from "@/lib/types";
 import type { DistrictLanding } from "@/lib/districts";
 import { buildSearchHref } from "@/lib/districts";
 import { buildDistrictSearchJsonLd } from "@/lib/structured-data";
-import { SEARCH_PAGE_SIZE, toParamString } from "@/components/search-results";
-import { Suspense } from "react";
+import { SEARCH_PAGE_SIZE } from "@/components/search-results";
 import Link from "next/link";
 import { SlidersHorizontal } from "lucide-react";
 
 export default async function DistrictLandingPage({
   landing,
-  searchParams,
 }: {
   landing: DistrictLanding;
-  searchParams: Record<string, string | string[] | undefined>;
 }) {
-  const sort = toParamString(searchParams.sort);
-  const cursor = toParamString(searchParams.cursor);
-  const before = toParamString(searchParams.before);
-  const requestedPage = Math.max(
-    1,
-    Number(toParamString(searchParams.page) || "1") || 1,
-  );
-
   let apartments: Apartment[] = [];
   let totalResults = 0;
   let nextCursor: string | null = null;
@@ -40,11 +29,11 @@ export default async function DistrictLandingPage({
       landing.name,
       "",
       "",
-      cursor || before ? 1 : requestedPage,
+      1,
       SEARCH_PAGE_SIZE,
-      sort,
-      cursor,
-      before,
+      "",
+      "",
+      "",
     );
     apartments = result.apartments;
     totalResults = result.totalResults;
@@ -54,8 +43,8 @@ export default async function DistrictLandingPage({
   }
 
   const totalPages = Math.max(1, Math.ceil(totalResults / SEARCH_PAGE_SIZE));
-  const currentPage = Math.min(requestedPage, totalPages);
-  const searchHref = buildSearchHref({ districts: [landing.name], sort });
+  const currentPage = 1;
+  const searchHref = buildSearchHref({ districts: [landing.name] });
 
   return (
     <div className="flex min-h-screen flex-col overflow-x-clip bg-white">
@@ -91,11 +80,8 @@ export default async function DistrictLandingPage({
                 className="inline-flex h-10 items-center gap-2 rounded-md border border-gray-200 bg-white px-3 text-sm font-medium text-gray-700 transition-colors hover:border-[#cda533] hover:text-[#cda533]"
               >
                 <SlidersHorizontal className="h-4 w-4" />
-                Lọc nâng cao
+                Lọc &amp; sắp xếp nâng cao
               </Link>
-              <Suspense fallback={null}>
-                <SortControls />
-              </Suspense>
             </div>
           </div>
 
@@ -110,12 +96,20 @@ export default async function DistrictLandingPage({
               ))}
             </div>
           ) : (
-            <div className="flex h-56 flex-col items-center justify-center rounded-2xl border border-dashed text-center">
+            <div className="flex h-56 flex-col items-center justify-center rounded-2xl border border-dashed px-4 text-center">
               <h2 className="font-headline text-2xl">Chưa có căn hộ tại {landing.name}</h2>
               <p className="mt-2 text-muted-foreground">
-                Hãy xem các quận lân cận hoặc mở bộ lọc tìm kiếm toàn thành phố.
+                Gửi nhanh nhu cầu bên dưới hoặc xem bộ lọc tìm kiếm toàn thành phố.
               </p>
             </div>
+          )}
+
+          {apartments.length <= 3 && (
+            <CustomRequestForm
+              variant="prominent"
+              defaultDistrict={landing.name}
+              className="mt-6"
+            />
           )}
 
           <SearchPagination
@@ -127,9 +121,16 @@ export default async function DistrictLandingPage({
             district={landing.name}
             price=""
             roomType=""
-            sort={sort}
-            basePath={`/${landing.slug}`}
+            sort=""
           />
+
+          {apartments.length > 3 && (
+            <CustomRequestForm
+              variant="compact"
+              defaultDistrict={landing.name}
+              className="mt-8"
+            />
+          )}
         </section>
       </main>
 

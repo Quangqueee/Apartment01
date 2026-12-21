@@ -58,7 +58,13 @@ export function assignmentPreview(rows: WorkBooking[], selected: string[], targe
   return { changes, selected: selected.length, missing: selected.length - picked.length, closed: picked.length - open.length,
     unchanged: open.length - changes.length, reassigning: changes.filter(b => !!b.assignedAdminId).length, conflicts, duplicateContacts };
 }
-export function assignmentVersion(data: { assignedAdminId?: string | null; assignedAt?: any }) {
+export function assignmentVersion(data: {
+  assignedAdminId?: string | null;
+  assignedAt?: { seconds?: number; nanoseconds?: number } | string | null;
+}) {
   const at = data.assignedAt;
-  return `${data.assignedAdminId || '-'}@${typeof at?.seconds === 'number' ? `${at.seconds}:${at.nanoseconds || 0}` : typeof at === 'string' ? at : '-'}`;
+  if (at && typeof at === 'object' && typeof at.seconds === 'number') {
+    return `${data.assignedAdminId || '-'}@${at.seconds}:${at.nanoseconds || 0}`;
+  }
+  return `${data.assignedAdminId || '-'}@${typeof at === 'string' ? at : '-'}`;
 }

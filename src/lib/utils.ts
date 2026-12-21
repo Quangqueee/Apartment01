@@ -1,6 +1,5 @@
 import { clsx, type ClassValue } from "clsx"
 import { twMerge } from "tailwind-merge"
-import { format as formatInTimeZone, toDate } from "date-fns-tz";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
@@ -55,7 +54,9 @@ export function removeVietnameseTones(str: string) {
   return str;
 }
 
-export function formatRelativeTime(timestamp: { seconds: number } | any) {
+export function formatRelativeTime(
+  timestamp: { seconds?: number; _seconds?: number; nanoseconds?: number } | null | undefined,
+) {
   const seconds = timestampSeconds(timestamp);
   if (seconds === null || seconds === 0) return "N/A";
 
@@ -686,7 +687,6 @@ export function scoreApartmentSearchMatch(
   const titleNorm = normalizeSearchText(titleRaw);
   const addressNorm = normalizeSearchText(addressRaw);
   const districtNorm = normalizeSearchText(districtRaw);
-  const seoTitleNorm = normalizeSearchText(seoTitleRaw);
   const detailsNorm = normalizeSearchText(detailsRaw);
   const descNorm = normalizeSearchText(descRaw);
 

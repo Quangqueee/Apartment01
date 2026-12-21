@@ -21,16 +21,18 @@ export type FeatureTag = "pet_friendly" | "lake_view";
 // (which tracks room occupancy) — this tracks admin review of the listing itself.
 export type SubmissionStatus = "pending" | "published" | "rejected";
 
+export interface FirestoreTimestampLike {
+  seconds: number;
+  nanoseconds: number;
+}
+
 // Interface chuẩn hóa đóng gói toàn bộ dữ liệu AI & SEO
 export interface AiContent {
   seoTitle?: string;
   seoDescription?: string;
   description?: string; // Đổi từ b2cDescription sang description cho đồng bộ Data Flow
   highlights?: string[];
-  updatedAt?: {
-    seconds: number;
-    nanoseconds: number;
-  } | any;
+  updatedAt?: FirestoreTimestampLike | string | number | null;
 }
 
 export interface ApartmentSyncMeta {
@@ -64,6 +66,7 @@ export interface Apartment {
   status?: ApartmentStatus;
   tags?: FeatureTag[];
   isFeatured?: boolean;
+  isPushRequested?: boolean;
 
   // Landlord submission workflow fields
   submissionStatus?: SubmissionStatus;
@@ -117,7 +120,7 @@ export interface UserProfile {
     district: string;
     message?: string;
   };
-  landlordRequestSubmittedAt?: any;
+  landlordRequestSubmittedAt?: FirestoreTimestampLike | string | number | null;
 
   createdAt: {
     seconds: number;

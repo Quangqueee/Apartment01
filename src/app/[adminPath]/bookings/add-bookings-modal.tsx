@@ -36,6 +36,12 @@ const removeVietnameseTones = (str: string = "") => {
     .trim();
 };
 
+interface CtvOption {
+  uid: string;
+  displayName?: string;
+  phoneNumber?: string;
+}
+
 export function AddBookingModal({
   isOpen,
   onClose,
@@ -46,7 +52,7 @@ export function AddBookingModal({
   const { user, userData } = useAuth();
   const { toast } = useToast();
   const [isAdding, setIsAdding] = useState(false);
-  const [ctvList, setCtvList] = useState<any[]>([]);
+  const [ctvList, setCtvList] = useState<CtvOption[]>([]);
   const [ctvSearchTerm, setCtvSearchTerm] = useState("");
   const [isCtvDropdownOpen, setIsCtvDropdownOpen] = useState(false);
 
@@ -79,12 +85,25 @@ export function AddBookingModal({
         where("role", "in", ["collaborator", "agent"]),
       );
       const snap = await getDocs(q);
-      if (!cancelled) setCtvList(snap.docs.map((doc) => ({ uid: doc.id, ...doc.data() })));
+      if (!cancelled) {
+        setCtvList(
+          snap.docs.map((docSnap) => {
+            const data = docSnap.data();
+            return {
+              uid: docSnap.id,
+              displayName:
+                typeof data.displayName === "string" ? data.displayName : "",
+              phoneNumber:
+                typeof data.phoneNumber === "string" ? data.phoneNumber : "",
+            };
+          }),
+        );
+      }
       } catch { if (!cancelled) { setCtvList([]); toast({ variant: "destructive", title: "Không thể tải danh sách CTV trong phạm vi của bạn" }); } }
     };
     fetchCTVs();
     return () => { cancelled = true; };
-  }, [user?.uid, userData?.role]);
+  }, [user?.uid, userData?.role, toast]);
 
   const filteredCtvs = ctvList.filter(
     (c) =>
@@ -110,7 +129,7 @@ export function AddBookingModal({
     });
   };
 
-  const handleSelectCtvForAdd = (ctv: any) => {
+  const handleSelectCtvForAdd = (ctv: CtvOption) => {
     setAddForm((prev) => ({
       ...prev,
       ctvId: ctv.uid,
@@ -144,7 +163,7 @@ export function AddBookingModal({
       const finalDateTime = addForm.bookingTime
         ? `${addForm.bookingDate}T${addForm.bookingTime}`
         : addForm.bookingDate;
-      let payload: any = {
+      let payload: Record<string, unknown> = {
         apartmentCode: addForm.apartmentCode,
         budget: addForm.budget,
         consultationPrice: addForm.consultationPrice,

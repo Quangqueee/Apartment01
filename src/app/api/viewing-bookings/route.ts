@@ -5,12 +5,20 @@ import { z } from "zod";
 import { adminAuth, adminDb } from "@/firebase/admin-init";
 import { getFullApartmentServer } from "@/lib/apartment-pii-server";
 import { formatViewingPhone, validViewingDate, validViewingPhone, validateViewingSlots } from "@/lib/viewing-booking";
-import { checkGuestBookingAntiAbuse, recordGuestBookingAttempt } from "@/lib/booking-anti-abuse";
+import {
+  checkGuestBookingAntiAbuse,
+  consumeRateLimit,
+  extractClientIp,
+  normalizePhoneKey,
+} from "@/lib/booking-anti-abuse";
+import { verifyTurnstileToken } from "@/lib/turnstile";
 import { getPublicListingCode } from "@/lib/source-code";
 import { ADMIN_PATH } from "@/lib/constants";
 import { getPublicOriginFromRequest } from "@/lib/site";
 import {
+  attributionSchema,
   buildApartmentRawInfo,
+  notifyTelegramCustomRequestBooking,
   notifyTelegramSafe,
   notifyTelegramViewingBooking,
 } from "@/lib/telegram-bot";
@@ -38,15 +46,275 @@ const schema = z.object({
   ctvName: text(80).default(""),
   ctvPhone: text(24).default(""),
   clientConsent: z.boolean().default(false),
+  turnstileToken: z.string().max(4096).optional().default(""),
+  attribution: attributionSchema,
 }).strict();
 
 class BookingError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
+const customRequestSchema = z.object({
+  type: z.literal("custom_request"),
+  requestId: z.string().trim().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/),
+  district: text(120).min(1, "Vui lòng chọn khu vực."),
+  budgetRange: text(60).min(1, "Vui lòng chọn khoảng ngân sách."),
+  moveInTimeframe: text(60).min(1, "Vui lòng chọn thời gian chuyển vào."),
+  name: z.string().trim().min(2, "Vui lòng nhập họ tên.").max(80),
+  phone,
+  note: text(500).optional().default(""),
+  turnstileToken: z.string().max(4096).optional().default(""),
+  attribution: attributionSchema,
+}).strict();
+
+async function resolveBookingActor(request: NextRequest) {
+  let uid = "";
+  const bearer = request.headers.get("authorization");
+  if (bearer) {
+    if (!bearer.startsWith("Bearer ")) {
+      throw new BookingError(401, "Phiên đăng nhập không hợp lệ.");
+    }
+    try {
+      uid = (await adminAuth.verifyIdToken(bearer.slice(7), true)).uid;
+    } catch {
+      throw new BookingError(401, "Phiên đăng nhập không hợp lệ.");
+    }
+  }
+  const actor = uid ? (await adminDb.doc(`users/${uid}`).get()).data() : null;
+  if (uid && !actor) throw new BookingError(403, "Tài khoản chưa có hồ sơ.");
+  if (actor?.disabled === true) throw new BookingError(403, "Tài khoản đã bị khóa.");
+  const role = String(actor?.role || "guest");
+  const isAdmin = role === "admin" || role === "director";
+  const isCtvRole = role === "collaborator" || role === "agent";
+  return { uid, actor, role, isAdmin, isCtvRole };
+}
+
+async function handleCustomRequest(request: NextRequest, rawBody: unknown) {
+  const input = customRequestSchema.parse(rawBody);
+  const { uid, actor, role, isAdmin, isCtvRole } = await resolveBookingActor(request);
+  const collectionName = isCtvRole
+    ? "ctv_bookings"
+    : role === "user" || isAdmin
+      ? "user_bookings"
+      : "guest_consultations";
+
+  const {
+    turnstileToken: _turnstileToken,
+    attribution: _attribution,
+    ...fingerprintInput
+  } = input;
+  const fingerprint = createHash("sha256")
+    .update(JSON.stringify({ input: fingerprintInput, uid, collectionName }))
+    .digest("hex");
+
+  const ref = adminDb.doc(`${collectionName}/${input.requestId}`);
+  const existing = await ref.get();
+  if (existing.exists) {
+    if (existing.data()?.requestFingerprint !== fingerprint) {
+      throw new BookingError(
+        409,
+        "Nội dung yêu cầu đã thay đổi. Hãy tải lại trang rồi gửi lại.",
+      );
+    }
+    return NextResponse.json({
+      ok: true,
+      id: ref.id,
+      status: existing.data()?.status,
+      created: false,
+    });
+  }
+
+  const normalizedPhone = normalizePhoneKey(input.phone);
+  if (!isAdmin && !isCtvRole) {
+    const clientIp = extractClientIp(request);
+    const turnstile = await verifyTurnstileToken({
+      token: input.turnstileToken,
+      remoteIp: clientIp,
+    });
+    if (!turnstile.ok) {
+      throw new BookingError(
+        400,
+        "Xác minh bảo mật chưa hoàn tất. Vui lòng thử lại.",
+      );
+    }
+
+    if (clientIp !== "unknown") {
+      const ipLimit = await consumeRateLimit({
+        db: adminDb,
+        scope: "viewing_bookings_ip",
+        identifier: clientIp,
+        maxRequests: 10,
+        windowMs: 10 * 60 * 1000,
+      });
+      if (!ipLimit.allowed) {
+        throw new BookingError(
+          429,
+          "Bạn vừa gửi nhiều yêu cầu đặt lịch liên tiếp. Vui lòng thử lại sau ít phút.",
+        );
+      }
+    }
+
+    const districtKey = input.district.toLowerCase().replace(/\s+/g, " ").trim();
+    const phoneDistrictLimit = await consumeRateLimit({
+      db: adminDb,
+      scope: "custom_request_phone",
+      identifier: `${normalizedPhone}:${districtKey}`,
+      maxRequests: 1,
+      windowMs: 5 * 60 * 1000,
+    });
+    if (!phoneDistrictLimit.allowed) {
+      throw new BookingError(
+        429,
+        "Bạn vừa gửi yêu cầu tìm phòng khu vực này rồi. Vui lòng đợi ít phút trước khi gửi lại.",
+      );
+    }
+
+    const antiAbuse = await checkGuestBookingAntiAbuse({
+      db: adminDb,
+      request,
+      phone: input.phone,
+      uid,
+      requestedApartmentIds: [],
+    });
+    if (!antiAbuse.allowed) {
+      throw new BookingError(
+        antiAbuse.status,
+        antiAbuse.reason || "Không thể gửi yêu cầu lúc này.",
+      );
+    }
+  }
+
+  const composedNote = [
+    `[Tìm phòng theo nhu cầu] Khu vực: ${input.district}`,
+    `Ngân sách: ${input.budgetRange}`,
+    `Chuyển vào: ${input.moveInTimeframe}`,
+    input.note ? `Ghi chú: ${input.note}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const base = {
+    type: "custom_request",
+    requestType: "custom_request",
+    apartmentId: "",
+    apartmentCode: `Tìm phòng · ${input.district}`,
+    apartmentTitle: `Nhờ tìm phòng · ${input.district}`,
+    apartmentDistrict: input.district,
+    district: input.district,
+    budgetRange: input.budgetRange,
+    budget: input.budgetRange,
+    moveInTimeframe: input.moveInTimeframe,
+    dateTime: "",
+    notes: composedNote,
+    normalizedPhone,
+    ...(input.attribution ? { attribution: input.attribution } : {}),
+    requestFingerprint: fingerprint,
+    status: isAdmin ? "approved" : "pending",
+    createdAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp(),
+  };
+
+  const payload = isCtvRole
+    ? {
+        ...base,
+        ctvId: uid,
+        ctvName: actor?.displayName || "Cộng tác viên",
+        ctvPhone: actor?.phoneNumber || "N/A",
+        address: `Nhờ tìm phòng · ${input.district}`,
+        clientName: input.name,
+        clientPhone: input.phone,
+      }
+    : collectionName === "user_bookings"
+      ? {
+          ...base,
+          ...(isAdmin ? { isExternal: true, createdByAdminId: uid } : { userId: uid }),
+          name: input.name,
+          phone: input.phone,
+        }
+      : { ...base, name: input.name, phone: input.phone };
+
+  const staff = isAdmin
+    ? []
+    : (await adminDb.collection("users").where("role", "in", ["admin", "director"]).get()).docs;
+  const notifications = staff.map((member) => ({
+    id: member.id,
+    title: "Yêu cầu tìm phòng theo nhu cầu mới",
+    message: `Khách ${input.name} (${formatViewingPhone(input.phone)}) nhờ tìm phòng tại ${input.district} · ${input.budgetRange} (${input.moveInTimeframe}).`,
+    link: `/${ADMIN_PATH}/bookings`,
+  }));
+  if (uid && !isAdmin) {
+    notifications.push({
+      id: uid,
+      title: "Đã nhận yêu cầu tìm phòng",
+      message: `Yêu cầu tìm phòng tại ${input.district} (${input.budgetRange}) đã được ghi nhận.`,
+      link: "/profile/bookings",
+    });
+  }
+
+  const created = await adminDb.runTransaction(async (tx) => {
+    const previous = await tx.get(ref);
+    if (previous.exists) {
+      if (previous.data()?.requestFingerprint !== fingerprint) {
+        throw new BookingError(
+          409,
+          "Nội dung yêu cầu đã thay đổi. Hãy tải lại trang rồi gửi lại.",
+        );
+      }
+      return false;
+    }
+    tx.create(ref, payload);
+    for (const notice of notifications) {
+      tx.create(
+        adminDb.doc(`notifications/custom_request_${collectionName}_${input.requestId}_${notice.id}`),
+        {
+          recipientId: notice.id,
+          title: notice.title,
+          message: notice.message,
+          type: "new_booking",
+          link: notice.link,
+          isRead: false,
+          createdAt: FieldValue.serverTimestamp(),
+        },
+      );
+    }
+    return true;
+  });
+
+  if (created) {
+    await notifyTelegramSafe(() =>
+      notifyTelegramCustomRequestBooking({
+        bookingId: ref.id,
+        customerName: input.name,
+        customerPhone: input.phone,
+        district: input.district,
+        budgetRange: input.budgetRange,
+        moveInTimeframe: input.moveInTimeframe,
+        note: input.note,
+        attribution: input.attribution,
+      }),
+    );
+  }
+
+  return NextResponse.json({
+    ok: true,
+    id: ref.id,
+    status: base.status,
+    created,
+  });
+}
+
 export async function POST(request: NextRequest) {
   try {
-    const input = schema.parse(await request.json());
+    const rawBody: unknown = await request.json();
+    if (
+      rawBody &&
+      typeof rawBody === "object" &&
+      !Array.isArray(rawBody) &&
+      (rawBody as Record<string, unknown>).type === "custom_request"
+    ) {
+      return await handleCustomRequest(request, rawBody);
+    }
+    const input = schema.parse(rawBody);
     const slotError = validateViewingSlots(input.slots);
     if (slotError) throw new BookingError(400, slotError);
     if (input.contactChannel === "email" && !input.contactEmail) throw new BookingError(400, "Vui lòng nhập email liên hệ.");
@@ -55,23 +323,18 @@ export async function POST(request: NextRequest) {
       throw new BookingError(400, "Ngày dự kiến chuyển vào không hợp lệ.");
     }
 
-    let uid = "";
-    const bearer = request.headers.get("authorization");
-    if (bearer) {
-      if (!bearer.startsWith("Bearer ")) throw new BookingError(401, "Phiên đăng nhập không hợp lệ.");
-      try { uid = (await adminAuth.verifyIdToken(bearer.slice(7), true)).uid; }
-      catch { throw new BookingError(401, "Phiên đăng nhập không hợp lệ."); }
-    }
-    const actor = uid ? (await adminDb.doc(`users/${uid}`).get()).data() : null;
-    if (uid && !actor) throw new BookingError(403, "Tài khoản chưa có hồ sơ.");
-    const role = actor?.role || "guest";
-    const isAdmin = role === "admin" || role === "director";
+    const { uid, actor, role, isAdmin } = await resolveBookingActor(request);
     const isCtv = role === "collaborator" || role === "agent" || (isAdmin && input.adminBookingType === "ctv");
     if (isCtv && !input.clientConsent && !isAdmin) throw new BookingError(400, "Vui lòng xác nhận khách đã đồng ý chia sẻ số liên hệ.");
 
     const collectionName = isCtv ? "ctv_bookings" : role === "user" || isAdmin ? "user_bookings" : "guest_consultations";
     const ref = adminDb.doc(`${collectionName}/${input.requestId}`);
-    const fingerprint = createHash("sha256").update(JSON.stringify({ input, uid, collectionName })).digest("hex");
+    const {
+      turnstileToken: _turnstileToken,
+      attribution: _attribution,
+      ...fingerprintInput
+    } = input;
+    const fingerprint = createHash("sha256").update(JSON.stringify({ input: fingerprintInput, uid, collectionName })).digest("hex");
     const existing = await ref.get();
     if (existing.exists) {
       if (existing.data()?.requestFingerprint !== fingerprint) throw new BookingError(409, "Nội dung yêu cầu đã thay đổi. Hãy tải lại trang rồi gửi lại.");
@@ -79,6 +342,48 @@ export async function POST(request: NextRequest) {
     }
 
     if (!isAdmin && !isCtv) {
+      const clientIp = extractClientIp(request);
+      const turnstile = await verifyTurnstileToken({
+        token: input.turnstileToken,
+        remoteIp: clientIp,
+      });
+      if (!turnstile.ok) {
+        throw new BookingError(
+          400,
+          "Xác minh bảo mật chưa hoàn tất. Vui lòng thử lại.",
+        );
+      }
+
+      if (clientIp !== "unknown") {
+        const ipLimit = await consumeRateLimit({
+          db: adminDb,
+          scope: "viewing_bookings_ip",
+          identifier: clientIp,
+          maxRequests: 10,
+          windowMs: 10 * 60 * 1000,
+        });
+        if (!ipLimit.allowed) {
+          throw new BookingError(
+            429,
+            "Bạn vừa gửi nhiều yêu cầu đặt lịch liên tiếp. Vui lòng thử lại sau ít phút.",
+          );
+        }
+      }
+
+      const phoneTargetLimit = await consumeRateLimit({
+        db: adminDb,
+        scope: "viewing_phone_target",
+        identifier: `${normalizePhoneKey(input.phone)}:${input.apartmentId}`,
+        maxRequests: 1,
+        windowMs: 5 * 60 * 1000,
+      });
+      if (!phoneTargetLimit.allowed) {
+        throw new BookingError(
+          429,
+          "Bạn vừa gửi yêu cầu xem căn hộ này rồi. Vui lòng đợi ít phút trước khi gửi lại.",
+        );
+      }
+
       const antiAbuse = await checkGuestBookingAntiAbuse({
         db: adminDb,
         request,
@@ -106,6 +411,7 @@ export async function POST(request: NextRequest) {
     if (isAdmin && isCtv && !input.ctvName) throw new BookingError(400, "Vui lòng nhập tên CTV.");
 
     const ownerAdminId = isAdmin ? uid : apartment.ownerAdminId || "";
+    const normalizedPhone = normalizePhoneKey(input.phone);
     const base = {
       apartmentId: input.apartmentId,
       ...(ownerAdminId ? { ownerAdminId } : {}),
@@ -122,6 +428,8 @@ export async function POST(request: NextRequest) {
       },
       notes: input.notes,
       budget: input.budget,
+      normalizedPhone,
+      ...(input.attribution ? { attribution: input.attribution } : {}),
       requestFingerprint: fingerprint,
       status: isAdmin ? "approved" : "pending",
       createdAt: FieldValue.serverTimestamp(),
@@ -169,14 +477,11 @@ export async function POST(request: NextRequest) {
       });
       return true;
     });
-    if (created && !isAdmin && !isCtv) {
-      await recordGuestBookingAttempt({ db: adminDb, request });
-    }
     if (created) {
       await notifyTelegramSafe(() =>
         notifyTelegramViewingBooking({
           source: isCtv ? "ctv" : isAdmin ? "admin" : role === "user" ? "user" : "guest",
-          apartment: buildApartmentRawInfo(input.apartmentId, apartment),
+          apartment: buildApartmentRawInfo(input.apartmentId, { ...apartment }),
           clientName: input.name,
           clientPhone: input.phone,
           ctvName: isCtv
@@ -200,6 +505,7 @@ export async function POST(request: NextRequest) {
           budget: input.budget,
           quotedPrice: input.quotedPrice,
           notes: input.notes,
+          attribution: input.attribution,
         }),
       );
     }

@@ -12,6 +12,7 @@ import { FirebaseApp } from "firebase/app";
 import { Firestore } from "firebase/firestore";
 import { Auth, User, onAuthStateChanged } from "firebase/auth";
 import { FirebaseErrorListener } from "@/components/FirebaseErrorListener";
+import { GA_MEASUREMENT_ID } from "@/lib/constants";
 
 import { firebaseApp, auth, db as firestore } from "./app";
 
@@ -108,7 +109,8 @@ export const FirebaseProvider: React.FC<FirebaseProviderProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!firebaseApp || typeof window === "undefined") return;
+    // Skip Firebase Analytics when @next/third-parties GoogleAnalytics already loads GA4 in RootLayout.
+    if (!firebaseApp || typeof window === "undefined" || GA_MEASUREMENT_ID) return;
     let cancelled = false;
     void import("firebase/analytics")
       .then(async ({ isSupported, getAnalytics }) => {
@@ -117,7 +119,9 @@ export const FirebaseProvider: React.FC<FirebaseProviderProps> = ({
           getAnalytics(firebaseApp);
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        console.warn("FirebaseProvider: Analytics initialization skipped:", err);
+      });
     return () => {
       cancelled = true;
     };

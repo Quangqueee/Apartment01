@@ -653,5 +653,15 @@ service cloud.firestore {
         || (signedIn() && resource.data.get('userId', '') == request.auth.uid);
       allow write: if false;
     }
+
+    // ——— rate_limits & telegram_event_dedup ———
+    // Chỉ Admin SDK server-side đọc/ghi qua runTransaction.
+    match /rate_limits/{bucketKey} {
+      allow read, write: if false;
+    }
+
+    match /telegram_event_dedup/{dedupId} {
+      allow read, write: if false;
+    }
   }
 }

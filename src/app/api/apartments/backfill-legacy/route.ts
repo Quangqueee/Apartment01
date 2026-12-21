@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { z } from "zod";
-import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { adminDb } from "@/firebase/admin-init";
+import { authErrorResponse, requireAdmin } from "@/lib/server-auth";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
 import {
   hydrateAllApartmentsWithPrivateServer,
@@ -31,33 +32,6 @@ const postSchema = z.object({
   mode: z.enum(["publicNumber", "category", "leaseTerms", "all"]).default("all"),
 });
 
-class AuthError extends Error {
-  constructor(
-    public status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
-async function verifyAdminActor(request: NextRequest) {
-  const bearer = request.headers.get("authorization");
-  if (!bearer?.startsWith("Bearer ")) {
-    throw new AuthError(401, "Vui lòng đăng nhập.");
-  }
-  let uid: string;
-  try {
-    uid = (await adminAuth.verifyIdToken(bearer.slice(7), true)).uid;
-  } catch {
-    throw new AuthError(401, "Phiên đăng nhập không hợp lệ.");
-  }
-  const actor = (await adminDb.doc(`users/${uid}`).get()).data();
-  if (!actor || !["admin", "director"].includes(actor.role)) {
-    throw new AuthError(403, "Chỉ Admin hoặc Giám đốc mới được dùng công cụ này.");
-  }
-  return { uid, role: actor.role as string };
-}
-
 function getDocCreatedMs(data: FirebaseFirestore.DocumentData): number {
   const ts = data.createdAt;
   if (!ts) return 0;
@@ -72,7 +46,7 @@ function hasValidPublicNumber(value: unknown): value is number {
 
 export async function GET(request: NextRequest) {
   try {
-    await verifyAdminActor(request);
+    await requireAdmin(request, "Chỉ Admin hoặc Giám đốc mới được dùng công cụ này.");
     const [apartmentsSnap, counterSnap] = await Promise.all([
       adminDb.collection("apartments").get(),
       adminDb.doc("listingCounters/apartments").get(),
@@ -112,9 +86,8 @@ export async function GET(request: NextRequest) {
       lastPublicNumber: Math.max(counterLast, maxExistingNumber),
     });
   } catch (error) {
-    if (error instanceof AuthError) {
-      return NextResponse.json({ error: error.message }, { status: error.status });
-    }
+    const authErr = authErrorResponse(error);
+    if (authErr) return authErr;
     console.error("GET backfill-legacy:", error);
     return NextResponse.json(
       { error: "Không thể quét dữ liệu căn hộ." },
@@ -125,7 +98,7 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    await verifyAdminActor(request);
+    await requireAdmin(request, "Chỉ Admin hoặc Giám đốc mới được dùng công cụ này.");
     const body = await request.json().catch(() => ({}));
     const { mode } = postSchema.parse(body);
 
@@ -338,9 +311,8 @@ export async function POST(request: NextRequest) {
       rangeEnd,
     });
   } catch (error) {
-    if (error instanceof AuthError) {
-      return NextResponse.json({ error: error.message }, { status: error.status });
-    }
+    const authErr = authErrorResponse(error);
+    if (authErr) return authErr;
     if (error instanceof z.ZodError) {
       return NextResponse.json({ error: "Tham số không hợp lệ." }, { status: 400 });
     }

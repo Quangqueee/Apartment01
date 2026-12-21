@@ -126,12 +126,6 @@ function staticEntries(): MetadataRoute.Sitemap {
       priority: 0.6,
     },
     {
-      url: absoluteUrl("/huong-dan-cong-viec"),
-      lastModified: now,
-      changeFrequency: "monthly",
-      priority: 0.5,
-    },
-    {
       url: absoluteUrl(SITE_PATHS.llms),
       lastModified: now,
       changeFrequency: "monthly",

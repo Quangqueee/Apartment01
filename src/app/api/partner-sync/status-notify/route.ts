@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { adminDb } from "@/firebase/admin-init";
 import { hydrateApartmentsWithPrivateServer } from "@/lib/apartment-pii-server";
 import { dispatchStatusReminderToPartner } from "@/lib/partner-sync-server";
 import type { PartnerSyncStatusEventPayload } from "@/lib/partner-sync";
+import { authErrorResponse, requireAdmin } from "@/lib/server-auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,46 +15,12 @@ const notifySchema = z.object({
   nextState: z.enum(["available", "unconfirmed", "rented"]),
 });
 
-async function requireAdmin(request: NextRequest) {
-  const bearer = request.headers.get("authorization");
-  if (!bearer?.startsWith("Bearer ")) {
-    return {
-      error: NextResponse.json({ error: "Vui lòng đăng nhập." }, { status: 401 }),
-    };
-  }
-  let uid: string;
-  try {
-    uid = (await adminAuth.verifyIdToken(bearer.slice(7), true)).uid;
-  } catch {
-    return {
-      error: NextResponse.json(
-        { error: "Phiên đăng nhập không hợp lệ." },
-        { status: 401 },
-      ),
-    };
-  }
-  const snap = await adminDb.doc(`users/${uid}`).get();
-  const data = snap.data() || {};
-  const role = String(data.role || "").toLowerCase();
-  if (role !== "admin" && role !== "director") {
-    return {
-      error: NextResponse.json(
-        { error: "Chỉ Admin hoặc Giám đốc mới có quyền gửi nhắc đồng bộ đối tác." },
-        { status: 403 },
-      ),
-    };
-  }
-  return {
-    uid,
-    role,
-    displayName: String(data.displayName || data.email || "Admin"),
-  };
-}
-
 export async function POST(request: NextRequest) {
   try {
-    const auth = await requireAdmin(request);
-    if ("error" in auth && auth.error) return auth.error;
+    const auth = await requireAdmin(
+      request,
+      "Chỉ Admin hoặc Giám đốc mới có quyền gửi nhắc đồng bộ đối tác.",
+    );
 
     const parsed = notifySchema.parse(await request.json());
     const uniqueIds = Array.from(new Set(parsed.apartmentIds));
@@ -109,7 +76,7 @@ export async function POST(request: NextRequest) {
     const result = await dispatchStatusReminderToPartner({
       action: parsed.action,
       nextState: parsed.nextState,
-      actorName: auth.displayName,
+      actorName: auth.displayName || "Admin",
       items,
     });
 
@@ -118,6 +85,8 @@ export async function POST(request: NextRequest) {
       ...result,
     });
   } catch (error) {
+    const authErr = authErrorResponse(error);
+    if (authErr) return authErr;
     if (error instanceof z.ZodError) {
       return NextResponse.json(
         { error: error.issues[0]?.message || "Dữ liệu không hợp lệ." },

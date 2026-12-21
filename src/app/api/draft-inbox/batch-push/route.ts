@@ -175,7 +175,9 @@ export async function POST(request: NextRequest) {
     if (existingAptIds.length > 0) {
       await revalidateApartmentListings(
         existingAptIds.length <= 50 ? existingAptIds : undefined,
-      ).catch(() => {});
+      ).catch((err) => {
+        console.warn("POST /api/draft-inbox/batch-push: revalidateApartmentListings failed:", err);
+      });
     }
 
     return NextResponse.json({

@@ -1,18 +1,12 @@
 import { randomBytes } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { adminDb } from "@/firebase/admin-init";
 import { getPublicListingCode } from "@/lib/source-code";
+import { authErrorResponse, requireStaff } from "@/lib/server-auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-const ALLOWED_STAFF_ROLES = new Set([
-  "collaborator",
-  "agent",
-  "admin",
-  "director",
-]);
 
 const createProposalSchema = z.object({
   title: z.string().trim().max(160).optional(),
@@ -28,40 +22,9 @@ const createProposalSchema = z.object({
   hideDetailedAddress: z.boolean().optional().default(true),
 });
 
-async function requireStaff(request: NextRequest) {
-  const bearer = request.headers.get("authorization");
-  if (!bearer?.startsWith("Bearer ")) {
-    return { error: NextResponse.json({ error: "Vui lòng đăng nhập." }, { status: 401 }) };
-  }
-  let uid: string;
-  try {
-    uid = (await adminAuth.verifyIdToken(bearer.slice(7), true)).uid;
-  } catch {
-    return {
-      error: NextResponse.json(
-        { error: "Phiên đăng nhập đã hết hạn." },
-        { status: 401 },
-      ),
-    };
-  }
-  const userSnap = await adminDb.doc(`users/${uid}`).get();
-  const userData = userSnap.data() || {};
-  const role = String(userData.role || "").toLowerCase();
-  if (!ALLOWED_STAFF_ROLES.has(role)) {
-    return {
-      error: NextResponse.json(
-        { error: "Chức năng này chỉ dành cho CTV, Sale hoặc Quản trị viên." },
-        { status: 403 },
-      ),
-    };
-  }
-  return { uid, role, userData };
-}
-
 export async function GET(request: NextRequest) {
   try {
     const auth = await requireStaff(request);
-    if ("error" in auth && auth.error) return auth.error;
 
     const snap = await adminDb
       .collection("proposals")
@@ -69,8 +32,8 @@ export async function GET(request: NextRequest) {
       .limit(100)
       .get();
 
-    const rawProposals = snap.docs
-      .map((doc) => ({ id: doc.id, ...doc.data() }) as Record<string, any>)
+    const rawProposals: Array<Record<string, unknown> & { id: string }> = snap.docs
+      .map((doc) => ({ id: doc.id, ...doc.data() }) as Record<string, unknown> & { id: string })
       .sort((a, b) =>
         String(b.updatedAt || b.createdAt || "").localeCompare(
           String(a.updatedAt || a.createdAt || ""),
@@ -81,7 +44,11 @@ export async function GET(request: NextRequest) {
     const uniqueAptIds = Array.from(
       new Set(
         rawProposals.flatMap((p) =>
-          Array.isArray(p.apartmentIds) ? p.apartmentIds.slice(0, 8) : [],
+          Array.isArray(p.apartmentIds)
+            ? p.apartmentIds
+                .slice(0, 8)
+                .filter((id): id is string => typeof id === "string")
+            : [],
         ),
       ),
     ).slice(0, 120);
@@ -115,12 +82,15 @@ export async function GET(request: NextRequest) {
     const proposals = rawProposals.map((p) => ({
       ...p,
       apartmentsPreview: (Array.isArray(p.apartmentIds) ? p.apartmentIds : [])
-        .map((id: string) => aptMap.get(id))
+        .filter((id): id is string => typeof id === "string")
+        .map((id) => aptMap.get(id))
         .filter(Boolean),
     }));
 
     return NextResponse.json({ proposals });
   } catch (error) {
+    const authErr = authErrorResponse(error);
+    if (authErr) return authErr;
     console.error("GET /api/proposals error:", error);
     return NextResponse.json(
       { error: "Không thể tải danh sách link đề xuất." },
@@ -132,7 +102,6 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const auth = await requireStaff(request);
-    if ("error" in auth && auth.error) return auth.error;
 
     const body = createProposalSchema.parse(await request.json());
     const uniqueIds = Array.from(new Set(body.apartmentIds)).slice(0, 8);
@@ -148,7 +117,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const shortId = `DX-${randomBytes(4).toString("hex").toUpperCase()}`;
+    const shortId = `DX-${randomBytes(9).toString("hex").toUpperCase()}`;
     const nowIso = new Date().toISOString();
     const resolvedTitle =
       body.title || `Đề xuất ${validIds.length} căn hộ cho ${body.customerName}`;
@@ -185,6 +154,8 @@ export async function POST(request: NextRequest) {
       proposal: record,
     });
   } catch (error) {
+    const authErr = authErrorResponse(error);
+    if (authErr) return authErr;
     if (error instanceof z.ZodError) {
       return NextResponse.json(
         { error: error.issues[0]?.message || "Dữ liệu không hợp lệ." },

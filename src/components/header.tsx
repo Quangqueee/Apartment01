@@ -34,6 +34,7 @@ import {
   House,
   ClipboardList,
   ShoppingBag,
+  type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { SITE_PATHS } from "@/lib/site";
@@ -963,7 +964,7 @@ const MobileNavLink = ({
   onClick,
 }: {
   href: string;
-  icon: any;
+  icon: LucideIcon;
   label: string;
   onClick: () => void;
 }) => (

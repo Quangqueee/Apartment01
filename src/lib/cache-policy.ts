@@ -1,14 +1,10 @@
 /**
- * Data Cache (`unstable_cache`) for listing queries. Write paths trigger
- * revalidation; TTL also repairs stale counts after a missed invalidation
- * (for example a browser-side write or a local admin session).
+ * Data Cache (`unstable_cache`) + ISR revalidate interval (120s) for listing queries.
+ * Write paths trigger immediate revalidation via `revalidateApartmentListings()`;
+ * TTL also repairs stale counts after a missed invalidation.
  *
- * Listing HTML (home, /tim-kiem, district landings) must NOT use
- * `export const revalidate = false` — that bakes Firestore into the
- * App Hosting image and comes back after cold start. Those pages use
- * `export const dynamic = "force-dynamic"` (literal in each page.tsx;
- * Next.js cannot follow imports for segment config).
- *
- * This constant is only for runtime APIs such as unstable_cache().
+ * Listing HTML pages (home, district landings, detail pages) use literal
+ * `export const revalidate = 120;` in each `page.tsx` (Next.js cannot follow
+ * imports for segment config).
  */
-export const LISTING_REVALIDATE = 60;
+export const LISTING_REVALIDATE = 120;

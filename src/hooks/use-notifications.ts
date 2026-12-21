@@ -23,7 +23,7 @@ export interface AppNotification {
   type: NotificationType;
   isRead: boolean;
   link: string;
-  createdAt?: any;
+  createdAt?: { toDate?: () => Date; seconds?: number } | null;
 }
 
 export function useNotifications(userId?: string | null) {

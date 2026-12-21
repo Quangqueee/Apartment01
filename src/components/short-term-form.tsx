@@ -314,7 +314,9 @@ export default function ShortTermForm({
     if (mode !== "admin" || !apartment?.id) return;
     getDoc(doc(db, "short_term_commissions", apartment.id)).then(snap => {
       if (snap.exists()) form.setValue("commission", snap.data().commission || "");
-    }).catch(() => {});
+    }).catch((err) => {
+      console.warn("short_term_commissions read:", err);
+    });
   }, [mode, apartment?.id, form]);
 
   const syncFormImages = (items: PreviewItem[]) => {
@@ -348,11 +350,14 @@ export default function ShortTermForm({
       ];
       setPreviewItems(newItems);
       syncFormImages(newItems);
-    } catch (error: any) {
+    } catch (error: unknown) {
       toast({
         variant: "destructive",
         title: "Lỗi xử lý ảnh",
-        description: error?.message || "Vui lòng thử lại.",
+        description:
+          error instanceof Error && error.message
+            ? error.message
+            : "Vui lòng thử lại.",
       });
     } finally {
       setIsProcessingImages(false);

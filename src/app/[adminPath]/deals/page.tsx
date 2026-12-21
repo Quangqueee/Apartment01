@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import {
-  AlertTriangle,
   Ban,
   CalendarClock,
   Check,
@@ -24,21 +24,15 @@ import {
   Users,
   Wallet,
 } from "lucide-react";
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Legend,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
 import { useAuth } from "@/context/auth-context";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import DealFormDialog from "@/components/admin/deal-form-dialog";
+
+const DealsRevenueChart = dynamic(
+  () => import("@/components/admin/deals-revenue-chart"),
+  { ssr: false },
+);
 import {
   DEAL_STAGES,
   RENEWAL_STATUSES,
@@ -615,43 +609,7 @@ export default function AdminDealsPage() {
       </div>
 
       {/* Biểu đồ doanh thu hoa hồng theo tháng */}
-      {chartData.length > 0 && (
-        <Card className="border-emerald-200/70 bg-white shadow-xs rounded-2xl">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-bold text-emerald-950">
-              Biểu đồ Doanh thu Hoa hồng theo tháng (triệu VND)
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="h-64 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={chartData} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e6f2ed" />
-                  <XAxis dataKey="label" tick={{ fontSize: 12 }} />
-                  <YAxis tick={{ fontSize: 12 }} />
-                  <Tooltip />
-                  <Legend wrapperStyle={{ fontSize: 12 }} />
-                  <Bar
-                    dataKey="Thực thu chủ nhà (tr)"
-                    fill="#10b981"
-                    radius={[6, 6, 0, 0]}
-                  />
-                  <Bar
-                    dataKey="Chi CTV (tr)"
-                    fill="#0284c7"
-                    radius={[6, 6, 0, 0]}
-                  />
-                  <Bar
-                    dataKey="Lợi nhuận ròng (tr)"
-                    fill="#0f4c3a"
-                    radius={[6, 6, 0, 0]}
-                  />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </CardContent>
-        </Card>
-      )}
+      {chartData.length > 0 && <DealsRevenueChart data={chartData} />}
 
       {/* 4 Tab cảnh báo & lọc */}
       <div className="flex flex-wrap items-center gap-2">

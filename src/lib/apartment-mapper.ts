@@ -14,18 +14,26 @@ import type { Apartment } from "./types";
 export const toApartment = (docSnap: DocumentData): Apartment => {
   const { actualLandlordPhone: _privatePhone, ownerPhone: _ownerPhone, ...data } = docSnap.data();
 
-  const toPlainTimestamp = (ts: any) => {
-    if (!ts) return { seconds: 0, nanoseconds: 0 };
-    if (typeof ts.toMillis === "function") {
-      const ms = ts.toMillis();
+  const toPlainTimestamp = (ts: unknown) => {
+    if (!ts || typeof ts !== "object") return { seconds: 0, nanoseconds: 0 };
+    const obj = ts as {
+      toMillis?: () => number;
+      toDate?: () => Date;
+      seconds?: number;
+      _seconds?: number;
+      nanoseconds?: number;
+      _nanoseconds?: number;
+    };
+    if (typeof obj.toMillis === "function") {
+      const ms = obj.toMillis();
       return { seconds: Math.floor(ms / 1000), nanoseconds: (ms % 1000) * 1e6 };
     }
-    if (typeof ts.toDate === "function") {
-      return { seconds: ts.seconds, nanoseconds: ts.nanoseconds };
+    if (typeof obj.toDate === "function" && typeof obj.seconds === "number") {
+      return { seconds: obj.seconds, nanoseconds: obj.nanoseconds ?? 0 };
     }
-    const seconds = ts.seconds ?? ts._seconds;
+    const seconds = obj.seconds ?? obj._seconds;
     if (typeof seconds === "number") {
-      return { seconds, nanoseconds: ts.nanoseconds ?? ts._nanoseconds ?? 0 };
+      return { seconds, nanoseconds: obj.nanoseconds ?? obj._nanoseconds ?? 0 };
     }
     return { seconds: 0, nanoseconds: 0 };
   };

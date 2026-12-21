@@ -118,7 +118,7 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
-import { storage } from "@/firebase";
+import { auth, storage } from "@/firebase";
 import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
 
 const MAX_IMAGE_WIDTH = 1920;
@@ -995,20 +995,27 @@ export default function ApartmentForm({
     setIsSeoEnabled(true);
     setIsGeneratingAi(true);
     try {
-      const res = await generateSummaryAction({
-        title: title || "Căn hộ cho thuê",
-        roomType: roomType || "studio",
-        district: district || "Hà Nội",
-        address: title ? "" : address || "",
-        area: Number(area) || 0,
-        price: Number(price) || 0,
-        detailedInformation: details,
-        customPrompt: customAiPrompt.trim() || undefined,
-        category: form.getValues("category") || undefined,
-        tags: form.getValues("tags") || [],
-        deposit: form.getValues("deposit") || undefined,
-        minimumLease: form.getValues("minimumLease") || undefined,
-      });
+      const idToken = await auth.currentUser?.getIdToken();
+      if (!idToken) {
+        throw new Error("Vui lòng đăng nhập lại để sử dụng AI.");
+      }
+      const res = await generateSummaryAction(
+        {
+          title: title || "Căn hộ cho thuê",
+          roomType: roomType || "studio",
+          district: district || "Hà Nội",
+          address: title ? "" : address || "",
+          area: Number(area) || 0,
+          price: Number(price) || 0,
+          detailedInformation: details,
+          customPrompt: customAiPrompt.trim() || undefined,
+          category: form.getValues("category") || undefined,
+          tags: form.getValues("tags") || [],
+          deposit: form.getValues("deposit") || undefined,
+          minimumLease: form.getValues("minimumLease") || undefined,
+        },
+        idToken,
+      );
 
       if (res.error) {
         throw new Error(res.error);
@@ -1046,11 +1053,14 @@ export default function ApartmentForm({
           : "AI đã tạo tiêu đề, mô tả và điểm nổi bật chuẩn SEO.",
         className: "bg-purple-50 text-purple-900 border-purple-200",
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
       toast({
         variant: "destructive",
         title: "Lỗi AI",
-        description: error.message || "Không thể tạo nội dung từ AI.",
+        description:
+          error instanceof Error && error.message
+            ? error.message
+            : "Không thể tạo nội dung từ AI.",
       });
     } finally {
       setIsGeneratingAi(false);
@@ -1252,7 +1262,16 @@ export default function ApartmentForm({
       }
       createRequestIdRef.current = null;
 
-      await revalidateApartmentCacheAction(apartment?.id);
+      const cacheToken = await auth.currentUser?.getIdToken();
+      if (cacheToken) {
+        await revalidateApartmentCacheAction(cacheToken, apartment?.id).catch(
+          (err) => {
+            console.warn("revalidateApartmentCacheAction:", err);
+          },
+        );
+      } else {
+        console.warn("revalidateApartmentCacheAction skipped: missing auth token");
+      }
 
       const shouldOpenNext = publishAndNextRef.current;
       publishAndNextRef.current = false;
@@ -1316,7 +1335,7 @@ export default function ApartmentForm({
       setTimeout(() => {
         router.push(targetPath);
       }, 120);
-    } catch (error: any) {
+    } catch (error: unknown) {
       publishAndNextRef.current = false;
       console.error("Lỗi khi cập nhật căn hộ:", error);
       setDuplicateDialogOpen(false);
@@ -1324,7 +1343,9 @@ export default function ApartmentForm({
         variant: "destructive",
         title: "Lỗi Hệ thống",
         description:
-          error.message || "Không thể lưu thông tin. Vui lòng kiểm tra lại.",
+          error instanceof Error && error.message
+            ? error.message
+            : "Không thể lưu thông tin. Vui lòng kiểm tra lại.",
       });
     } finally {
       setIsSubmitting(false);

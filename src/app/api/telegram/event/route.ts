@@ -1,6 +1,10 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { FieldValue } from "firebase-admin/firestore";
 import { z } from "zod";
-import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { adminDb } from "@/firebase/admin-init";
+import { consumeRateLimit } from "@/lib/booking-anti-abuse";
+import { authErrorResponse, requireActor } from "@/lib/server-auth";
 import {
   lookupApartmentRawInfo,
   notifyTelegramBookingChanged,
@@ -33,35 +37,105 @@ const eventSchema = z.discriminatedUnion("event", [
     .strict(),
 ]);
 
+function safeSecretEqual(
+  candidate: string | null | undefined,
+  expected: string | undefined,
+): boolean {
+  if (!candidate || !expected) return false;
+  const a = createHash("sha256").update(candidate).digest();
+  const b = createHash("sha256").update(expected).digest();
+  return timingSafeEqual(a, b);
+}
+
+function isAlreadyExistsError(error: unknown): boolean {
+  const code =
+    typeof error === "object" && error !== null && "code" in error
+      ? (error as { code?: unknown }).code
+      : undefined;
+  const msg = error instanceof Error ? error.message : "";
+  return (
+    code === 6 ||
+    code === "already-exists" ||
+    msg.includes("ALREADY_EXISTS")
+  );
+}
+
 export async function POST(request: NextRequest) {
   try {
-    const bearer = request.headers.get("authorization");
-    if (!bearer?.startsWith("Bearer ")) {
-      return NextResponse.json({ error: "Vui lòng đăng nhập." }, { status: 401 });
-    }
-    let uid: string;
-    try {
-      uid = (await adminAuth.verifyIdToken(bearer.slice(7), true)).uid;
-    } catch {
-      return NextResponse.json(
-        { error: "Phiên đăng nhập không hợp lệ." },
-        { status: 401 },
+    const internalSecretHeader =
+      request.headers.get("x-internal-telegram-secret")?.trim() || null;
+    const internalSecretMatches =
+      safeSecretEqual(
+        internalSecretHeader,
+        process.env.TELEGRAM_INTERNAL_SECRET?.trim(),
+      ) ||
+      safeSecretEqual(
+        internalSecretHeader,
+        process.env.TELEGRAM_CRON_SECRET?.trim(),
       );
+
+    let uid = "";
+    let isAdmin = false;
+    let actorDisplayName = "Hệ thống";
+
+    if (internalSecretMatches) {
+      uid = request.headers.get("x-actor-uid")?.trim() || "internal";
+      isAdmin = true;
+    } else {
+      const actor = await requireActor(request);
+      uid = actor.uid;
+      isAdmin = actor.role === "admin" || actor.role === "director";
+      actorDisplayName = actor.displayName || actor.email || "Người dùng";
+
+      const rateLimit = await consumeRateLimit({
+        db: adminDb,
+        scope: "telegram_event",
+        identifier: actor.uid,
+        maxRequests: 5,
+        windowMs: 10 * 60 * 1000,
+      });
+      if (!rateLimit.allowed) {
+        return NextResponse.json(
+          { error: "Bạn thao tác quá nhanh. Vui lòng thử lại sau ít phút." },
+          { status: 429 },
+        );
+      }
     }
 
     const input = eventSchema.parse(await request.json());
-    const userSnap = await adminDb.doc(`users/${uid}`).get();
-    if (!userSnap.exists) {
-      return NextResponse.json({ ok: false }, { status: 404 });
+
+    let userData: Record<string, unknown> = {};
+    if (uid && uid !== "internal") {
+      const userSnap = await adminDb.doc(`users/${uid}`).get();
+      if (!userSnap.exists) {
+        return NextResponse.json({ ok: false }, { status: 404 });
+      }
+      userData = userSnap.data() || {};
+      actorDisplayName = String(
+        userData.displayName || userData.email || actorDisplayName,
+      );
     }
-    const userData = userSnap.data() || {};
-    const role = String(userData.role || "").toLowerCase();
-    const isAdmin = role === "admin" || role === "director";
 
     if (input.event === "ctv_register") {
+      if (!uid || uid === "internal") {
+        return NextResponse.json({ error: "Vui lòng đăng nhập." }, { status: 401 });
+      }
       if (userData.requestStatus !== "pending") {
         return NextResponse.json({ ok: false, skipped: true });
       }
+      try {
+        await adminDb.doc(`telegram_event_dedup/${uid}_ctv_register`).create({
+          uid,
+          event: "ctv_register",
+          createdAt: FieldValue.serverTimestamp(),
+        });
+      } catch (err) {
+        if (isAlreadyExistsError(err)) {
+          return NextResponse.json({ ok: true, deduplicated: true, skipped: true });
+        }
+        throw err;
+      }
+
       await notifyTelegramSafe(() =>
         notifyTelegramCtvApplication({
           displayName: String(userData.displayName || userData.email || "Thành viên"),
@@ -76,9 +150,25 @@ export async function POST(request: NextRequest) {
     }
 
     if (input.event === "partner_register") {
+      if (!uid || uid === "internal") {
+        return NextResponse.json({ error: "Vui lòng đăng nhập." }, { status: 401 });
+      }
       if (userData.landlordApprovalStatus !== "pending") {
         return NextResponse.json({ ok: false, skipped: true });
       }
+      try {
+        await adminDb.doc(`telegram_event_dedup/${uid}_partner_register`).create({
+          uid,
+          event: "partner_register",
+          createdAt: FieldValue.serverTimestamp(),
+        });
+      } catch (err) {
+        if (isAlreadyExistsError(err)) {
+          return NextResponse.json({ ok: true, deduplicated: true, skipped: true });
+        }
+        throw err;
+      }
+
       const reqData = (userData.landlordRequestData || {}) as Record<string, unknown>;
       await notifyTelegramSafe(() =>
         notifyTelegramPartnerApplication({
@@ -132,7 +222,7 @@ export async function POST(request: NextRequest) {
             input.collection === "ctv_bookings"
               ? String(booking.ctvPhone || "")
               : undefined,
-          createdByName: String(userData.displayName || userData.email || "Admin"),
+          createdByName: actorDisplayName || "Admin",
           slots: datePart ? [{ date: datePart, time: timePart }] : [],
           budget: String(booking.budget || ""),
           quotedPrice: String(booking.consultationPrice || ""),
@@ -186,7 +276,7 @@ export async function POST(request: NextRequest) {
             ? String(booking.ctvName || "")
             : undefined,
         assignedAdminName: String(booking.assignedAdminName || ""),
-        actorName: String(userData.displayName || userData.email || "Người dùng"),
+        actorName: actorDisplayName || "Người dùng",
         previousDateTime: input.previousDateTime,
         newDateTime: nextDateTime,
         note: String(booking.notes || ""),
@@ -195,6 +285,8 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ ok: true });
   } catch (error) {
+    const authErr = authErrorResponse(error);
+    if (authErr) return authErr;
     if (error instanceof z.ZodError) {
       return NextResponse.json({ error: "Dữ liệu không hợp lệ." }, { status: 400 });
     }

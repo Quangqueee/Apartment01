@@ -20,13 +20,52 @@ import {
   Loader2,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
-import { formatViewingPhone, viewingPreferencesLabel } from "@/lib/viewing-booking";
+import { formatViewingPhone, viewingPreferencesLabel, type ViewingPreferences } from "@/lib/viewing-booking";
 import { ListingReference } from "@/components/listing-reference";
 
+type TimestampInput =
+  | { toDate?: () => Date; seconds?: number }
+  | string
+  | number
+  | Date
+  | null
+  | undefined;
+
+export interface BookingModalRecord {
+  id?: string;
+  type?: string;
+  name?: string;
+  clientName?: string;
+  phone?: string;
+  clientPhone?: string;
+  apartmentCode?: string;
+  budget?: string;
+  consultationPrice?: string;
+  commissionSnapshot?: string;
+  ctvName?: string;
+  ctvPhone?: string;
+  dateTime?: string;
+  confirmedDateTime?: string;
+  confirmedMode?: "in_person" | "video" | string;
+  viewingPreferences?: ViewingPreferences;
+  assignedAdminName?: string;
+  confirmedByName?: string;
+  status?: string;
+  notes?: string;
+  adminNotes?: string;
+  canDelete?: boolean;
+  createdAt?: TimestampInput;
+}
+
 // Format functions
-const formatCreationDate = (timestamp: any) => {
+const formatCreationDate = (timestamp: TimestampInput) => {
   if (!timestamp) return "N/A";
-  const date = timestamp.toDate ? timestamp.toDate() : new Date(typeof timestamp.seconds === 'number' ? timestamp.seconds * 1000 : timestamp);
+  const date =
+    typeof timestamp === "object" && "toDate" in timestamp && typeof timestamp.toDate === "function"
+      ? timestamp.toDate()
+      : typeof timestamp === "object" && "seconds" in timestamp && typeof timestamp.seconds === "number"
+        ? new Date(timestamp.seconds * 1000)
+        : new Date(timestamp as string | number | Date);
   return date.toLocaleString("vi-VN", {
     day: "2-digit",
     month: "2-digit",
@@ -58,7 +97,12 @@ export function CancelConfirmModal({
   booking,
   onClose,
   onConfirm,
-}: any) {
+}: {
+  isOpen: boolean;
+  booking: BookingModalRecord | null;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-[420px] bg-white rounded-3xl p-0 overflow-hidden shadow-2xl border-0">
@@ -114,7 +158,12 @@ export function DeleteConfirmModal({
   booking,
   onClose,
   onConfirm,
-}: any) {
+}: {
+  isOpen: boolean;
+  booking: BookingModalRecord | null;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-[420px] bg-white rounded-3xl p-0 overflow-hidden shadow-2xl border-0">
@@ -166,7 +215,19 @@ export function DeleteConfirmModal({
 }
 
 // 3. Popup Viết Note Nhanh
-export function NoteModal({ isOpen, booking, onClose, onSave, isSaving }: any) {
+export function NoteModal({
+  isOpen,
+  booking,
+  onClose,
+  onSave,
+  isSaving,
+}: {
+  isOpen: boolean;
+  booking: BookingModalRecord | null;
+  onClose: () => void;
+  onSave: (note: string) => void;
+  isSaving: boolean;
+}) {
   const [note, setNote] = useState("");
   useEffect(() => {
     if (isOpen && booking) setNote(booking.adminNotes || "");
@@ -239,7 +300,14 @@ export function DetailsModal({
   onSave,
   isSaving,
   canEdit = true,
-}: any) {
+}: {
+  isOpen: boolean;
+  booking: BookingModalRecord | null;
+  onClose: () => void;
+  onSave: (note: string) => void;
+  isSaving: boolean;
+  canEdit?: boolean;
+}) {
   const { toast } = useToast();
   const [note, setNote] = useState("");
 

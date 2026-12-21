@@ -18,6 +18,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   formatVnd,
   formatVndCompact,
+  getDealLeadSourceMeta,
   type DealsRevenueSummary,
 } from "@/lib/deals";
 
@@ -49,7 +50,9 @@ export default function AdminCommissionRevenueWidget() {
           setSummary(data.summary);
         }
       })
-      .catch(() => {})
+      .catch((err) => {
+        console.warn("AdminCommissionRevenueWidget fetch error:", err);
+      })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
@@ -216,6 +219,62 @@ export default function AdminCommissionRevenueWidget() {
               )}
             </div>
           )}
+
+        {summary && summary.byLeadSource?.length > 0 && (
+          <div className="rounded-xl border border-emerald-100 bg-white/85 p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-emerald-950">
+                Hiệu quả theo nguồn Lead
+              </h4>
+              <span className="text-[11px] text-stone-500">
+                Số deal chốt &amp; tổng hoa hồng dự kiến
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+              {summary.byLeadSource.map((item) => {
+                const meta = getDealLeadSourceMeta(item.leadSource);
+                return (
+                  <div
+                    key={item.leadSource}
+                    className="rounded-lg border border-stone-200/80 bg-stone-50/70 px-3 py-2 flex flex-col gap-1"
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span
+                        className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${meta.badgeClass}`}
+                      >
+                        {item.label}
+                      </span>
+                      <span className="text-[11px] font-semibold text-stone-600">
+                        {item.dealCount} deal
+                      </span>
+                    </div>
+                    <p className="text-sm font-black text-emerald-900">
+                      {formatVndCompact(item.totalCommission)}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+            {summary.byCampaign?.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-stone-100 text-[11px]">
+                <span className="font-semibold text-stone-500">
+                  Top chiến dịch:
+                </span>
+                {summary.byCampaign.slice(0, 5).map((camp) => (
+                  <span
+                    key={`${camp.leadSource}:${camp.utmCampaign}`}
+                    className="inline-flex items-center gap-1 rounded-full border border-stone-200 bg-white px-2.5 py-0.5 font-medium text-stone-700"
+                  >
+                    <span>{camp.utmCampaign}</span>
+                    <strong className="text-emerald-800">
+                      ({camp.dealCount} · {formatVndCompact(camp.totalCommission)})
+                    </strong>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </CardContent>
     </Card>
   );

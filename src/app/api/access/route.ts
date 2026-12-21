@@ -252,8 +252,19 @@ export async function POST(request: NextRequest) {
             tx.get(adminDb.collection('customerLeadVisibility')),
           ]);
         }
+        const revokingLandlord =
+          target.role === 'landlord' &&
+          input.role !== 'landlord' &&
+          input.approveLandlord === false;
         tx.update(targetRef, { role: input.role, requestStatus: FieldValue.delete(),
           ...(input.approveLandlord ? { landlordApprovalStatus: 'approved' } : {}),
+          ...(revokingLandlord
+            ? {
+                landlordApprovalStatus: 'rejected',
+                landlordRequestData: FieldValue.delete(),
+                landlordRequestSubmittedAt: FieldValue.delete(),
+              }
+            : {}),
           ...(demotingStaff ? { adminRevokedAt: FieldValue.serverTimestamp(), adminRevokedBy: actorUid } : {}) });
         if (demotingStaff && legacySnap?.exists && Array.isArray(legacySnap.data()?.adminUids) && legacySnap.data()!.adminUids.includes(input.uid)) {
           tx.update(legacySnap.ref, {

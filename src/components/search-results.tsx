@@ -14,6 +14,7 @@ import SearchFilterTags from "@/components/search-filter-tags";
 import SearchPagination from "@/components/search-pagination";
 import DesktopScrollTop from "@/components/desktop-scroll-top";
 import ApartmentCard from "@/components/apartment-card";
+import CustomRequestForm from "@/components/custom-request-form";
 import { APARTMENT_CATEGORIES } from "@/lib/constants";
 import { normalizeAvailabilityFilter } from "@/lib/apartment-availability";
 import type { Apartment, ApartmentCategory } from "@/lib/types";
@@ -220,9 +221,17 @@ export default async function SearchResults({
                     Không tìm thấy căn hộ nào
                   </h2>
                   <p className="mt-2 text-sm text-stone-500">
-                    Hãy thử thay đổi bộ lọc hoặc từ khóa tìm kiếm của bạn.
+                    Hãy thử thay đổi bộ lọc hoặc gửi nhu cầu để nhận 5 căn phù hợp qua Zalo.
                   </p>
                 </div>
+              )}
+
+              {apartments.length <= 3 && (
+                <CustomRequestForm
+                  variant="prominent"
+                  defaultDistrict={selectedDistricts[0] || ""}
+                  className="mt-6"
+                />
               )}
 
               <SearchPagination
@@ -240,6 +249,14 @@ export default async function SearchResults({
                 tags={tags}
                 sort={sort}
               />
+
+              {apartments.length > 3 && (
+                <CustomRequestForm
+                  variant="compact"
+                  defaultDistrict={selectedDistricts[0] || ""}
+                  className="mt-8"
+                />
+              )}
             </div>
           </div>
         </section>

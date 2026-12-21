@@ -44,6 +44,8 @@ next-env.d.ts
 .genkit/*
 .env*
 !.env.example
+apphosting.local.yaml
+apphosting.emulator.yaml
 
 # firebase
 .firebase/logs/

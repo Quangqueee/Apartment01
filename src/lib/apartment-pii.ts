@@ -123,6 +123,24 @@ export function maskPublicAddressInMultilineText(
     .trim();
 }
 
+function toAiUpdatedAt(value: unknown): AiContent["updatedAt"] {
+  if (value === undefined || value === null) return null;
+  if (typeof value === "string" || typeof value === "number") return value;
+  if (
+    typeof value === "object" &&
+    "seconds" in value &&
+    typeof (value as { seconds?: unknown }).seconds === "number" &&
+    "nanoseconds" in value &&
+    typeof (value as { nanoseconds?: unknown }).nanoseconds === "number"
+  ) {
+    return {
+      seconds: (value as { seconds: number }).seconds,
+      nanoseconds: (value as { nanoseconds: number }).nanoseconds,
+    };
+  }
+  return null;
+}
+
 function sanitizeAiContentForPublic(
   rawAiContent: unknown,
   district: string,
@@ -159,7 +177,7 @@ function sanitizeAiContentForPublic(
     seoDescription,
     description,
     highlights,
-    updatedAt: ai.updatedAt ?? null,
+    updatedAt: toAiUpdatedAt(ai.updatedAt),
   });
 }
 
