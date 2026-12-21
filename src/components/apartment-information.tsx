@@ -6,8 +6,10 @@ import {
   BadgeCheck,
   CalendarClock,
   Check,
+  ChevronDown,
   Clock,
   Copy,
+  Droplets,
   Eye,
   FileText,
   Hash,
@@ -15,8 +17,11 @@ import {
   MapPin,
   Maximize,
   Phone,
+  ReceiptText,
   ShieldCheck,
   Sparkles,
+  Wifi,
+  Zap,
 } from "lucide-react";
 import { LandlordContact } from "@/components/landlord-contact";
 import { ListingReference } from "@/components/listing-reference";
@@ -63,6 +68,7 @@ export default function ApartmentInformation({
   onCopyField,
 }: ApartmentInformationProps) {
   const [adminNotesTab, setAdminNotesTab] = useState<"raw" | "seo">("raw");
+  const [feeBreakdownOpen, setFeeBreakdownOpen] = useState(false);
   const roomType =
     ROOM_TYPES.find((item) => item.value === apartment.roomType)?.label ||
     apartment.roomType ||
@@ -459,6 +465,72 @@ export default function ApartmentInformation({
     </section>
   );
 
+  const hasUtilityFees = Boolean(
+    apartment.electricityFee?.trim() ||
+      apartment.waterFee?.trim() ||
+      apartment.serviceFees?.trim() ||
+      apartment.internetFee?.trim() ||
+      apartment.pricingBreakdown,
+  );
+
+  const serviceBreakdownItems =
+    apartment.pricingBreakdown?.serviceFee?.breakdown || [];
+  const legacyServiceLines =
+    serviceBreakdownItems.length === 0 && apartment.serviceFees?.includes("\n")
+      ? apartment.serviceFees
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .slice(1)
+      : [];
+  const serviceDetailCount =
+    serviceBreakdownItems.length > 0
+      ? serviceBreakdownItems.length
+      : legacyServiceLines.length;
+  const serviceOtherUnitCount =
+    apartment.pricingBreakdown?.serviceFee?.otherUnitCount ||
+    legacyServiceLines.length;
+  const servicePrimaryDisplay =
+    apartment.pricingBreakdown?.serviceFee?.display ||
+    apartment.serviceFees?.split(/\r?\n/)[0]?.trim() ||
+    "";
+
+  const utilityRows = [
+    {
+      key: "electricity",
+      label: "Giá điện",
+      value:
+        apartment.pricingBreakdown?.electricity?.display ||
+        apartment.electricityFee?.trim() ||
+        "",
+      icon: Zap,
+    },
+    {
+      key: "water",
+      label: "Giá nước",
+      value:
+        apartment.pricingBreakdown?.water?.display ||
+        apartment.waterFee?.trim() ||
+        "",
+      icon: Droplets,
+    },
+    {
+      key: "serviceFee",
+      label: "Phí dịch vụ / Phụ phí",
+      value: servicePrimaryDisplay,
+      icon: ReceiptText,
+    },
+    {
+      key: "wifi",
+      label: "Wifi / Internet",
+      value:
+        apartment.pricingBreakdown?.wifi?.display ||
+        apartment.internetFee?.trim() ||
+        "",
+      icon: Wifi,
+    },
+  ];
+
   const pricingSection = !isCollaborator && (
     <section
       id="chi-phi"
@@ -537,6 +609,83 @@ export default function ApartmentInformation({
             </dd>
           </div>
         </dl>
+
+        {hasUtilityFees && (
+          <div className="border-t border-stone-200 px-5 py-4 md:px-6">
+            <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-[#2D4A3E]">
+              Chi phí sinh hoạt thực tế
+            </p>
+            <div className="divide-y divide-stone-100">
+              {utilityRows.map(({ key, label, value, icon: Icon }) => (
+                <div key={key} className="py-2.5 text-sm">
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="flex min-w-0 items-center gap-2 text-stone-600">
+                      <Icon
+                        aria-hidden="true"
+                        className="h-4 w-4 shrink-0 text-[#2D4A3E]"
+                      />
+                      <span className="truncate">{label}</span>
+                      {key === "serviceFee" && serviceOtherUnitCount > 0 && (
+                        <span className="hidden shrink-0 rounded-full border border-[#CDA533]/50 bg-[#FAF7F0] px-2 py-0 text-[11px] font-semibold text-[#8A6D1B] sm:inline-flex">
+                          + {serviceOtherUnitCount} phụ phí khác
+                        </span>
+                      )}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-2 text-right">
+                      <span className="font-semibold tabular-nums text-stone-900">
+                        {value || "Theo thỏa thuận"}
+                      </span>
+                      {key === "serviceFee" && serviceDetailCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setFeeBreakdownOpen((prev) => !prev)}
+                          className="inline-flex items-center gap-0.5 text-xs font-semibold text-[#2D4A3E] hover:underline"
+                        >
+                          Chi tiết ({serviceDetailCount})
+                          <ChevronDown
+                            className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                              feeBreakdownOpen ? "rotate-180" : ""
+                            }`}
+                          />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {key === "serviceFee" && serviceOtherUnitCount > 0 && (
+                    <div className="mt-1 sm:hidden">
+                      <span className="inline-flex rounded-full border border-[#CDA533]/50 bg-[#FAF7F0] px-2 py-0 text-[11px] font-semibold text-[#8A6D1B]">
+                        + {serviceOtherUnitCount} phụ phí khác
+                      </span>
+                    </div>
+                  )}
+
+                  {key === "serviceFee" &&
+                    feeBreakdownOpen &&
+                    serviceDetailCount > 0 && (
+                      <ul className="mt-2.5 space-y-1.5 rounded-xl border border-[#D4E2DC]/80 bg-[#F9FBFA] px-3.5 py-2.5 text-xs text-stone-700">
+                        {serviceBreakdownItems.length > 0
+                          ? serviceBreakdownItems.map((item, idx) => (
+                              <li
+                                key={`${item.label}-${idx}`}
+                                className="flex items-center justify-between gap-3"
+                              >
+                                <span className="truncate">{item.label}</span>
+                                <span className="shrink-0 font-semibold tabular-nums text-stone-900">
+                                  {item.display}
+                                </span>
+                              </li>
+                            ))
+                          : legacyServiceLines.map((line, idx) => (
+                              <li key={`${line}-${idx}`}>{line}</li>
+                            ))}
+                      </ul>
+                    )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </section>
   );

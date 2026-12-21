@@ -31,7 +31,15 @@ import { generateSearchKeywords } from "@/lib/utils";
 import { notifyAdmins } from "@/lib/notifications";
 import { ADMIN_PATH } from "@/lib/constants";
 import { todayVietnamIso } from "@/lib/apartment-availability";
-import type { AiContent, ApartmentCategory, ApartmentStatus, FeatureTag, RoomType } from "@/lib/types";
+import type {
+  AiContent,
+  ApartmentCategory,
+  ApartmentPricingBreakdown,
+  ApartmentStatus,
+  FeatureTag,
+  PricingSource,
+  RoomType,
+} from "@/lib/types";
 
 export type AdminApartmentWriteInput = {
   title: string;
@@ -53,6 +61,9 @@ export type AdminApartmentWriteInput = {
   electricityFee?: string;
   waterFee?: string;
   internetFee?: string;
+  pricingSource?: PricingSource;
+  needsReview?: boolean;
+  pricingBreakdown?: ApartmentPricingBreakdown | null;
   deposit?: string;
   minimumLease?: string;
   availabilityCheckedAt?: string;
@@ -158,6 +169,13 @@ export async function saveAdminApartmentClient(
           electricityFee: input.electricityFee || "",
           waterFee: input.waterFee || "",
           internetFee: input.internetFee || "",
+          ...(input.pricingSource ? { pricingSource: input.pricingSource } : {}),
+          ...(typeof input.needsReview === "boolean"
+            ? { needsReview: input.needsReview }
+            : {}),
+          ...(input.pricingBreakdown !== undefined
+            ? { pricingBreakdown: input.pricingBreakdown }
+            : {}),
           deposit: input.deposit || "",
           minimumLease: input.minimumLease || "",
           availabilityCheckedAt: input.availabilityCheckedAt || "",

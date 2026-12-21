@@ -48,6 +48,9 @@ const schema = z.discriminatedUnion("kind", [
     electricityFee: z.string().max(200).optional(),
     waterFee: z.string().max(200).optional(),
     internetFee: z.string().max(200).optional(),
+    pricingSource: z.enum(["manual", "auto_seo", "mixed"]).optional(),
+    needsReview: z.boolean().optional(),
+    pricingBreakdown: z.record(z.unknown()).nullable().optional(),
     deposit: z.string().max(200).optional(),
     minimumLease: z.string().max(200).optional(),
     availabilityCheckedAt: z.string().max(20).optional(),
@@ -117,6 +120,11 @@ export async function POST(request: NextRequest) {
         electricityFee: data.electricityFee || "",
         waterFee: data.waterFee || "",
         internetFee: data.internetFee || "",
+        ...(data.pricingSource ? { pricingSource: data.pricingSource } : {}),
+        ...(typeof data.needsReview === "boolean" ? { needsReview: data.needsReview } : {}),
+        ...(data.pricingBreakdown !== undefined
+          ? { pricingBreakdown: data.pricingBreakdown }
+          : {}),
         deposit: data.deposit || "",
         minimumLease: data.minimumLease || "",
         availabilityCheckedAt:

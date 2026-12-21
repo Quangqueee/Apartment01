@@ -2,7 +2,7 @@
 
 - Branch: `feat/seo-openbook-cro`
 - Spec gốc: `docs/nestliving-upgrade-spec.md`
-- Trạng thái hiện tại: `GD1C_XONG_CHO_TEST_LOCAL`
+- Trạng thái hiện tại: `TOOL_FEE_XONG_CHO_TEST_LOCAL`
 
 ## Danh sách chặng
 
@@ -10,7 +10,7 @@
 - [x] GĐ1A: SSR/ISR cho Homepage & PDP + kiểm tra `robots.txt` + xử lý `SoldOut` / `404`
 - [x] GĐ1B: URL ngữ nghĩa + mã căn `HR-xxxx` + `301 Redirect` từ `/apartments/[id]`
 - [x] GĐ1C: Gỡ ép đăng nhập khi lưu tin, đổi `"Lịch dẫn"` → `"Lịch xem nhà"`, Mobile Sticky Dock Zalo/Gọi, Form 2 bước, GA4 events
-- [ ] TOOL-FEE: Tool trích xuất chi phí điện/nước/dịch vụ/wifi từ content SEO AI + CSS Grid 2×2 + unit test
+- [x] TOOL-FEE: Tool trích xuất chi phí điện/nước/dịch vụ/wifi từ content SEO AI + CSS Grid 2×2 + unit test
 - [ ] GĐ2A: Homepage 9 khối tinh gọn (màu xanh rêu – vàng gold – trắng)
 - [ ] GĐ2B: PDP 65/35 Sticky + Bento media + Open-Book Pricing 4 dòng gọn + Tiện nghi Có/Không + Bản đồ POI 200m
 - [ ] GĐ2C: Tối ưu ảnh WebP/AVIF, LCP/CLS + JSON-LD 4 tầng SSR từ server
@@ -76,4 +76,16 @@
   - `npm run typecheck` → exit 0 (0 lỗi)
   - `node --test tests/rate-limit-turnstile.test.cjs tests/custom-request-api.test.cjs tests/attribution-analytics.test.mjs` → 11/11 pass
   - `npm run build` → exit 0 (đã compile & build production thành công, chưa deploy)
-- Việc dang dở cần làm tiếp nếu phiên bị ngắt: Chờ người dùng test local GĐ1C (đặc biệt viewport mobile 375px) trước khi chuyển sang `TOOL-FEE` (chưa deploy production).
+- File vừa sửa/tạo (TOOL-FEE):
+  - Schema tương thích ngược (`pricingSource`, `needsReview`, `pricingBreakdown`, `FeeFieldKey`, `ServiceFeeBreakdownItem`, `FeeFieldMeta`): `src/lib/types.ts`, `src/lib/apartments-write-client.ts`, `src/app/api/apartments/create/route.ts`.
+  - Tạo mới parser & normalizer thuần TypeScript phía client (không gọi API AI nền): `src/lib/seo-fee-extractor.ts` (`extractFeesFromSeoContent`, `mergeExtractedFeesIntoForm` hỗ trợ 2 chế độ `"fill_empty"` & `"normalize_all"` kèm preview `Cũ → Mới`, `normalizeApartmentFeesForSave`, chuẩn hoá tiền/đơn vị, cộng dồn cùng đơn vị, tách riêng phụ phí khác đơn vị, giữ nguyên bản + gắn `needsReview` cho cụm gộp mơ hồ).
+  - Tạo mới UI panel Grid `2×2` tông xanh rêu (`#2D4A3E`) – vàng gold (`#CDA533`) – trắng: `src/components/apartment-fee-panel.tsx` (nút `"Tự điền chi phí từ SEO"`, nút `"Chuẩn hoá lại tất cả từ SEO"` có preview `Cũ → Mới` trước khi áp dụng, nút `"Hoàn tác"`, bảo vệ `manualFields`, chi tiết phụ phí & câu gốc thu gọn mặc định).
+  - Tích hợp vào form Admin/CTV & chuẩn hoá trước khi lưu DB: `src/components/apartment-form.tsx`.
+  - Cập nhật PDP Open-Book Pricing 4 dòng ngang thoáng + link `Chi tiết (n)` thu gọn (chỉ hiện khi DB có dữ liệu): `src/components/apartment-information.tsx`.
+  - Tạo mới script dry-run mặc định (không ghi đè production): `scripts/normalize-fees-from-seo.cjs`.
+  - Tạo mới unit test (7 mẫu thực tế): `tests/seo-fee-extractor.test.mjs`.
+- Lệnh verify cuối cùng (TOOL-FEE):
+  - `node --test tests/seo-fee-extractor.test.mjs tests/lease-terms-extractor.test.mjs` → 19/19 pass
+  - `npm run typecheck` → exit 0 (0 lỗi)
+  - `npm run build` → exit 0 (build production thành công, chưa deploy, chưa chạy `--apply`)
+- Việc dang dở cần làm tiếp nếu phiên bị ngắt: Chờ người dùng test local `TOOL-FEE` (form thêm/sửa căn hộ + PDP khách + tùy chọn chạy `node scripts/normalize-fees-from-seo.cjs --dry-run`) trước khi chuyển sang `GĐ2A`.

@@ -44,7 +44,14 @@ import {
   ROOM_TYPES,
   normalizeApartmentCategory,
 } from "@/lib/constants";
-import { Apartment, ApartmentStatus, FeatureTag } from "@/lib/types";
+import { Apartment, ApartmentPricingBreakdown, ApartmentStatus, FeatureTag, FeeFieldKey, PricingSource } from "@/lib/types";
+import { ApartmentFeePanel, type FeeValuesState } from "@/components/apartment-fee-panel";
+import {
+  extractFeesFromSeoContent,
+  mergeExtractedFeesIntoForm,
+  normalizeApartmentFeesForSave,
+  type FeeFormDiffItem,
+} from "@/lib/seo-fee-extractor";
 import {
   generateSummaryAction,
   revalidateApartmentCacheAction,
@@ -518,6 +525,30 @@ export default function ApartmentForm({
   const [isGeneratingAi, setIsGeneratingAi] = useState(false);
   const [customAiPrompt, setCustomAiPrompt] = useState("");
   const [actualLandlordPhone, setActualLandlordPhone] = useState("");
+  const [pricingSource, setPricingSource] = useState<PricingSource | undefined>(
+    apartment?.pricingSource,
+  );
+  const [needsReview, setNeedsReview] = useState<boolean>(
+    Boolean(apartment?.needsReview),
+  );
+  const [pricingBreakdown, setPricingBreakdown] =
+    useState<ApartmentPricingBreakdown | null>(
+      apartment?.pricingBreakdown || null,
+    );
+  const [manualFeeFields, setManualFeeFields] = useState<Set<FeeFieldKey>>(
+    () => new Set(),
+  );
+  const [feeSourceExcerpts, setFeeSourceExcerpts] = useState<string[]>([]);
+  const [pendingNormalizeDiffs, setPendingNormalizeDiffs] = useState<
+    FeeFormDiffItem[] | null
+  >(null);
+  const [undoFeeSnapshot, setUndoFeeSnapshot] = useState<{
+    values: FeeValuesState;
+    pricingBreakdown: ApartmentPricingBreakdown | null;
+    pricingSource?: PricingSource;
+    needsReview: boolean;
+    sourceExcerpts: string[];
+  } | null>(null);
 
   const aiData = apartment?.aiContent || {};
   const hasOldSeo = !!aiData?.description;
@@ -656,6 +687,13 @@ export default function ApartmentForm({
       });
 
       setPreviewItems(createInitialPreviewItems(apartment.imageUrls || []));
+      setPricingSource(apartment.pricingSource);
+      setNeedsReview(Boolean(apartment.needsReview));
+      setPricingBreakdown(apartment.pricingBreakdown || null);
+      setManualFeeFields(new Set());
+      setFeeSourceExcerpts([]);
+      setPendingNormalizeDiffs(null);
+      setUndoFeeSnapshot(null);
     }
   }, [apartment, mode, form]);
 
@@ -848,6 +886,211 @@ export default function ApartmentForm({
     },
     [handleFiles],
   );
+
+  const getCurrentFeeValues = (): FeeValuesState => ({
+    electricityFee: form.getValues("electricityFee") || "",
+    waterFee: form.getValues("waterFee") || "",
+    serviceFees: form.getValues("serviceFees") || "",
+    internetFee: form.getValues("internetFee") || "",
+  });
+
+  const handleFeeFieldChange = (key: FeeFieldKey, nextValue: string) => {
+    const flatKey =
+      key === "electricity"
+        ? "electricityFee"
+        : key === "water"
+          ? "waterFee"
+          : key === "serviceFee"
+            ? "serviceFees"
+            : "internetFee";
+    form.setValue(flatKey, nextValue, { shouldDirty: true, shouldValidate: true });
+    setManualFeeFields((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+    setPendingNormalizeDiffs(null);
+    setPricingBreakdown((prev) => {
+      if (!prev) return null;
+      const next: ApartmentPricingBreakdown = { ...prev };
+      if (key === "serviceFee" && next.serviceFee) {
+        next.serviceFee = {
+          ...next.serviceFee,
+          source: "manual",
+          display: nextValue,
+          needsReview: false,
+        };
+      } else if (key !== "serviceFee" && next[key]) {
+        next[key] = { ...next[key]!, source: "manual", display: nextValue };
+      }
+      return next;
+    });
+    if (key === "serviceFee") setNeedsReview(false);
+    setPricingSource((prev) => (prev === "auto_seo" ? "mixed" : prev || "manual"));
+  };
+
+  const runSeoFeeExtraction = () =>
+    extractFeesFromSeoContent({
+      aiContent: {
+        description:
+          form.getValues("listingSummary") || apartment?.aiContent?.description,
+        highlights:
+          form.getValues("highlights") || apartment?.aiContent?.highlights,
+        seoDescription:
+          form.getValues("seoDescription") || apartment?.aiContent?.seoDescription,
+      },
+      details: form.getValues("details") || apartment?.details,
+    });
+
+  const applyFeeMergeResult = (
+    current: FeeValuesState,
+    merged: ReturnType<typeof mergeExtractedFeesIntoForm>,
+    sourceExcerpts: string[],
+  ) => {
+    setUndoFeeSnapshot({
+      values: current,
+      pricingBreakdown,
+      pricingSource,
+      needsReview,
+      sourceExcerpts: feeSourceExcerpts,
+    });
+    form.setValue("electricityFee", merged.values.electricityFee, {
+      shouldDirty: true,
+      shouldValidate: true,
+    });
+    form.setValue("waterFee", merged.values.waterFee, {
+      shouldDirty: true,
+      shouldValidate: true,
+    });
+    form.setValue("serviceFees", merged.values.serviceFees, {
+      shouldDirty: true,
+      shouldValidate: true,
+    });
+    form.setValue("internetFee", merged.values.internetFee, {
+      shouldDirty: true,
+      shouldValidate: true,
+    });
+    setPricingBreakdown(merged.pricingBreakdown);
+    setPricingSource(merged.pricingSource);
+    setNeedsReview(merged.needsReview);
+    setFeeSourceExcerpts(sourceExcerpts);
+    setPendingNormalizeDiffs(null);
+  };
+
+  const handleAutoFillFeesFromSeo = () => {
+    const extracted = runSeoFeeExtraction();
+    if (extracted.foundCount === 0) {
+      toast({
+        title: "Không tìm thấy chi phí trong SEO/tin gốc",
+        description:
+          "Vui lòng nhập nội dung chi phí vào bài viết SEO hoặc tin gốc trước khi tự điền.",
+      });
+      return;
+    }
+    const current = getCurrentFeeValues();
+    const merged = mergeExtractedFeesIntoForm({
+      current,
+      currentBreakdown: pricingBreakdown,
+      manualFields: manualFeeFields,
+      extracted,
+      mode: "fill_empty",
+    });
+    if (merged.filledFields.length === 0) {
+      toast({
+        title: "Không có ô nào được thay đổi",
+        description:
+          merged.skippedManualFields.length > 0
+            ? "Các ô đã được sửa tay hoặc đã có dữ liệu nên được giữ nguyên."
+            : "Các ô có chi phí đều đã được điền sẵn. Dùng 'Chuẩn hoá lại tất cả từ SEO' nếu muốn cập nhật lại.",
+      });
+      return;
+    }
+    applyFeeMergeResult(current, merged, extracted.sourceExcerpts);
+    toast({
+      title: `Đã tự điền ${merged.filledFields.length} khoản chi phí`,
+      description: merged.needsReview
+        ? "Có cụm chi phí gộp mơ hồ cần kiểm tra lại (nhãn 'Cần kiểm tra')."
+        : "Đã giữ nguyên các ô đã sửa tay. Bạn có thể bấm Hoàn tác nếu cần.",
+      className: "bg-[#F3F7F5] text-[#1F352C] border-[#D4E2DC]",
+    });
+  };
+
+  const handlePreviewNormalizeAllFees = () => {
+    const extracted = runSeoFeeExtraction();
+    if (extracted.foundCount === 0) {
+      toast({
+        title: "Không tìm thấy chi phí để chuẩn hoá",
+        description:
+          "Nội dung SEO và tin gốc chưa có mức phí rõ ràng để chuẩn hoá lại.",
+      });
+      return;
+    }
+    const current = getCurrentFeeValues();
+    const merged = mergeExtractedFeesIntoForm({
+      current,
+      currentBreakdown: pricingBreakdown,
+      manualFields: manualFeeFields,
+      extracted,
+      mode: "normalize_all",
+    });
+    const hasDiff = merged.diffs.some((d) => d.changed || d.skippedManual);
+    if (!hasDiff) {
+      setPendingNormalizeDiffs(null);
+      toast({
+        title: "Dữ liệu đã chuẩn hoá",
+        description: "4 ô chi phí hiện tại đã khớp với nội dung SEO.",
+      });
+      return;
+    }
+    setFeeSourceExcerpts(extracted.sourceExcerpts);
+    setPendingNormalizeDiffs(merged.diffs);
+  };
+
+  const handleConfirmNormalizeAllFees = () => {
+    const extracted = runSeoFeeExtraction();
+    const current = getCurrentFeeValues();
+    const merged = mergeExtractedFeesIntoForm({
+      current,
+      currentBreakdown: pricingBreakdown,
+      manualFields: manualFeeFields,
+      extracted,
+      mode: "normalize_all",
+    });
+    applyFeeMergeResult(current, merged, extracted.sourceExcerpts);
+    toast({
+      title: `Đã chuẩn hoá ${merged.filledFields.length} khoản chi phí`,
+      description: merged.needsReview
+        ? "Vui lòng kiểm tra lại khoản có nhãn 'Cần kiểm tra' trước khi lưu."
+        : "Đã cập nhật định dạng chuẩn. Bạn có thể bấm Hoàn tác bất kỳ lúc nào.",
+      className: "bg-[#F3F7F5] text-[#1F352C] border-[#D4E2DC]",
+    });
+  };
+
+  const handleUndoFeeAutoFill = () => {
+    if (!undoFeeSnapshot) return;
+    form.setValue("electricityFee", undoFeeSnapshot.values.electricityFee, {
+      shouldDirty: true,
+      shouldValidate: true,
+    });
+    form.setValue("waterFee", undoFeeSnapshot.values.waterFee, {
+      shouldDirty: true,
+      shouldValidate: true,
+    });
+    form.setValue("serviceFees", undoFeeSnapshot.values.serviceFees, {
+      shouldDirty: true,
+      shouldValidate: true,
+    });
+    form.setValue("internetFee", undoFeeSnapshot.values.internetFee, {
+      shouldDirty: true,
+      shouldValidate: true,
+    });
+    setPricingBreakdown(undoFeeSnapshot.pricingBreakdown);
+    setPricingSource(undoFeeSnapshot.pricingSource);
+    setNeedsReview(undoFeeSnapshot.needsReview);
+    setFeeSourceExcerpts(undoFeeSnapshot.sourceExcerpts);
+    setUndoFeeSnapshot(null);
+    setPendingNormalizeDiffs(null);
+  };
 
   const fillFeesFromDescription = (
     aiDescription?: string,
@@ -1143,6 +1386,16 @@ export default function ApartmentForm({
             : normalizeHighlights(currentAiContent.highlights),
       };
 
+      const normalizedFees = normalizeApartmentFeesForSave({
+        serviceFees: values.serviceFees,
+        electricityFee: values.electricityFee,
+        waterFee: values.waterFee,
+        internetFee: values.internetFee,
+        pricingSource,
+        needsReview,
+        pricingBreakdown,
+      });
+
       const adminPayload = {
         title: values.title,
         sourceCode: values.sourceCode || "",
@@ -1153,10 +1406,17 @@ export default function ApartmentForm({
         price: values.price,
         commission: values.commission,
         details: values.details,
-        serviceFees: values.serviceFees,
-        electricityFee: values.electricityFee,
-        waterFee: values.waterFee,
-        internetFee: values.internetFee,
+        serviceFees: normalizedFees.serviceFees,
+        electricityFee: normalizedFees.electricityFee,
+        waterFee: normalizedFees.waterFee,
+        internetFee: normalizedFees.internetFee,
+        ...(normalizedFees.pricingSource
+          ? { pricingSource: normalizedFees.pricingSource }
+          : {}),
+        needsReview: normalizedFees.needsReview,
+        ...(normalizedFees.pricingBreakdown !== null
+          ? { pricingBreakdown: normalizedFees.pricingBreakdown }
+          : {}),
         deposit: values.deposit,
         minimumLease: values.minimumLease,
         availabilityCheckedAt: values.availabilityCheckedAt,
@@ -1695,10 +1955,34 @@ export default function ApartmentForm({
                     />
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    Các khoản điện, nước, mạng &amp; dịch vụ giữ trực tiếp trong ô Thông tin căn hộ (AI sẽ tự tóm tắt khi tạo nội dung SEO). Nút “Điền nhanh” chỉ gợi ý vào các ô đang trống.
+                    Dùng bảng 4 khoản chi phí ngay bên dưới để trích xuất và chuẩn hoá điện, nước, dịch vụ, wifi từ nội dung SEO AI hoặc tin gốc.
                   </p>
                 </CardContent>
               </Card>
+            )}
+
+            {mode === "admin" && (
+              <ApartmentFeePanel
+                values={{
+                  electricityFee: form.watch("electricityFee") || "",
+                  waterFee: form.watch("waterFee") || "",
+                  serviceFees: form.watch("serviceFees") || "",
+                  internetFee: form.watch("internetFee") || "",
+                }}
+                pricingBreakdown={pricingBreakdown}
+                pricingSource={pricingSource}
+                needsReview={needsReview}
+                manualFields={manualFeeFields}
+                sourceExcerpts={feeSourceExcerpts}
+                canUndo={Boolean(undoFeeSnapshot)}
+                pendingNormalizeDiffs={pendingNormalizeDiffs}
+                onFieldChange={handleFeeFieldChange}
+                onAutoFillEmpty={handleAutoFillFeesFromSeo}
+                onPreviewNormalizeAll={handlePreviewNormalizeAllFees}
+                onConfirmNormalizeAll={handleConfirmNormalizeAllFees}
+                onCancelNormalizeAll={() => setPendingNormalizeDiffs(null)}
+                onUndo={handleUndoFeeAutoFill}
+              />
             )}
 
             {mode === "admin" && (

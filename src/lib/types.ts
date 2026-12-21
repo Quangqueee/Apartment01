@@ -35,6 +35,39 @@ export interface AiContent {
   updatedAt?: FirestoreTimestampLike | string | number | null;
 }
 
+export type PricingSource = "manual" | "auto_seo" | "mixed";
+export type FeeFieldKey = "electricity" | "water" | "serviceFee" | "wifi";
+
+export interface ServiceFeeBreakdownItem {
+  label: string;
+  amount: number | null; // VND; null for non-numeric ("Miễn phí", "Giá dân", etc.)
+  unit: string; // Normalized: "/người", "/phòng", "/tháng", "/xe", "/thẻ", "/lần", "/con", ""
+  display: string; // e.g. "150.000đ/người", "Miễn phí"
+  rawText: string; // Original snippet from SEO/details
+  ambiguous?: boolean; // true when bundled across core categories (e.g. "nước + dịch vụ 200k/ng")
+  sameUnitAsPrimary?: boolean;
+}
+
+export interface FeeFieldMeta {
+  amount: number | null;
+  unit: string; // Normalized: "/kWh", "/m³", "/người", "/phòng", "/tháng", ""
+  display: string; // Normalized display string, e.g. "4.000đ/kWh", "Miễn phí", "Giá dân"
+  source: "manual" | "auto_seo";
+  needsReview?: boolean;
+  rawText?: string;
+}
+
+export interface ApartmentPricingBreakdown {
+  electricity?: FeeFieldMeta;
+  water?: FeeFieldMeta;
+  serviceFee?: FeeFieldMeta & {
+    breakdown: ServiceFeeBreakdownItem[];
+    otherUnitCount: number;
+  };
+  wifi?: FeeFieldMeta;
+  reviewReasons?: string[];
+}
+
 export interface ApartmentSyncMeta {
   originType: "local" | "partner";
   originSiteId: string;
@@ -78,6 +111,9 @@ export interface Apartment {
   electricityFee?: string;
   waterFee?: string;
   internetFee?: string; // Chi phí mạng / Wifi
+  pricingSource?: PricingSource;
+  needsReview?: boolean;
+  pricingBreakdown?: ApartmentPricingBreakdown | null;
   deposit?: string;
   minimumLease?: string;
   availabilityCheckedAt?: string; // yyyy-MM-dd, confirmed by staff
