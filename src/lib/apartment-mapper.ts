@@ -163,6 +163,7 @@ export const toApartmentCardPayload = (apt: Apartment): Apartment =>
     availabilityCheckedAt: apt.availabilityCheckedAt,
     expectedAvailableDate: apt.expectedAvailableDate,
     manualUnconfirmed: apt.manualUnconfirmed,
+    isFeatured: Boolean(apt.isFeatured),
     aiContent: apt.aiContent
       ? {
           seoTitle: cleanSeoTitle(

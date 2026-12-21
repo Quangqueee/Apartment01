@@ -4,9 +4,12 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { X } from "lucide-react";
 import { APARTMENT_CATEGORIES, ROOM_TYPES } from "@/lib/constants";
 import {
+  getAvailabilityFilterLabel,
+  normalizeAvailabilityFilter,
+} from "@/lib/apartment-availability";
+import {
   parsePriceRange,
   PRICE_FILTER_MIN,
-  PRICE_FILTER_MAX,
 } from "@/lib/price-range";
 
 type SearchTag = {
@@ -24,11 +27,11 @@ const getCategoryLabel = (value: string) =>
 const formatPriceTag = (priceParam: string) => {
   const range = parsePriceRange(priceParam);
   const hasMin = range.min > PRICE_FILTER_MIN;
-  const hasMax = range.max !== null && range.max < PRICE_FILTER_MAX;
+  const hasMax = range.max !== null;
 
-  if (hasMin && hasMax) return `Ngân sách: ${range.min} - ${range.max} triệu`;
-  if (hasMin) return `Ngân sách: từ ${range.min} triệu`;
-  if (hasMax) return `Ngân sách: đến ${range.max} triệu`;
+  if (hasMin && hasMax) return `Ngân sách: ${range.min} – ${range.max} tr/tháng`;
+  if (hasMin) return `Ngân sách: từ ${range.min} tr/tháng`;
+  if (hasMax) return `Ngân sách: đến ${range.max} tr/tháng`;
   return "Ngân sách";
 };
 
@@ -44,6 +47,9 @@ export default function SearchFilterTags() {
   const roomTypes =
     searchParams.get("roomType")?.split(",").filter(Boolean) || [];
   const price = searchParams.get("price") || "";
+  const availability = normalizeAvailabilityFilter(
+    searchParams.get("available"),
+  );
 
   const tags: SearchTag[] = [];
 
@@ -102,6 +108,16 @@ export default function SearchFilterTags() {
     });
   });
 
+  if (availability !== "any") {
+    tags.push({
+      id: "available",
+      label: getAvailabilityFilterLabel(availability),
+      remove: (params) => {
+        params.delete("available");
+      },
+    });
+  }
+
   if (price) {
     tags.push({
       id: "price",
@@ -119,29 +135,31 @@ export default function SearchFilterTags() {
     params.delete("cursor");
     params.delete("before");
     const queryString = params.toString();
-    router.push(queryString ? `/tim-kiem?${queryString}` : "/tim-kiem");
+    router.push(queryString ? `/tim-kiem?${queryString}` : "/tim-kiem", {
+      scroll: false,
+    });
   };
 
   if (tags.length === 0) return null;
 
   return (
-    <div className="mb-3 flex flex-wrap items-center gap-2 overflow-x-hidden">
+    <div className="mb-4 flex flex-wrap items-center gap-2 overflow-x-hidden">
       {tags.map((tag) => (
         <button
           key={tag.id}
           type="button"
           onClick={() => applyParams(tag.remove)}
-          className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[#cda533]/30 bg-white px-3 py-1 text-xs font-semibold text-gray-800 shadow-sm transition-colors hover:border-[#cda533] hover:bg-[#cda533]/10"
+          className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-stone-200 bg-[#faf9f6] px-3 py-1 text-xs font-semibold text-stone-800 transition-colors hover:border-[#1B3A2F]/40 hover:bg-[#1B3A2F]/[0.06]"
         >
           <span className="truncate">{tag.label}</span>
-          <X className="h-3.5 w-3.5 shrink-0 text-gray-400" />
+          <X className="h-3.5 w-3.5 shrink-0 text-stone-400" />
         </button>
       ))}
       {tags.length > 1 && (
         <button
           type="button"
-          onClick={() => router.push("/tim-kiem")}
-          className="inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-bold uppercase tracking-widest text-red-500 transition-colors hover:bg-red-50"
+          onClick={() => router.push("/tim-kiem", { scroll: false })}
+          className="inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold text-stone-500 underline underline-offset-4 transition-colors hover:text-stone-900"
         >
           Xóa tất cả
         </button>

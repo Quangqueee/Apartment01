@@ -12,6 +12,7 @@ import {
   ChevronUp,
   Copy,
   ExternalLink,
+  Eye,
   Hash,
   Loader2,
   Lock,
@@ -23,6 +24,8 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ExpectedDatePill } from "@/components/admin/expected-date-pill";
+import { TelesaleApartmentQuickPopover } from "@/components/admin/telesale-apartment-quick-popover";
 import {
   ADMIN_PATH,
   ROOM_TYPES,
@@ -670,9 +673,28 @@ function TelesaleGroupCardInner({
                         <span className="font-mono text-[11px] font-semibold text-slate-500">
                           {publicCode}
                         </span>
-                        <span className="truncate font-semibold text-slate-900">
-                          {apt.address || apt.title}
-                        </span>
+                        <TelesaleApartmentQuickPopover
+                          apt={apt}
+                          availabilityLabel={avail.label}
+                          availabilityDotClass={avail.dotClass}
+                          availabilityTextClass={avail.textClass}
+                          onCopyText={onCopyText}
+                          trigger={
+                            <button
+                              type="button"
+                              className="group/preview inline-flex max-w-full items-center gap-1.5 truncate text-left font-semibold text-slate-900 lg:hover:text-amber-700 lg:cursor-pointer"
+                              title="Bấm xem nhanh thông tin & ảnh căn hộ"
+                            >
+                              <span className="truncate lg:underline-offset-2 lg:group-hover/preview:underline">
+                                {apt.address || apt.title}
+                              </span>
+                              <span className="hidden lg:inline-flex shrink-0 items-center gap-0.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 transition-colors group-hover/preview:bg-amber-100 group-hover/preview:text-amber-800">
+                                <Eye className="h-2.5 w-2.5" />
+                                Xem nhanh
+                              </span>
+                            </button>
+                          }
+                        />
                         <span className="text-slate-500">
                           {catMeta.shortLabel} · {getRoomLabel(apt.roomType)} ·{" "}
                           {apt.area}m² · {apt.district}
@@ -748,49 +770,18 @@ function TelesaleGroupCardInner({
                         )}
 
                         {onUpdateExpectedDate && (
-                          <label
-                            title="Dự kiến ngày trống (mốc 20 ngày còn trống sẽ tự tính từ ngày này)"
-                            className={cn(
-                              "inline-flex h-7 items-center gap-1 rounded-md border px-1.5 text-[11px] font-medium",
-                              apt.expectedAvailableDate
-                                ? "border-sky-300 bg-sky-50 text-sky-900"
-                                : "border-slate-200 bg-white text-slate-500",
-                            )}
-                          >
-                            <span className="hidden sm:inline text-[10px] font-semibold">
-                              DK:
-                            </span>
-                            <input
-                              type="date"
-                              value={apt.expectedAvailableDate || ""}
-                              disabled={isRowBusy}
-                              onChange={(e) =>
-                                void onUpdateExpectedDate({
-                                  apartmentId: apt.id,
-                                  expectedAvailableDate: e.target.value,
-                                  group,
-                                })
-                              }
-                              className="h-5 w-[108px] bg-transparent text-[11px] font-medium outline-none cursor-pointer"
-                            />
-                            {apt.expectedAvailableDate && (
-                              <button
-                                type="button"
-                                disabled={isRowBusy}
-                                onClick={() =>
-                                  void onUpdateExpectedDate({
-                                    apartmentId: apt.id,
-                                    expectedAvailableDate: "",
-                                    group,
-                                  })
-                                }
-                                title="Xoá ngày dự kiến trống"
-                                className="text-sky-600 hover:text-rose-600"
-                              >
-                                <X className="h-3 w-3" />
-                              </button>
-                            )}
-                          </label>
+                          <ExpectedDatePill
+                            compact
+                            value={apt.expectedAvailableDate}
+                            disabled={isRowBusy}
+                            onChange={(nextIso) =>
+                              onUpdateExpectedDate({
+                                apartmentId: apt.id,
+                                expectedAvailableDate: nextIso,
+                                group,
+                              })
+                            }
+                          />
                         )}
 
                         <button

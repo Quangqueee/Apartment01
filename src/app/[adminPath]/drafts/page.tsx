@@ -30,6 +30,7 @@ import {
   Send,
   Sparkles,
   Trash2,
+  X,
   XCircle,
   Zap,
 } from "lucide-react";
@@ -42,7 +43,6 @@ import {
 } from "@/app/actions";
 import {
   notifyPartnerStatusChangeClient,
-  pushApartmentsBatchClient,
   saveAdminApartmentClient,
   syncDuplicateApartmentQuickClient,
 } from "@/lib/apartments-write-client";
@@ -59,7 +59,10 @@ import type {
   FeatureTag,
   RoomType,
 } from "@/lib/types";
-import { removeAdminBroadCacheItem } from "@/lib/admin-apartments-client";
+import {
+  patchAdminBroadCacheItem,
+  removeAdminBroadCacheItem,
+} from "@/lib/admin-apartments-client";
 import {
   readDraftInboxClientCache,
   recomputeDraftInboxStats,
@@ -342,8 +345,10 @@ export default function AdminDraftInboxPage() {
   const [deleteConfirmText, setDeleteConfirmText] = useState("");
 
   const [bulkDialog, setBulkDialog] = useState<BulkDialogState>(null);
-  const [bulkDeleteLive, setBulkDeleteLive] = useState(false);
-  const [bulkConfirmText, setBulkConfirmText] = useState("");
+  const [bulkProgress, setBulkProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
 
   const [quickApproveWithAi, setQuickApproveWithAi] = useState(true);
   const [quickApproveCheckLiveDup, setQuickApproveCheckLiveDup] = useState(true);
@@ -644,26 +649,41 @@ export default function AdminDraftInboxPage() {
     };
   }, [displayedItems, user, isAdmin]);
 
-  // Tính danh sách "Gợi ý Push" khớp sạch (đúng 1 căn live, không lệch giá/SĐT) để cho phép Push nhanh tất cả
+  // Tính danh sách "Gợi ý Push" khớp sạch (đúng 1 căn live, đủ full ảnh, không lệch giá/SĐT) để cho phép Push nhanh
   const quickPushSummary = useMemo(() => {
     const cleanMatches: Array<{
       draftItem: DraftInboxItem;
       target: NonNullable<DraftInboxItem["duplicateWarnings"]>[number];
     }> = [];
     let skippedCount = 0;
+    let partialImageCount = 0;
 
     for (const item of filteredItems) {
       if (item.reviewStatus !== "pending" || item.entryType !== "push_suggestion") {
         continue;
       }
       const liveTargets = (item.duplicateWarnings || []).filter(
-        (d) => Boolean(d.id && !d.id.startsWith("tp_") && !deletedAptIds.has(d.id)),
+        (d) =>
+          Boolean(
+            d.id &&
+              !d.id.startsWith("tp_") &&
+              !deletedAptIds.has(d.id) &&
+              !pushedAptIds.has(d.id),
+          ),
       );
       if (liveTargets.length !== 1) {
         skippedCount += 1;
         continue;
       }
       const target = liveTargets[0];
+      const matchImgCount = Number(target.imageMatchCount ?? item.imageMatchCount ?? 0);
+      const totalImgCount = Number(item.downloadedImageCount || 0);
+      if (matchImgCount > 0 && totalImgCount > 0 && matchImgCount < totalImgCount) {
+        skippedCount += 1;
+        partialImageCount += 1;
+        continue;
+      }
+
       const oldPhone = (target.landlordPhoneNumber || "").trim();
       const newPhone = (item.apartment.landlordPhoneNumber || "").trim();
       const wasAutoFilled = item.autoPhoneBackfilled?.apartmentId === target.id;
@@ -683,107 +703,153 @@ export default function AdminDraftInboxPage() {
       }
       cleanMatches.push({ draftItem: item, target });
     }
-    return { cleanMatches, skippedCount };
-  }, [filteredItems, deletedAptIds]);
+    const selectedCleanMatches = cleanMatches.filter((m) =>
+      selectedIds.has(m.draftItem.id),
+    );
+    return { cleanMatches, selectedCleanMatches, skippedCount, partialImageCount };
+  }, [filteredItems, deletedAptIds, pushedAptIds, selectedIds]);
 
-  const handleBatchQuickPushClean = useCallback(async () => {
-    if (!user || batchQuickPushing || quickPushSummary.cleanMatches.length === 0) {
-      return;
-    }
-    setBatchQuickPushing(true);
-    try {
-      const targets = quickPushSummary.cleanMatches;
-      const aptIds = Array.from(new Set(targets.map((t) => t.target.id)));
-      const pushRes = await pushApartmentsBatchClient(aptIds);
-      if ("error" in pushRes && pushRes.error) {
-        toast({
-          variant: "destructive",
-          title: "Push nhanh hàng loạt thất bại",
-          description: pushRes.error,
-        });
+  const handleBatchQuickPushClean = useCallback(
+    async (
+      overrideTargets?: Array<{
+        draftItem: DraftInboxItem;
+        target: NonNullable<DraftInboxItem["duplicateWarnings"]>[number];
+      }>,
+    ) => {
+      const targets = overrideTargets ?? quickPushSummary.cleanMatches;
+      if (!user || batchQuickPushing || targets.length === 0) {
         return;
       }
+      setBatchQuickPushing(true);
+      try {
+        const token = await user.getIdToken();
+        const CHUNK_SIZE = 200;
+        const pushedAptSet = new Set<string>();
+        const missingAptSet = new Set<string>();
+        const resolvedMap = new Map<
+          string,
+          { apartmentId: string; publicNumber: number | null }
+        >();
+        let failedCount = 0;
 
-      await revalidateApartmentCacheAction(
-        aptIds.length <= 50 ? aptIds : undefined,
-      ).catch(() => {});
-      void notifyPartnerStatusChangeClient({
-        apartmentIds: aptIds,
-        action: "push",
-        nextState: "available",
-      });
+        for (let i = 0; i < targets.length; i += CHUNK_SIZE) {
+          const chunk = targets.slice(i, i + CHUNK_SIZE);
+          const res = await fetch("/api/draft-inbox/batch-push", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              items: chunk.map(({ draftItem, target }) => ({
+                draftId: draftItem.id,
+                apartmentId: target.id,
+                publicNumber: target.publicNumber ?? null,
+                reviewNotes: "Push nhanh (khớp sạch · làm mới 20 ngày)",
+              })),
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(data?.error || "Push nhanh hàng loạt thất bại.");
+          }
+          for (const id of data.pushedApartmentIds || []) pushedAptSet.add(id);
+          for (const id of data.missingApartmentIds || []) missingAptSet.add(id);
+          for (const r of data.resolvedDrafts || []) {
+            resolvedMap.set(r.draftId, {
+              apartmentId: r.apartmentId,
+              publicNumber: r.publicNumber ?? null,
+            });
+          }
+          failedCount += Array.isArray(data.failedDrafts) ? data.failedDrafts.length : 0;
+        }
 
-      const token = await user.getIdToken();
-      const CONCURRENCY = 8;
-      for (let i = 0; i < targets.length; i += CONCURRENCY) {
-        await Promise.all(
-          targets.slice(i, i + CONCURRENCY).map(({ draftItem, target }) =>
-            fetch(`/api/draft-inbox/${encodeURIComponent(draftItem.id)}`, {
-              method: "PATCH",
-              headers: {
-                "Content-Type": "application/json",
-                Authorization: `Bearer ${token}`,
-              },
-              body: JSON.stringify({
-                action: "record_feedback",
-                feedbackDecision: "confirmed_dup_push",
-                targetApartmentId: target.id,
-                targetPublicNumber: target.publicNumber ?? null,
-                resolveAs: "published",
-                reviewNotes: "Push nhanh tất cả (khớp sạch · làm mới 20 ngày)",
-              }),
-            }).catch(() => {}),
-          ),
-        );
+        const pushedAptIdsArr = Array.from(pushedAptSet);
+        if (pushedAptIdsArr.length > 0) {
+          void notifyPartnerStatusChangeClient({
+            apartmentIds: pushedAptIdsArr,
+            action: "push",
+            nextState: "available",
+          });
+          setPushedAptIds((prev) => {
+            const next = new Set(prev);
+            pushedAptIdsArr.forEach((id) => next.add(id));
+            return next;
+          });
+          pushedAptIdsArr.forEach((id) =>
+            patchAdminBroadCacheItem(id, {
+              status: "available",
+              manualUnconfirmed: false,
+            }),
+          );
+        }
+        if (missingAptSet.size > 0) {
+          setDeletedAptIds((prev) => {
+            const next = new Set(prev);
+            missingAptSet.forEach((id) => next.add(id));
+            return next;
+          });
+        }
+        if (resolvedMap.size > 0) {
+          const nextItems = items.map((it) => {
+            const resolved = resolvedMap.get(it.id);
+            if (!resolved) return it;
+            return {
+              ...it,
+              reviewStatus: "published" as const,
+              publishedApartmentId: resolved.apartmentId,
+              publishedPublicNumber: resolved.publicNumber,
+              feedbackDecision: "confirmed_dup_push" as DraftFeedbackDecision,
+            };
+          });
+          applyItemsAndSyncCache(nextItems);
+          setSelectedIds((prev) => {
+            const next = new Set(prev);
+            resolvedMap.forEach((_v, draftId) => next.delete(draftId));
+            return next;
+          });
+        }
+
+        const skipped = overrideTargets ? 0 : quickPushSummary.skippedCount;
+        const notes: string[] = [];
+        if (missingAptSet.size > 0) {
+          notes.push(`${missingAptSet.size} căn cũ không còn trên web`);
+        } else if (failedCount > 0) {
+          notes.push(`${failedCount} nháp chưa chốt được`);
+        }
+        if (skipped > 0) {
+          notes.push(`bỏ qua ${skipped} căn cần kiểm tra tay`);
+        }
+        toast({
+          title: `Đã push nhanh ${pushedAptIdsArr.length} căn khớp sạch!`,
+          description:
+            notes.length > 0
+              ? `Lưu ý: ${notes.join(" · ")}.`
+              : "Trạng thái đã chuyển sang Còn trống (làm mới 20 ngày) & gửi đề xuất push sang đối tác.",
+          className:
+            pushedAptIdsArr.length > 0
+              ? "bg-emerald-50 text-emerald-900 border-emerald-200"
+              : undefined,
+        });
+      } catch (err) {
+        toast({
+          variant: "destructive",
+          title: "Lỗi khi push nhanh hàng loạt",
+          description: err instanceof Error ? err.message : "Vui lòng thử lại.",
+        });
+      } finally {
+        setBatchQuickPushing(false);
       }
-
-      const resolvedMap = new Map(
-        targets.map((t) => [t.draftItem.id, t.target]),
-      );
-      setPushedAptIds((prev) => {
-        const next = new Set(prev);
-        aptIds.forEach((id) => next.add(id));
-        return next;
-      });
-      const nextItems = items.map((it) => {
-        const matched = resolvedMap.get(it.id);
-        if (!matched) return it;
-        return {
-          ...it,
-          reviewStatus: "published" as const,
-          publishedApartmentId: matched.id,
-          publishedPublicNumber: matched.publicNumber ?? null,
-          feedbackDecision: "confirmed_dup_push" as DraftFeedbackDecision,
-        };
-      });
-      applyItemsAndSyncCache(nextItems);
-
-      const skipped = quickPushSummary.skippedCount;
-      toast({
-        title: `Đã push nhanh ${aptIds.length} căn khớp sạch!`,
-        description:
-          skipped > 0
-            ? `Bỏ qua ${skipped} căn có lệch giá/SĐT hoặc trùng nhiều căn để bạn kiểm tra tay.`
-            : "Trạng thái đã chuyển sang Còn trống (làm mới 20 ngày) & gửi đề xuất push sang đối tác.",
-        className: "bg-emerald-50 text-emerald-900 border-emerald-200",
-      });
-    } catch (err) {
-      toast({
-        variant: "destructive",
-        title: "Lỗi khi push nhanh hàng loạt",
-        description: err instanceof Error ? err.message : "Vui lòng thử lại.",
-      });
-    } finally {
-      setBatchQuickPushing(false);
-    }
-  }, [
-    user,
-    batchQuickPushing,
-    quickPushSummary,
-    items,
-    applyItemsAndSyncCache,
-    toast,
-  ]);
+    },
+    [
+      user,
+      batchQuickPushing,
+      quickPushSummary,
+      items,
+      applyItemsAndSyncCache,
+      toast,
+    ],
+  );
 
   const allVisibleSelected =
     filteredItems.length > 0 &&
@@ -816,24 +882,29 @@ export default function AdminDraftInboxPage() {
         resolveAs?: "published" | "dismissed";
         reviewNotes?: string;
       },
-    ) => {
-      if (!user) return;
+    ): Promise<boolean> => {
+      if (!user) return false;
       try {
         const token = await user.getIdToken();
-        await fetch(`/api/draft-inbox/${encodeURIComponent(draftItem.id)}`, {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
+        const res = await fetch(
+          `/api/draft-inbox/${encodeURIComponent(draftItem.id)}`,
+          {
+            method: "PATCH",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              action: "record_feedback",
+              feedbackDecision,
+              ...opts,
+            }),
           },
-          body: JSON.stringify({
-            action: "record_feedback",
-            feedbackDecision,
-            ...opts,
-          }),
-        });
+        );
+        return res.ok;
       } catch {
         // Không làm gián đoạn thao tác chính của admin nếu ghi feedback lỗi mạng nhẹ
+        return false;
       }
     },
     [user],
@@ -868,10 +939,14 @@ export default function AdminDraftInboxPage() {
           });
           return;
         }
-        await revalidateApartmentCacheAction(aptId).catch(() => {});
+        void revalidateApartmentCacheAction(aptId).catch(() => {});
 
         const doneParts: string[] = [];
         if (pushToTop) {
+          patchAdminBroadCacheItem(aptId, {
+            status: "available",
+            manualUnconfirmed: false,
+          });
           void notifyPartnerStatusChangeClient({
             apartmentIds: [aptId],
             action: "push",
@@ -897,14 +972,14 @@ export default function AdminDraftInboxPage() {
         const shouldResolve =
           Boolean(pushToTop) && draftItem.entryType === "push_suggestion";
 
-        await recordDraftFeedback(draftItem, decision, {
+        const feedbackOk = await recordDraftFeedback(draftItem, decision, {
           targetApartmentId: aptId,
           targetPublicNumber: publicNumber ?? null,
           resolveAs: shouldResolve ? "published" : undefined,
           reviewNotes: doneParts.join(" · "),
         });
 
-        if (shouldResolve) {
+        if (shouldResolve && feedbackOk) {
           const nextItems = items.map((it) =>
             it.id === draftItem.id
               ? {
@@ -921,7 +996,10 @@ export default function AdminDraftInboxPage() {
 
         toast({
           title: `Đã cập nhật ${label}`,
-          description: doneParts.join(" · "),
+          description:
+            shouldResolve && !feedbackOk
+              ? `${doneParts.join(" · ")} (chưa chốt được thẻ nháp, vui lòng tải lại).`
+              : doneParts.join(" · "),
         });
       } catch (err) {
         toast({
@@ -1091,45 +1169,67 @@ export default function AdminDraftInboxPage() {
 
   const handleConfirmBulkDelete = useCallback(async () => {
     if (!user || !bulkDialog) return;
-    if (bulkDeleteLive && bulkConfirmText.trim().toUpperCase() !== "XOA") {
-      return;
-    }
     setBulkBusy(true);
     try {
       const token = await user.getIdToken();
-      const res = await fetch("/api/draft-inbox/bulk-delete", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          mode: bulkDialog.mode,
-          ids:
-            bulkDialog.mode === "ids" ? Array.from(selectedIds) : undefined,
-          batchId: bulkDialog.batchId,
-          deletePublishedApartments: bulkDeleteLive,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Không thể xóa hàng loạt.");
+      let totalDeletedDrafts = 0;
+      let totalDeletedImages = 0;
+
+      if (bulkDialog.mode === "ids") {
+        const allIds = Array.from(selectedIds);
+        const CHUNK_SIZE = 200;
+        setBulkProgress({ done: 0, total: allIds.length });
+        for (let i = 0; i < allIds.length; i += CHUNK_SIZE) {
+          const chunk = allIds.slice(i, i + CHUNK_SIZE);
+          const res = await fetch("/api/draft-inbox/bulk-delete", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              mode: "ids",
+              ids: chunk,
+              deletePublishedApartments: false,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || "Không thể xóa hàng loạt.");
+          totalDeletedDrafts += Number(data.deletedDrafts || 0);
+          totalDeletedImages += Number(data.deletedImages || 0);
+          setBulkProgress({
+            done: Math.min(i + chunk.length, allIds.length),
+            total: allIds.length,
+          });
+        }
+      } else {
+        const res = await fetch("/api/draft-inbox/bulk-delete", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            mode: bulkDialog.mode,
+            batchId: bulkDialog.batchId,
+            deletePublishedApartments: false,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Không thể xóa hàng loạt.");
+        totalDeletedDrafts = Number(data.deletedDrafts || 0);
+        totalDeletedImages = Number(data.deletedImages || 0);
+      }
+
       toast({
-        title: `Đã xóa ${data.deletedDrafts} bản nháp`,
-        description: [
-          data.deletedImages > 0
-            ? `Dọn ${data.deletedImages} ảnh Storage`
-            : "",
-          data.deletedApartments > 0
-            ? `Xóa ${data.deletedApartments} căn đã đăng`
-            : "",
-        ]
-          .filter(Boolean)
-          .join(" · ") || undefined,
+        title: `Đã xóa ${totalDeletedDrafts} bản nháp`,
+        description:
+          totalDeletedImages > 0
+            ? `Dọn ${totalDeletedImages} ảnh nháp không dùng cho căn live`
+            : "Giữ nguyên toàn bộ căn hộ đã đăng trên web",
         duration: 3000,
       });
       setBulkDialog(null);
-      setBulkDeleteLive(false);
-      setBulkConfirmText("");
       if (bulkDialog.mode === "batch") setBatchFilter("all");
       await loadDrafts({ bypassClientCache: true });
       if (storageStats) void checkStorageStats();
@@ -1141,12 +1241,11 @@ export default function AdminDraftInboxPage() {
       });
     } finally {
       setBulkBusy(false);
+      setBulkProgress(null);
     }
   }, [
     user,
     bulkDialog,
-    bulkDeleteLive,
-    bulkConfirmText,
     selectedIds,
     toast,
     loadDrafts,
@@ -2006,197 +2105,98 @@ export default function AdminDraftInboxPage() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-[1440px] space-y-5">
+    <div className="mx-auto w-full max-w-[1440px] space-y-4">
       {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <Inbox className="h-6 w-6 text-[#cda533]" />
-            <h1 className="text-2xl font-bold tracking-tight text-gray-900">
-              Hộp thư nháp (TP Source)
+            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#cda533]/12 text-[#b08615] ring-1 ring-[#cda533]/25">
+              <Inbox className="h-5 w-5" />
+            </span>
+            <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
+              Hộp thư nháp
             </h1>
             {counts.pending > 0 && (
-              <Badge className="bg-[#cda533] text-white hover:bg-[#b89228]">
+              <span className="inline-flex items-center rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-900">
                 {counts.pending} chờ duyệt
-              </Badge>
+              </span>
             )}
             {counts.withDuplicates > 0 && (
-              <Badge
-                variant="outline"
-                className="border-orange-300 bg-orange-50 text-orange-800"
-              >
-                <AlertTriangle className="mr-1 h-3 w-3" />
+              <span className="inline-flex items-center gap-1 rounded-full border border-orange-200 bg-orange-50 px-2.5 py-0.5 text-xs font-semibold text-orange-800">
+                <AlertTriangle className="h-3 w-3" />
                 {counts.withDuplicates} nghi trùng
-              </Badge>
+              </span>
             )}
           </div>
-          <p className="text-sm text-muted-foreground">
-            Căn hộ đồng bộ từ app Windows{" "}
-            <span className="font-medium text-gray-800">TPSourceSync</span>. Bấm{" "}
-            <span className="font-medium text-gray-800">Mở form duyệt đăng</span>{" "}
-            để rà soát/chạy AI SEO — khi xác nhận đăng sẽ tự động bắn sang website đối tác.
+          <p className="text-xs text-slate-500 sm:text-sm">
+            Đồng bộ từ <span className="font-medium text-slate-700">TPSourceSync</span> — duyệt nhanh hoặc mở form rà soát AI SEO, tự động gửi sang đối tác khi đăng.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           <Button
             variant="outline"
             size="sm"
+            className="h-9 rounded-lg border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50"
             onClick={() => void loadDrafts({ forceFresh: true })}
             disabled={fetching}
           >
             <RefreshCw
-              className={cn("mr-1.5 h-4 w-4", fetching && "animate-spin")}
+              className={cn("mr-1.5 h-3.5 w-3.5", fetching && "animate-spin")}
             />
             Làm mới
           </Button>
-          <Button size="sm" variant="outline" asChild>
+          <Button
+            size="sm"
+            className="h-9 rounded-lg bg-slate-900 text-xs font-semibold text-white hover:bg-slate-800"
+            asChild
+          >
             <Link href={`/${ADMIN_PATH}/apartments/new`}>
-              <Building2 className="mr-1.5 h-4 w-4 text-[#cda533]" />
+              <Building2 className="mr-1.5 h-3.5 w-3.5 text-[#e6c25b]" />
               Tạo thủ công
             </Link>
           </Button>
         </div>
       </div>
 
-      {/* Storage & cleanup bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white px-4 py-3 text-xs">
-        <div className="flex flex-wrap items-center gap-3 text-gray-700">
-          <span className="inline-flex items-center gap-1.5 font-semibold text-gray-900">
-            <HardDrive className="h-4 w-4 text-[#cda533]" />
-            Dung lượng ảnh nháp:
-          </span>
-          {storageStats ? (
-            <>
-              <span className="rounded-md bg-gray-100 px-2 py-0.5 font-mono font-semibold text-gray-900">
-                {formatBytesReadable(storageStats.totalBytes)} ({storageStats.totalFiles} file)
-              </span>
-              {storageStats.orphanFiles > 0 ? (
-                <span className="rounded-md bg-orange-50 px-2 py-0.5 font-medium text-orange-800">
-                  {storageStats.orphanFiles} ảnh mồ côi ({formatBytesReadable(storageStats.orphanBytes)})
-                </span>
-              ) : (
-                <span className="text-emerald-700">Không có ảnh mồ côi</span>
-              )}
-            </>
-          ) : (
-            <span className="text-gray-600">
-              Ước tính từ các bản nháp:{" "}
-              <strong className="font-mono text-gray-900">
-                {formatBytesReadable(totalUploadedBytes)}
-              </strong>
-            </span>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="h-7 text-xs"
-            disabled={checkingStorage}
-            onClick={() => void checkStorageStats()}
-          >
-            {checkingStorage && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
-            Quét Storage thực tế
-          </Button>
-          {storageStats && storageStats.orphanFiles > 0 && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-7 border-orange-300 bg-orange-50 text-xs text-orange-800 hover:bg-orange-100"
-              disabled={cleaningOrphans}
-              onClick={() => void handleCleanOrphans()}
-            >
-              {cleaningOrphans ? (
-                <Loader2 className="mr-1 h-3 w-3 animate-spin" />
-              ) : (
-                <Sparkles className="mr-1 h-3 w-3" />
-              )}
-              Dọn {storageStats.orphanFiles} ảnh mồ côi
-            </Button>
-          )}
-          {counts.withDuplicates > 0 && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-7 border-orange-200 text-xs text-orange-700 hover:bg-orange-50"
-              onClick={() => {
-                setBulkDeleteLive(false);
-                setBulkConfirmText("");
-                setBulkDialog({
-                  mode: "pending_duplicates",
-                  title: `Xóa ${counts.withDuplicates} nháp nghi trùng?`,
-                  description:
-                    "Xóa sạch tất cả bản nháp CHỜ DUYỆT có cảnh báo trùng với căn đã đăng trên web, kèm toàn bộ ảnh của chúng trên Firebase Storage.",
-                  count: counts.withDuplicates,
-                });
-              }}
-            >
-              <Trash2 className="mr-1 h-3 w-3" />
-              Xóa nháp nghi trùng ({counts.withDuplicates})
-            </Button>
-          )}
-          {counts.dismissed > 0 && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-7 border-red-200 text-xs text-red-700 hover:bg-red-50"
-              onClick={() => {
-                setBulkDeleteLive(false);
-                setBulkConfirmText("");
-                setBulkDialog({
-                  mode: "dismissed",
-                  title: `Xóa ${counts.dismissed} nháp đã bỏ qua?`,
-                  description:
-                    "Xóa vĩnh viễn toàn bộ bản nháp ở mục Đã bỏ qua và giải phóng ảnh trên Firebase Storage.",
-                  count: counts.dismissed,
-                });
-              }}
-            >
-              <Trash2 className="mr-1 h-3 w-3" />
-              Dọn mục bỏ qua ({counts.dismissed})
-            </Button>
-          )}
-        </div>
-      </div>
-
-      {/* Status tabs */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+      {/* Segmented Status Tabs */}
+      <div className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-slate-200/80 bg-slate-100/80 p-1.5">
         {(
           [
             {
               key: "pending",
               label: "Chờ duyệt",
               count: counts.pending,
-              ring: "border-amber-300 bg-amber-50/70 text-amber-900",
+              badgeClass: "bg-amber-100 text-amber-900",
+              activeClass: "bg-white text-slate-950 shadow-sm ring-1 ring-amber-300/80",
             },
             {
               key: "push_suggestions",
               label: "Gợi ý Push",
               count: counts.pushSuggestions || 0,
-              ring: "border-indigo-300 bg-indigo-50/80 text-indigo-900",
+              badgeClass: "bg-indigo-100 text-indigo-800",
+              activeClass: "bg-white text-indigo-950 shadow-sm ring-1 ring-indigo-300/80",
             },
             {
               key: "published",
-              label: "Đã đăng / Đã xử lý",
+              label: "Đã xử lý",
               count: counts.published,
-              ring: "border-emerald-300 bg-emerald-50/70 text-emerald-900",
+              badgeClass: "bg-emerald-100 text-emerald-800",
+              activeClass: "bg-white text-emerald-950 shadow-sm ring-1 ring-emerald-300/80",
             },
             {
               key: "dismissed",
               label: "Đã bỏ qua",
               count: counts.dismissed,
-              ring: "border-gray-300 bg-gray-100 text-gray-800",
+              badgeClass: "bg-slate-200/80 text-slate-700",
+              activeClass: "bg-white text-slate-900 shadow-sm ring-1 ring-slate-300",
             },
             {
               key: "all",
               label: "Tất cả",
               count: counts.total,
-              ring: "border-[#cda533] bg-[#cda533]/10 text-gray-900",
+              badgeClass: "bg-[#cda533]/15 text-[#8a6a12]",
+              activeClass: "bg-white text-slate-950 shadow-sm ring-1 ring-[#cda533]/70",
             },
           ] as const
         ).map((tab) => {
@@ -2207,91 +2207,125 @@ export default function AdminDraftInboxPage() {
               type="button"
               onClick={() => setStatusFilter(tab.key)}
               className={cn(
-                "flex items-center justify-between rounded-xl border bg-white px-4 py-3 text-left transition-all hover:border-gray-300",
-                active ? tab.ring : "border-gray-200 text-gray-700",
+                "flex flex-1 min-w-[120px] items-center justify-between gap-2 rounded-xl px-3.5 py-2 text-left text-xs font-semibold transition-all sm:text-sm",
+                active
+                  ? tab.activeClass
+                  : "text-slate-600 hover:bg-white/60 hover:text-slate-900",
               )}
             >
-              <span className="text-sm font-medium">{tab.label}</span>
-              <span className="text-xl font-bold tabular-nums">{tab.count}</span>
+              <span className="truncate">{tab.label}</span>
+              <span
+                className={cn(
+                  "rounded-full px-2 py-0.5 text-xs font-bold tabular-nums",
+                  active ? tab.badgeClass : "bg-slate-200/70 text-slate-600",
+                )}
+              >
+                {tab.count}
+              </span>
             </button>
           );
         })}
       </div>
 
-      {/* Filter bar */}
-      <div className="space-y-2.5 rounded-xl border border-gray-200 bg-white p-3">
-        <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center">
-          <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+      {/* Unified Filter, Storage & Batch Actions Panel */}
+      <div className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
+        {/* Row 1: Search & Filters */}
+        <div className="grid grid-cols-1 gap-2.5 p-3.5 md:grid-cols-12">
+          <div className="relative md:col-span-5">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <Input
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Tìm theo mã nguồn, địa chỉ, tên phòng, SĐT, mã đợt chạy..."
-              className="pl-9"
+              placeholder="Tìm mã nguồn, địa chỉ, tên phòng, SĐT, mã đợt..."
+              className="h-9 rounded-lg border-slate-200 bg-slate-50/60 pl-9 text-xs focus:bg-white sm:text-sm"
             />
           </div>
-          <Select value={districtFilter} onValueChange={setDistrictFilter}>
-            <SelectTrigger className="w-full lg:w-44">
-              <SelectValue placeholder="Tất cả quận" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">Tất cả quận</SelectItem>
-              {HANOI_DISTRICTS.map((d) => (
-                <SelectItem key={d} value={d}>
-                  {d}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Select value={batchFilter} onValueChange={setBatchFilter}>
-            <SelectTrigger className="w-full lg:w-56">
-              <SelectValue placeholder="Tất cả đợt chạy" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">Tất cả đợt chạy ({batches.length})</SelectItem>
-              {batches.map((b) => (
-                <SelectItem key={b.batchId} value={b.batchId}>
-                  {b.batchId} ({b.total} căn · {formatBytesReadable(b.uploadedBytes)})
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-gray-100 pt-2.5 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1 text-gray-500">
-              <Calendar className="h-3.5 w-3.5" />
-              Khoảng ngày:
-            </span>
-            <Input
+          <div className="md:col-span-2">
+            <Select value={districtFilter} onValueChange={setDistrictFilter}>
+              <SelectTrigger className="h-9 w-full rounded-lg border-slate-200 bg-slate-50/60 text-xs">
+                <SelectValue placeholder="Tất cả quận" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Tất cả quận</SelectItem>
+                {HANOI_DISTRICTS.map((d) => (
+                  <SelectItem key={d} value={d}>
+                    {d}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="md:col-span-2">
+            <Select value={batchFilter} onValueChange={setBatchFilter}>
+              <SelectTrigger className="h-9 w-full rounded-lg border-slate-200 bg-slate-50/60 text-xs">
+                <SelectValue placeholder="Tất cả đợt chạy" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Tất cả đợt ({batches.length})</SelectItem>
+                {batches.map((b) => (
+                  <SelectItem key={b.batchId} value={b.batchId}>
+                    {b.batchId} ({b.total} căn · {formatBytesReadable(b.uploadedBytes)})
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50/60 px-2.5 md:col-span-3">
+            <Calendar className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+            <input
               type="date"
               value={dateFrom}
               onChange={(e) => setDateFrom(e.target.value)}
-              className="h-8 w-36 text-xs"
+              aria-label="Từ ngày"
+              className="h-8 min-w-0 flex-1 bg-transparent text-xs text-slate-700 outline-none"
             />
-            <span className="text-gray-400">→</span>
-            <Input
+            <span className="text-slate-300">→</span>
+            <input
               type="date"
               value={dateTo}
               onChange={(e) => setDateTo(e.target.value)}
-              className="h-8 w-36 text-xs"
+              aria-label="Đến ngày"
+              className="h-8 min-w-0 flex-1 bg-transparent text-xs text-slate-700 outline-none"
             />
             {(dateFrom || dateTo) && (
-              <Button
+              <button
                 type="button"
-                variant="ghost"
-                size="sm"
-                className="h-8 px-2 text-xs"
                 onClick={() => {
                   setDateFrom("");
                   setDateTo("");
                 }}
+                title="Xóa lọc ngày"
+                className="rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
               >
-                Xóa ngày
-              </Button>
+                <X className="h-3.5 w-3.5" />
+              </button>
             )}
-            <label className="ml-2 inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-gray-200 px-2.5 py-1 text-gray-700 hover:bg-gray-50">
+          </div>
+        </div>
+
+        {/* Row 2: Toggles & Contextual Batch Actions */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/40 px-3.5 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            {filteredItems.length > 0 && (
+              <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 font-medium text-slate-700 hover:bg-slate-50">
+                <Checkbox
+                  checked={allVisibleSelected}
+                  onCheckedChange={toggleSelectAllVisible}
+                />
+                <span>Chọn tất cả ({filteredItems.length})</span>
+              </label>
+            )}
+            <label
+              className={cn(
+                "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 font-medium transition-colors",
+                onlyDuplicates
+                  ? "border-orange-300 bg-orange-50 text-orange-900"
+                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50",
+              )}
+            >
               <Checkbox
                 checked={onlyDuplicates}
                 onCheckedChange={(v) => setOnlyDuplicates(Boolean(v))}
@@ -2299,7 +2333,12 @@ export default function AdminDraftInboxPage() {
               <span>Chỉ hiện nghi trùng</span>
             </label>
             <label
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50/70 px-2.5 py-1 text-emerald-900 hover:bg-emerald-100/70"
+              className={cn(
+                "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 font-medium transition-colors",
+                quickApproveWithAi
+                  ? "border-emerald-200 bg-emerald-50/80 text-emerald-900"
+                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50",
+              )}
               title="Khi bấm Duyệt nhanh, tự động gọi AI viết tiêu đề & mô tả SEO chuẩn trước khi đăng."
             >
               <Checkbox
@@ -2307,17 +2346,39 @@ export default function AdminDraftInboxPage() {
                 onCheckedChange={(v) => setQuickApproveWithAi(Boolean(v))}
               />
               <Zap className="h-3.5 w-3.5 text-emerald-600" />
-              <span>Tự viết AI SEO khi duyệt nhanh</span>
+              <span>AI SEO khi duyệt nhanh</span>
             </label>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             {statusFilter === "push_suggestions" &&
+              quickPushSummary.selectedCleanMatches.length > 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-8 rounded-lg bg-indigo-600 text-xs font-semibold text-white hover:bg-indigo-700"
+                  disabled={batchQuickPushing || Boolean(pushingAptId)}
+                  onClick={() =>
+                    void handleBatchQuickPushClean(
+                      quickPushSummary.selectedCleanMatches,
+                    )
+                  }
+                >
+                  {batchQuickPushing ? (
+                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <ArrowUpToLine className="mr-1.5 h-3.5 w-3.5" />
+                  )}
+                  Push đã chọn ({quickPushSummary.selectedCleanMatches.length})
+                </Button>
+              )}
+            {statusFilter === "push_suggestions" &&
+              quickPushSummary.selectedCleanMatches.length === 0 &&
               quickPushSummary.cleanMatches.length > 0 && (
                 <Button
                   type="button"
                   size="sm"
-                  className="h-8 bg-indigo-600 text-xs font-semibold text-white hover:bg-indigo-700"
+                  className="h-8 rounded-lg bg-indigo-600 text-xs font-semibold text-white hover:bg-indigo-700"
                   disabled={batchQuickPushing || Boolean(pushingAptId)}
                   onClick={() => void handleBatchQuickPushClean()}
                 >
@@ -2326,20 +2387,23 @@ export default function AdminDraftInboxPage() {
                   ) : (
                     <ArrowUpToLine className="mr-1.5 h-3.5 w-3.5" />
                   )}
-                  Push nhanh tất cả khớp sạch ({quickPushSummary.cleanMatches.length})
+                  Push khớp sạch ({quickPushSummary.cleanMatches.length})
                 </Button>
               )}
             {statusFilter === "push_suggestions" &&
               quickPushSummary.skippedCount > 0 && (
-                <span className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2 py-1">
-                  Bỏ qua {quickPushSummary.skippedCount} căn lệch giá/SĐT hoặc trùng nhiều căn (kiểm tra tay)
+                <span className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-800">
+                  Bỏ qua {quickPushSummary.skippedCount} căn
+                  {quickPushSummary.partialImageCount > 0
+                    ? ` (${quickPushSummary.partialImageCount} trùng 1 phần ảnh)`
+                    : " lệch giá/SĐT"}
                 </span>
               )}
             {quickApprovableSelected.length > 0 && (
               <Button
                 type="button"
                 size="sm"
-                className="h-8 bg-emerald-600 text-xs font-semibold text-white hover:bg-emerald-700"
+                className="h-8 rounded-lg bg-emerald-600 text-xs font-semibold text-white hover:bg-emerald-700"
                 disabled={Boolean(batchQuickApproveState?.running)}
                 onClick={() => openBatchQuickApprove(quickApprovableSelected)}
               >
@@ -2354,7 +2418,7 @@ export default function AdminDraftInboxPage() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  className="h-8 border-emerald-300 bg-emerald-50 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                  className="h-8 rounded-lg border-emerald-300 bg-emerald-50 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
                   disabled={Boolean(batchQuickApproveState?.running)}
                   onClick={() => openBatchQuickApprove(quickApprovableVisible)}
                 >
@@ -2368,13 +2432,13 @@ export default function AdminDraftInboxPage() {
                 </Button>
               )}
             {skippedQuickApproveCount > 0 && statusFilter === "pending" && (
-              <div className="inline-flex h-8 items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2.5 text-xs text-amber-900">
+              <div className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 text-xs text-amber-900">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
-                <span>Đang tạm bỏ qua {skippedQuickApproveCount} căn lỗi/trùng</span>
+                <span>Tạm bỏ qua {skippedQuickApproveCount} căn</span>
                 <button
                   type="button"
                   onClick={() => setQuickApproveSkippedMap({})}
-                  className="ml-1 rounded bg-amber-200/70 px-1.5 py-0.5 text-[11px] font-semibold text-amber-950 hover:bg-amber-300"
+                  className="rounded bg-amber-200/80 px-1.5 py-0.5 text-[11px] font-semibold text-amber-950 hover:bg-amber-300"
                 >
                   Đặt lại
                 </button>
@@ -2385,10 +2449,8 @@ export default function AdminDraftInboxPage() {
                 type="button"
                 variant="outline"
                 size="sm"
-                className="h-8 border-red-300 bg-red-50 text-xs text-red-700 hover:bg-red-100"
+                className="h-8 rounded-lg border-rose-200 bg-rose-50 text-xs font-medium text-rose-700 hover:bg-rose-100"
                 onClick={() => {
-                  setBulkDeleteLive(false);
-                  setBulkConfirmText("");
                   setBulkDialog({
                     mode: "batch",
                     batchId: selectedBatchMeta.batchId,
@@ -2403,29 +2465,18 @@ export default function AdminDraftInboxPage() {
                 Xóa trọn đợt ({selectedBatchMeta.total})
               </Button>
             )}
-            {filteredItems.length > 0 && (
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-gray-200 px-2.5 py-1 text-gray-700 hover:bg-gray-50">
-                <Checkbox
-                  checked={allVisibleSelected}
-                  onCheckedChange={toggleSelectAllVisible}
-                />
-                <span>Chọn tất cả ({filteredItems.length})</span>
-              </label>
-            )}
             {selectedIds.size > 0 && (
               <Button
                 type="button"
                 variant="destructive"
                 size="sm"
-                className="h-8 text-xs"
+                className="h-8 rounded-lg text-xs font-semibold"
                 onClick={() => {
-                  setBulkDeleteLive(false);
-                  setBulkConfirmText("");
                   setBulkDialog({
                     mode: "ids",
                     title: `Xóa ${selectedIds.size} bản nháp đã chọn?`,
                     description:
-                      "Xóa khỏi Hộp thư nháp và giải phóng toàn bộ ảnh Storage của các bản nháp chưa đăng.",
+                      "Xóa khỏi Hộp thư nháp và giải phóng ảnh nháp không còn dùng cho căn live.",
                     count: selectedIds.size,
                     hasPublished: selectedItems.some(
                       (i) => i.reviewStatus === "published",
@@ -2435,6 +2486,108 @@ export default function AdminDraftInboxPage() {
               >
                 <Trash2 className="mr-1 h-3.5 w-3.5" />
                 Xóa đã chọn ({selectedIds.size})
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {/* Row 3: Slim Storage & Maintenance Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/80 px-3.5 py-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2 text-slate-600">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
+              <HardDrive className="h-3.5 w-3.5 text-[#cda533]" />
+              Storage nháp:
+            </span>
+            {storageStats ? (
+              <>
+                <span className="rounded-md bg-white px-2 py-0.5 font-mono font-semibold text-slate-800 ring-1 ring-slate-200/80">
+                  {formatBytesReadable(storageStats.totalBytes)} ({storageStats.totalFiles} file)
+                </span>
+                {storageStats.orphanFiles > 0 ? (
+                  <span className="rounded-md bg-orange-100/80 px-2 py-0.5 font-medium text-orange-800">
+                    {storageStats.orphanFiles} ảnh mồ côi ({formatBytesReadable(storageStats.orphanBytes)})
+                  </span>
+                ) : (
+                  <span className="font-medium text-emerald-700">Sạch ảnh mồ côi</span>
+                )}
+              </>
+            ) : (
+              <span>
+                Ước tính{" "}
+                <strong className="font-mono text-slate-800">
+                  {formatBytesReadable(totalUploadedBytes)}
+                </strong>
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 rounded-md px-2 text-[11px] font-medium text-slate-600 hover:bg-white hover:text-slate-900"
+              disabled={checkingStorage}
+              onClick={() => void checkStorageStats()}
+            >
+              {checkingStorage && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
+              Quét Storage
+            </Button>
+            {storageStats && storageStats.orphanFiles > 0 && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 rounded-md border-orange-300 bg-orange-50 px-2 text-[11px] text-orange-800 hover:bg-orange-100"
+                disabled={cleaningOrphans}
+                onClick={() => void handleCleanOrphans()}
+              >
+                {cleaningOrphans ? (
+                  <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                ) : (
+                  <Sparkles className="mr-1 h-3 w-3" />
+                )}
+                Dọn {storageStats.orphanFiles} ảnh mồ côi
+              </Button>
+            )}
+            {counts.withDuplicates > 0 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 rounded-md px-2 text-[11px] font-medium text-orange-700 hover:bg-orange-50"
+                onClick={() => {
+                  setBulkDialog({
+                    mode: "pending_duplicates",
+                    title: `Xóa ${counts.withDuplicates} nháp nghi trùng?`,
+                    description:
+                      "Xóa tất cả bản nháp CHỜ DUYỆT có cảnh báo trùng (giữ nguyên toàn bộ căn đã đăng trên web).",
+                    count: counts.withDuplicates,
+                  });
+                }}
+              >
+                <Trash2 className="mr-1 h-3 w-3" />
+                Xóa nghi trùng ({counts.withDuplicates})
+              </Button>
+            )}
+            {counts.dismissed > 0 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 rounded-md px-2 text-[11px] font-medium text-rose-700 hover:bg-rose-50"
+                onClick={() => {
+                  setBulkDialog({
+                    mode: "dismissed",
+                    title: `Xóa ${counts.dismissed} nháp đã bỏ qua?`,
+                    description:
+                      "Xóa vĩnh viễn toàn bộ bản nháp ở mục Đã bỏ qua và giải phóng ảnh nháp không còn dùng.",
+                    count: counts.dismissed,
+                  });
+                }}
+              >
+                <Trash2 className="mr-1 h-3 w-3" />
+                Dọn bỏ qua ({counts.dismissed})
               </Button>
             )}
           </div>
@@ -2495,45 +2648,49 @@ export default function AdminDraftInboxPage() {
               <div
                 key={item.id}
                 className={cn(
-                  "flex flex-col gap-4 rounded-xl border bg-white p-4 shadow-sm transition-shadow hover:shadow-md md:flex-row",
+                  "flex flex-col gap-4 rounded-2xl border bg-white p-4 shadow-[0_1px_3px_rgba(15,23,42,0.04)] transition-all hover:shadow-md md:flex-row",
                   checked
-                    ? "border-[#cda533] ring-1 ring-[#cda533]/40"
+                    ? "border-[#cda533] bg-[#cda533]/[0.02] ring-1 ring-[#cda533]/40"
                     : dupList.length > 0 && item.reviewStatus === "pending"
-                      ? "border-orange-300"
-                      : "border-gray-200",
+                      ? "border-orange-200/90"
+                      : "border-slate-200/90",
                 )}
               >
-                {/* Checkbox + Cover image */}
-                <div className="flex shrink-0 items-start gap-2.5">
-                  <Checkbox
-                    checked={checked}
-                    onCheckedChange={() => toggleSelectOne(item.id)}
-                    className="mt-1"
-                    aria-label={`Chọn ${a.title}`}
-                  />
+                {/* Cover image with floating top-left checkbox */}
+                <div className="relative shrink-0 md:w-60">
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="absolute left-2.5 top-2.5 z-10 flex h-7 w-7 items-center justify-center rounded-lg bg-white/90 shadow-sm ring-1 ring-black/10 backdrop-blur-sm"
+                  >
+                    <Checkbox
+                      checked={checked}
+                      onCheckedChange={() => toggleSelectOne(item.id)}
+                      aria-label={`Chọn ${a.title}`}
+                    />
+                  </div>
                   <button
                     type="button"
                     onClick={() => {
                       setPreviewItem(item);
                       setActivePhoto(cover || null);
                     }}
-                    className="group relative aspect-[4/3] w-full overflow-hidden rounded-lg border border-gray-200 bg-gray-100 md:w-56"
+                    className="group relative block aspect-[4/3] w-full overflow-hidden rounded-xl border border-slate-200/80 bg-slate-100"
                   >
                     {cover ? (
                       <img
                         src={cover}
                         alt={a.title}
-                        className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                        className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                       />
                     ) : (
-                      <div className="flex h-full flex-col items-center justify-center gap-1 text-xs text-gray-400">
+                      <div className="flex h-full flex-col items-center justify-center gap-1 text-xs text-slate-400">
                         <ImageIcon className="h-6 w-6" />
                         <span>Không có ảnh</span>
                       </div>
                     )}
                     {isUsingWebPreview && (
-                      <span className="absolute left-2 top-2 rounded bg-indigo-600/90 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-xs">
-                        Ảnh trên web
+                      <span className="absolute right-2 top-2 rounded-md bg-indigo-600/90 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-xs">
+                        Ảnh web
                       </span>
                     )}
                     <div className="absolute bottom-2 left-2 flex items-center gap-1.5">
@@ -2552,9 +2709,10 @@ export default function AdminDraftInboxPage() {
                         </span>
                       )}
                     </div>
-                    {typeof item.uploadedBytes === "number" &&
+                    {!isUsingWebPreview &&
+                      typeof item.uploadedBytes === "number" &&
                       item.uploadedBytes > 0 && (
-                        <span className="absolute right-2 top-2 rounded bg-black/60 px-1.5 py-0.5 font-mono text-[10px] text-white">
+                        <span className="absolute right-2 top-2 rounded-md bg-black/60 px-1.5 py-0.5 font-mono text-[10px] text-white backdrop-blur-xs">
                           {formatBytesReadable(item.uploadedBytes)}
                         </span>
                       )}
@@ -2563,57 +2721,77 @@ export default function AdminDraftInboxPage() {
 
                 {/* Info */}
                 <div className="flex min-w-0 flex-1 flex-col justify-between gap-3">
-                  <div className="space-y-2">
-                    <div className="flex flex-wrap items-center gap-2">
+                  <div className="space-y-2.5">
+                    {/* Top row: Title + Address left, Price right */}
+                    <div className="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <h2 className="truncate text-base font-bold leading-snug text-slate-900">
+                          {a.title || "Căn hộ chưa có địa chỉ hiển thị"}
+                        </h2>
+                        {a.address && (
+                          <p className="truncate text-xs text-slate-500">
+                            ĐC chính xác: <span className="text-slate-700">{a.address}</span>
+                          </p>
+                        )}
+                      </div>
+                      <div className="shrink-0 text-left sm:text-right">
+                        <div className="text-base font-extrabold tabular-nums text-[#b08615] sm:text-lg">
+                          {a.price > 0 ? `${a.price} tr` : "Chưa rõ giá"}
+                          {a.price > 0 && (
+                            <span className="text-xs font-medium text-slate-400">/tháng</span>
+                          )}
+                        </div>
+                        <div className="text-[11px] font-medium text-slate-500">
+                          {roomLabel} · {a.area > 0 ? `${a.area} m²` : "— m²"}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Harmonized metadata chips */}
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <StatusBadge status={item.reviewStatus} />
                       {a.sourceCode && (
-                        <Badge
-                          variant="outline"
-                          className="border-gray-300 bg-gray-50 font-mono text-xs font-semibold text-gray-800"
-                        >
+                        <span className="inline-flex h-6 items-center rounded-md border border-slate-200 bg-slate-50 px-2 font-mono text-[11px] font-semibold text-slate-800">
                           {a.sourceCode}
-                        </Badge>
+                        </span>
                       )}
                       {a.roomName && (
-                        <Badge
-                          variant="outline"
-                          className="border-blue-200 bg-blue-50 text-xs text-blue-800"
-                        >
+                        <span className="inline-flex h-6 items-center rounded-md border border-sky-200 bg-sky-50/80 px-2 text-[11px] font-medium text-sky-800">
                           P. {a.roomName}
-                        </Badge>
+                        </span>
                       )}
                       {a.district && (
-                        <Badge variant="secondary" className="text-xs">
+                        <span className="inline-flex h-6 items-center rounded-md bg-slate-100 px-2 text-[11px] font-medium text-slate-700">
                           {a.district}
-                        </Badge>
+                        </span>
+                      )}
+                      {a.commission && (
+                        <span className="inline-flex h-6 items-center rounded-md border border-emerald-200 bg-emerald-50/70 px-2 text-[11px] font-semibold text-emerald-800">
+                          HH {a.commission}
+                        </span>
+                      )}
+                      {a.landlordPhoneNumber && (
+                        <span className="inline-flex h-6 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 font-mono text-[11px] font-medium text-slate-700">
+                          <Phone className="h-3 w-3 text-slate-400" />
+                          {a.landlordPhoneNumber}
+                        </span>
                       )}
                       {item.entryType === "push_suggestion" && (
-                        <Badge
-                          variant="outline"
-                          className="border-indigo-300 bg-indigo-50 text-xs font-semibold text-indigo-800"
-                        >
-                          <BellRing className="mr-1 h-3 w-3" />
+                        <span className="inline-flex h-6 items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 text-[11px] font-semibold text-indigo-800">
+                          <BellRing className="h-3 w-3" />
                           Gợi ý Push
-                          {item.imageMatchCount
-                            ? ` (trùng ${item.imageMatchCount} ảnh · 0 MB)`
-                            : " (0 MB)"}
-                        </Badge>
+                          {item.imageMatchCount ? ` (${item.imageMatchCount} ảnh)` : ""}
+                        </span>
                       )}
                       {item.autoPhoneBackfilled?.newPhone && (
-                        <Badge
-                          variant="outline"
-                          className="border-emerald-300 bg-emerald-50 text-xs font-medium text-emerald-800"
-                        >
-                          <Phone className="mr-1 h-3 w-3" />
-                          Đã tự điền SĐT cũ
-                        </Badge>
+                        <span className="inline-flex h-6 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-medium text-emerald-800">
+                          <Phone className="h-3 w-3" />
+                          Đã điền SĐT cũ
+                        </span>
                       )}
                       {dupList.length > 0 && item.reviewStatus === "pending" && (
-                        <Badge
-                          variant="outline"
-                          className="border-orange-300 bg-orange-50 text-xs font-semibold text-orange-800"
-                        >
-                          <AlertTriangle className="mr-1 h-3 w-3" />
+                        <span className="inline-flex h-6 items-center gap-1 rounded-md border border-orange-200 bg-orange-50 px-2 text-[11px] font-semibold text-orange-800">
+                          <AlertTriangle className="h-3 w-3" />
                           Nghi trùng{" "}
                           {dupList[0].sourceCode
                             ? dupList[0].sourceCode
@@ -2624,50 +2802,15 @@ export default function AdminDraftInboxPage() {
                                 )
                               : `${dupList.length} căn`}
                           {dupList.length > 1 ? ` (+${dupList.length - 1})` : ""}
-                        </Badge>
+                        </span>
                       )}
                       {item.reviewStatus === "published" &&
                         item.partnerSyncStatus === "sent" && (
-                          <Badge
-                            variant="outline"
-                            className="border-emerald-200 bg-emerald-50 text-[11px] text-emerald-700"
-                          >
-                            <Send className="mr-1 h-2.5 w-2.5" />
+                          <span className="inline-flex h-6 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-medium text-emerald-700">
+                            <Send className="h-2.5 w-2.5" />
                             Đã bắn đối tác
-                          </Badge>
+                          </span>
                         )}
-                    </div>
-
-                    <div>
-                      <h2 className="truncate text-base font-bold text-gray-900">
-                        {a.title || "Căn hộ chưa có địa chỉ hiển thị"}
-                      </h2>
-                      {a.address && (
-                        <p className="truncate text-xs text-gray-500">
-                          Địa chỉ chính xác: {a.address}
-                        </p>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-                      <span className="font-bold text-[#b88f1d]">
-                        {a.price > 0 ? `${a.price} tr/tháng` : "Chưa rõ giá"}
-                      </span>
-                      <span className="text-gray-700">{roomLabel}</span>
-                      <span className="text-gray-700">
-                        {a.area > 0 ? `${a.area} m²` : "— m²"}
-                      </span>
-                      {a.commission && (
-                        <span className="text-xs font-medium text-emerald-700">
-                          HH: {a.commission}
-                        </span>
-                      )}
-                      {a.landlordPhoneNumber && (
-                        <span className="inline-flex items-center gap-1 text-xs text-gray-600">
-                          <Phone className="h-3 w-3" />
-                          {a.landlordPhoneNumber}
-                        </span>
-                      )}
                     </div>
 
                     {item.entryType === "push_suggestion" &&
@@ -3565,10 +3708,8 @@ export default function AdminDraftInboxPage() {
       <Dialog
         open={Boolean(bulkDialog)}
         onOpenChange={(open) => {
-          if (!open) {
+          if (!open && !bulkBusy) {
             setBulkDialog(null);
-            setBulkDeleteLive(false);
-            setBulkConfirmText("");
           }
         }}
       >
@@ -3578,26 +3719,13 @@ export default function AdminDraftInboxPage() {
             <DialogDescription>{bulkDialog?.description}</DialogDescription>
           </DialogHeader>
 
-          {bulkDialog?.hasPublished && (
-            <div className="space-y-2.5 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-900">
-              <label className="flex cursor-pointer items-start gap-2 font-medium">
-                <Checkbox
-                  checked={bulkDeleteLive}
-                  onCheckedChange={(v) => setBulkDeleteLive(Boolean(v))}
-                  className="mt-0.5"
-                />
-                <span>
-                  Xóa luôn CẢ các căn hộ đã lỡ đăng live thuộc nhóm này khỏi Database &amp; Storage
-                </span>
-              </label>
-              {bulkDeleteLive && (
-                <Input
-                  value={bulkConfirmText}
-                  onChange={(e) => setBulkConfirmText(e.target.value)}
-                  placeholder="Nhập XOA để xác nhận"
-                  className="h-8 bg-white text-xs"
-                />
-              )}
+          <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
+            An toàn tuyệt đối: Xóa hàng loạt chỉ dọn bản ghi nháp và ảnh không còn dùng. Toàn bộ căn hộ đã đăng trên web cùng ảnh của chúng được giữ nguyên 100%.
+          </div>
+
+          {bulkProgress && (
+            <div className="text-xs font-medium text-gray-700">
+              Đang xóa {bulkProgress.done}/{bulkProgress.total} bản nháp...
             </div>
           )}
 
@@ -3614,14 +3742,12 @@ export default function AdminDraftInboxPage() {
               type="button"
               variant="destructive"
               onClick={() => void handleConfirmBulkDelete()}
-              disabled={
-                bulkBusy ||
-                (bulkDeleteLive &&
-                  bulkConfirmText.trim().toUpperCase() !== "XOA")
-              }
+              disabled={bulkBusy}
             >
               {bulkBusy && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
-              Xác nhận xóa
+              {bulkProgress
+                ? `Đang xóa (${bulkProgress.done}/${bulkProgress.total})`
+                : "Xác nhận xóa"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -3735,9 +3861,39 @@ export default function AdminDraftInboxPage() {
           onApartmentDeleted={(aptId) =>
             setDeletedAptIds((prev) => new Set(prev).add(aptId))
           }
-          onApartmentPushed={(aptId) =>
-            setPushedAptIds((prev) => new Set(prev).add(aptId))
-          }
+          onApartmentPushed={(aptId) => {
+            setPushedAptIds((prev) => new Set(prev).add(aptId));
+            const currentDraft = compareTarget.draftItem;
+            if (
+              currentDraft.entryType === "push_suggestion" &&
+              currentDraft.reviewStatus === "pending"
+            ) {
+              const matched = (currentDraft.duplicateWarnings || []).find(
+                (w) => w.id === aptId,
+              );
+              void recordDraftFeedback(currentDraft, "confirmed_dup_push", {
+                targetApartmentId: aptId,
+                targetPublicNumber: matched?.publicNumber ?? null,
+                resolveAs: "published",
+                reviewNotes: "Push lên đầu từ So sánh ảnh (làm mới 20 ngày)",
+              }).then((ok) => {
+                if (!ok) return;
+                applyItemsAndSyncCache(
+                  items.map((it) =>
+                    it.id === currentDraft.id
+                      ? {
+                          ...it,
+                          reviewStatus: "published" as const,
+                          publishedApartmentId: aptId,
+                          publishedPublicNumber: matched?.publicNumber ?? null,
+                          feedbackDecision: "confirmed_dup_push" as DraftFeedbackDecision,
+                        }
+                      : it,
+                  ),
+                );
+              });
+            }
+          }}
           onApartmentPhoneUpdated={(aptId) =>
             setSyncedPhoneAptIds((prev) => new Set(prev).add(aptId))
           }

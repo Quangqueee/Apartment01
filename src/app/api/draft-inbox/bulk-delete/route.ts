@@ -7,7 +7,11 @@ import {
   type DraftInboxItem,
 } from "@/lib/draft-inbox";
 import { removeDraftInboxCacheItems } from "@/lib/draft-inbox-cache";
-import { purgeDraftRecord, requireDraftAdmin } from "@/lib/draft-inbox-server";
+import {
+  loadLiveApartmentDraftImagePaths,
+  purgeDraftRecord,
+  requireDraftAdmin,
+} from "@/lib/draft-inbox-server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -28,14 +32,19 @@ export async function POST(request: NextRequest) {
           { status: 400 },
         );
       }
-      const refs = ids.map((id) => adminDb.doc(`${DRAFT_INBOX_COLLECTION}/${id}`));
-      const snaps = await adminDb.getAll(...refs);
-      for (const snap of snaps) {
-        if (snap.exists) {
-          targets.push({
-            ...(snap.data() as Omit<DraftInboxItem, "id">),
-            id: snap.id,
-          });
+      const GET_ALL_CHUNK = 300;
+      for (let i = 0; i < ids.length; i += GET_ALL_CHUNK) {
+        const refs = ids
+          .slice(i, i + GET_ALL_CHUNK)
+          .map((id) => adminDb.doc(`${DRAFT_INBOX_COLLECTION}/${id}`));
+        const snaps = await adminDb.getAll(...refs);
+        for (const snap of snaps) {
+          if (snap.exists) {
+            targets.push({
+              ...(snap.data() as Omit<DraftInboxItem, "id">),
+              id: snap.id,
+            });
+          }
         }
       }
     } else if (input.mode === "batch") {
@@ -48,7 +57,7 @@ export async function POST(request: NextRequest) {
       const snap = await adminDb
         .collection(DRAFT_INBOX_COLLECTION)
         .where("syncBatchId", "==", input.batchId)
-        .limit(500)
+        .limit(2000)
         .get();
       for (const doc of snap.docs) {
         targets.push({
@@ -60,7 +69,7 @@ export async function POST(request: NextRequest) {
       const snap = await adminDb
         .collection(DRAFT_INBOX_COLLECTION)
         .where("reviewStatus", "==", "dismissed")
-        .limit(500)
+        .limit(2000)
         .get();
       for (const doc of snap.docs) {
         targets.push({
@@ -72,7 +81,7 @@ export async function POST(request: NextRequest) {
       const snap = await adminDb
         .collection(DRAFT_INBOX_COLLECTION)
         .where("reviewStatus", "==", "pending")
-        .limit(500)
+        .limit(2000)
         .get();
       for (const doc of snap.docs) {
         const item = {
@@ -91,16 +100,28 @@ export async function POST(request: NextRequest) {
     let deletedDrafts = 0;
     let deletedImages = 0;
     let failedImages = 0;
-    let deletedApartments = 0;
+    const deletedApartments = 0;
 
-    for (const item of targets) {
-      const res = await purgeDraftRecord(item, {
-        deletePublishedApartment: Boolean(input.deletePublishedApartments),
-      });
-      deletedDrafts += 1;
-      deletedImages += res.deletedImages;
-      failedImages += res.failedImages;
-      if (res.deletedApartmentId) deletedApartments += 1;
+    // Xóa hàng loạt TUYỆT ĐỐI không xóa căn hộ đã đăng và luôn đối chiếu 100% ảnh căn live trước khi xóa Storage.
+    const protectedDraftPaths =
+      targets.length > 0 ? await loadLiveApartmentDraftImagePaths() : new Set<string>();
+
+    const CONCURRENCY = 10;
+    for (let i = 0; i < targets.length; i += CONCURRENCY) {
+      const slice = targets.slice(i, i + CONCURRENCY);
+      const results = await Promise.all(
+        slice.map((item) =>
+          purgeDraftRecord(item, {
+            deletePublishedApartment: false,
+            protectedDraftPaths,
+          }),
+        ),
+      );
+      for (const res of results) {
+        deletedDrafts += 1;
+        deletedImages += res.deletedImages;
+        failedImages += res.failedImages;
+      }
     }
 
     removeDraftInboxCacheItems(targets.map((item) => item.id));

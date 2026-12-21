@@ -11,6 +11,7 @@ import Link from "next/link";
 import { Apartment } from "@/lib/types";
 import Image from "next/image";
 import {
+  ArrowLeftRight,
   Heart,
   ChevronLeft,
   ChevronRight,
@@ -161,7 +162,7 @@ export default memo(function ApartmentCard({
     apartment.roomType;
   const compactPriceLabel =
     typeof apartment.price === "number"
-      ? `₫${Number(apartment.price.toFixed(2))}M`
+      ? `${Number(apartment.price.toFixed(2))} tr`
       : formatPrice(apartment.price);
   /** Desktop (md+): open details in a new tab; mobile stays same-tab. */
   const detailsLinkTarget = isMobile
@@ -503,80 +504,92 @@ export default memo(function ApartmentCard({
             isCompact ? "aspect-[3/2]" : "aspect-[4/3]",
           )}
         >
+          {/* Top badge row: flex container prevents HH and Mã from EVER colliding on narrow cards */}
           <div
             className={cn(
-              "absolute left-0 top-3 z-20 flex flex-col items-start gap-2 pointer-events-none",
-              isCompact && "top-2 gap-1.5",
+              "absolute inset-x-2.5 top-2.5 z-20 flex items-start justify-between gap-1.5 pointer-events-none",
+              isCompact && "inset-x-2 top-2",
             )}
           >
-            {canViewCommission && displayCommission && (
-              <div
-                className={cn(
-                  "truncate rounded bg-[#5cb85c] font-bold text-white shadow-sm ml-3",
-                  isCompact
-                    ? "px-2 py-0.5 text-[10px]"
-                    : "px-2.5 py-1 text-xs",
-                )}
-              >
-                HH: {displayCommission}
-              </div>
-            )}
+            <div className="flex min-w-0 max-w-[54%] flex-col items-start gap-1.5">
+              {canViewCommission && displayCommission && (
+                <div
+                  className={cn(
+                    "max-w-full truncate rounded-md bg-emerald-600/95 font-bold text-white shadow-sm backdrop-blur-xs",
+                    isCompact
+                      ? "px-1.5 py-0.5 text-[10px]"
+                      : "px-2 py-0.5 text-[11px]",
+                  )}
+                >
+                  HH: {displayCommission}
+                </div>
+              )}
 
-            {!isCollaborator && tagLabel && (
-              <div
-                className={cn(
-                  tagBgClass,
-                  "flex items-center gap-1.5 font-bold uppercase tracking-wide text-white drop-shadow-md",
-                  isCompact
-                    ? "py-1 pl-2.5 pr-3 text-[10px]"
-                    : "py-1.5 pl-3 pr-4 text-[10px] sm:text-xs",
-                )}
-                style={{
-                  clipPath:
-                    "polygon(0% 0%, 90% 0%, 100% 50%, 90% 100%, 0% 100%)",
-                }}
-              >
-                {TagIcon && <TagIcon className="w-3.5 h-3.5" />}
-                {tagLabel}
-              </div>
-            )}
-          </div>
-
-          {isCollaborator && tagLabel && (
-            <div className="absolute bottom-6 left-0 z-20 pointer-events-none">
-              <div
-                className={`${tagBgClass} text-white text-[10px] sm:text-xs font-bold pl-3 pr-2.5 py-1.5 rounded-r-md shadow-md uppercase tracking-wider backdrop-blur-sm bg-opacity-95 border-y border-r border-white/20`}
-              >
-                {tagLabel}
-              </div>
+              {!isCollaborator && tagLabel && (
+                <div
+                  className={cn(
+                    tagBgClass,
+                    "inline-flex max-w-full items-center gap-1 truncate rounded-md font-bold uppercase tracking-wide text-white shadow-sm",
+                    isCompact
+                      ? "px-2 py-0.5 text-[10px]"
+                      : "px-2.5 py-1 text-[10px]",
+                  )}
+                >
+                  {TagIcon && <TagIcon className="h-3 w-3 shrink-0" />}
+                  <span className="truncate">{tagLabel}</span>
+                </div>
+              )}
             </div>
-          )}
 
-          <div
-            className={cn(
-              "absolute z-20 rounded bg-black/60 font-bold text-white shadow-sm pointer-events-none backdrop-blur-md",
-              isCompact
-                ? "right-2 top-2 px-1.5 py-0.5 text-[10px]"
-                : "right-3 top-3 px-2 py-1 text-xs",
-            )}
-          >
-            Mã: {canViewInternalSourceCode(userData?.role)
-              ? getDisplaySourceCode(cardApt.sourceCode, userData?.role, cardApt.id, cardApt.publicNumber)
-              : getReadableListingCode(getDisplaySourceCode(cardApt.sourceCode, userData?.role, cardApt.id, cardApt.publicNumber))}
-          </div>
-
-          {showPublicCodeBadge && (
             <div
               className={cn(
-                "absolute z-20 rounded bg-white/90 font-mono font-bold text-stone-900 shadow-sm pointer-events-none backdrop-blur-md border border-black/10",
+                "min-w-0 max-w-[52%] truncate rounded-md bg-stone-900/80 font-bold text-white shadow-sm backdrop-blur-md",
                 isCompact
-                  ? "right-2 bottom-6 px-1.5 py-0.5 text-[10px]"
-                  : "right-3 bottom-6 px-2 py-1 text-[11px]",
+                  ? "px-1.5 py-0.5 text-[10px]"
+                  : "px-2 py-0.5 text-[11px]",
               )}
             >
-              {publicListingCode}
+              Mã: {canViewInternalSourceCode(userData?.role)
+                ? getDisplaySourceCode(cardApt.sourceCode, userData?.role, cardApt.id, cardApt.publicNumber)
+                : getReadableListingCode(getDisplaySourceCode(cardApt.sourceCode, userData?.role, cardApt.id, cardApt.publicNumber))}
             </div>
-          )}
+          </div>
+
+          {/* Bottom badge row above slider dots: clean Nestliving-style non-overlapping badges */}
+          {(isCollaborator && tagLabel) || showPublicCodeBadge ? (
+            <div
+              className={cn(
+                "absolute inset-x-2.5 bottom-7 z-20 flex items-center justify-between gap-1.5 pointer-events-none",
+                isCompact && "inset-x-2 bottom-6",
+              )}
+            >
+              {isCollaborator && tagLabel ? (
+                <div
+                  className={cn(
+                    tagBgClass,
+                    "truncate rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white shadow-sm backdrop-blur-xs",
+                  )}
+                >
+                  {tagLabel}
+                </div>
+              ) : (
+                <span />
+              )}
+
+              {showPublicCodeBadge && (
+                <div
+                  className={cn(
+                    "shrink-0 rounded-md border border-black/10 bg-white/95 font-mono font-bold text-stone-900 shadow-sm backdrop-blur-md",
+                    isCompact
+                      ? "px-1.5 py-0.5 text-[10px]"
+                      : "px-2 py-0.5 text-[11px]",
+                  )}
+                >
+                  {publicListingCode}
+                </div>
+              )}
+            </div>
+          ) : null}
 
           <div
             role="link"
@@ -720,35 +733,44 @@ export default memo(function ApartmentCard({
         <div
           className={cn(
             "flex flex-1 flex-col bg-[#fdfcf9]",
-            isCompact ? "p-3" : "p-4",
+            isCompact ? "p-3" : "p-3.5",
           )}
         >
-          {/* Hàng 1: Giá thuê (Link) + Các nút hành động (nằm NGOÀI thẻ <a> để bấm mượt trên mobile, không bao giờ kích hoạt chuyển trang) */}
+          {/* Hàng 1: Giá thuê (trái, không bao giờ đè chữ) + 3 nút hành động gọn kiểu Nestliving (phải) */}
           <div className="flex items-center justify-between gap-2">
             <Link
               href={`/apartments/${apartment.id}`}
               onClick={handleLinkClick}
-              className="min-w-0 flex items-baseline gap-0.5"
+              className="flex shrink-0 items-baseline whitespace-nowrap"
               {...detailsLinkTarget}
             >
               <span
                 className={cn(
-                  "font-body font-bold tracking-tight text-stone-900 whitespace-nowrap",
-                  isCompact ? "text-[15px]" : "text-[17px]",
+                  "font-body font-bold tracking-tight text-stone-900 tabular-nums",
+                  isCompact ? "text-[15px]" : "text-[16.5px]",
                 )}
               >
                 {compactPriceLabel}
               </span>
-              <span className="text-xs font-medium text-stone-500 whitespace-nowrap">
+              <span className="text-[11px] font-medium text-stone-500">
                 /tháng
               </span>
             </Link>
 
-            <div className="flex shrink-0 items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-0.5">
               <button
                 type="button"
                 onClick={handleToggleCompare}
                 aria-pressed={cardCartSelected}
+                aria-label={
+                  isCollaborator
+                    ? cardCartSelected
+                      ? "Bỏ khỏi giỏ đề xuất"
+                      : "Thêm vào giỏ đề xuất"
+                    : cardCartSelected
+                      ? "Bỏ so sánh"
+                      : "So sánh căn hộ"
+                }
                 data-no-nav-progress="true"
                 title={
                   isCollaborator
@@ -756,29 +778,32 @@ export default memo(function ApartmentCard({
                     : "So sánh căn hộ (tối đa 4 căn)"
                 }
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors active:scale-95",
+                  "inline-flex h-7 items-center justify-center rounded-full transition-colors active:scale-90",
+                  isCollaborator ? "gap-1 px-2" : "w-7",
                   cardCartSelected
-                    ? "bg-[#faf5e4] text-stone-900 font-semibold ring-1 ring-[#cda533]/50"
-                    : "text-stone-600 hover:bg-stone-100 hover:text-stone-900",
+                    ? "bg-[#faf3dc] text-[#9b7614] ring-1 ring-[#cda533]/60"
+                    : "text-stone-500 hover:bg-stone-100 hover:text-stone-900",
                 )}
               >
-                <span
-                  className={cn(
-                    "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[4px] border transition-colors",
-                    cardCartSelected
-                      ? "border-[#cda533] bg-[#cda533] text-white"
-                      : "border-stone-400 bg-white",
-                  )}
-                >
-                  {cardCartSelected && <Check className="h-2.5 w-2.5 stroke-[3]" />}
-                </span>
-                <span>
-                  {isCollaborator
-                    ? cardCartSelected
-                      ? "Đã đề xuất"
-                      : "Đề xuất"
-                    : "So sánh"}
-                </span>
+                {isCollaborator ? (
+                  <>
+                    <span
+                      className={cn(
+                        "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[4px] border transition-colors",
+                        cardCartSelected
+                          ? "border-[#cda533] bg-[#cda533] text-white"
+                          : "border-stone-400 bg-white",
+                      )}
+                    >
+                      {cardCartSelected && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                    </span>
+                    <span className="hidden 2xl:inline text-[11px] font-semibold">
+                      {cardCartSelected ? "Đã chọn" : "Đề xuất"}
+                    </span>
+                  </>
+                ) : (
+                  <ArrowLeftRight className="h-3.5 w-3.5" />
+                )}
               </button>
 
               <button
@@ -822,7 +847,7 @@ export default memo(function ApartmentCard({
               aria-level={3}
               className={cn(
                 "mt-2 font-body line-clamp-2 font-semibold leading-snug tracking-tight text-stone-900",
-                isCompact ? "text-[13.5px]" : "text-[15px]",
+                isCompact ? "text-[13.5px]" : "text-[14.5px]",
               )}
               title={displayTitle}
             >
@@ -831,7 +856,7 @@ export default memo(function ApartmentCard({
 
             {/* Hàng 3: Vị trí (trái) & Ngày cập nhật (phải) */}
             <div className="mt-1.5 flex items-center justify-between gap-2 text-xs">
-              <p className="flex min-w-0 items-center gap-1.5 font-medium text-stone-500">
+              <p className="flex min-w-0 items-center gap-1 font-medium text-stone-500">
                 <MapPin className="h-3.5 w-3.5 shrink-0 text-stone-400" />
                 <span className="truncate">
                   {apartment.district ? `${apartment.district}, Hà Nội` : "Hà Nội"}
@@ -843,18 +868,18 @@ export default memo(function ApartmentCard({
               </span>
             </div>
 
-            {/* Đường kẻ chia + Hàng 4: Hạng mục · Thiết kế · Diện tích trải đều cùng 1 hàng */}
-            <div className="mt-auto pt-3">
-              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-stone-200/80 pt-3 text-xs font-medium text-stone-700">
-                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+            {/* Đường kẻ chia + Hàng 4: Hạng mục · Thiết kế · Diện tích gọn kiểu Nestliving */}
+            <div className="mt-auto pt-2.5">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-stone-200/75 pt-2.5 text-[12px] font-medium text-stone-700">
+                <span className="inline-flex items-center gap-1 whitespace-nowrap">
                   <Home className="h-3.5 w-3.5 shrink-0 text-stone-400" />
                   <span>{categoryMeta.shortLabel}</span>
                 </span>
-                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                <span className="inline-flex items-center gap-1 whitespace-nowrap">
                   <BedDouble className="h-3.5 w-3.5 shrink-0 text-stone-400" />
                   <span>{roomTypeLabel}</span>
                 </span>
-                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                <span className="inline-flex items-center gap-1 whitespace-nowrap">
                   <Maximize2 className="h-3.5 w-3.5 shrink-0 text-stone-400" />
                   <span>{apartment.area} m²</span>
                 </span>

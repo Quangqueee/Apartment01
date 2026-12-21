@@ -1190,6 +1190,14 @@ export default function ApartmentDetailsPageClient({
     </div>
   ) : null;
 
+  const displayTitle = isCollaborator
+    ? apartment.title
+    : maskPublicAddressInText(
+        apartment.aiContent?.seoTitle || apartment.title,
+        apartment.district,
+        apartment.address,
+      );
+
   return (
     <>
       <Header />
@@ -1220,8 +1228,62 @@ export default function ApartmentDetailsPageClient({
       )}
 
       <main className="flex-1 bg-white min-h-screen font-body text-[#222222] overflow-x-clip">
-        <div className="pt-0 md:pt-6">
-          <div className="container mx-auto px-0 md:px-6">
+        {/* Breadcrumb bar kiểu Nestliving đặt gọn trên ảnh */}
+        <div className="hidden md:block border-b border-stone-100 bg-[#faf9f6]">
+          <div className="mx-auto flex max-w-[1260px] items-center gap-2.5 px-6 py-2.5 text-xs text-stone-500">
+            <button
+              type="button"
+              onClick={() => {
+                if (typeof window !== "undefined" && window.history.length > 1) {
+                  router.back();
+                } else {
+                  router.push("/tim-kiem");
+                }
+              }}
+              className="inline-flex shrink-0 items-center gap-1 font-semibold text-stone-700 transition-colors hover:text-stone-950"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+              Quay lại
+            </button>
+            <span className="text-stone-300">|</span>
+            <nav
+              aria-label="Breadcrumb"
+              className="flex min-w-0 items-center gap-1.5 overflow-hidden"
+            >
+              <Link
+                href="/"
+                className="shrink-0 underline-offset-2 hover:text-stone-900 hover:underline"
+              >
+                Trang chủ
+              </Link>
+              <span className="text-stone-300">/</span>
+              <Link
+                href="/tim-kiem"
+                className="shrink-0 underline-offset-2 hover:text-stone-900 hover:underline"
+              >
+                Hà Nội
+              </Link>
+              {apartment.district && (
+                <>
+                  <span className="text-stone-300">/</span>
+                  <Link
+                    href={buildSearchHref({ districts: [apartment.district] })}
+                    className="shrink-0 underline-offset-2 hover:text-stone-900 hover:underline"
+                  >
+                    {apartment.district}
+                  </Link>
+                </>
+              )}
+              <span className="text-stone-300">/</span>
+              <span className="truncate font-medium text-stone-800">
+                {displayTitle}
+              </span>
+            </nav>
+          </div>
+        </div>
+
+        <div className="pt-0 md:pt-4">
+          <div className="mx-auto max-w-[1260px] px-0 md:px-6">
             <ApartmentImageGallery
               imageUrls={apartment.imageUrls}
               apartmentCode={downloadListingCode}
@@ -1270,8 +1332,8 @@ export default function ApartmentDetailsPageClient({
           </div>
         </div>
 
-        <div className="container mx-auto px-6 mt-0 md:mt-10 mb-6 lg:mb-16 pb-20 lg:pb-0">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-0 lg:gap-10">
+        <div className="mx-auto max-w-[1260px] px-4 md:px-6 mt-0 md:mt-7 mb-6 lg:mb-14 pb-20 lg:pb-0">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-0 lg:gap-8">
             <div className="lg:col-span-8">
               <div className="pt-5 pb-5 md:pt-1 md:pb-6 space-y-4">
                 {isRented && (
@@ -1340,13 +1402,7 @@ export default function ApartmentDetailsPageClient({
                   </div>
 
                   <h1 className="text-[22px] md:text-[30px] font-bold text-stone-900 leading-[1.24] tracking-[-0.02em] font-airbnb">
-                    {isCollaborator
-                      ? apartment.title
-                      : maskPublicAddressInText(
-                          apartment.aiContent?.seoTitle || apartment.title,
-                          apartment.district,
-                          apartment.address,
-                        )}
+                    {displayTitle}
                   </h1>
                 </div>
 

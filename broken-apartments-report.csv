@@ -1,0 +1,4 @@
+﻿apartmentId,publicNumber,sourceCode,title,address,district,price,missingImages,totalImages,draftPrefix,editUrl
+adc7d447-7cb1-4f31-a510-8aace96b181a,HR006014,741PT,Vin Gardenia - Tòa A2,Vin Gardenia - Tòa A2 - Tầng trung - Căn 6,Nam Từ Liêm,33.8,10,10,,http://localhost:3000/dhnatncnegzrag/apartments/adc7d447-7cb1-4f31-a510-8aace96b181a/edit
+b0c684bf-ee82-4dc1-952b-34fe98e00c4a,HR003139,ĐĐ0170,Hào Nam,46/54/24 HÀO NAM,Đống Đa,5.8,1,3,tp_32ca06cafb9b2e366e32bf59,http://localhost:3000/dhnatncnegzrag/apartments/b0c684bf-ee82-4dc1-952b-34fe98e00c4a/edit
+c5e56159-0172-4df6-8b65-cbb3b2b18304,HR003679,TÀI KD6 - 02,Ngõ 497 Âu Cơ,497/38A ÂU CƠ,Tây Hồ,8.5,2,6,tp_3fbb89f45873fe2992b90837,http://localhost:3000/dhnatncnegzrag/apartments/c5e56159-0172-4df6-8b65-cbb3b2b18304/edit

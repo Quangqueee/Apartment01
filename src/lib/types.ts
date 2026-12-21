@@ -63,6 +63,7 @@ export interface Apartment {
 
   status?: ApartmentStatus;
   tags?: FeatureTag[];
+  isFeatured?: boolean;
 
   // Landlord submission workflow fields
   submissionStatus?: SubmissionStatus;

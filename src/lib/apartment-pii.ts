@@ -3,6 +3,7 @@ import {
   cleanSeoTitle,
   dedupeApartmentHighlights,
   maskPublicAddressInText,
+  sanitizeDisplayAddressFromExact,
   stripSensitiveSeoText,
 } from "./seo-content-cleaner";
 import type { AiContent, Apartment, ShortTermApartment } from "./types";
@@ -233,11 +234,13 @@ export function splitApartmentWritePayload(
     ? `HR-${paddedPublicNumber} HR${paddedPublicNumber} ${effectivePublicNumber}`
     : "";
 
+  const safeAddressForKeywords = sanitizeDisplayAddressFromExact(rawAddress);
   const publicSearchKeywords = Array.from(
     new Set([
       ...generateSearchKeywords(
         [
           publicTitle,
+          safeAddressForKeywords,
           district,
           asTrimmedString(input.roomType),
           asTrimmedString(input.category),

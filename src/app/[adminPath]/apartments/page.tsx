@@ -25,6 +25,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { ExpectedDatePill } from "@/components/admin/expected-date-pill";
 import { Card, CardContent } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -42,6 +43,7 @@ import {
   X,
   RefreshCcw,
   Sparkles,
+  Star,
   Wrench,
   Hash,
   Tags,
@@ -71,6 +73,7 @@ import {
   updateAdminExpectedAvailableDateClient,
   updateApartmentsStatusBatchClient,
   updateAdminApartmentCategoryClient,
+  updateAdminApartmentFeaturedClient,
   updateApartmentsCategoryBatchClient,
   notifyPartnerStatusChangeClient,
 } from "@/lib/apartments-write-client";
@@ -434,6 +437,47 @@ export default function ApartmentsPage() {
       const params = new URLSearchParams(searchParams.toString());
       params.set("page", "1");
       router.push(`${pathname}?${params.toString()}`);
+    }
+  };
+
+  const handleToggleFeatured = async (apt: Apartment) => {
+    const nextFeatured = !apt.isFeatured;
+    setApartments((prev) =>
+      prev.map((item) =>
+        item.id === apt.id ? { ...item, isFeatured: nextFeatured } : item,
+      ),
+    );
+    try {
+      const result = await updateAdminApartmentFeaturedClient(
+        apt.id,
+        nextFeatured,
+      );
+      if (result.error) {
+        setApartments((prev) =>
+          prev.map((item) =>
+            item.id === apt.id ? { ...item, isFeatured: !nextFeatured } : item,
+          ),
+        );
+        toast({
+          variant: "destructive",
+          title: "Không cập nhật được nổi bật",
+          description: result.error,
+        });
+        return;
+      }
+      patchAdminBroadCacheItem(apt.id, { isFeatured: nextFeatured });
+      void revalidateApartmentCacheAction(apt.id);
+      toast({
+        title: nextFeatured
+          ? "Đã đưa lên Căn hộ nổi bật trang chủ"
+          : "Đã gỡ khỏi Căn hộ nổi bật trang chủ",
+      });
+    } catch {
+      setApartments((prev) =>
+        prev.map((item) =>
+          item.id === apt.id ? { ...item, isFeatured: !nextFeatured } : item,
+        ),
+      );
     }
   };
 
@@ -2191,36 +2235,38 @@ export default function ApartmentsPage() {
                               );
                             })()}
 
-                            <label
-                              title="Dự kiến ngày trống (mốc 20 ngày còn trống sẽ tự tính từ ngày này)"
-                              className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50/70 px-2 py-0.5 text-[11px] font-medium text-sky-900"
+                            <ExpectedDatePill
+                              value={apt.expectedAvailableDate}
+                              disabled={isPending}
+                              onChange={(next) =>
+                                handleChangeExpectedAvailableDate(apt, next)
+                              }
+                            />
+
+                            <button
+                              type="button"
+                              disabled={isPending}
+                              onClick={() => void handleToggleFeatured(apt)}
+                              title={
+                                apt.isFeatured
+                                  ? "Đang hiển thị ở Căn hộ nổi bật trang chủ (bấm để gỡ)"
+                                  : "Đặt làm Căn hộ nổi bật trên trang chủ"
+                              }
+                              className={`inline-flex min-h-[30px] sm:min-h-[26px] items-center gap-1 rounded-full border px-2.5 text-[11px] font-semibold transition-colors ${
+                                apt.isFeatured
+                                  ? "border-amber-300 bg-amber-50 text-amber-800 shadow-[0_1px_2px_rgba(245,158,11,0.12)]"
+                                  : "border-stone-200 bg-white text-stone-500 hover:border-amber-300 hover:bg-amber-50/50 hover:text-amber-700"
+                              }`}
                             >
-                              <span className="text-[10px] font-semibold text-sky-700 whitespace-nowrap">
-                                Dự kiến trống:
-                              </span>
-                              <input
-                                type="date"
-                                value={apt.expectedAvailableDate || ""}
-                                disabled={isPending}
-                                onChange={(e) =>
-                                  void handleChangeExpectedAvailableDate(apt, e.target.value)
-                                }
-                                className="h-4 bg-transparent text-[11px] font-semibold text-sky-950 outline-none cursor-pointer"
+                              <Star
+                                className={`h-3 w-3 ${
+                                  apt.isFeatured
+                                    ? "fill-amber-500 text-amber-500"
+                                    : "text-stone-400"
+                                }`}
                               />
-                              {apt.expectedAvailableDate && (
-                                <button
-                                  type="button"
-                                  disabled={isPending}
-                                  onClick={() =>
-                                    void handleChangeExpectedAvailableDate(apt, "")
-                                  }
-                                  title="Xoá ngày dự kiến trống"
-                                  className="text-sky-600 hover:text-rose-600"
-                                >
-                                  <X className="h-3 w-3" />
-                                </button>
-                              )}
-                            </label>
+                              <span>{apt.isFeatured ? "Nổi bật" : "Đặt nổi bật"}</span>
+                            </button>
 
                             {apt.landlordPhoneNumber && (
                               <button

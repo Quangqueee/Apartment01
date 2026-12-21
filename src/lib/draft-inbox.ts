@@ -171,7 +171,7 @@ export type DraftInboxPatchInput = z.infer<typeof draftInboxPatchSchema>;
 
 export const draftBulkDeleteSchema = z.object({
   mode: z.enum(["ids", "batch", "dismissed", "pending_duplicates"]),
-  ids: z.array(z.string().trim().min(3).max(128)).max(200).optional(),
+  ids: z.array(z.string().trim().min(3).max(128)).max(2000).optional(),
   batchId: z.string().trim().min(3).max(128).optional(),
   deletePublishedApartments: z.boolean().optional().default(false),
 });

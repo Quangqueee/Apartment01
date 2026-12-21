@@ -249,11 +249,21 @@ function stripSearchFillerPhrases(rawQuery: string): string {
   tryReplace(/(?:^|\s)hà\s+nội(?=\s|$)/gi);
   tryReplace(/(?:^|\s)ha\s+noi(?=\s|$)/gi);
 
+  // Cụm "căn hộ / phòng" mở đầu nhưng giữ nguyên "căn hộ dịch vụ", "căn hộ chung cư", "phòng ngủ"
+  tryReplace(
+    /(?:^|\s)(?:tìm\s+|tim\s+)?(?:căn\s+hộ|can\s+ho)(?!\s+(?:dịch\s+vụ|dich\s+vu|chung\s+cư|chung\s+cu)\b)(?=\s)/gi,
+  );
+  tryReplace(
+    /(?:^|\s)(?:tìm\s+|tim\s+)?(?:phòng|phong)(?!\s+(?:ngủ|ngu)\b)(?=\s)/gi,
+  );
+
   // Giới từ / tiền tố hành chính CÓ DẤU chính xác (không ảnh hưởng Dương, Ngô, Quán, Phương, Ô...)
-  tryReplace(/(?:^|\s)(?:tại|ở|khu\s+vực|quận|phường|đường|ngách)(?=\s)/gi);
-  // "ngõ" có dấu hoặc "ngo" đứng ngay trước số nhà (không ảnh hưởng "Ngô Quyền")
+  tryReplace(/(?:^|\s)(?:tại|ở|khu\s+vực|quận|phường|đường|ngách|hẻm|kiệt)(?=\s)/gi);
+  // "ngõ" có dấu hoặc tiền tố số nhà/ngõ/ngách/hẻm/kiệt đứng ngay trước số (không ảnh hưởng "Ngô Quyền")
   tryReplace(/(?:^|\s)ngõ(?=\s)/gi);
-  tryReplace(/(?:^|\s)ngo(?=\s+\d)/gi);
+  tryReplace(
+    /(?:^|\s)(?:số\s+nhà|so\s+nha|số|so|sn|ngo|ngach|hem|kiet)(?=\s+\d)/gi,
+  );
   // "quan" không dấu chỉ bỏ khi đứng ngay trước tên quận Hà Nội (không ảnh hưởng "Quán Thánh")
   tryReplace(
     new RegExp(`(?:^|\\s)quan(?=\\s+(?:${HANOI_DISTRICT_PHRASES.join("|")})(?:\\s|$))`, "gi"),

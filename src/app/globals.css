@@ -3,8 +3,7 @@
 @tailwind utilities;
 
 :root {
-  --font-body: "Be Vietnam Pro";
-  --font-headline: "Playfair Display";
+  /* --font-body (Plus Jakarta Sans) & --font-headline (Playfair Display) được cấp bởi next/font trong layout.tsx */
   /* Defined on :root so transformed overlays (dialog/sheet) still inherit insets */
   --safe-top: 0px;
   --safe-bottom: 0px;

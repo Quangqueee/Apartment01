@@ -188,8 +188,10 @@ export default function ApartmentImageGallery({
                 style={{ WebkitTouchCallout: "default" }}
               />
               {idx === 4 && imageUrls.length > 5 && (
-                <div className="absolute inset-0 z-10 bg-black/45 flex items-center justify-center text-white font-headline font-bold text-xl backdrop-blur-[2px] pointer-events-none">
-                  Xem tất cả ảnh
+                <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1 bg-black/45 px-4 text-center text-white backdrop-blur-[2px] pointer-events-none">
+                  <span className="rounded-full border border-white/30 bg-black/35 px-4 py-1.5 text-sm font-semibold tracking-tight text-white shadow-sm">
+                    Xem thêm {imageUrls.length - 5} ảnh
+                  </span>
                 </div>
               )}
             </div>

@@ -71,7 +71,7 @@ export const ROOM_TYPES: { label: string; value: RoomType }[] = [
 
 export const SORT_OPTIONS = [
   { label: "Mới nhất", value: "newest" },
-  { label: "Đang trống", value: "available" },
+  { label: "Trống sớm nhất", value: "available" },
   { label: "Giá: Thấp đến cao", value: "price-asc" },
   { label: "Giá: Cao đến thấp", value: "price-desc" },
 ];

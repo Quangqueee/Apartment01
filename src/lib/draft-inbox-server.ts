@@ -65,13 +65,34 @@ export async function requireDraftAdmin(
 }
 
 /**
+ * Lấy toàn bộ object path trong `apartments/draft-inbox/` đang được BẤT KỲ căn hộ nào
+ * trong collection `apartments` tham chiếu — khóa cứng không bao giờ xóa nhầm ảnh căn đã đăng.
+ */
+export async function loadLiveApartmentDraftImagePaths(): Promise<Set<string>> {
+  const snap = await adminDb.collection("apartments").select("imageUrls").get();
+  const protectedPaths = new Set<string>();
+  for (const doc of snap.docs) {
+    const imgs = doc.data()?.imageUrls;
+    if (!Array.isArray(imgs)) continue;
+    for (const u of imgs) {
+      const p = extractStorageObjectPathFromUrl(String(u || ""));
+      if (p && isDraftInboxStoragePath(p)) {
+        protectedPaths.add(p);
+      }
+    }
+  }
+  return protectedPaths;
+}
+
+/**
  * Xóa an toàn các file ảnh nháp nằm trong `apartments/draft-inbox/`.
- * Bỏ qua mọi object path nằm trong `keepUrls` để không bao giờ xóa ảnh đã dùng cho căn đã đăng.
+ * Bỏ qua mọi object path nằm trong `keepUrls` hoặc `protectedPaths` để không bao giờ xóa ảnh đã dùng cho căn đã đăng.
  */
 export async function deleteDraftStorageObjects(
   storagePaths: string[] | undefined,
   keepUrls: string[] = [],
   allowAnyApartmentPath = false,
+  protectedPaths?: ReadonlySet<string>,
 ): Promise<{ deleted: number; failed: number }> {
   const validator = allowAnyApartmentPath
     ? isApartmentStoragePath
@@ -87,7 +108,9 @@ export async function deleteDraftStorageObjects(
       .filter((p): p is string => Boolean(p)),
   );
 
-  const toDelete = candidates.filter((objectPath) => !keepPaths.has(objectPath));
+  const toDelete = candidates.filter(
+    (objectPath) => !keepPaths.has(objectPath) && !protectedPaths?.has(objectPath),
+  );
   if (toDelete.length === 0) return { deleted: 0, failed: 0 };
 
   const bucket = adminStorage.bucket(adminStorageBucketName);
@@ -116,7 +139,10 @@ export async function deleteDraftStorageObjects(
  */
 export async function purgeDraftRecord(
   item: DraftInboxItem,
-  options: { deletePublishedApartment?: boolean } = {},
+  options: {
+    deletePublishedApartment?: boolean;
+    protectedDraftPaths?: ReadonlySet<string>;
+  } = {},
 ): Promise<{
   deletedImages: number;
   failedImages: number;
@@ -182,13 +208,18 @@ export async function purgeDraftRecord(
         }
       }
     }
-    const res = await deleteDraftStorageObjects(
-      Array.from(pathsToRemove),
-      [],
-      false,
-    );
-    deletedImages += res.deleted;
-    failedImages += res.failed;
+    if (pathsToRemove.size > 0) {
+      const protectedPaths =
+        options.protectedDraftPaths ?? (await loadLiveApartmentDraftImagePaths());
+      const res = await deleteDraftStorageObjects(
+        Array.from(pathsToRemove),
+        [],
+        false,
+        protectedPaths,
+      );
+      deletedImages += res.deleted;
+      failedImages += res.failed;
+    }
   }
 
   await adminDb.doc(`${DRAFT_INBOX_COLLECTION}/${item.id}`).delete();

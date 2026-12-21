@@ -1,16 +1,20 @@
-import { Suspense } from "react";
 import Link from "next/link";
 import { ArrowRight, MoonStar } from "lucide-react";
 import {
   getCachedFeaturedDistrictStats,
-  getCachedHomeApartments,
+  getCachedFeaturedHomeApartments,
 } from "@/lib/data";
+import { getSeasonalThemeConfigServer } from "@/lib/seasonal-theme-server";
+import { resolveActiveSeasonalTemplate } from "@/lib/seasonal-theme";
 import Header from "@/components/header";
 import Footer from "@/components/footer";
-import SortControls from "@/components/sort-controls";
-import ApartmentList from "@/components/apartment-list";
+import ApartmentCard from "@/components/apartment-card";
 import Hero from "@/components/hero";
 import FeaturedDistricts from "@/components/featured-districts";
+import SeasonalThemeOverlay, {
+  SeasonalTopBanner,
+} from "@/components/seasonal-theme-overlay";
+import DesktopScrollTop from "@/components/desktop-scroll-top";
 import AboutSection from "@/app/about/page";
 import { SHORT_TERM_PUBLIC_ACCESS } from "@/lib/constants";
 
@@ -22,25 +26,33 @@ const FALLBACK_DISTRICTS = ["Tây Hồ", "Ba Đình", "Đống Đa", "Cầu Gi�
 );
 
 export default async function Home() {
-  let apartments: Awaited<ReturnType<typeof getCachedHomeApartments>>["apartments"] = [];
+  let apartments: Awaited<ReturnType<typeof getCachedFeaturedHomeApartments>>["apartments"] = [];
   let totalResults = 0;
   let districtStats = FALLBACK_DISTRICTS;
+  let activeTheme = null as ReturnType<typeof resolveActiveSeasonalTemplate>;
 
   try {
-    const [homeResult, statsResult] = await Promise.all([
-      getCachedHomeApartments(),
+    const [homeResult, statsResult, themeConfig] = await Promise.all([
+      getCachedFeaturedHomeApartments(),
       getCachedFeaturedDistrictStats(),
+      getSeasonalThemeConfigServer(),
     ]);
     apartments = homeResult.apartments;
     totalResults = homeResult.totalResults;
     districtStats = statsResult;
+    activeTheme = resolveActiveSeasonalTemplate(themeConfig);
   } catch (error) {
     console.error("Lỗi khi tải dữ liệu trang chủ:", error);
   }
 
   return (
     <>
-      <Header />
+      <Header
+        topBanner={
+          activeTheme ? <SeasonalTopBanner template={activeTheme} /> : undefined
+        }
+      />
+      <SeasonalThemeOverlay template={activeTheme} />
       <Hero totalListings={totalResults} />
       <main className="bg-white">
         <div className="container mx-auto px-4 py-10 lg:py-12">
@@ -75,30 +87,57 @@ export default async function Home() {
             id="apartments-list"
             className="mt-12 mb-8 flex flex-col md:flex-row justify-between items-center md:items-end border-b border-gray-100 pb-6 gap-4 scroll-mt-32"
           >
-            <div className="flex flex-col gap-2 text-center md:text-left w-full md:w-auto">
-              <h2 className="text-3xl md:text-4xl font-headline font-black uppercase tracking-tighter text-gray-900 leading-tight">
-                CĂN HỘ NỔI BẬT
+            <div className="flex flex-col gap-1.5 text-center md:text-left w-full md:w-auto">
+              <h2 className="text-2xl md:text-3xl font-headline font-extrabold tracking-tight text-stone-900 leading-tight">
+                Căn hộ nổi bật
               </h2>
-              <p className="text-sm font-bold text-amber-700 uppercase tracking-[0.2em] italic">
-                Tìm thấy {totalResults} căn hộ
+              <p className="text-sm font-medium text-stone-500">
+                Chọn lọc {apartments.length} căn tiêu biểu trong{" "}
+                <span className="font-semibold text-amber-700">
+                  {totalResults.toLocaleString("vi-VN")} bất động sản
+                </span>{" "}
+                tại Hà Nội
               </p>
             </div>
-            <Suspense
-              fallback={
-                <div className="flex items-center gap-2">
-                  <div className="h-10 w-[160px] animate-pulse rounded-md bg-gray-100" />
-                </div>
-              }
+            <Link
+              href="/tim-kiem"
+              className="inline-flex shrink-0 items-center gap-2 rounded-full border border-stone-200 bg-white px-5 py-2.5 text-sm font-semibold text-stone-900 shadow-xs transition-all hover:border-[#1B3A2F] hover:bg-[#1B3A2F] hover:text-white"
             >
-              <SortControls />
-            </Suspense>
+              Xem tất cả ({totalResults.toLocaleString("vi-VN")})
+              <ArrowRight className="h-4 w-4" />
+            </Link>
           </div>
 
-          <ApartmentList
-            initialApartments={apartments}
-            searchParams={{}}
-            totalInitialResults={totalResults}
-          />
+          {apartments.length > 0 ? (
+            <>
+              <div className="grid grid-cols-1 gap-6 overflow-x-hidden sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 xl:gap-8">
+                {apartments.map((apartment, index) => (
+                  <div key={apartment.id} className="apartment-card-cv">
+                    <ApartmentCard
+                      apartment={apartment}
+                      imagePriority={index < 2}
+                    />
+                  </div>
+                ))}
+              </div>
+
+              <div className="mt-10 flex justify-center">
+                <Link
+                  href="/tim-kiem"
+                  className="inline-flex items-center gap-2.5 rounded-full bg-[#1B3A2F] px-8 py-3.5 text-sm font-semibold text-white shadow-[0_10px_28px_rgba(27,58,47,0.22)] transition-all hover:-translate-y-0.5 hover:bg-[#142c24] active:scale-95"
+                >
+                  Xem tất cả {totalResults.toLocaleString("vi-VN")} căn hộ
+                  <ArrowRight className="h-4 w-4" />
+                </Link>
+              </div>
+            </>
+          ) : (
+            <div className="flex h-56 flex-col items-center justify-center rounded-2xl border border-dashed text-center">
+              <p className="text-lg font-semibold text-stone-800">
+                Hiện chưa có căn hộ nổi bật
+              </p>
+            </div>
+          )}
 
           <div
             id="about"
@@ -108,6 +147,7 @@ export default async function Home() {
           </div>
         </div>
       </main>
+      <DesktopScrollTop />
       <Footer />
     </>
   );

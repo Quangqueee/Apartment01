@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
-import { useUser } from "@/firebase/provider";
 import { useAuth as useAuthContext } from "@/context/auth-context";
 import { useCompare } from "@/context/compare-context";
 import UserNav from "./user-nav";
@@ -254,10 +253,9 @@ export function HeaderDropdown({
   );
 }
 
-export default function Header() {
+export default function Header({ topBanner }: { topBanner?: React.ReactNode } = {}) {
   const pathname = usePathname();
-  const { user } = useUser();
-  const { userData } = useAuthContext();
+  const { user, userData } = useAuthContext();
   const {
     items: compareItems,
     viewingCartItems,
@@ -409,7 +407,8 @@ export default function Header() {
         />
       )}
       <div className="fixed inset-x-0 top-0 z-[60] w-full">
-        {!isTransparentHero && (
+        {topBanner}
+        {!isTransparentHero && !topBanner && (
           <div
             aria-hidden="true"
             className="pointer-events-none fixed inset-x-0 top-0 z-[60] h-[var(--safe-top)] bg-[#141413]"
@@ -417,7 +416,8 @@ export default function Header() {
         )}
         <header
           className={cn(
-            "w-full font-sans text-white transition-all duration-300 pt-[var(--safe-top)]",
+            "w-full font-sans text-white transition-all duration-300",
+            !topBanner && "pt-[var(--safe-top)]",
             isTransparentHero
               ? "border-b border-transparent bg-gradient-to-b from-[#141413]/85 via-[#141413]/40 to-transparent"
               : "border-b border-white/10 bg-[#141413]/[0.98] backdrop-blur-md shadow-lg shadow-black/15",

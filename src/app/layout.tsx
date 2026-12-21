@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { Plus_Jakarta_Sans, Playfair_Display } from "next/font/google";
 import { GoogleAnalytics, GoogleTagManager } from "@next/third-parties/google";
 import { ClientToaster } from "@/components/client-toaster";
 import { FirebaseClientProvider } from "@/firebase/client-provider";
@@ -133,11 +134,30 @@ export const viewport: Viewport = {
   colorScheme: "light",
 };
 
+const plusJakartaSans = Plus_Jakarta_Sans({
+  subsets: ["latin", "vietnamese"],
+  weight: ["400", "500", "600", "700", "800"],
+  variable: "--font-body",
+  display: "swap",
+});
+
+const playfairDisplay = Playfair_Display({
+  subsets: ["latin", "vietnamese"],
+  weight: ["600", "700"],
+  variable: "--font-headline",
+  display: "swap",
+});
+
 export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="vi" data-scroll-behavior="smooth" suppressHydrationWarning>
+    <html
+      lang="vi"
+      data-scroll-behavior="smooth"
+      suppressHydrationWarning
+      className={cn(plusJakartaSans.variable, playfairDisplay.variable)}
+    >
       <PwaHead />
       {GTM_ID ? <GoogleTagManager gtmId={GTM_ID} /> : null}
       <body

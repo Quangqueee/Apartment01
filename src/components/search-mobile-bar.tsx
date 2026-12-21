@@ -4,13 +4,17 @@ import { useEffect, useState, useTransition } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Loader2, RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
 import { APARTMENT_CATEGORIES } from "@/lib/constants";
+import {
+  AVAILABILITY_FILTER_OPTIONS,
+  type AvailabilityFilterValue,
+  normalizeAvailabilityFilter,
+} from "@/lib/apartment-availability";
 import type { ApartmentCategory } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { buildSearchHref } from "@/lib/districts";
 import {
   parsePriceRange,
   PRICE_FILTER_MIN,
-  PRICE_FILTER_MAX,
 } from "@/lib/price-range";
 import SearchSidebar from "@/components/search-sidebar";
 import {
@@ -41,36 +45,36 @@ export default function SearchMobileBar({
     searchParams.get("district")?.split(",").filter(Boolean) || [];
   const roomTypes =
     searchParams.get("roomType")?.split(",").filter(Boolean) || [];
-  const availableParam = searchParams.get("available") || "";
-  const availableOnly = availableParam === "1" || availableParam === "true";
-  const tags =
-    searchParams
-      .get("tags")
-      ?.split(",")
-      .map((item) => item.trim())
-      .filter(Boolean) || [];
-  const petFriendly = tags.includes("pet_friendly");
+  const availability = normalizeAvailabilityFilter(
+    searchParams.get("available"),
+  );
+  const hasAvailability = availability !== "any";
+  const availabilityChipLabel =
+    AVAILABILITY_FILTER_OPTIONS.find((item) => item.value === availability)
+      ?.shortLabel || "Đang trống";
   const priceParam = searchParams.get("price") || "";
   const urlPrice = parsePriceRange(priceParam);
   const hasPrice =
     priceParam.trim() !== "" &&
-    (urlPrice.min > PRICE_FILTER_MIN ||
-      (urlPrice.max !== null && urlPrice.max < PRICE_FILTER_MAX));
+    (urlPrice.min > PRICE_FILTER_MIN || urlPrice.max !== null);
   const filterCount =
     categories.length +
     districts.length +
     roomTypes.length +
     (hasPrice ? 1 : 0) +
-    (availableOnly ? 1 : 0) +
-    tags.length;
+    (hasAvailability ? 1 : 0);
 
   const navigateWith = (next: {
     query?: string;
     category?: string;
-    available?: boolean;
-    tags?: string;
+    available?: AvailabilityFilterValue;
     clearAllFilters?: boolean;
   }) => {
+    const nextAvailable = next.clearAllFilters
+      ? "any"
+      : next.available !== undefined
+        ? next.available
+        : availability;
     startTransition(() => {
       router.push(
         buildSearchHref({
@@ -83,16 +87,7 @@ export default function SearchMobileBar({
           districts: next.clearAllFilters ? [] : districts,
           price: next.clearAllFilters ? undefined : priceParam || undefined,
           roomType: next.clearAllFilters ? undefined : roomTypes.join(","),
-          available: next.clearAllFilters
-            ? undefined
-            : next.available !== undefined
-              ? next.available
-              : availableOnly,
-          tags: next.clearAllFilters
-            ? undefined
-            : next.tags !== undefined
-              ? next.tags
-              : tags.join(","),
+          available: nextAvailable !== "any" ? nextAvailable : undefined,
           sort: searchParams.get("sort") || undefined,
         }),
       );
@@ -227,34 +222,18 @@ export default function SearchMobileBar({
           })}
           <button
             type="button"
-            aria-pressed={availableOnly}
-            onClick={() => navigateWith({ available: !availableOnly })}
+            aria-pressed={hasAvailability}
+            onClick={() =>
+              navigateWith({ available: hasAvailability ? "any" : "now" })
+            }
             className={cn(
               "shrink-0 rounded-full border px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap",
-              availableOnly
-                ? "border-[#1c3326] bg-[#1c3326] text-white"
+              hasAvailability
+                ? "border-[#1B3A2F] bg-[#1B3A2F] text-white"
                 : "border-stone-200 bg-stone-50 text-stone-600",
             )}
           >
-            Chỉ xem căn đang trống
-          </button>
-          <button
-            type="button"
-            aria-pressed={petFriendly}
-            onClick={() => {
-              const nextTags = petFriendly
-                ? tags.filter((item) => item !== "pet_friendly")
-                : [...tags, "pet_friendly"];
-              navigateWith({ tags: nextTags.join(",") });
-            }}
-            className={cn(
-              "shrink-0 rounded-full border px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap",
-              petFriendly
-                ? "border-[#cda533] bg-[#cda533] text-white"
-                : "border-stone-200 bg-stone-50 text-stone-600",
-            )}
-          >
-            Cho phép thú cưng
+            {hasAvailability ? availabilityChipLabel : "Đang trống ngay"}
           </button>
         </div>
       </div>

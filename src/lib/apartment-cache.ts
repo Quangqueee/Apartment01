@@ -20,9 +20,11 @@ const HEAVY_REVALIDATE_INTERVAL_MS = 10 * 60 * 1000; // 10 phút cho sitemap & 1
 
 const globalRevalStore = globalThis as typeof globalThis & {
   __hrLastHeavyRevalidateAt?: number;
+  __hrPublicSearchPool?: unknown;
 };
 
 function applyLocalRevalidate(apartmentIds?: string | string[]) {
+  globalRevalStore.__hrPublicSearchPool = null;
   unstable_expireTag(APARTMENTS_CACHE_TAG);
   revalidateTag(APARTMENTS_CACHE_TAG);
   revalidatePath("/", "layout");

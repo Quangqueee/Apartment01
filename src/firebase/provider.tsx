@@ -50,8 +50,18 @@ export interface UserHookResult {
   userError: Error | null;
 }
 
-export const FirebaseContext = createContext<FirebaseContextState | undefined>(
-  undefined,
+const DEFAULT_FIREBASE_CONTEXT: FirebaseContextState = {
+  areServicesAvailable: !!(firebaseApp && firestore && auth),
+  firebaseApp: firebaseApp ?? null,
+  firestore: firestore ?? null,
+  auth: auth ?? null,
+  user: null,
+  isUserLoading: true,
+  userError: null,
+};
+
+export const FirebaseContext = createContext<FirebaseContextState>(
+  DEFAULT_FIREBASE_CONTEXT,
 );
 
 export const FirebaseProvider: React.FC<FirebaseProviderProps> = ({
@@ -137,10 +147,6 @@ export const FirebaseProvider: React.FC<FirebaseProviderProps> = ({
 
 export const useFirebase = (): FirebaseServicesAndUser => {
   const context = useContext(FirebaseContext);
-
-  if (context === undefined) {
-    throw new Error("useFirebase must be used within a FirebaseProvider.");
-  }
 
   if (
     !context.areServicesAvailable ||

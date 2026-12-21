@@ -30,10 +30,10 @@ import {
   RotateCcw,
 } from "lucide-react";
 import {
+  parsePriceInput,
   parsePriceRange,
   serializePriceRange,
   PRICE_FILTER_MIN,
-  PRICE_FILTER_MAX,
 } from "@/lib/price-range";
 import { cn } from "@/lib/utils";
 import type { ApartmentCategory } from "@/lib/types";
@@ -71,13 +71,6 @@ const CATEGORY_TABS: {
   { value: "office", label: "Sàn văn phòng", icon: BriefcaseBusiness },
 ];
 
-const parsePriceInput = (value: string, fallback: number) => {
-  if (value.trim() === "") return fallback;
-  const parsed = Number(value.replace(",", "."));
-  if (Number.isNaN(parsed)) return fallback;
-  return Math.max(PRICE_FILTER_MIN, Math.min(PRICE_FILTER_MAX, parsed));
-};
-
 function FilterControlsInner({ totalListings }: { totalListings?: number }) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -90,8 +83,7 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
   useEffect(() => {
     const urlPriceRange = parsePriceRange(searchParams.get("price") || "");
     const isDefaultMin = urlPriceRange.min === PRICE_FILTER_MIN;
-    const isDefaultMax =
-      urlPriceRange.max === null || urlPriceRange.max === PRICE_FILTER_MAX;
+    const isDefaultMax = urlPriceRange.max === null;
     const urlCat = searchParams.get("category") || "";
     const validCat = APARTMENT_CATEGORIES.find((c) => c.value === urlCat)?.value;
     const rawAvailable = searchParams.get("available");
@@ -126,21 +118,12 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
       return;
     }
 
-    const minValue = parsePriceInput(filters.priceMinInput, PRICE_FILTER_MIN);
-    const maxValue = parsePriceInput(filters.priceMaxInput, PRICE_FILTER_MAX);
-    const normalizedMin = Math.min(minValue, maxValue);
-    const normalizedMax = Math.max(minValue, maxValue);
-
-    const serializedPrice = serializePriceRange({
-      min: normalizedMin,
-      max: normalizedMax,
-    });
-
-    const isNoPriceInput =
-      filters.priceMinInput.trim() === "" &&
-      filters.priceMaxInput.trim() === "";
-    const isDefaultPrice =
-      normalizedMin === PRICE_FILTER_MIN && normalizedMax === PRICE_FILTER_MAX;
+    const rawMin = parsePriceInput(filters.priceMinInput) ?? PRICE_FILTER_MIN;
+    const rawMax = parsePriceInput(filters.priceMaxInput);
+    const normalizedMin = rawMax !== null ? Math.min(rawMin, rawMax) : rawMin;
+    const normalizedMax = rawMax !== null ? Math.max(rawMin, rawMax) : null;
+    const hasPriceFilter =
+      normalizedMin > PRICE_FILTER_MIN || normalizedMax !== null;
 
     const currentSort = searchParams.get("sort");
 
@@ -148,10 +131,14 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
       router.push(
         buildSearchHref({
           query: filters.query.trim(),
-          category: filters.category,
+          category: categoryTouched ? filters.category : undefined,
           districts: filters.district,
-          price:
-            isNoPriceInput || isDefaultPrice ? undefined : serializedPrice,
+          price: hasPriceFilter
+            ? serializePriceRange({
+                min: normalizedMin,
+                max: normalizedMax,
+              })
+            : undefined,
           roomType: filters.roomType.join(","),
           available: filters.available || undefined,
           tags: filters.tags.length > 0 ? filters.tags.join(",") : undefined,
@@ -222,7 +209,9 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
         {CATEGORY_TABS.map((tab) => {
           const Icon = tab.icon;
           const active =
-            rentalMode === "long" && filters.category === tab.value;
+            rentalMode === "long" &&
+            categoryTouched &&
+            filters.category === tab.value;
           return (
             <button
               key={tab.value}
@@ -247,7 +236,12 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
       </div>
 
       {/* Hộp tìm kiếm trắng liền khối kiểu Nestliving */}
-      <div className="rounded-2xl bg-white p-3.5 shadow-[0_24px_60px_rgba(0,0,0,0.34)] sm:p-4 md:p-5 lg:rounded-tl-none">
+      <div
+        className={cn(
+          "rounded-2xl bg-white p-3.5 shadow-[0_24px_60px_rgba(0,0,0,0.34)] sm:p-4 md:p-5",
+          categoryTouched && filters.category === "serviced_apartment" && "lg:rounded-tl-none",
+        )}
+      >
         {/* Thanh phụ: Dài hạn / Ngắn hạn + Thống kê số căn */}
         <div className="mb-3 flex items-center justify-between gap-2 border-b border-stone-100 pb-3 sm:mb-4 sm:pb-3.5">
           <div className="inline-flex items-center rounded-full bg-stone-100 p-0.5 sm:p-1">

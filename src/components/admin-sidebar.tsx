@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { signOut } from "firebase/auth";
@@ -23,6 +23,7 @@ import {
   PhoneCall,
   PlusCircle,
   ShieldCheck,
+  Sparkles,
   UserCheck,
   Users,
   Wallet,
@@ -46,6 +47,7 @@ import { ADMIN_PATH } from "@/lib/constants";
 import { cn } from "@/lib/utils";
 import { useAuth as useAccountAuth } from "@/context/auth-context";
 import { showAccessManagement } from "@/lib/customer-access-policy";
+import { SeasonalThemeModal } from "@/components/admin/seasonal-theme-modal";
 
 const NAV_BUTTON_CLASS =
   "h-auto min-h-9 rounded-lg px-2.5 py-2 text-sm text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-950 [&>svg]:size-4 [&>svg]:text-slate-500 hover:[&>svg]:text-slate-800 data-[active=true]:bg-slate-900 data-[active=true]:font-medium data-[active=true]:text-white data-[active=true]:[&>svg]:text-white group-data-[collapsible=icon]:!size-10 group-data-[collapsible=icon]:!p-2.5";
@@ -429,6 +431,10 @@ export function AdminSidebar() {
       .filter((section) => section.items.length > 0);
   }, [userData?.role, isAgentRole]);
 
+  const [themeModalOpen, setThemeModalOpen] = useState(false);
+  const canManageTheme =
+    userData?.role === "admin" || userData?.role === "director";
+
   const handleLogout = async () => {
     try {
       await signOut(auth);
@@ -482,6 +488,21 @@ export function AdminSidebar() {
 
       <SidebarFooter className="gap-1 border-t border-slate-100 bg-white p-3">
         <SidebarMenu className="gap-1">
+          {canManageTheme && (
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                tooltip="Giao diện mùa lễ"
+                onClick={() => setThemeModalOpen(true)}
+                className={cn(
+                  NAV_BUTTON_CLASS,
+                  "text-amber-800 [&>svg]:text-[#cda533] hover:bg-amber-50 hover:text-amber-950",
+                )}
+              >
+                <Sparkles />
+                <span>Giao diện mùa lễ</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          )}
           <SidebarMenuItem>
             <SidebarMenuButton
               asChild
@@ -510,6 +531,12 @@ export function AdminSidebar() {
         </SidebarMenu>
       </SidebarFooter>
       <SidebarRail />
+      {canManageTheme && (
+        <SeasonalThemeModal
+          open={themeModalOpen}
+          onOpenChange={setThemeModalOpen}
+        />
+      )}
     </Sidebar>
   );
 }

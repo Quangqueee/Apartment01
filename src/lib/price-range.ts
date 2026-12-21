@@ -1,9 +1,15 @@
 export const PRICE_FILTER_MIN = 0;
-export const PRICE_FILTER_MAX = 50;
 
 type PriceRangeParts = {
     min: number;
     max: number | null;
+};
+
+export const parsePriceInput = (value: string): number | null => {
+    if (value.trim() === "") return null;
+    const parsed = Number(value.replace(",", "."));
+    if (!Number.isFinite(parsed)) return null;
+    return Math.max(PRICE_FILTER_MIN, parsed);
 };
 
 const normalizePriceValue = (value: number) => {

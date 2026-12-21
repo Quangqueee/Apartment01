@@ -24,6 +24,7 @@ import {
   cleanSeoTitle,
   dedupeApartmentHighlights,
   maskPublicAddressInText,
+  sanitizeDisplayAddressFromExact,
   stripSensitiveSeoText,
 } from "@/lib/seo-content-cleaner";
 import { generateSearchKeywords } from "@/lib/utils";
@@ -468,6 +469,23 @@ export async function notifyPartnerStatusChangeClient(params: {
   }
 }
 
+/** Admin bật/tắt trạng thái "Nổi bật trên trang chủ" cho 1 căn hộ. */
+export async function updateAdminApartmentFeaturedClient(
+  apartmentId: string,
+  isFeatured: boolean,
+) {
+  try {
+    await updateDoc(doc(db, "apartments", apartmentId), {
+      isFeatured,
+      updatedAt: Timestamp.now(),
+    });
+    return { success: true as const, isFeatured };
+  } catch (error) {
+    console.error("updateAdminApartmentFeaturedClient:", error);
+    return { error: "Không thể cập nhật trạng thái nổi bật." };
+  }
+}
+
 /** Admin gán nhanh hạng mục (CHDV / Chung cư / Nhà nguyên căn / Sàn văn phòng) cho 1 căn. */
 export async function updateAdminApartmentCategoryClient(
   apartmentId: string,
@@ -597,6 +615,7 @@ export async function syncDuplicateApartmentQuickClient(
       rootPayload.searchKeywords = generateSearchKeywords(
         [
           publicTitle,
+          sanitizeDisplayAddressFromExact(nextRawAddress),
           district,
           String(rootData.roomType || ""),
           String(rootData.category || ""),

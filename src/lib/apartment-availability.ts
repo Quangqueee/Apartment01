@@ -7,6 +7,115 @@ const CLOCK_SKEW_TOLERANCE_MS = 24 * 60 * 60 * 1000;
 
 export type ApartmentAvailabilityState = "available" | "unconfirmed" | "rented";
 
+export type AvailabilityFilterValue = "any" | "now" | "1m" | "2m" | "3m";
+
+export const AVAILABILITY_FILTER_OPTIONS: {
+  value: AvailabilityFilterValue;
+  label: string;
+  shortLabel: string;
+}[] = [
+  { value: "any", label: "Bất kỳ lúc nào", shortLabel: "Bất kỳ" },
+  { value: "now", label: "Đang trống ngay", shortLabel: "Đang trống" },
+  { value: "1m", label: "Trống trong 1 tháng", shortLabel: "Trống ≤ 1 tháng" },
+  { value: "2m", label: "Trống trong 2 tháng", shortLabel: "Trống ≤ 2 tháng" },
+  { value: "3m", label: "Trống trong 3 tháng", shortLabel: "Trống ≤ 3 tháng" },
+];
+
+export function normalizeAvailabilityFilter(
+  value?: string | null,
+): AvailabilityFilterValue {
+  if (!value) return "any";
+  const normalized = value.trim().toLowerCase();
+  if (
+    normalized === "now" ||
+    normalized === "available" ||
+    normalized === "1" ||
+    normalized === "true"
+  ) {
+    return "now";
+  }
+  if (normalized === "1m" || normalized === "2m" || normalized === "3m") {
+    return normalized;
+  }
+  return "any";
+}
+
+export function getAvailabilityFilterLabel(
+  value: AvailabilityFilterValue,
+): string {
+  return (
+    AVAILABILITY_FILTER_OPTIONS.find((item) => item.value === value)?.label ||
+    "Bất kỳ lúc nào"
+  );
+}
+
+const AVAILABILITY_WINDOW_DAYS: Record<
+  Exclude<AvailabilityFilterValue, "any" | "now">,
+  number
+> = {
+  "1m": 30,
+  "2m": 60,
+  "3m": 90,
+};
+
+export function matchesAvailabilityFilter(
+  apartment: Pick<
+    Apartment,
+    | "status"
+    | "availabilityCheckedAt"
+    | "expectedAvailableDate"
+    | "manualUnconfirmed"
+    | "updatedAt"
+    | "createdAt"
+  >,
+  filter: AvailabilityFilterValue,
+  nowMs: number = Date.now(),
+): boolean {
+  if (filter === "any") return true;
+  const info = getApartmentAvailabilityStatus(apartment, nowMs);
+  if (info.state === "available") return true;
+  if (filter === "now") return false;
+  if (!info.isFutureExpected) return false;
+  const expectedMs = parseVietnamDayStartMs(apartment.expectedAvailableDate);
+  if (!Number.isFinite(expectedMs)) return false;
+  const todayStartMs = parseVietnamDayStartMs(todayVietnamIso(new Date(nowMs)));
+  const maxMs =
+    todayStartMs + AVAILABILITY_WINDOW_DAYS[filter] * 24 * 60 * 60 * 1000;
+  return expectedMs <= maxMs;
+}
+
+/**
+ * Thứ tự ưu tiên khi sắp xếp theo ngày trống sớm nhất:
+ * 0 = Đang trống ngay, 1 = Dự kiến trống (tăng dần theo ngày), 2 = Cần xác nhận, 3 = Đã cho thuê.
+ */
+export function getAvailabilitySortRank(
+  apartment: Pick<
+    Apartment,
+    | "status"
+    | "availabilityCheckedAt"
+    | "expectedAvailableDate"
+    | "manualUnconfirmed"
+    | "updatedAt"
+    | "createdAt"
+  >,
+  nowMs: number = Date.now(),
+): { tier: number; dateMs: number } {
+  const info = getApartmentAvailabilityStatus(apartment, nowMs);
+  if (info.state === "available") {
+    return { tier: 0, dateMs: 0 };
+  }
+  if (info.isFutureExpected) {
+    const expectedMs = parseVietnamDayStartMs(apartment.expectedAvailableDate);
+    if (Number.isFinite(expectedMs)) {
+      return { tier: 1, dateMs: expectedMs };
+    }
+  }
+  if (info.state === "unconfirmed") {
+    return { tier: 2, dateMs: Number.MAX_SAFE_INTEGER };
+  }
+  return { tier: 3, dateMs: Number.MAX_SAFE_INTEGER };
+}
+
 export interface ApartmentAvailabilityInfo {
   state: ApartmentAvailabilityState;
   label: string;
