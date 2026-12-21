@@ -378,3 +378,211 @@ body[data-scroll-locked] {
     contain-intrinsic-size: 0 385px;
   }
 }
+
+/* Làm dịu màu nền tile OpenStreetMap miễn phí (không ảnh hưởng ghim giá / popup) */
+.hr-map-osm-muted .leaflet-tile-pane {
+  filter: saturate(0.35) brightness(1.06) contrast(0.92);
+}
+
+/* Leaflet map price pins & compact popup (Hanoi Residences) */
+.hr-price-pin-wrapper.leaflet-div-icon {
+  background: transparent;
+  border: none;
+  overflow: visible;
+}
+
+.hr-price-pin {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 9999px;
+  border: 1.5px solid #ffffff;
+  background: #2d4a3e;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(26, 45, 37, 0.28);
+  cursor: pointer;
+  transform: translate(-50%, -50%) scale(1);
+  transition: transform 0.14s ease, background-color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+.hr-price-pin:hover {
+  background: #1e332a;
+  box-shadow: 0 4px 12px rgba(26, 45, 37, 0.36);
+  transform: translate(-50%, -50%) scale(1.06);
+}
+
+.hr-price-pin--active {
+  background: #cda533;
+  color: #1a2d25;
+  border-color: #1a2d25;
+  box-shadow: 0 6px 16px rgba(26, 45, 37, 0.34);
+  transform: translate(-50%, -50%) scale(1.1);
+}
+
+.hr-price-pin--active:hover {
+  background: #b89124;
+  transform: translate(-50%, -50%) scale(1.12);
+}
+
+.hr-price-pin-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  border-radius: 9999px;
+  background: #cda533;
+  color: #1a2d25;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1.4;
+}
+
+.hr-price-pin--active .hr-price-pin-count {
+  background: #1a2d25;
+  color: #ffffff;
+}
+
+.hr-map-popup .leaflet-popup-content-wrapper {
+  border-radius: 14px;
+  padding: 0;
+  background: #ffffff;
+  border: 1px solid #e7e5e4;
+  box-shadow: 0 12px 30px rgba(26, 45, 37, 0.18);
+  overflow: hidden;
+  max-width: 260px;
+}
+
+.hr-map-popup .leaflet-popup-content {
+  margin: 0;
+  width: 248px !important;
+  max-width: 260px;
+}
+
+.hr-map-popup .leaflet-popup-tip {
+  background: #ffffff;
+  box-shadow: 0 6px 14px rgba(26, 45, 37, 0.12);
+}
+
+.hr-map-popup a.leaflet-popup-close-button {
+  top: 6px;
+  right: 6px;
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.92);
+  color: #57534e;
+  font-size: 16px;
+  line-height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+}
+
+.hr-map-popup a.leaflet-popup-close-button:hover {
+  background: #f5f5f4;
+  color: #1e332a;
+}
+
+.hr-map-popup-card {
+  display: flex;
+  gap: 10px;
+  padding: 10px 10px 10px 10px;
+  align-items: flex-start;
+  font-family: inherit;
+}
+
+.hr-map-popup-thumb {
+  width: 64px;
+  height: 64px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: #f5f5f4;
+}
+
+.hr-map-popup-thumb--empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 600;
+  color: #a8a29e;
+  text-align: center;
+}
+
+.hr-map-popup-body {
+  min-width: 0;
+  flex: 1;
+  padding-right: 14px;
+}
+
+.hr-map-popup-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: #1e332a;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.hr-map-popup-meta {
+  margin: 3px 0 0;
+  font-size: 11px;
+  line-height: 1.3;
+  color: #78716c;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hr-map-popup-footer {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.hr-map-popup-price {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #2d4a3e;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.hr-map-popup-unit {
+  font-size: 10px;
+  font-weight: 500;
+  color: #78716c;
+}
+
+.hr-map-popup-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 8px;
+  border-radius: 9999px;
+  background: #2d4a3e;
+  color: #ffffff !important;
+  font-size: 11px;
+  font-weight: 700;
+  text-decoration: none !important;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.hr-map-popup-cta:hover {
+  background: #1e332a;
+}

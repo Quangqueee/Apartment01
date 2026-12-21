@@ -6,7 +6,7 @@ import type { Apartment } from "@/lib/types";
 import { getDistrictPois, getPublicApproximateCoords } from "@/lib/hanoi-geo";
 
 interface PdpLocationMapProps {
-  apartment: Pick<Apartment, "id" | "district">;
+  apartment: Pick<Apartment, "id" | "district" | "geo">;
 }
 
 export default function PdpLocationMap({ apartment }: PdpLocationMapProps) {
@@ -44,11 +44,13 @@ export default function PdpLocationMap({ apartment }: PdpLocationMapProps) {
         zoom: 15,
         scrollWheelZoom: false,
         attributionControl: true,
+        preferCanvas: true,
       });
 
-      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        maxZoom: 18,
-        attribution: "&copy; OpenStreetMap",
+      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19,
+        attribution:
+          '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors',
       }).addTo(map);
 
       // Vòng tròn bán kính 200m (ẩn số nhà để bảo mật)
@@ -107,7 +109,7 @@ export default function PdpLocationMap({ apartment }: PdpLocationMapProps) {
       <div className="overflow-hidden rounded-2xl border border-stone-200 bg-[#F7F8F5]">
         <div
           ref={mapContainerRef}
-          className="h-[260px] w-full sm:h-[300px]"
+          className="hr-map-osm-muted h-[260px] w-full sm:h-[300px]"
           aria-label={`Bản đồ ước lượng bán kính 200m tại ${apartment.district || "Hà Nội"}`}
         />
         <div className="flex items-center gap-2 border-t border-stone-200 bg-white px-4 py-2.5 text-xs text-stone-600">

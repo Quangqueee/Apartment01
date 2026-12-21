@@ -26,6 +26,10 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { ExpectedDatePill } from "@/components/admin/expected-date-pill";
+import {
+  AdminDataToolsModal,
+  type AdminDataToolTab,
+} from "@/components/admin/admin-data-tools-modal";
 import { Card, CardContent } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -136,7 +140,10 @@ async function revalidateCacheWithAuth(apartmentIds?: string | string[]) {
 }
 
 export default function ApartmentsPage() {
-  const { user: authUser } = useAuthContext();
+  const { user: authUser, userData } = useAuthContext();
+  const isAdminOrDirector = ["admin", "director"].includes(
+    String(userData?.role || "").toLowerCase(),
+  );
   const searchParams = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
@@ -176,6 +183,10 @@ export default function ApartmentsPage() {
   const [savingCategoryId, setSavingCategoryId] = useState<string | null>(null);
   const [bulkCategoryRunning, setBulkCategoryRunning] =
     useState<ApartmentCategory | null>(null);
+
+  // Tool chuẩn hóa chi phí SEO AI & Batch Geocode (chỉ admin/director)
+  const [dataToolsOpen, setDataToolsOpen] = useState(false);
+  const [dataToolsTab, setDataToolsTab] = useState<AdminDataToolTab>("fees");
 
   // Tool đồng bộ mã HR-..., gán hạng mục CHDV & tự điền chi phí/điều kiện thuê cho dữ liệu cũ
   const [syncDialogOpen, setSyncDialogOpen] = useState(false);
@@ -1398,6 +1409,30 @@ export default function ApartmentsPage() {
                 <Sparkles className="mr-2 h-4 w-4" />
                 Tối ưu SEO AI hàng loạt
               </DropdownMenuItem>
+              {isAdminOrDirector && (
+                <>
+                  <DropdownMenuItem
+                    onClick={() => {
+                      setDataToolsTab("fees");
+                      setDataToolsOpen(true);
+                    }}
+                    className="cursor-pointer font-medium text-[#2D4A3E]"
+                  >
+                    <ReceiptText className="mr-2 h-4 w-4" />
+                    Chuẩn hóa chi phí từ SEO AI
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => {
+                      setDataToolsTab("geocode");
+                      setDataToolsOpen(true);
+                    }}
+                    className="cursor-pointer font-medium text-[#2D4A3E]"
+                  >
+                    <MapPin className="mr-2 h-4 w-4" />
+                    Gắn tọa độ bản đồ (Geocode)
+                  </DropdownMenuItem>
+                </>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
           <Button
@@ -2461,6 +2496,13 @@ export default function ApartmentsPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <AdminDataToolsModal
+        open={dataToolsOpen}
+        onOpenChange={setDataToolsOpen}
+        initialTab={dataToolsTab}
+        onDataChanged={refetchCurrent}
+      />
 
       <Dialog open={syncDialogOpen} onOpenChange={setSyncDialogOpen}>
         <DialogContent className="sm:max-w-[540px] bg-white z-[100] shadow-2xl rounded-2xl">

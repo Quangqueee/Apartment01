@@ -75,6 +75,9 @@ export default function SearchMobileBar({
       : next.available !== undefined
         ? next.available
         : availability;
+    const rawView = searchParams.get("view");
+    const currentView =
+      rawView === "split" || rawView === "map" ? rawView : undefined;
     startTransition(() => {
       router.push(
         buildSearchHref({
@@ -89,6 +92,7 @@ export default function SearchMobileBar({
           roomType: next.clearAllFilters ? undefined : roomTypes.join(","),
           available: nextAvailable !== "any" ? nextAvailable : undefined,
           sort: searchParams.get("sort") || undefined,
+          view: currentView,
         }),
       );
     });

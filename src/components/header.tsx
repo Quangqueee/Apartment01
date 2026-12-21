@@ -370,7 +370,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                   strokeLinejoin="round"
                 />
               </svg>
-              <span className="font-headline whitespace-nowrap text-[18px] font-semibold tracking-[0.02em] text-white transition-colors group-hover:text-[#F1D47E] sm:text-[20px]">
+              <span className="font-serif whitespace-nowrap text-[19px] font-semibold tracking-[0.025em] text-white transition-colors group-hover:text-[#F1D47E] xl:text-[21px]">
                 Hanoi Residences
               </span>
             </Link>
@@ -378,7 +378,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
             {/* Giữa: Đúng 5 mục điều hướng chính (Desktop) */}
             <nav
               aria-label="Điều hướng chính"
-              className="hidden shrink-0 items-center gap-5 xl:gap-7 lg:flex"
+              className="hidden shrink-0 items-center gap-3.5 xl:gap-6 lg:flex"
             >
               <Link href={SITE_PATHS.search} className={navLinkClass(SITE_PATHS.search)}>
                 Căn hộ
@@ -417,10 +417,12 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
               <a
                 href={HOTLINE_TEL_HREF}
                 onClick={() => trackEvent("click_call", { placement: "header" })}
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[#CDA533] px-3.5 text-xs font-bold text-[#1A2D25] shadow-sm transition-colors hover:bg-[#B89124] whitespace-nowrap"
+                aria-label={`Gọi ${SITE.telephoneDisplay}`}
+                title={`Hotline ${SITE.telephoneDisplay}`}
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[#CDA533] px-2.5 text-xs font-bold text-[#1A2D25] shadow-sm transition-colors hover:bg-[#B89124] whitespace-nowrap xl:px-3.5"
               >
                 <Phone className="h-3.5 w-3.5 shrink-0" />
-                <span className="tabular-nums">{SITE.telephoneDisplay}</span>
+                <span className="hidden tabular-nums xl:inline">{SITE.telephoneDisplay}</span>
               </a>
 
               <Link
@@ -458,6 +460,23 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
               {user && !canSeeCollaboratorGuide && (
                 <div className="ml-1 flex items-center gap-1.5 border-l border-white/15 pl-2">
                   <UserNav />
+                </div>
+              )}
+
+              {!user && (
+                <div className="ml-1 flex items-center gap-1.5 border-l border-white/15 pl-2">
+                  <Link
+                    href="/login"
+                    className="px-2 py-1.5 text-xs font-semibold text-stone-100 transition-colors hover:text-[#F1D47E] whitespace-nowrap"
+                  >
+                    Đăng nhập
+                  </Link>
+                  <Link
+                    href="/signup"
+                    className="rounded-full bg-white px-3.5 py-1.5 text-xs font-bold text-[#1A2D25] shadow-sm transition-colors hover:bg-[#CDA533] hover:text-[#1A2D25] whitespace-nowrap"
+                  >
+                    Đăng ký
+                  </Link>
                 </div>
               )}
             </div>

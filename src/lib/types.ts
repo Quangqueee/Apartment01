@@ -68,6 +68,22 @@ export interface ApartmentPricingBreakdown {
   reviewReasons?: string[];
 }
 
+export type ApartmentGeoPrecision =
+  | "exact"
+  | "sub_alley"
+  | "alley"
+  | "street"
+  | "district";
+
+export interface ApartmentGeo {
+  lat: number;
+  lng: number;
+  precision: ApartmentGeoPrecision;
+  queryUsed?: string;
+  geocodedAt?: string;
+  publicOffsetApplied?: boolean;
+}
+
 export interface ApartmentSyncMeta {
   originType: "local" | "partner";
   originSiteId: string;
@@ -126,6 +142,7 @@ export interface Apartment {
   // SỬA: Ép kiểu chặt chẽ toàn bộ nội dung SEO/AI vào object này
   aiContent?: AiContent | null;
   syncMeta?: ApartmentSyncMeta | null;
+  geo?: ApartmentGeo | null;
 
   createdAt: {
     seconds: number;

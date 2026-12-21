@@ -37,6 +37,9 @@ export default function SearchTopBar() {
     const districts =
       nextDistrict && nextDistrict !== "all" ? [nextDistrict] : [];
     const available = normalizeAvailabilityFilter(searchParams.get("available"));
+    const rawView = searchParams.get("view");
+    const currentView =
+      rawView === "split" || rawView === "map" ? rawView : undefined;
     const href = buildSearchHref({
       query: nextQuery.trim() || undefined,
       districts,
@@ -46,6 +49,7 @@ export default function SearchTopBar() {
       available: available !== "any" ? available : undefined,
       tags: searchParams.get("tags") || undefined,
       sort: searchParams.get("sort") || undefined,
+      view: currentView,
     });
     startTransition(() => {
       router.push(href);

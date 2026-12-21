@@ -7,6 +7,7 @@ import {
 import Header from "@/components/header";
 import Footer from "@/components/footer";
 import SortControls from "@/components/sort-controls";
+import SearchSidebar from "@/components/search-sidebar";
 import SearchMobileBar from "@/components/search-mobile-bar";
 import SearchTopBar from "@/components/search-top-bar";
 import SearchFilterTags from "@/components/search-filter-tags";
@@ -15,6 +16,7 @@ import DesktopScrollTop from "@/components/desktop-scroll-top";
 import SearchSplitLayout from "@/components/search-split-layout";
 import CustomRequestForm from "@/components/custom-request-form";
 import { APARTMENT_CATEGORIES } from "@/lib/constants";
+import type { SearchViewMode } from "@/lib/districts";
 import { normalizeAvailabilityFilter } from "@/lib/apartment-availability";
 import type { Apartment, ApartmentCategory } from "@/lib/types";
 import { Suspense } from "react";
@@ -99,7 +101,8 @@ export default async function SearchResults({
   const tags = toParamString(searchParams.tags);
   const sort = toParamString(searchParams.sort);
   const viewParam = toParamString(searchParams.view);
-  const initialViewMode: "list" | "map" = viewParam === "map" ? "map" : "list";
+  const initialViewMode: SearchViewMode =
+    viewParam === "map" ? "map" : viewParam === "split" ? "split" : "grid";
   const cursor = toParamString(searchParams.cursor);
   const before = toParamString(searchParams.before);
   const requestedPage = Math.max(
@@ -180,22 +183,35 @@ export default async function SearchResults({
       </Suspense>
 
       <main className="flex-1 overflow-x-clip">
-        {/* Bố cục Split-View chuẩn Baymard: thanh lọc ngang trên + danh sách trái + bản đồ giá phải */}
         <section className="mx-auto w-full max-w-[1920px] overflow-x-clip px-4 py-5 lg:px-8 md:py-6">
-          <div className="min-w-0">
-            <SearchResultsHeading
-              title={headingTitle}
-              totalResults={totalResults}
-              shownStart={shownStart}
-              shownEnd={shownEnd}
-            />
-            <Suspense fallback={null}>
-              <SearchFilterTags />
-            </Suspense>
-
+          <Suspense fallback={null}>
             <SearchSplitLayout
               apartments={apartments}
               initialViewMode={initialViewMode}
+              sidebarNode={
+                <Suspense fallback={null}>
+                  <SearchSidebar
+                    hideTopQuery
+                    hideDistricts
+                    autoApply
+                    className="min-h-0"
+                    categoryCounts={categoryCounts}
+                  />
+                </Suspense>
+              }
+              headingNode={
+                <SearchResultsHeading
+                  title={headingTitle}
+                  totalResults={totalResults}
+                  shownStart={shownStart}
+                  shownEnd={shownEnd}
+                />
+              }
+              filterTagsNode={
+                <Suspense fallback={null}>
+                  <SearchFilterTags />
+                </Suspense>
+              }
               emptyNode={
                 <div className="flex h-56 flex-col items-center justify-center rounded-2xl border border-dashed border-stone-200 bg-[#faf9f6]/60 px-4 text-center">
                   <h2 className="font-headline text-2xl text-stone-900">
@@ -206,40 +222,44 @@ export default async function SearchResults({
                   </p>
                 </div>
               }
+              afterContentNode={
+                <>
+                  {apartments.length <= 3 && (
+                    <CustomRequestForm
+                      variant="prominent"
+                      defaultDistrict={selectedDistricts[0] || ""}
+                      className="mt-6"
+                    />
+                  )}
+
+                  <SearchPagination
+                    placement="bottom"
+                    currentPage={currentPage}
+                    totalPages={totalPages}
+                    nextCursor={nextCursor}
+                    prevAnchor={apartments[0]?.id ?? null}
+                    query={query}
+                    district={district}
+                    category={category}
+                    price={price}
+                    roomType={roomType}
+                    available={availableParam}
+                    tags={tags}
+                    sort={sort}
+                    view={initialViewMode}
+                  />
+
+                  {apartments.length > 3 && (
+                    <CustomRequestForm
+                      variant="compact"
+                      defaultDistrict={selectedDistricts[0] || ""}
+                      className="mt-8"
+                    />
+                  )}
+                </>
+              }
             />
-
-            {apartments.length <= 3 && (
-              <CustomRequestForm
-                variant="prominent"
-                defaultDistrict={selectedDistricts[0] || ""}
-                className="mt-6"
-              />
-            )}
-
-            <SearchPagination
-              placement="bottom"
-              currentPage={currentPage}
-              totalPages={totalPages}
-              nextCursor={nextCursor}
-              prevAnchor={apartments[0]?.id ?? null}
-              query={query}
-              district={district}
-              category={category}
-              price={price}
-              roomType={roomType}
-              available={availableParam}
-              tags={tags}
-              sort={sort}
-            />
-
-            {apartments.length > 3 && (
-              <CustomRequestForm
-                variant="compact"
-                defaultDistrict={selectedDistricts[0] || ""}
-                className="mt-8"
-              />
-            )}
-          </div>
+          </Suspense>
         </section>
       </main>
 

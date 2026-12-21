@@ -1,16 +1,25 @@
 import { Suspense } from "react";
 import Image from "next/image";
-import { ShieldCheck, Eye, BadgeCheck } from "lucide-react";
+import { Star } from "lucide-react";
 import FilterControls from "./filter-controls";
 
-export default function Hero({ totalListings }: { totalListings?: number }) {
+export default function Hero({
+  totalListings,
+  districtCount,
+}: {
+  totalListings?: number;
+  districtCount?: number;
+}) {
+  const displayDistrictCount =
+    typeof districtCount === "number" && districtCount > 0 ? districtCount : 8;
+
   return (
-    <section className="relative flex min-h-[600px] w-full items-center overflow-hidden lg:min-h-[680px]">
-      {/* Ảnh nền thật toàn khung, phủ lớp chuyển sắc xanh rêu đậm */}
+    <section className="relative flex min-h-[640px] w-full items-start overflow-hidden md:items-center lg:min-h-[720px]">
+      {/* Ảnh nền Hero tràn lên tận đỉnh, hòa với Header xanh rêu */}
       <div className="absolute inset-0 z-0">
         <Image
           src="/images/hero-bg.webp"
-          alt="Không gian căn hộ cho thuê thực tế tại Hà Nội"
+          alt="Hanoi Residences — Không gian sống cho thuê tại Hà Nội"
           fill
           priority
           fetchPriority="high"
@@ -18,36 +27,39 @@ export default function Hero({ totalListings }: { totalListings?: number }) {
           sizes="100vw"
           className="object-cover"
         />
-        <div className="absolute inset-0 bg-gradient-to-b from-[#182922]/85 via-[#2D4A3E]/60 to-[#16261F]/90" />
+        <div className="absolute inset-0 bg-gradient-to-b from-[#13221C]/75 via-[#182922]/55 to-[#121F1A]/85" />
       </div>
 
-      <div className="container relative z-10 mx-auto px-4 pb-12 pt-[calc(var(--site-header-height)+2rem)] md:px-6 md:pb-16 md:pt-[calc(var(--site-header-height)+2.5rem)] lg:pb-20 lg:pt-[calc(var(--site-header-height)+3rem)]">
-        <div className="mx-auto max-w-5xl space-y-6 md:space-y-8">
-          <div className="max-w-3xl space-y-4">
-            <h1 className="font-headline text-[30px] font-bold leading-[1.2] tracking-[-0.015em] text-white sm:text-[42px] lg:text-[54px]">
-              Căn hộ cho thuê tại Hà Nội — Ảnh thật, giá minh bạch
+      <div className="container relative z-10 mx-auto px-4 pb-12 pt-[calc(var(--site-header-height)+2rem)] sm:pt-[calc(var(--site-header-height)+2.5rem)] md:px-6 md:pb-16 md:pt-[calc(var(--site-header-height)+3rem)] lg:pb-20 lg:pt-[calc(var(--site-header-height)+3.5rem)]">
+        <div className="mx-auto max-w-5xl space-y-5 md:space-y-8">
+          {/* Tiêu đề chính editorial */}
+          <div className="max-w-2xl space-y-3 md:space-y-4">
+            <h1 className="font-serif text-[36px] font-semibold leading-[1.16] tracking-[-0.01em] text-white sm:text-5xl lg:text-[64px]">
+              Căn hộ cho thuê
+              <br />
+              tại Hà Nội<span className="text-[#CDA533]">.</span>
             </h1>
 
-            {/* Thanh tín hiệu niềm tin */}
-            <div className="inline-flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border border-[#CDA533]/40 bg-[#182922]/70 px-4 py-2.5 text-xs font-medium text-stone-100 backdrop-blur-sm sm:rounded-full sm:text-sm">
-              <span className="inline-flex items-center gap-1.5">
-                <ShieldCheck className="h-4 w-4 shrink-0 text-[#CDA533]" />
-                <span>100% ảnh quay chụp thực tế</span>
+            <p className="max-w-xl text-xs leading-relaxed text-stone-200/95 sm:text-base">
+              Căn hộ dịch vụ, chung cư, nhà nguyên căn và sàn văn phòng chọn lọc
+              với thông tin minh bạch, cập nhật liên tục mỗi ngày.
+            </p>
+
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-stone-100 sm:text-sm">
+              <span className="inline-flex items-center gap-0.5 text-[#CDA533]">
+                {Array.from({ length: 5 }).map((_, i) => (
+                  <Star key={i} className="h-3.5 w-3.5 fill-current" />
+                ))}
               </span>
-              <span className="hidden text-[#CDA533]/70 sm:inline">·</span>
-              <span className="inline-flex items-center gap-1.5">
-                <Eye className="h-4 w-4 shrink-0 text-[#CDA533]" />
-                <span>Miễn phí xem nhà</span>
-              </span>
-              <span className="hidden text-[#CDA533]/70 sm:inline">·</span>
-              <span className="inline-flex items-center gap-1.5 font-semibold text-white">
-                <BadgeCheck className="h-4 w-4 shrink-0 text-[#CDA533]" />
-                <span>0đ phí môi giới khách thuê</span>
+              <span>Hỗ trợ dẫn xem trực tiếp</span>
+              <span className="text-stone-400">·</span>
+              <span className="font-semibold text-white">
+                Người thuê không mất phí môi giới
               </span>
             </div>
           </div>
 
-          {/* Thanh lọc 4 trường VND tròn & 5 chip lọc 1 chạm */}
+          {/* Hộp tìm kiếm có hàng tab loại hình ở mép trên */}
           <Suspense
             fallback={
               <div className="h-36 w-full max-w-5xl rounded-2xl bg-white/95 shadow-xl" />
@@ -55,6 +67,38 @@ export default function Hero({ totalListings }: { totalListings?: number }) {
           >
             <FilterControls totalListings={totalListings} />
           </Suspense>
+
+          {/* Dải 3 chỉ số nổi bật phía dưới */}
+          <div className="grid grid-cols-3 gap-4 pt-1 sm:max-w-xl sm:gap-8">
+            <div className="border-l-2 border-[#CDA533]/80 pl-3.5">
+              <p className="text-xl font-bold tracking-tight text-white tabular-nums sm:text-2xl">
+                {typeof totalListings === "number" && totalListings > 0
+                  ? `${totalListings.toLocaleString("vi-VN")}+`
+                  : "500+"}
+              </p>
+              <p className="mt-0.5 text-[11px] font-medium text-stone-200/90 sm:text-xs">
+                Bất động sản chọn lọc
+              </p>
+            </div>
+
+            <div className="border-l-2 border-[#CDA533]/80 pl-3.5">
+              <p className="text-xl font-bold tracking-tight text-white tabular-nums sm:text-2xl">
+                {displayDistrictCount} Quận
+              </p>
+              <p className="mt-0.5 text-[11px] font-medium text-stone-200/90 sm:text-xs">
+                Khắp nội thành Hà Nội
+              </p>
+            </div>
+
+            <div className="border-l-2 border-[#CDA533]/80 pl-3.5">
+              <p className="text-xl font-bold tracking-tight text-white sm:text-2xl">
+                0đ phí
+              </p>
+              <p className="mt-0.5 text-[11px] font-medium text-stone-200/90 sm:text-xs">
+                Tư vấn &amp; dẫn xem nhà
+              </p>
+            </div>
+          </div>
         </div>
       </div>
     </section>

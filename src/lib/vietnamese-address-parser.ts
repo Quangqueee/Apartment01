@@ -1,0 +1,344 @@
+import type { ApartmentGeoPrecision } from "./types";
+
+export interface GeocodeQueryCandidate {
+  query: string;
+  precision: ApartmentGeoPrecision;
+}
+
+export interface ParsedVietnameseAddress {
+  raw: string;
+  cleaned: string;
+  houseNumber: string;
+  subAlley: string;
+  alley: string;
+  street: string;
+  ward: string;
+  district: string;
+  city: string;
+}
+
+const KNOWN_HANOI_DISTRICTS: ReadonlyArray<string> = [
+  "Ba Đình",
+  "Hoàn Kiếm",
+  "Tây Hồ",
+  "Long Biên",
+  "Cầu Giấy",
+  "Đống Đa",
+  "Hai Bà Trưng",
+  "Hoàng Mai",
+  "Thanh Xuân",
+  "Nam Từ Liêm",
+  "Bắc Từ Liêm",
+  "Hà Đông",
+  "Sơn Tây",
+  "Thanh Trì",
+  "Gia Lâm",
+  "Đông Anh",
+  "Sóc Sơn",
+  "Hoài Đức",
+  "Thanh Oai",
+  "Thường Tín",
+  "Phú Xuyên",
+  "Chương Mỹ",
+  "Quốc Oai",
+  "Thạch Thất",
+  "Đan Phượng",
+  "Mê Linh",
+];
+
+function normalizeSpaces(value: string): string {
+  return value
+    .replace(/\s+/g, " ")
+    .replace(/\s*,\s*/g, ", ")
+    .replace(/^[,\s-]+|[,\s-]+$/g, "")
+    .trim();
+}
+
+function foldForMatch(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/đ/g, "d")
+    .trim();
+}
+
+function findCanonicalDistrict(text: string): string {
+  const folded = foldForMatch(text);
+  for (const dist of KNOWN_HANOI_DISTRICTS) {
+    const distFolded = foldForMatch(dist);
+    const re = new RegExp(`(?:^|[,\\s])(?:q\\.?|quan)?\\s*${distFolded}(?:$|[,\\s])`, "i");
+    if (re.test(folded)) return dist;
+  }
+  return "";
+}
+
+/**
+ * Loại bỏ thông tin nội bộ / gây nhiễu cho geocoder:
+ * ghi chú trong ngoặc, số điện thoại, số tầng, số phòng, căn hộ, mã tòa.
+ */
+function stripInternalNoise(raw: string): string {
+  let text = String(raw || "").trim();
+  if (!text) return "";
+
+  // Bỏ nội dung trong ngoặc đơn/vuông (VD: "(gần hồ Tây)", "[mới sửa]")
+  text = text.replace(/\([^)]*\)/g, " ").replace(/\[[^\]]*\]/g, " ");
+
+  // Bỏ số điện thoại Việt Nam
+  text = text.replace(/(?:\+84|0)(?:[\s.-]*\d){8,10}\b/g, " ");
+
+  // Bỏ số tầng / phòng (VD: "Tầng 3", "T3", "P.302", "phòng 401", "căn 502")
+  text = text.replace(
+    /(?:^|[,;\s])(?:tầng|tang|lầu|lau)\s*\d+[a-z]?(?=$|[,;\s])/giu,
+    " ",
+  );
+  text = text.replace(
+    /(?:^|[,;\s])(?:p|phòng|phong)\s*\.?\s*\d+[a-z]?(?=$|[,;\s])/giu,
+    " ",
+  );
+  text = text.replace(
+    /(?:^|[,;\s])(?:căn|can)\s*(?:số|so)?\s*\d+[a-z]?(?=$|[,;\s])/giu,
+    " ",
+  );
+  text = text.replace(/(?:^|[,;\s])t\d{1,2}(?=$|[,;\s])/giu, " ");
+
+  // Chuẩn hóa gạch chéo xung quanh số nhà/ngõ
+  text = text.replace(/\s*\/\s*/g, "/");
+
+  // Bỏ ký tự dư thừa
+  text = text.replace(/[;|]+/g, ", ");
+  return normalizeSpaces(text);
+}
+
+/**
+ * Chuẩn hóa các từ viết tắt hành chính phổ biến tại Hà Nội.
+ */
+function expandAbbreviations(text: string): string {
+  let out = text;
+  // SN / S.N -> Số
+  out = out.replace(/(?:^|(?<=,\s*))(?:sn|s\.n\.?)\s+(?=\d)/giu, "Số ");
+  // Đ. -> Đường (tránh đụng tên riêng)
+  out = out.replace(/(?:^|(?<=[\s,]))đ\.\s*/giu, "Đường ");
+  // Q. -> Quận
+  out = out.replace(/(?:^|(?<=[\s,]))q\.\s*/giu, "Quận ");
+  // P. followed by non-digit (word) -> Phường (tránh đụng số phòng đã strip)
+  out = out.replace(/(?:^|(?<=[\s,]))p\.\s*(?=[^\d\s,])/giu, "Phường ");
+  // TP. / TP -> bỏ vì luôn ghép Hà Nội, Việt Nam ở cuối
+  out = out.replace(/(?:^|,\s*)(?:tp\.?|thành phố)\s*hà nội\b/giu, "");
+  out = out.replace(/(?:^|,\s*)(?:hà nội|ha noi|hn)(?:,\s*(?:việt nam|viet nam|vn))?\s*$/giu, "");
+  out = out.replace(/(?:^|,\s*)(?:việt nam|viet nam|vn)\s*$/giu, "");
+  return normalizeSpaces(out);
+}
+
+function stripStreetPrefix(street: string): string {
+  return normalizeSpaces(
+    street.replace(/^(?:đường|phố|duong|pho)\s+/iu, ""),
+  );
+}
+
+function cleanDistrictSegment(segment: string): {
+  district: string;
+  ward: string;
+  remainder: string;
+} {
+  let ward = "";
+  let district = "";
+  const kept: string[] = [];
+
+  for (const part of segment.split(",").map((p) => normalizeSpaces(p)).filter(Boolean)) {
+    const folded = foldForMatch(part);
+    if (/^(?:phường|phuong)\s+/i.test(part)) {
+      ward = normalizeSpaces(part.replace(/^(?:phường|phuong)\s+/iu, ""));
+      continue;
+    }
+    if (/^(?:quận|quan|huyện|huyen)\s+/i.test(part)) {
+      const stripped = normalizeSpaces(part.replace(/^(?:quận|quan|huyện|huyen)\s+/iu, ""));
+      district = findCanonicalDistrict(stripped) || stripped;
+      continue;
+    }
+    const matchedDistrict = findCanonicalDistrict(part);
+    if (matchedDistrict && folded.length <= foldForMatch(matchedDistrict).length + 6) {
+      district = matchedDistrict;
+      continue;
+    }
+    kept.push(part);
+  }
+
+  return {
+    district,
+    ward,
+    remainder: normalizeSpaces(kept.join(", ")),
+  };
+}
+
+/**
+ * Phân tách địa chỉ Hà Nội thành cấu trúc chuẩn (số nhà, ngách, ngõ, phố, phường, quận).
+ */
+export function parseVietnameseAddress(
+  rawAddress?: string | null,
+  districtHint?: string | null,
+): ParsedVietnameseAddress {
+  const raw = String(rawAddress || "").trim();
+  const hintDistrict =
+    findCanonicalDistrict(String(districtHint || "")) ||
+    normalizeSpaces(String(districtHint || ""));
+
+  if (!raw) {
+    return {
+      raw: "",
+      cleaned: "",
+      houseNumber: "",
+      subAlley: "",
+      alley: "",
+      street: "",
+      ward: "",
+      district: hintDistrict,
+      city: "Hà Nội",
+    };
+  }
+
+  const expanded = expandAbbreviations(stripInternalNoise(raw));
+  const { district: parsedDistrict, ward, remainder } = cleanDistrictSegment(expanded);
+  const district = parsedDistrict || hintDistrict;
+
+  let houseNumber = "";
+  let subAlley = "";
+  let alley = "";
+  let street = remainder;
+
+  // Dạng 1: 3 cấp gạch chéo — VD: "285/35/2 Đội Cấn" hoặc "Số 285/35/2 Đội Cấn"
+  const threeSlashMatch = remainder.match(
+    /^(?:số\s+|so\s+)?(\d+[a-z]?)\/(\d+[a-z]?)\/(\d+[a-z]?)\s+(.+)$/iu,
+  );
+  // Dạng 2: 2 cấp gạch chéo — VD: "12/45 Chùa Bộc" hoặc "285/35 Đội Cấn"
+  const twoSlashMatch = !threeSlashMatch
+    ? remainder.match(/^(?:số\s+|so\s+)?(\d+[a-z]?)\/(\d+[a-z]?)\s+(.+)$/iu)
+    : null;
+  // Dạng 3: từ khóa tường minh — VD: "Số 2, Ngách 35, Ngõ 285 Đội Cấn" hoặc "Ngõ 285 Đội Cấn"
+  const explicitMatch =
+    !threeSlashMatch && !twoSlashMatch
+      ? remainder.match(
+          /^(?:(?:số|so)\s*(\d+[a-z]?)[,\s]+)?(?:(?:ngách|ngach|hẻm|hem)\s*(\d+[a-z]?)[,\s]+)?(?:(?:ngõ|ngo)\s*(\d+[a-z]?)[,\s]+)(.+)$/iu,
+        )
+      : null;
+  // Dạng 4: số nhà mặt phố — VD: "173B Trường Chinh" hoặc "Số 173B Đường Trường Chinh"
+  const streetHouseMatch =
+    !threeSlashMatch && !twoSlashMatch && !explicitMatch
+      ? remainder.match(/^(?:số\s+|so\s+)?(\d+[a-z]?)\s+(.+)$/iu)
+      : null;
+
+  if (threeSlashMatch) {
+    alley = threeSlashMatch[1];
+    subAlley = threeSlashMatch[2];
+    houseNumber = threeSlashMatch[3];
+    street = stripStreetPrefix(threeSlashMatch[4]);
+  } else if (twoSlashMatch) {
+    alley = twoSlashMatch[1];
+    houseNumber = twoSlashMatch[2];
+    street = stripStreetPrefix(twoSlashMatch[3]);
+  } else if (explicitMatch) {
+    houseNumber = explicitMatch[1] || "";
+    subAlley = explicitMatch[2] || "";
+    alley = explicitMatch[3] || "";
+    street = stripStreetPrefix(explicitMatch[4]);
+  } else if (streetHouseMatch) {
+    houseNumber = streetHouseMatch[1];
+    street = stripStreetPrefix(streetHouseMatch[2]);
+  } else {
+    street = stripStreetPrefix(remainder);
+  }
+
+  return {
+    raw,
+    cleaned: remainder,
+    houseNumber: normalizeSpaces(houseNumber),
+    subAlley: normalizeSpaces(subAlley),
+    alley: normalizeSpaces(alley),
+    street: normalizeSpaces(street),
+    ward: normalizeSpaces(ward),
+    district: normalizeSpaces(district),
+    city: "Hà Nội",
+  };
+}
+
+/**
+ * Tạo danh sách chuỗi query ưu tiên từ chi tiết nhất đến rộng hơn (fallback từng cấp)
+ * để Geoapify đọc chính xác địa chỉ Hà Nội.
+ */
+export function buildGeocodeQueries(
+  rawAddress?: string | null,
+  districtHint?: string | null,
+): GeocodeQueryCandidate[] {
+  const parsed = parseVietnameseAddress(rawAddress, districtHint);
+  const candidates: GeocodeQueryCandidate[] = [];
+  const seen = new Set<string>();
+
+  const suffixParts = [parsed.district, parsed.city, "Việt Nam"].filter(Boolean);
+  const suffix = suffixParts.join(", ");
+
+  const pushCandidate = (body: string, precision: ApartmentGeoPrecision) => {
+    const cleanBody = normalizeSpaces(body);
+    if (!cleanBody) return;
+    const query = suffix ? `${cleanBody}, ${suffix}` : cleanBody;
+    const key = foldForMatch(query);
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push({ query, precision });
+  };
+
+  const { houseNumber, subAlley, alley, street, ward, district } = parsed;
+
+  if (houseNumber && subAlley && alley && street) {
+    // 1. Chuẩn đầy đủ: Số 2, Ngách 35, Ngõ 285 Đội Cấn, Ba Đình, Hà Nội, Việt Nam
+    pushCandidate(
+      `Số ${houseNumber}, Ngách ${subAlley}, Ngõ ${alley} ${street}`,
+      "exact",
+    );
+    // 2. Cách đọc rút gọn: Số 2 285/35 Đội Cấn, Ba Đình, Hà Nội, Việt Nam
+    pushCandidate(`Số ${houseNumber} ${alley}/${subAlley} ${street}`, "exact");
+    // 3. Cấp ngách/ngõ
+    pushCandidate(`Ngách ${subAlley}, Ngõ ${alley} ${street}`, "sub_alley");
+    // 4. Cấp ngõ
+    pushCandidate(`Ngõ ${alley} ${street}`, "alley");
+    // 5. Cấp phố/phường
+    pushCandidate(ward ? `${street}, Phường ${ward}` : street, "street");
+    if (ward) pushCandidate(street, "street");
+  } else if (houseNumber && alley && street) {
+    pushCandidate(`Số ${houseNumber}, Ngõ ${alley} ${street}`, "exact");
+    pushCandidate(`${alley}/${houseNumber} ${street}`, "exact");
+    pushCandidate(`Ngõ ${alley} ${street}`, "alley");
+    pushCandidate(ward ? `${street}, Phường ${ward}` : street, "street");
+    if (ward) pushCandidate(street, "street");
+  } else if (subAlley && alley && street) {
+    pushCandidate(`Ngách ${subAlley}, Ngõ ${alley} ${street}`, "sub_alley");
+    pushCandidate(`Ngõ ${alley} ${street}`, "alley");
+    pushCandidate(ward ? `${street}, Phường ${ward}` : street, "street");
+    if (ward) pushCandidate(street, "street");
+  } else if (alley && street) {
+    pushCandidate(`Ngõ ${alley} ${street}`, "alley");
+    pushCandidate(ward ? `${street}, Phường ${ward}` : street, "street");
+    if (ward) pushCandidate(street, "street");
+  } else if (houseNumber && street) {
+    pushCandidate(`${houseNumber} ${street}`, "exact");
+    pushCandidate(`Số ${houseNumber} ${street}`, "exact");
+    pushCandidate(ward ? `${street}, Phường ${ward}` : street, "street");
+    if (ward) pushCandidate(street, "street");
+  } else if (street) {
+    pushCandidate(ward ? `${street}, Phường ${ward}` : street, "street");
+    if (ward) pushCandidate(street, "street");
+  } else if (ward) {
+    pushCandidate(`Phường ${ward}`, "district");
+  }
+
+  // Fallback cuối cùng theo quận để tránh bỏ trống nếu địa chỉ quá mơ hồ
+  if (district) {
+    const distQuery = `${district}, ${parsed.city}, Việt Nam`;
+    const key = foldForMatch(distQuery);
+    if (!seen.has(key)) {
+      seen.add(key);
+      candidates.push({ query: distQuery, precision: "district" });
+    }
+  }
+
+  return candidates;
+}

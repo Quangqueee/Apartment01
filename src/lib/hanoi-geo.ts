@@ -1,4 +1,4 @@
-import type { Apartment } from "@/lib/types";
+import type { Apartment, ApartmentGeo } from "@/lib/types";
 
 export interface GeoPoint {
   lat: number;
@@ -89,12 +89,98 @@ function stableHash(input: string): number {
 }
 
 /**
- * Tọa độ ước lượng theo quận để hiển thị bản đồ bán kính 200m & ghim giá Split-View
- * mà KHÔNG bao giờ lộ số nhà / tọa độ chính xác của căn hộ.
+ * Kiểm tra tọa độ có nằm trong phạm vi Hà Nội hợp lý hay không.
+ */
+export function isValidHanoiCoords(
+  lat: unknown,
+  lng: unknown,
+): lat is number {
+  return (
+    typeof lat === "number" &&
+    typeof lng === "number" &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= 20.8 &&
+    lat <= 21.35 &&
+    lng >= 105.5 &&
+    lng <= 106.1
+  );
+}
+
+function applyStableOffset(
+  baseLat: number,
+  baseLng: number,
+  seed: string,
+  minMeters: number,
+  maxMeters: number,
+): GeoPoint {
+  const hAngle = stableHash(`${seed}:angle`);
+  const hDist = stableHash(`${seed}:dist`);
+  const angle = ((hAngle % 3600) / 3600) * Math.PI * 2;
+  const distMeters = minMeters + ((hDist % 1000) / 1000) * (maxMeters - minMeters);
+  // 1 độ vĩ ~ 111.320m; tại vĩ độ Hà Nội (21°), 1 độ kinh ~ 103.900m
+  const latDelta = (Math.cos(angle) * distMeters) / 111320;
+  const lngDelta = (Math.sin(angle) * distMeters) / 103900;
+  return {
+    lat: Number((baseLat + latDelta).toFixed(5)),
+    lng: Number((baseLng + lngDelta).toFixed(5)),
+  };
+}
+
+/**
+ * Chuyển đổi `geo` nội bộ (tọa độ thật từ DB) thành tọa độ công khai đã bảo vệ riêng tư:
+ * - Bỏ `queryUsed` và `geocodedAt` để không lộ số nhà / địa chỉ gốc.
+ * - Với `exact`: lệch ổn định bán kính ~100–180m theo ID căn hộ.
+ * - Với `sub_alley` / `alley` / `street` / `district`: chỉ jitter nhẹ ~25–40m để tránh chồng ghim.
+ * - Nếu đã `publicOffsetApplied === true`, trả nguyên không lệch thêm lần 2.
+ */
+export function toPublicApproximateGeo(
+  apartment: Pick<Apartment, "id" | "district" | "geo">,
+): ApartmentGeo | null {
+  const geo = apartment.geo;
+  if (!geo || !isValidHanoiCoords(geo.lat, geo.lng)) {
+    return null;
+  }
+
+  if (geo.publicOffsetApplied) {
+    return {
+      lat: geo.lat,
+      lng: geo.lng,
+      precision: geo.precision,
+      publicOffsetApplied: true,
+    };
+  }
+
+  const isExact = geo.precision === "exact";
+  const offsetPoint = applyStableOffset(
+    geo.lat,
+    geo.lng,
+    apartment.id || geo.precision,
+    isExact ? 100 : 25,
+    isExact ? 180 : 40,
+  );
+
+  return {
+    lat: offsetPoint.lat,
+    lng: offsetPoint.lng,
+    precision: geo.precision,
+    publicOffsetApplied: true,
+  };
+}
+
+/**
+ * Tọa độ hiển thị bản đồ bán kính 200m & ghim giá Split-View:
+ * - Ưu tiên `geo` thật từ DB (đã làm lệch bảo vệ quyền riêng tư qua `toPublicApproximateGeo`).
+ * - Chỉ fallback về tâm quận (`DISTRICT_CENTERS`) ±500m khi căn hộ chưa được geocode.
  */
 export function getPublicApproximateCoords(
-  apartment: Pick<Apartment, "id" | "district">,
+  apartment: Pick<Apartment, "id" | "district" | "geo">,
 ): GeoPoint {
+  const publicGeo = toPublicApproximateGeo(apartment);
+  if (publicGeo) {
+    return { lat: publicGeo.lat, lng: publicGeo.lng };
+  }
+
   const district = apartment.district?.trim() || "";
   const center = DISTRICT_CENTERS[district] || HANOI_DEFAULT_CENTER;
   const h1 = stableHash(`${apartment.id}:lat`);

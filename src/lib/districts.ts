@@ -201,6 +201,8 @@ export function districtFromPathname(pathname: string): string | undefined {
   return getDistrictBySlug(trimmed.slice(1))?.name;
 }
 
+export type SearchViewMode = "grid" | "split" | "map";
+
 export type SearchHrefInput = {
   query?: string;
   districts?: string[];
@@ -210,6 +212,7 @@ export type SearchHrefInput = {
   available?: boolean | string;
   tags?: string;
   sort?: string;
+  view?: SearchViewMode;
   page?: number;
   cursor?: string | null;
   before?: string | null;
@@ -238,6 +241,9 @@ export function buildSearchHref(input: SearchHrefInput): string {
   }
   if (input.tags) params.set("tags", input.tags);
   if (input.sort && input.sort !== "newest") params.set("sort", input.sort);
+  if (input.view === "split" || input.view === "map") {
+    params.set("view", input.view);
+  }
   if (input.page && input.page > 1) params.set("page", String(input.page));
   if (input.cursor && input.page && input.page > 1) {
     params.set("cursor", input.cursor);

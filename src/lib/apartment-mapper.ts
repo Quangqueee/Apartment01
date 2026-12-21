@@ -8,6 +8,7 @@ import {
   maskPublicAddressInText,
   stripSensitiveSeoText,
 } from "./seo-content-cleaner";
+import { toPublicApproximateGeo } from "./hanoi-geo";
 import type { Apartment } from "./types";
 
 /** Shared by public server listings and authenticated client lists. */
@@ -75,6 +76,7 @@ export const toPublicApartment = (apt: Apartment): Apartment => {
     listingSummary: _listingSummary,
     actualLandlordPhone: _actualLandlordPhone,
     ownerPhone: _ownerPhone,
+    geo: _rawGeo,
     ...rest
   } = apt as Apartment & { actualLandlordPhone?: unknown; ownerPhone?: unknown };
 
@@ -131,6 +133,7 @@ export const toPublicApartment = (apt: Apartment): Apartment => {
     ...rest,
     title: publicTitle,
     category: normalizeApartmentCategory(apt.category),
+    geo: toPublicApproximateGeo(apt),
     imageUrls: Array.isArray(apt.imageUrls) ? apt.imageUrls : [],
     aiContent: publicAiContent,
     details: sanitizedAiDescription
@@ -172,6 +175,7 @@ export const toApartmentCardPayload = (apt: Apartment): Apartment =>
     expectedAvailableDate: apt.expectedAvailableDate,
     manualUnconfirmed: apt.manualUnconfirmed,
     isFeatured: Boolean(apt.isFeatured),
+    geo: toPublicApproximateGeo(apt),
     aiContent: apt.aiContent
       ? {
           seoTitle: cleanSeoTitle(

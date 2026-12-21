@@ -64,8 +64,14 @@ export default async function Home() {
       <SeasonalThemeOverlay template={activeTheme} />
 
       <div className="bg-white">
-        {/* (2) Hero ảnh thật + H1 + thanh tín hiệu niềm tin + thanh lọc 4 trường VND tròn & 5 chip */}
-        <Hero totalListings={totalResults} />
+        {/* (2) Hero ảnh thật + Heading + khung tìm kiếm có tab loại hình + 3 chỉ số */}
+        <Hero
+          totalListings={totalResults}
+          districtCount={
+            districtStats.filter((d) => d.count > 0).length ||
+            districtStats.length
+          }
+        />
 
         {/* (3) Cam kết Kiểm duyệt 4 bước & PCCC */}
         <HomeVerificationSection />

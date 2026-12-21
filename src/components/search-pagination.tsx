@@ -4,7 +4,11 @@ import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { buildDistrictLandingHref, buildSearchHref } from "@/lib/districts";
+import {
+  buildDistrictLandingHref,
+  buildSearchHref,
+  type SearchViewMode,
+} from "@/lib/districts";
 
 type SearchPaginationProps = {
   currentPage: number;
@@ -19,6 +23,7 @@ type SearchPaginationProps = {
   available?: string;
   tags?: string;
   sort: string;
+  view?: SearchViewMode;
   basePath?: string;
   placement?: "top" | "bottom";
 };
@@ -32,6 +37,7 @@ const buildHref = ({
   available,
   tags,
   sort,
+  view,
   page,
   cursor,
   before,
@@ -45,6 +51,7 @@ const buildHref = ({
   available?: string;
   tags?: string;
   sort: string;
+  view?: SearchViewMode;
   page: number;
   cursor?: string | null;
   before?: string | null;
@@ -67,6 +74,7 @@ const buildHref = ({
     available: available || undefined,
     tags: tags || undefined,
     sort,
+    view,
     page,
     cursor,
     before,
@@ -110,6 +118,7 @@ export default function SearchPagination({
   available,
   tags,
   sort,
+  view,
   basePath,
   placement = "bottom",
 }: SearchPaginationProps) {
@@ -131,9 +140,21 @@ export default function SearchPagination({
       available,
       tags,
       sort,
+      view,
       basePath,
     }),
-    [query, district, category, price, roomType, available, tags, sort, basePath],
+    [
+      query,
+      district,
+      category,
+      price,
+      roomType,
+      available,
+      tags,
+      sort,
+      view,
+      basePath,
+    ],
   );
 
   const pageHref = (targetPage: number) => {

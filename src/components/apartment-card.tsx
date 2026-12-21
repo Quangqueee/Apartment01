@@ -803,7 +803,12 @@ export default memo(function ApartmentCard({
                     >
                       {cardCartSelected && <Check className="h-2.5 w-2.5 stroke-[3]" />}
                     </span>
-                    <span className="hidden 2xl:inline text-[11px] font-semibold">
+                    <span
+                      className={cn(
+                        "text-[11px] font-semibold",
+                        isCompact ? "hidden 2xl:inline" : "hidden sm:inline",
+                      )}
+                    >
                       {cardCartSelected ? "Đã chọn" : "Đề xuất"}
                     </span>
                   </>

@@ -100,6 +100,9 @@ export default function SearchSidebar({
 
   const navigateWith = (next: FilterSnapshot) => {
     const currentSort = searchParams.get("sort");
+    const rawView = searchParams.get("view");
+    const currentView =
+      rawView === "split" || rawView === "map" ? rawView : undefined;
     const rawMin = parsePriceInput(next.priceMinInput) ?? PRICE_FILTER_MIN;
     const rawMax = parsePriceInput(next.priceMaxInput);
     const normalizedMin = rawMax !== null ? Math.min(rawMin, rawMax) : rawMin;
@@ -137,6 +140,7 @@ export default function SearchSidebar({
           available:
             next.availability !== "any" ? next.availability : undefined,
           sort: currentSort || undefined,
+          view: currentView,
         }),
         { scroll: false },
       );
@@ -158,6 +162,9 @@ export default function SearchSidebar({
 
   const resetFilters = () => {
     const currentSort = searchParams.get("sort");
+    const rawView = searchParams.get("view");
+    const currentView =
+      rawView === "split" || rawView === "map" ? rawView : undefined;
     const keptQuery =
       hideQuery || hideTopQuery
         ? (searchParams.get("query") || "").trim()
@@ -186,6 +193,7 @@ export default function SearchSidebar({
           query: keptQuery || undefined,
           districts: keptDistricts,
           sort: currentSort || undefined,
+          view: currentView,
         }),
         { scroll: false },
       );
