@@ -31,6 +31,7 @@ import { useAuth } from "@/context/auth-context";
 import { useToast } from "@/hooks/use-toast";
 import { auth } from "@/firebase";
 import { revalidateApartmentCacheAction } from "@/app/actions";
+import { buildApartmentPath } from "@/lib/apartment-url";
 
 async function revalidateCacheWithAuth(apartmentId: string, context: string) {
   const token = await auth.currentUser?.getIdToken();
@@ -582,7 +583,12 @@ function DuplicateMatchCard({
               </button>
             )}
             <Link
-              href={`/apartments/${match.id}`}
+              href={buildApartmentPath({
+                id: match.id,
+                title: match.title,
+                district: match.district,
+                publicNumber: match.publicNumber,
+              })}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex h-7 items-center gap-1 rounded-lg border border-stone-200 px-2.5 text-xs font-semibold text-stone-700 hover:bg-stone-50"

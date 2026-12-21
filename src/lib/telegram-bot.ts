@@ -6,6 +6,7 @@ import {
   getApartmentCategoryMeta,
 } from "@/lib/constants";
 import { SITE } from "@/lib/site";
+import { buildApartmentAbsoluteUrl } from "@/lib/apartment-url";
 import {
   diffDaysIso,
   formatVnd,
@@ -188,6 +189,7 @@ export interface TelegramSendResult {
  */
 export interface TelegramApartmentRawInfo {
   id?: string;
+  publicNumber?: number;
   sourceCode?: string;
   publicCode?: string;
   title?: string;
@@ -307,9 +309,20 @@ function adminLink(subPath = ""): string {
   return `${base}/${ADMIN_PATH}${cleanSub}`;
 }
 
-function publicApartmentLink(apartmentId?: string): string {
-  if (!apartmentId) return "";
-  return `${SITE.url.replace(/\/+$/, "")}/apartments/${apartmentId}`;
+function publicApartmentLink(
+  apt?:
+    | Pick<
+        TelegramApartmentRawInfo,
+        "id" | "title" | "district" | "address" | "publicNumber" | "publicCode"
+      >
+    | string,
+): string {
+  if (!apt) return "";
+  if (typeof apt === "string") {
+    return `${SITE.url.replace(/\/+$/, "")}/apartments/${apt}`;
+  }
+  if (!apt.id) return "";
+  return buildApartmentAbsoluteUrl(apt, SITE.url);
 }
 
 function bookingStatusLabel(status?: string): string {
@@ -381,6 +394,8 @@ export function buildApartmentRawInfo(
 
   return {
     id,
+    publicNumber:
+      typeof d.publicNumber === "number" ? d.publicNumber : undefined,
     sourceCode,
     publicCode,
     title: String(d.title || "").trim(),
@@ -563,7 +578,7 @@ export function formatApartmentDetailLines(
 
   if (apt.id) {
     lines.push(
-      `• 🔗 <a href="${publicApartmentLink(apt.id)}">Xem tin</a> · <a href="${adminLink(`/apartments/${apt.id}/edit`)}">Sửa căn</a>`,
+      `• 🔗 <a href="${publicApartmentLink(apt)}">Xem tin</a> · <a href="${adminLink(`/apartments/${apt.id}/edit`)}">Sửa căn</a>`,
     );
   }
 

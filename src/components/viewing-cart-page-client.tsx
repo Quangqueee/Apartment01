@@ -33,6 +33,7 @@ import { useCompare } from "@/context/compare-context";
 import { useToast } from "@/hooks/use-toast";
 import { ROOM_TYPES, getApartmentCategoryMeta } from "@/lib/constants";
 import { getPublicListingCode } from "@/lib/source-code";
+import { buildApartmentPath } from "@/lib/apartment-url";
 import {
   localViewingNow,
   validViewingPhone,
@@ -518,7 +519,7 @@ export default function ViewingCartPageClient() {
                       </button>
 
                       <Link
-                        href={`/apartments/${apt.id}`}
+                        href={buildApartmentPath(apt)}
                         onClick={(e) => e.stopPropagation()}
                         className="relative aspect-[16/10] sm:aspect-[4/3] w-32 sm:w-36 shrink-0 overflow-hidden rounded-xl bg-stone-100"
                       >
@@ -555,7 +556,7 @@ export default function ViewingCartPageClient() {
                             </span>
                           </div>
                           <Link
-                            href={`/apartments/${apt.id}`}
+                            href={buildApartmentPath(apt)}
                             onClick={(e) => e.stopPropagation()}
                             className="block line-clamp-1 text-sm sm:text-base font-bold text-stone-900 hover:text-[#9b8052]"
                           >
@@ -588,7 +589,7 @@ export default function ViewingCartPageClient() {
                           </span>
                         </p>
                         <Link
-                          href={`/apartments/${apt.id}`}
+                          href={buildApartmentPath(apt)}
                           onClick={(e) => e.stopPropagation()}
                           className="inline-flex items-center gap-1 text-xs font-semibold text-stone-600 hover:text-stone-900"
                         >

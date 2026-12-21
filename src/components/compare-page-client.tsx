@@ -29,6 +29,7 @@ import {
   type CompareApartmentSnapshot,
 } from "@/context/compare-context";
 import { getApartmentById } from "@/lib/data-client";
+import { buildApartmentPath } from "@/lib/apartment-url";
 import {
   ROOM_TYPES,
   getApartmentCategoryMeta,
@@ -404,7 +405,7 @@ export default function ComparePageClient() {
                           </button>
 
                           <Link
-                            href={`/apartments/${apt.id}`}
+                            href={buildApartmentPath(apt)}
                             className="block aspect-[4/3] w-full overflow-hidden rounded-xl bg-stone-100"
                           >
                             {apt.imageUrls?.[0] ? (
@@ -422,7 +423,7 @@ export default function ComparePageClient() {
                               <span className="text-stone-900">{code}</span>
                             </p>
                             <Link
-                              href={`/apartments/${apt.id}`}
+                              href={buildApartmentPath(apt)}
                               className="line-clamp-2 text-sm font-bold leading-snug text-stone-900 hover:text-[#9b8052]"
                             >
                               {apt.title}
@@ -430,7 +431,7 @@ export default function ComparePageClient() {
                           </div>
 
                           <Link
-                            href={`/apartments/${apt.id}`}
+                            href={buildApartmentPath(apt)}
                             className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-stone-900 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#cda533] hover:text-stone-950"
                           >
                             Xem chi tiết <ExternalLink className="h-3.5 w-3.5" />

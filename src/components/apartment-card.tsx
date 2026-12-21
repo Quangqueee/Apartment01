@@ -29,6 +29,7 @@ import {
 import { formatRelativeTime, formatPrice, cn, timestampSeconds } from "@/lib/utils";
 import { ROOM_TYPES, getApartmentCategoryMeta } from "@/lib/constants";
 import { getApartmentAvailabilityStatus } from "@/lib/apartment-availability";
+import { buildApartmentPath } from "@/lib/apartment-url";
 import { copyOrShareText } from "@/lib/web-share";
 import {
   canViewInternalSourceCode,
@@ -140,10 +141,11 @@ export default memo(function ApartmentCard({
   const handleQuickShare = async (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    const apartmentHref = buildApartmentPath(cardApt);
     const url =
       typeof window !== "undefined"
-        ? `${window.location.origin}/apartments/${apartment.id}`
-        : `/apartments/${apartment.id}`;
+        ? `${window.location.origin}${apartmentHref}`
+        : apartmentHref;
     const result = await copyOrShareText(url, {
       title: cardApt.title,
       url,
@@ -400,13 +402,14 @@ export default memo(function ApartmentCard({
     scrollerRef.current?.scrollTo({ left: 0, behavior: "auto" });
   }, [apartment.id]);
 
+  const apartmentHref = buildApartmentPath(cardApt);
+
   const openDetails = () => {
-    const href = `/apartments/${apartment.id}`;
     if (isMobile) {
-      router.push(href);
+      router.push(apartmentHref);
       return;
     }
-    window.open(href, "_blank", "noopener,noreferrer");
+    window.open(apartmentHref, "_blank", "noopener,noreferrer");
   };
 
   const handleLinkClick = (e: React.MouseEvent) => {
@@ -739,7 +742,7 @@ export default memo(function ApartmentCard({
           {/* Hàng 1: Giá thuê (trái, không bao giờ đè chữ) + 3 nút hành động gọn kiểu Nestliving (phải) */}
           <div className="flex items-center justify-between gap-2">
             <Link
-              href={`/apartments/${apartment.id}`}
+              href={apartmentHref}
               onClick={handleLinkClick}
               className="flex shrink-0 items-baseline whitespace-nowrap"
               {...detailsLinkTarget}
@@ -836,7 +839,7 @@ export default memo(function ApartmentCard({
           </div>
 
           <Link
-            href={`/apartments/${apartment.id}`}
+            href={apartmentHref}
             onClick={handleLinkClick}
             className="flex flex-1 flex-col"
             {...detailsLinkTarget}

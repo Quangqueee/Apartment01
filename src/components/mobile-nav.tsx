@@ -65,6 +65,7 @@ function isNavActive(id: NavId, pathname: string): boolean {
         pathname.startsWith(`${SITE_PATHS.search}/`) ||
         pathname === "/apartments" ||
         pathname.startsWith("/apartments/") ||
+        pathname.startsWith("/can-ho/") ||
         pathname.startsWith("/can-ho-ngan-han") ||
         Boolean(districtFromPathname(pathname))
       );
@@ -110,7 +111,7 @@ export default function MobileNav() {
     });
   }, [router]);
 
-  const isApartmentDetails = /^\/(apartments|can-ho-ngan-han)\/[^/]+/.test(
+  const isApartmentDetails = /^\/(apartments|can-ho|can-ho-ngan-han)\/[^/]+/.test(
     pathname,
   );
 

@@ -34,7 +34,11 @@ import { isPriceInRange, parsePriceRange } from "./price-range";
 import { APARTMENTS_CACHE_TAG } from "./apartment-cache-tag";
 import { LISTING_REVALIDATE } from "./cache-policy";
 import { mergeFavoriteIds, normalizeFavoriteIds } from "./favorites";
-import { toApartment, toApartmentCardPayload } from "./apartment-mapper";
+import {
+  toApartment,
+  toApartmentCardPayload,
+  toPublicApartment,
+} from "./apartment-mapper";
 import {
   fetchApartmentPrivateMapsServer,
 } from "./apartment-pii-server";
@@ -991,6 +995,51 @@ export async function getApartmentById(id: string): Promise<Apartment | null> {
   return null;
 }
 
+/**
+ * Đọc căn hộ công khai qua Admin SDK (SSR/ISR):
+ * - Chỉ trả về tin có `submissionStatus === 'published'`.
+ * - Luôn lọc qua `toPublicApartment` để không lộ PII.
+ * - KHÔNG nuốt lỗi hạ tầng (quota/timeout/kết nối) để Next.js ra error.tsx (HTTP 500) thay vì cache 404.
+ */
+export async function getPublicApartmentById(id: string): Promise<Apartment | null> {
+  if (typeof id !== "string") return null;
+  const trimmedId = id.trim();
+  if (!trimmedId) return null;
+
+  const docSnap = await adminDb.collection("apartments").doc(trimmedId).get();
+  if (!docSnap.exists) return null;
+
+  const apt = toApartment(docSnap);
+  if (apt.submissionStatus !== "published") return null;
+
+  return toPublicApartment(apt);
+}
+
+/**
+ * Tra cứu căn hộ công khai theo `publicNumber` qua Admin SDK (single-field index mặc định).
+ * Chỉ trả về tin `published` và đã lọc PII; lỗi hạ tầng throw ra error.tsx (HTTP 500).
+ */
+export async function getPublicApartmentByPublicNumber(
+  publicNumber: number,
+): Promise<Apartment | null> {
+  if (!Number.isSafeInteger(publicNumber) || publicNumber <= 0) return null;
+
+  const snap = await adminDb
+    .collection("apartments")
+    .where("publicNumber", "==", publicNumber)
+    .limit(5)
+    .get();
+
+  for (const docSnap of snap.docs) {
+    const apt = toApartment(docSnap);
+    if (apt.submissionStatus === "published") {
+      return toPublicApartment(apt);
+    }
+  }
+
+  return null;
+}
+
 export async function createApartment(data: Omit<Apartment, "id">): Promise<Apartment> {
   const docRef = await addDoc(apartmentsCollection, data);
   const newDoc = await getDoc(docRef);
@@ -1105,16 +1154,13 @@ export async function getRelatedApartments(currentApartment: Apartment): Promise
   if (!currentApartment || !currentApartment.district) return [];
 
   try {
-    // Query public phải ràng buộc submissionStatus == published.
-    // Nếu không, rules list từ chối cả query (trong quận còn tin pending).
-    const q = query(
-      apartmentsCollection,
-      where("submissionStatus", "==", "published"),
-      where("district", "==", currentApartment.district),
-      limit(24),
-    );
-
-    const snapshot = await getDocs(q);
+    // Đọc bằng Admin SDK để tránh lỗi rules trên SSR; vẫn bắt buộc lọc submissionStatus == published.
+    const snapshot = await adminDb
+      .collection("apartments")
+      .where("submissionStatus", "==", "published")
+      .where("district", "==", currentApartment.district)
+      .limit(24)
+      .get();
     const fetched: Apartment[] = [];
 
     snapshot.forEach((docSnap) => {

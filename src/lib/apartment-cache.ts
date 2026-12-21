@@ -30,6 +30,7 @@ function applyLocalRevalidate(apartmentIds?: string | string[]) {
   revalidatePath("/tim-kiem");
   unstable_expirePath("/tim-kiem");
   revalidatePath("/apartments");
+  revalidatePath("/can-ho/[slug]", "page");
   revalidatePath("/can-ho-ngan-han");
   unstable_expirePath("/can-ho-ngan-han");
   revalidatePath(`/${ADMIN_PATH}`);

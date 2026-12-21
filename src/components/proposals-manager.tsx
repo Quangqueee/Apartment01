@@ -31,6 +31,7 @@ import {
   type ProposalWorkflowStatus,
 } from "@/lib/proposal-status";
 import { copyTextNow } from "@/lib/web-share";
+import { buildApartmentPath } from "@/lib/apartment-url";
 import { cn } from "@/lib/utils";
 
 interface ProposalListItem {
@@ -698,7 +699,7 @@ export default function ProposalsManager({
                       return (
                         <Link
                           key={apt.id}
-                          href={`/apartments/${apt.id}`}
+                          href={buildApartmentPath(apt)}
                           className={cn(
                             "flex items-center gap-2.5 rounded-xl border p-2 transition-colors",
                             isPicked

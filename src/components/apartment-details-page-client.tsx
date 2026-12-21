@@ -73,6 +73,7 @@ import RelatedApartments from "@/components/related-apartments";
 import ApartmentInformation from "@/components/apartment-information";
 import CreateProposalDialog from "@/components/create-proposal-dialog";
 import { buildZaloSharePost } from "@/lib/ctv-share-kit";
+import { buildApartmentAbsoluteUrl } from "@/lib/apartment-url";
 import { trackEvent } from "@/lib/analytics";
 import {
   copyFromElement,
@@ -169,16 +170,21 @@ export default function ApartmentDetailsPageClient({
     });
   }, [apartment.id, apartment.publicNumber, apartment.district, apartment.price]);
 
+  const canonicalShareUrl =
+    typeof window !== "undefined"
+      ? buildApartmentAbsoluteUrl(apartment, window.location.origin)
+      : buildApartmentAbsoluteUrl(apartment);
+
   const sharePayload: SharePayload = {
     title: apartment.title,
     text: `${apartment.title} — ${formatPrice(apartment.price)}`,
-    url: "",
+    url: canonicalShareUrl,
   };
 
   const handleOpenShare = async () => {
     const payload: SharePayload = {
       ...sharePayload,
-      url: getPageShareUrl(),
+      url: canonicalShareUrl || getPageShareUrl(),
     };
 
     if (shouldUseSystemShare()) {

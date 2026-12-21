@@ -30,6 +30,7 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { ROOM_TYPES, getApartmentCategoryMeta } from "@/lib/constants";
 import { getApartmentAvailabilityStatus } from "@/lib/apartment-availability";
+import { buildApartmentPath } from "@/lib/apartment-url";
 import { localViewingNow, validViewingPhone } from "@/lib/viewing-booking";
 import { cn } from "@/lib/utils";
 import { trackEvent } from "@/lib/analytics";
@@ -302,7 +303,7 @@ function ProposalApartmentCard({
           </button>
 
           <Link
-            href={`/apartments/${apt.id}`}
+            href={buildApartmentPath(apt)}
             className="inline-flex h-10 shrink-0 items-center gap-1 rounded-xl border border-stone-200 px-3 text-xs font-semibold text-stone-700 hover:border-stone-300 hover:bg-stone-50"
           >
             Chi tiết <ExternalLink className="h-3.5 w-3.5" />

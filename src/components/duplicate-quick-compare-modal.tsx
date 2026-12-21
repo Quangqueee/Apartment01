@@ -30,6 +30,7 @@ import { auth, db } from "@/firebase";
 import { useAuth } from "@/context/auth-context";
 import { useToast } from "@/hooks/use-toast";
 import { revalidateApartmentCacheAction } from "@/app/actions";
+import { buildApartmentPath } from "@/lib/apartment-url";
 
 async function revalidateCacheWithAuth(apartmentId: string, context: string) {
   const token = await auth.currentUser?.getIdToken();
@@ -2286,7 +2287,12 @@ export default function DuplicateQuickCompareModal({
               {!isDeleted ? (
                 <>
                   <Link
-                    href={`/apartments/${matchId}`}
+                    href={buildApartmentPath({
+                      id: matchId,
+                      title: existingTitle,
+                      district: detail?.district || activeMatch.district,
+                      publicNumber: detail?.publicNumber ?? activeMatch.publicNumber,
+                    })}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex h-8 items-center gap-1 rounded-lg border border-stone-200 px-2.5 text-xs font-semibold text-stone-700 hover:bg-stone-50"

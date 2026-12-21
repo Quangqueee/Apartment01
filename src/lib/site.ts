@@ -206,6 +206,7 @@ export function resolveBookingApartmentHref(
         if (
           isInternalHost(parsed.host) ||
           parsed.pathname.startsWith("/apartments/") ||
+          parsed.pathname.startsWith("/can-ho/") ||
           parsed.pathname.startsWith("/can-ho-ngan-han/")
         ) {
           if (relativePath.startsWith("/") && relativePath !== "/") {

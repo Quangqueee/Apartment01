@@ -2,13 +2,13 @@
 
 - Branch: `feat/seo-openbook-cro`
 - Spec gốc: `docs/nestliving-upgrade-spec.md`
-- Trạng thái hiện tại: `GD0_XONG_CHO_DUYET`
+- Trạng thái hiện tại: `GD1AB_XONG_CHO_TEST_LOCAL`
 
 ## Danh sách chặng
 
 - [x] GĐ0: Khảo sát repo, root cause `"Đang tải..."` / Soft-404, danh sách file ảnh hưởng
-- [ ] GĐ1A: SSR/ISR cho Homepage & PDP + kiểm tra `robots.txt` + xử lý `SoldOut` / `404`
-- [ ] GĐ1B: URL ngữ nghĩa + mã căn `HR-xxxx` + `301 Redirect` từ `/apartments/[id]`
+- [x] GĐ1A: SSR/ISR cho Homepage & PDP + kiểm tra `robots.txt` + xử lý `SoldOut` / `404`
+- [x] GĐ1B: URL ngữ nghĩa + mã căn `HR-xxxx` + `301 Redirect` từ `/apartments/[id]`
 - [ ] GĐ1C: Gỡ ép đăng nhập khi lưu tin, đổi `"Lịch dẫn"` → `"Lịch xem nhà"`, Mobile Sticky Dock Zalo/Gọi, Form 2 bước, GA4 events
 - [ ] TOOL-FEE: Tool trích xuất chi phí điện/nước/dịch vụ/wifi từ content SEO AI + CSS Grid 2×2 + unit test
 - [ ] GĐ2A: Homepage 9 khối tinh gọn (màu xanh rêu – vàng gold – trắng)
@@ -65,6 +65,12 @@
 
 ## Ghi chú bàn giao (agent tự cập nhật sau mỗi đầu việc)
 
-- File vừa sửa: docs/upgrade-progress.md (chỉ ghi kết quả GĐ0, chưa sửa code)
-- Lệnh verify cuối cùng: chưa chạy (GĐ0 chỉ khảo sát; đã đo production bằng Invoke-WebRequest với UA Googlebot)
-- Việc dang dở cần làm tiếp nếu phiên bị ngắt: chờ người dùng duyệt kế hoạch GĐ1A/1B/1C + 3 câu hỏi mở, rồi mới bắt đầu GĐ1A
+- File vừa sửa/tạo/xoá:
+  - Xoá: `src/app/loading.tsx`, `src/app/(public)/loading.tsx` (giữ `src/app/[adminPath]/loading.tsx` và `NavigationProgressProvider`).
+  - Tạo mới: `src/lib/apartment-url.ts`, `tests/apartment-url.test.cjs`, `src/lib/apartment-page-metadata.ts`, `src/components/apartment-route-error.tsx`, `src/app/apartments/[id]/error.tsx`, `src/app/can-ho/[slug]/{page,not-found,error}.tsx`.
+  - Sửa: `src/lib/data.ts`, `src/app/apartments/[id]/page.tsx`, `src/app/sitemap.ts`, `src/lib/structured-data.ts`, `src/lib/telegram-bot.ts`, `src/lib/site.ts`, `src/lib/apartment-cache.ts`, `src/lib/landlord-admin-client.ts`, `src/components/{apartment-card,apartment-details-page-client,compare-page-client,viewing-cart-page-client,proposal-view-client,proposals-manager,duplicate-quick-compare-modal,duplicate-warning-panel,mobile-nav}.tsx`.
+- Lệnh verify cuối cùng:
+  - `npm run typecheck` → exit 0 (0 lỗi)
+  - `node --test tests/apartment-url.test.cjs tests/apartment-pii.test.cjs tests/source-code-display.test.cjs tests/apartment-availability.test.mjs` → 18/18 pass
+  - `npm run build` → exit 0 (route `/can-ho/[slug]` SSG/ISR 2m, `/sitemap.xml` 1h)
+- Việc dang dở cần làm tiếp nếu phiên bị ngắt: Chờ người dùng test local GĐ1A/GĐ1B bằng `npm run start` rồi chuyển sang GĐ1C (chưa deploy production).

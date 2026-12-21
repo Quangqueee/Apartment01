@@ -2,6 +2,7 @@ import type { Apartment, RoomType } from "@/lib/types";
 import type { DistrictLanding } from "@/lib/districts";
 import { FAQ_ITEMS } from "@/lib/faq";
 import { SITE, SITE_PATHS, absoluteUrl } from "@/lib/site";
+import { buildApartmentPath } from "@/lib/apartment-url";
 import { sanitizePublicDetails } from "@/lib/ctv-share-kit";
 import {
   cleanSeoTitle,
@@ -192,7 +193,7 @@ function amenityFeatures(apartment: Apartment) {
 }
 
 export function buildApartmentJsonLd(apartment: Apartment) {
-  const pageUrl = absoluteUrl(`/apartments/${apartment.id}`);
+  const pageUrl = absoluteUrl(buildApartmentPath(apartment));
   const priceVnd =
     typeof apartment.price === "number"
       ? apartment.price * 1_000_000
@@ -344,7 +345,7 @@ export function buildDistrictSearchJsonLd({
         itemListElement: apartments.map((apartment, index) => ({
           "@type": "ListItem",
           position: startPosition + index + 1,
-          url: absoluteUrl(`/apartments/${apartment.id}`),
+          url: absoluteUrl(buildApartmentPath(apartment)),
           name:
             cleanSeoTitle(
               maskPublicAddressInText(

@@ -25,6 +25,7 @@ import { createNotification, notifyAdmins } from "@/lib/notifications";
 import { revalidateApartmentCacheAction } from "@/app/actions";
 import { triggerTelegramEvent } from "@/lib/telegram-client";
 import { todayVietnamIso } from "@/lib/apartment-availability";
+import { buildApartmentPath } from "@/lib/apartment-url";
 import { ADMIN_PATH } from "@/lib/constants";
 import type { Apartment, SubmissionStatus, UserProfile } from "@/lib/types";
 
@@ -207,7 +208,12 @@ export async function reviewApartmentSubmissionClient(
         type: "submission_reviewed",
         link:
           decision === "published"
-            ? `/apartments/${apartmentId}`
+            ? buildApartmentPath({
+                id: apartmentId,
+                title: apartment.title,
+                district: apartment.district,
+                publicNumber: apartment.publicNumber,
+              })
             : "/submit-apartment",
       });
     }
