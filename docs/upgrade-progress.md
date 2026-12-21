@@ -5,6 +5,7 @@
 - Trạng thái hiện tại: `CHUA_BAT_DAU`
 
 ## Danh sách chặng
+
 - [ ] GĐ0: Khảo sát repo, root cause `"Đang tải..."` / Soft-404, danh sách file ảnh hưởng
 - [ ] GĐ1A: SSR/ISR cho Homepage & PDP + kiểm tra `robots.txt` + xử lý `SoldOut` / `404`
 - [ ] GĐ1B: URL ngữ nghĩa + mã căn `HR-xxxx` + `301 Redirect` từ `/apartments/[id]`
@@ -16,6 +17,7 @@
 - [ ] GĐ3: Split-View Map chuẩn Baymard + 8 trang quận (rule ≥ 5 căn) + Tool tính điện EVN
 
 ## Ghi chú bàn giao (agent tự cập nhật sau mỗi đầu việc)
+
 - File vừa sửa:
 - Lệnh verify cuối cùng (`npm run build` / typecheck / test):
 - Việc dang dở cần làm tiếp nếu phiên bị ngắt:
