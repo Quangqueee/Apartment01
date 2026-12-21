@@ -312,10 +312,10 @@ body[data-scroll-locked] {
   }
 }
 
-@media (max-width: 1023px) {
+@media (max-width: 767px) {
   body[data-listing-page="true"] .listing-sticky-cta {
     bottom: calc(4rem + var(--safe-bottom));
-    padding-bottom: 1rem;
+    padding-bottom: 0.625rem;
   }
 }
 

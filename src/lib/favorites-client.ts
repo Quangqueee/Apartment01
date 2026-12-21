@@ -11,7 +11,100 @@ import {
 } from "firebase/firestore";
 import { db } from "@/firebase";
 import { Apartment } from "@/lib/types";
-import { FAVORITES_PAGE_LIMIT } from "@/lib/favorites";
+import { FAVORITES_PAGE_LIMIT, normalizeFavoriteIds } from "@/lib/favorites";
+
+export const GUEST_FAVORITES_STORAGE_KEY = "hr_guest_favorites_v1";
+export const GUEST_FAVORITES_EVENT = "hr:guest-favorites-changed";
+
+function dedupeFavoriteIds(ids: string[]): string[] {
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const id of ids) {
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    unique.push(id);
+    if (unique.length >= FAVORITES_PAGE_LIMIT) break;
+  }
+  return unique;
+}
+
+export function getGuestFavoriteIds(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(GUEST_FAVORITES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return dedupeFavoriteIds(normalizeFavoriteIds(parsed));
+  } catch {
+    return [];
+  }
+}
+
+export function setGuestFavoriteIds(ids: string[]): void {
+  if (typeof window === "undefined") return;
+  const clean = dedupeFavoriteIds(normalizeFavoriteIds(ids));
+  try {
+    if (clean.length === 0) {
+      window.localStorage.removeItem(GUEST_FAVORITES_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(
+        GUEST_FAVORITES_STORAGE_KEY,
+        JSON.stringify(clean),
+      );
+    }
+    window.dispatchEvent(new Event(GUEST_FAVORITES_EVENT));
+  } catch {
+    // Ignore storage quota / private mode restrictions
+  }
+}
+
+export function toggleGuestFavorite(
+  apartmentId: string,
+  nextIsFavorite: boolean,
+): string[] {
+  const current = getGuestFavoriteIds();
+  const next = nextIsFavorite
+    ? [apartmentId, ...current.filter((id) => id !== apartmentId)]
+    : current.filter((id) => id !== apartmentId);
+  setGuestFavoriteIds(next);
+  return dedupeFavoriteIds(next);
+}
+
+export async function syncGuestFavoritesToFirestore(
+  user: AuthUserLike,
+): Promise<string[]> {
+  if (!user.uid) return [];
+  const guestIds = getGuestFavoriteIds();
+  if (guestIds.length === 0) return [];
+
+  await ensureUserProfile(user);
+
+  const userRef = doc(db, "users", user.uid);
+  const writes: Promise<void>[] = [
+    setDoc(
+      userRef,
+      { favorites: arrayUnion(...guestIds) },
+      { merge: true },
+    ),
+    ...guestIds.map((apartmentId) =>
+      setDoc(doc(db, "users", user.uid, "favorites", apartmentId), {
+        addedAt: serverTimestamp(),
+      }),
+    ),
+  ];
+
+  const results = await Promise.allSettled(writes);
+  if (results.every((result) => result.status === "rejected")) {
+    const failed = results.find(
+      (result): result is PromiseRejectedResult => result.status === "rejected",
+    );
+    console.error("syncGuestFavoritesToFirestore:", failed?.reason);
+    throw failed?.reason ?? new Error("Không thể đồng bộ yêu thích.");
+  }
+
+  setGuestFavoriteIds([]);
+  return guestIds;
+}
 
 type AuthUserLike = {
   uid: string;
@@ -98,12 +191,15 @@ export async function ensureUserProfile(user: AuthUserLike): Promise<void> {
 }
 
 export async function setApartmentFavorite(
-  user: AuthUserLike,
+  user: AuthUserLike | null | undefined,
   apartmentId: string,
   nextIsFavorite: boolean,
 ): Promise<void> {
-  if (!user.uid) throw new Error("Chưa đăng nhập.");
   if (!apartmentId) throw new Error("Thiếu mã căn hộ.");
+  if (!user?.uid) {
+    toggleGuestFavorite(apartmentId, nextIsFavorite);
+    return;
+  }
 
   await ensureUserProfile(user);
 

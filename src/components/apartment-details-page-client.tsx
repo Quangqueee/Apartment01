@@ -562,32 +562,33 @@ export default function ApartmentDetailsPageClient({
   };
 
   useEffect(() => {
-    if (!user) {
-      setIsFavorited(false);
-      return;
-    }
     setIsFavorited(favoriteIds.includes(apartmentId));
-  }, [user, favoriteIds, apartmentId]);
+  }, [favoriteIds, apartmentId]);
 
   const handleFavoriteToggle = (e?: React.MouseEvent) => {
     e?.stopPropagation();
-    if (!user) {
-      toast({
-        title: "Yêu cầu đăng nhập",
-        description: "Vui lòng đăng nhập để lưu căn hộ.",
-      });
-      router.push("/login");
-      return;
-    }
     setIsFavLoading(true);
     const nextIsFavorited = !isFavorited;
     setApartmentFavorite(user, apartmentId, nextIsFavorited)
       .then(() => {
         setIsFavorited(nextIsFavorited);
+        if (nextIsFavorited) {
+          trackEvent("save_listing", {
+            apartment_id: apartmentId,
+            public_number: apartment.publicNumber,
+            district: apartment.district,
+            price: apartment.price,
+            placement: "pdp_header",
+          });
+        }
         toast({
           title: nextIsFavorited
             ? "Đã lưu vào danh sách yêu thích"
             : "Đã bỏ lưu",
+          description:
+            !user && nextIsFavorited
+              ? "Đã lưu trên thiết bị này. Đăng nhập để đồng bộ nhiều thiết bị."
+              : undefined,
           className: "bg-green-50 text-green-900 border-green-200",
         });
       })
@@ -901,7 +902,7 @@ export default function ApartmentDetailsPageClient({
         />
       )}
 
-      <main className="flex-1 bg-white min-h-screen font-body text-[#222222] overflow-x-clip">
+      <main className="flex-1 bg-white min-h-screen font-body text-[#222222] overflow-x-clip pb-[calc(9.5rem+var(--safe-bottom))] md:pb-0">
         {/* Breadcrumb bar kiểu Nestliving đặt gọn trên ảnh */}
         <div className="hidden md:block border-b border-stone-100 bg-[#faf9f6]">
           <div className="mx-auto flex max-w-[1260px] items-center gap-2.5 px-6 py-2.5 text-xs text-stone-500">

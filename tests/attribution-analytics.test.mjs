@@ -176,6 +176,7 @@ test("trackEvent generates event_id and dispatches GA4 gtag and Meta Pixel fbq w
       { name: "click_messenger", fbEvent: "Contact", params: { apartment_id: "apt-1", channel: "messenger" } },
       { name: "add_to_viewing_cart", fbEvent: "AddToCart", params: { apartment_id: "apt-1", district: "Tây Hồ", price: 12 } },
       { name: "generate_lead", fbEvent: "Lead", params: { booking_type: "custom_request", district: "Cầu Giấy", lead_source: "facebook_ads" } },
+      { name: "save_listing", fbEvent: "AddToWishlist", params: { apartment_id: "apt-1", district: "Tây Hồ", price: 12, placement: "apartment_card" } },
     ];
 
     const seenIds = new Set();

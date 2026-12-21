@@ -4,7 +4,8 @@ export type AnalyticsEventName =
   | "click_call"
   | "click_messenger"
   | "add_to_viewing_cart"
-  | "generate_lead";
+  | "generate_lead"
+  | "save_listing";
 
 export interface AnalyticsEventParams {
   event_id?: string;
@@ -31,6 +32,7 @@ const META_EVENT_MAP: Record<AnalyticsEventName, string> = {
   click_messenger: "Contact",
   add_to_viewing_cart: "AddToCart",
   generate_lead: "Lead",
+  save_listing: "AddToWishlist",
 };
 
 function generateEventId(): string {

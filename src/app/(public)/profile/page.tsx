@@ -251,7 +251,7 @@ export default function ProfilePage() {
       : [
           {
             icon: CalendarDays,
-            label: "Lịch xem phòng của tôi",
+            label: "Lịch xem nhà của tôi",
             sub: "Theo dõi xác nhận & giờ hẹn xem nhà",
             href: "/profile/bookings",
           },

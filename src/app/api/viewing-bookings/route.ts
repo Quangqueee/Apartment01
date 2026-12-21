@@ -517,3 +517,134 @@ export async function POST(request: NextRequest) {
       status === 400 ? "Thông tin yêu cầu xem nhà không hợp lệ." : "Không thể gửi yêu cầu. Vui lòng thử lại." }, { status });
   }
 }
+
+const step2PatchSchema = z.object({
+  requestId: z.string().trim().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/),
+  phone,
+  type: z.enum(["viewing", "custom_request"]).optional().default("viewing"),
+  viewingMode: z.enum(["in_person", "video"]).optional(),
+  budget: text(200).optional(),
+  moveInDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).or(z.literal("")).optional(),
+  notes: text(2000).optional(),
+  district: text(120).optional(),
+  budgetRange: text(60).optional(),
+  moveInTimeframe: text(60).optional(),
+  note: text(500).optional(),
+}).strict();
+
+export async function PATCH(request: NextRequest) {
+  try {
+    const rawBody: unknown = await request.json();
+    const input = step2PatchSchema.parse(rawBody);
+    const { role, isAdmin, isCtvRole } = await resolveBookingActor(request);
+    const preferredCollection = isCtvRole
+      ? "ctv_bookings"
+      : role === "user" || isAdmin
+        ? "user_bookings"
+        : "guest_consultations";
+
+    const candidateCollections = Array.from(
+      new Set([preferredCollection, "guest_consultations", "user_bookings", "ctv_bookings"]),
+    );
+
+    let matchedRef: FirebaseFirestore.DocumentReference | null = null;
+    let matchedData: FirebaseFirestore.DocumentData | null = null;
+    for (const colName of candidateCollections) {
+      const candidateRef = adminDb.doc(`${colName}/${input.requestId}`);
+      const snap = await candidateRef.get();
+      if (snap.exists) {
+        matchedRef = candidateRef;
+        matchedData = snap.data() || null;
+        break;
+      }
+    }
+
+    if (!matchedRef || !matchedData) {
+      throw new BookingError(404, "Không tìm thấy yêu cầu đặt lịch cần bổ sung.");
+    }
+
+    const requestPhoneKey = normalizePhoneKey(input.phone);
+    const storedPhoneKey =
+      typeof matchedData.normalizedPhone === "string" && matchedData.normalizedPhone
+        ? matchedData.normalizedPhone
+        : normalizePhoneKey(String(matchedData.phone || matchedData.clientPhone || ""));
+    if (!storedPhoneKey || storedPhoneKey !== requestPhoneKey) {
+      throw new BookingError(403, "Không thể cập nhật yêu cầu này.");
+    }
+    if (matchedData.status && matchedData.status !== "pending") {
+      return NextResponse.json({ ok: true, id: matchedRef.id, updated: false });
+    }
+
+    const patch: Record<string, unknown> = {
+      updatedAt: FieldValue.serverTimestamp(),
+      step2Completed: true,
+    };
+
+    if (input.type === "custom_request" || matchedData.type === "custom_request") {
+      const nextDistrict = input.district?.trim() || String(matchedData.district || "");
+      const nextBudgetRange =
+        input.budgetRange?.trim() || String(matchedData.budgetRange || "");
+      const nextTimeframe =
+        input.moveInTimeframe?.trim() || String(matchedData.moveInTimeframe || "");
+      const nextNote = input.note?.trim() ?? "";
+
+      if (nextDistrict) {
+        patch.district = nextDistrict;
+        patch.apartmentDistrict = nextDistrict;
+        patch.apartmentCode = `Tìm phòng · ${nextDistrict}`;
+        patch.apartmentTitle = `Nhờ tìm phòng · ${nextDistrict}`;
+      }
+      if (nextBudgetRange) {
+        patch.budgetRange = nextBudgetRange;
+        patch.budget = nextBudgetRange;
+      }
+      if (nextTimeframe) {
+        patch.moveInTimeframe = nextTimeframe;
+      }
+      patch.notes = [
+        nextDistrict ? `[Tìm phòng theo nhu cầu] Khu vực: ${nextDistrict}` : "",
+        nextBudgetRange ? `Ngân sách: ${nextBudgetRange}` : "",
+        nextTimeframe ? `Chuyển vào: ${nextTimeframe}` : "",
+        nextNote ? `Ghi chú: ${nextNote}` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+    } else {
+      if (input.viewingMode) {
+        patch["viewingPreferences.mode"] = input.viewingMode;
+      }
+      if (input.budget !== undefined) {
+        patch.budget = input.budget;
+      }
+      if (input.moveInDate !== undefined) {
+        if (input.moveInDate && !validViewingDate(input.moveInDate)) {
+          throw new BookingError(400, "Ngày dự kiến chuyển vào không hợp lệ.");
+        }
+        patch["viewingPreferences.moveInDate"] = input.moveInDate;
+      }
+      if (input.notes !== undefined) {
+        patch.notes = input.notes;
+      }
+    }
+
+    await matchedRef.update(patch);
+    return NextResponse.json({ ok: true, id: matchedRef.id, updated: true });
+  } catch (error) {
+    if (!(error instanceof BookingError) && !(error instanceof z.ZodError)) {
+      console.error("viewing-bookings PATCH API:", error);
+    }
+    const status =
+      error instanceof BookingError ? error.status : error instanceof z.ZodError ? 400 : 500;
+    return NextResponse.json(
+      {
+        error:
+          error instanceof BookingError
+            ? error.message
+            : status === 400
+              ? "Thông tin bổ sung chưa hợp lệ."
+              : "Không thể lưu thông tin bổ sung. Vui lòng thử lại.",
+      },
+      { status },
+    );
+  }
+}

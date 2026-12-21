@@ -471,7 +471,7 @@ export default function BookingsManagementPage() {
               <CalendarDays className="h-6 w-6 text-[#cda533] md:hidden" />
               {isCollaborator
                 ? "Quản lý lịch dẫn khách"
-                : "Quản lý lịch xem phòng"}
+                : "Quản lý lịch xem nhà"}
             </h1>
             <p className="text-gray-500 font-medium mt-1 text-sm md:text-base">
               Theo dõi trạng thái, lịch trình và phản hồi từ ban quản trị.
@@ -491,7 +491,7 @@ export default function BookingsManagementPage() {
                   : "text-gray-500 hover:text-gray-700",
               )}
             >
-              {isCollaborator ? "Lịch dẫn khách" : "Lịch xem phòng"}
+              {isCollaborator ? "Lịch dẫn khách" : "Lịch xem nhà"}
             </button>
             <button
               type="button"

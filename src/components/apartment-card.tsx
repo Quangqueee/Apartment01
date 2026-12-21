@@ -6,7 +6,7 @@ import { useCompare } from "@/context/compare-context";
 import { setApartmentFavorite } from "@/lib/favorites-client";
 import { getApartmentById } from "@/lib/data-client";
 import { useToast } from "@/hooks/use-toast";
-import AuthModal from "./auth-modal";
+import { trackEvent } from "@/lib/analytics";
 import Link from "next/link";
 import { Apartment } from "@/lib/types";
 import Image from "next/image";
@@ -69,7 +69,6 @@ export default memo(function ApartmentCard({
     ? apartment.imageUrls
     : [];
   const isMobile = useIsMobile();
-  const [showModal, setShowModal] = useState(false);
   const [isFavoriteUpdating, setIsFavoriteUpdating] = useState(false);
   const { isCompared, toggleCompare, isInProposalCart, toggleProposalCart } =
     useCompare();
@@ -301,10 +300,6 @@ export default memo(function ApartmentCard({
     e.preventDefault();
     e.stopPropagation();
     if (isFavoriteUpdating) return;
-    if (!user) {
-      setShowModal(true);
-      return;
-    }
 
     const nextIsFavorite = !isFavorite;
     setIsFavoriteUpdating(true);
@@ -313,7 +308,16 @@ export default memo(function ApartmentCard({
 
     try {
       await setApartmentFavorite(user, apartment.id, nextIsFavorite);
-    } catch (err) {
+      if (nextIsFavorite) {
+        trackEvent("save_listing", {
+          apartment_id: apartment.id,
+          public_number: apartment.publicNumber,
+          district: apartment.district,
+          price: apartment.price,
+          placement: "apartment_card",
+        });
+      }
+    } catch {
       setIsFavorite(!nextIsFavorite);
       onFavoriteToggle?.(apartment.id, !nextIsFavorite);
       toast({
@@ -891,12 +895,6 @@ export default memo(function ApartmentCard({
           </Link>
         </div>
       </div>
-
-      <AuthModal
-        isOpen={showModal}
-        onClose={() => setShowModal(false)}
-        onConfirm={() => router.push("/login")}
-      />
     </>
   );
 });

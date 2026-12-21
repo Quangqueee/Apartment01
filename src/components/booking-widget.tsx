@@ -39,6 +39,7 @@ import {
   MessageCircle,
   ArrowRight,
   Sparkles,
+  CheckCircle2,
 } from "lucide-react";
 import { cn, formatPrice } from "@/lib/utils";
 import { Apartment } from "@/lib/types";
@@ -61,11 +62,23 @@ import {
   openExternalUrl,
 } from "@/lib/web-share";
 import {
+  getDefaultOneTapSelection,
   localViewingNow,
+  ONE_TAP_DAY_OPTIONS,
+  ONE_TAP_PERIOD_OPTIONS,
+  resolveOneTapViewingSlot,
   validViewingPhone,
   validateViewingSlots,
+  type OneTapDayPreset,
+  type OneTapPeriodPreset,
   type ViewingSlot,
 } from "@/lib/viewing-booking";
+import {
+  buildApartmentZaloMessage,
+  buildApartmentZaloUrl,
+  HOTLINE_TEL_HREF,
+} from "@/lib/zalo-contact";
+import { ZaloSvgIcon } from "@/components/multi-contact";
 import TurnstileWidget from "@/components/turnstile-widget";
 import CustomRequestForm, {
   getBudgetChipForPrice,
@@ -126,6 +139,17 @@ export default function BookingWidget({
   const [isOpen, setIsOpen] = useState(false);
   const [customRequestOpen, setCustomRequestOpen] = useState(false);
   const [showStep2, setShowStep2] = useState(false);
+  const [completedStep1, setCompletedStep1] = useState<{
+    requestId: string;
+    phone: string;
+    slotLabel: string;
+  } | null>(null);
+  const [isSavingStep2, setIsSavingStep2] = useState(false);
+  const defaultOneTap = getDefaultOneTapSelection();
+  const [oneTapDay, setOneTapDay] = useState<OneTapDayPreset>(defaultOneTap.day);
+  const [oneTapPeriod, setOneTapPeriod] = useState<OneTapPeriodPreset>(
+    defaultOneTap.period,
+  );
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState("");
   const [turnstileResetSignal, setTurnstileResetSignal] = useState(0);
@@ -261,33 +285,36 @@ export default function BookingWidget({
     setCtvSearchTerm("");
   };
 
+  const selectedOneTapSlot = resolveOneTapViewingSlot(oneTapDay, oneTapPeriod);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
-    const nonEmptyExtraSlots = formData.extraSlots.filter(
-      (s) => s.date.trim() !== "" || s.time.trim() !== "",
-    );
-    const slots = [
-      { date: formData.bookingDate, time: formData.bookingTime },
-      ...nonEmptyExtraSlots,
-    ];
+    const nonEmptyExtraSlots = useCtvFields
+      ? formData.extraSlots.filter(
+          (s) => s.date.trim() !== "" || s.time.trim() !== "",
+        )
+      : [];
+    const primarySlot = useCtvFields
+      ? { date: formData.bookingDate, time: formData.bookingTime }
+      : { date: selectedOneTapSlot.date, time: selectedOneTapSlot.time };
+    const slots = [primarySlot, ...nonEmptyExtraSlots];
     const slotError = validateViewingSlots(slots);
     const phone = useCtvFields ? formData.clientPhone : formData.phone;
+    const name = useCtvFields ? formData.clientName : formData.name;
+    if (!useCtvFields && name.trim().length < 2) {
+      toast({
+        variant: "destructive",
+        title: "Vui lòng nhập họ và tên (ít nhất 2 ký tự).",
+      });
+      return;
+    }
     if (
       slotError ||
       !validViewingPhone(phone) ||
-      (formData.contactChannel === "email" && !formData.contactEmail) ||
+      (useCtvFields && formData.contactChannel === "email" && !formData.contactEmail) ||
       (isCtvRole && !formData.clientConsent)
     ) {
-      if (
-        !useCtvFields &&
-        ((nonEmptyExtraSlots.length > 0 &&
-          slotError &&
-          validateViewingSlots([slots[0]]) === null) ||
-          (formData.contactChannel === "email" && !formData.contactEmail))
-      ) {
-        setShowStep2(true);
-      }
       toast({
         variant: "destructive",
         title:
@@ -315,15 +342,15 @@ export default function BookingWidget({
         body: JSON.stringify({
           requestId,
           apartmentId: apartment.id,
-          name: useCtvFields ? formData.clientName : formData.name,
-          phone,
-          budget: formData.budget,
-          notes: formData.notes,
+          name: name.trim(),
+          phone: phone.trim(),
+          budget: useCtvFields ? formData.budget : "",
+          notes: useCtvFields ? formData.notes : "",
           quotedPrice: formData.consultationPrice,
-          viewingMode: formData.viewingMode,
-          contactChannel: formData.contactChannel,
-          contactEmail: formData.contactEmail,
-          moveInDate: formData.moveInDate,
+          viewingMode: useCtvFields ? formData.viewingMode : "in_person",
+          contactChannel: useCtvFields ? formData.contactChannel : "zalo",
+          contactEmail: useCtvFields ? formData.contactEmail : "",
+          moveInDate: useCtvFields ? formData.moveInDate : "",
           slots,
           adminBookingType: formData.adminBookingType,
           ctvId: formData.ctvId,
@@ -348,37 +375,53 @@ export default function BookingWidget({
         });
       }
 
-      toast({
-        title: isAdminRole
-          ? "Đã tạo lịch trong hệ thống"
-          : "Đã nhận yêu cầu xem nhà",
-        description: isAdminRole
-          ? "Yêu cầu đã được lưu. Bạn có thể xem và chốt lịch trong mục Lịch hẹn."
-          : "Yêu cầu đã được ghi nhận. Nhân viên sẽ liên hệ xác nhận ngày giờ.",
-        className: "bg-green-50 text-green-900 border-green-200",
-      });
       requestIdRef.current = null;
       attributionRef.current = null;
-      setIsOpen(false);
-      setShowStep2(false);
-      setCtvSearchTerm("");
-      setFormData({
-        ...formData,
-        clientName: "",
-        clientPhone: "",
-        bookingDate: "",
-        bookingTime: "",
-        notes: "",
-        budget: "",
-        consultationPrice: "",
-        ctvId: "",
-        ctvName: "",
-        ctvPhone: "",
-        contactEmail: "",
-        moveInDate: "",
-        extraSlots: [],
-        clientConsent: false,
-      });
+
+      if (!useCtvFields) {
+        setCompletedStep1({
+          requestId: result?.id || requestId,
+          phone: phone.trim(),
+          slotLabel: selectedOneTapSlot.label,
+        });
+        setShowStep2(true);
+        toast({
+          title: "Đã nhận lịch xem nhà!",
+          description:
+            "Bạn có thể bổ sung thông tin tùy chọn bên dưới hoặc bấm Xong.",
+          className: "bg-green-50 text-green-900 border-green-200",
+        });
+      } else {
+        toast({
+          title: isAdminRole
+            ? "Đã tạo lịch trong hệ thống"
+            : "Đã nhận yêu cầu xem nhà",
+          description: isAdminRole
+            ? "Yêu cầu đã được lưu. Bạn có thể xem và chốt lịch trong mục Lịch hẹn."
+            : "Yêu cầu đã được ghi nhận. Nhân viên sẽ liên hệ xác nhận ngày giờ.",
+          className: "bg-green-50 text-green-900 border-green-200",
+        });
+        setIsOpen(false);
+        setShowStep2(false);
+        setCtvSearchTerm("");
+        setFormData({
+          ...formData,
+          clientName: "",
+          clientPhone: "",
+          bookingDate: "",
+          bookingTime: "",
+          notes: "",
+          budget: "",
+          consultationPrice: "",
+          ctvId: "",
+          ctvName: "",
+          ctvPhone: "",
+          contactEmail: "",
+          moveInDate: "",
+          extraSlots: [],
+          clientConsent: false,
+        });
+      }
     } catch (error) {
       toast({
         variant: "destructive",
@@ -392,6 +435,61 @@ export default function BookingWidget({
       setIsSubmitting(false);
       setTurnstileToken("");
       setTurnstileResetSignal((prev) => prev + 1);
+    }
+  };
+
+  const handleSaveStep2 = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!completedStep1 || isSavingStep2) return;
+    setIsSavingStep2(true);
+    try {
+      const response = await fetch("/api/viewing-bookings", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          ...(user
+            ? { Authorization: `Bearer ${await user.getIdToken()}` }
+            : {}),
+        },
+        body: JSON.stringify({
+          type: "viewing",
+          requestId: completedStep1.requestId,
+          phone: completedStep1.phone,
+          viewingMode: formData.viewingMode,
+          budget: formData.budget,
+          moveInDate: formData.moveInDate,
+          notes: formData.notes,
+        }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(result?.error || "Không thể lưu thông tin bổ sung.");
+      }
+      toast({
+        title: "Đã lưu thông tin bổ sung!",
+        description: "Chuyên viên sẽ liên hệ xác nhận lịch xem nhà qua Zalo.",
+        className: "bg-green-50 text-green-900 border-green-200",
+      });
+      setCompletedStep1(null);
+      setShowStep2(false);
+      setIsOpen(false);
+      setFormData((prev) => ({
+        ...prev,
+        budget: "",
+        moveInDate: "",
+        notes: "",
+      }));
+    } catch (error) {
+      toast({
+        variant: "destructive",
+        title: "Chưa lưu được thông tin bổ sung",
+        description:
+          error instanceof Error
+            ? error.message
+            : "Lịch xem nhà của bạn vẫn đã được ghi nhận ở Bước 1.",
+      });
+    } finally {
+      setIsSavingStep2(false);
     }
   };
 
@@ -433,29 +531,39 @@ export default function BookingWidget({
           "",
         );
 
-  const buildChatContextMessage = () => {
-    const pageUrl = getPageShareUrl();
-    const districtName = apartment.district || "Hà Nội";
-    return `Chào bạn, mình quan tâm căn mã #${listingCodeLabel} tại ${districtName}, giá ${formattedPrice}/tháng. Link: ${pageUrl}`;
-  };
+  const buildChatContextMessage = () =>
+    buildApartmentZaloMessage(apartment, getPageShareUrl());
 
-  const handleZaloTap = () => {
+  const zaloDeepLink = buildApartmentZaloUrl(apartment, getPageShareUrl());
+
+  const handleZaloTap = (placement = "booking_widget") => {
     trackEvent("click_zalo", {
       apartment_id: apartment.id,
       public_number: apartment.publicNumber,
       district: apartment.district,
       price: apartment.price,
-      placement: "booking_widget",
+      placement,
     });
     const copied = copyTextNow(buildChatContextMessage());
-    openExternalUrl("https://zalo.me/0812442111");
+    openExternalUrl(zaloDeepLink);
     toast({
       title: copied
-        ? "Đã sao chép mã căn — chỉ cần dán vào khung chat Zalo"
+        ? "Đã sao chép mã căn — sẵn sàng gửi qua Zalo"
         : "Đang mở Zalo tư vấn",
       description: `Mã căn #${listingCodeLabel} · ${formattedPrice}/tháng`,
       className: "bg-blue-50 text-blue-900 border-blue-200",
     });
+  };
+
+  const handleZaloDockTap = () => {
+    trackEvent("click_zalo", {
+      apartment_id: apartment.id,
+      public_number: apartment.publicNumber,
+      district: apartment.district,
+      price: apartment.price,
+      placement: "pdp_mobile_dock",
+    });
+    copyTextNow(buildChatContextMessage());
   };
 
   const handleMessengerTap = () => {
@@ -693,6 +801,7 @@ export default function BookingWidget({
                 type="text"
                 maxLength={80}
                 name="name"
+                autoComplete="name"
                 placeholder="Nhập họ và tên của bạn"
                 value={formData.name}
                 onChange={handleChange}
@@ -701,13 +810,15 @@ export default function BookingWidget({
             </div>
             <div className="flex flex-col gap-1.5">
               <label className={labelClass}>
-                Số điện thoại <span className="text-rose-500">*</span>
+                Số điện thoại / Zalo <span className="text-rose-500">*</span>
               </label>
               <input
                 required
                 type="tel"
+                inputMode="tel"
                 maxLength={24}
                 name="phone"
+                autoComplete="tel"
                 placeholder="09xx xxx xxx"
                 value={formData.phone}
                 onChange={handleChange}
@@ -716,243 +827,67 @@ export default function BookingWidget({
             </div>
           </div>
 
-          {renderSlotInputs(
-            [{ date: formData.bookingDate, time: formData.bookingTime }],
-            true,
-          )}
-
-          <button
-            type="button"
-            aria-expanded={showStep2}
-            onClick={() => setShowStep2((prev) => !prev)}
-            className="flex items-center justify-between gap-2 w-full rounded-xl border border-stone-200/80 bg-stone-50/70 px-3 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-100/80 transition-colors"
-          >
-            <span>Tùy chọn thêm (hình thức, giờ dự phòng, ghi chú)</span>
-            {showStep2 ? (
-              <ChevronUp className="h-4 w-4 shrink-0 text-stone-500" />
-            ) : (
-              <ChevronDown className="h-4 w-4 shrink-0 text-stone-500" />
-            )}
-          </button>
-
-          {showStep2 && (
-            <div className="space-y-3 pt-1">
-              <div className="space-y-1.5">
-                <p className={labelClass}>Hình thức xem nhà</p>
-                <div
-                  role="radiogroup"
-                  aria-label="Hình thức xem nhà"
-                  className="grid grid-cols-2 gap-1.5 rounded-xl border border-stone-200/80 bg-stone-100/80 p-1"
-                >
+          <div className="space-y-2">
+            <p className={labelClass}>
+              Khung giờ xem 1 chạm <span className="text-rose-500">*</span>
+            </p>
+            <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Chọn ngày xem">
+              {ONE_TAP_DAY_OPTIONS.map((opt) => {
+                const active = oneTapDay === opt.id;
+                return (
                   <button
+                    key={opt.id}
                     type="button"
-                    role="radio"
-                    aria-checked={formData.viewingMode === "in_person"}
-                    onClick={() =>
-                      setFormData((prev) => ({
-                        ...prev,
-                        viewingMode: "in_person",
-                      }))
-                    }
+                    aria-pressed={active}
+                    onClick={() => {
+                      setOneTapDay(opt.id);
+                      const nextSlot = resolveOneTapViewingSlot(opt.id, oneTapPeriod);
+                      if (nextSlot.disabled) {
+                        const fallback = ONE_TAP_PERIOD_OPTIONS.find(
+                          (p) => !resolveOneTapViewingSlot(opt.id, p.id).disabled,
+                        );
+                        if (fallback) setOneTapPeriod(fallback.id);
+                      }
+                    }}
                     className={cn(
-                      "flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-all",
-                      formData.viewingMode === "in_person"
-                        ? "bg-white text-stone-900 shadow-xs"
-                        : "text-stone-500 hover:text-stone-800",
+                      "min-h-[40px] rounded-xl border px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer",
+                      active
+                        ? "border-stone-900 bg-stone-900 text-white shadow-xs"
+                        : "border-stone-200 bg-white text-stone-700 hover:border-stone-300",
                     )}
                   >
-                    <Home className="h-3.5 w-3.5 shrink-0" />
-                    Xem trực tiếp
+                    {opt.label}
                   </button>
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={formData.viewingMode === "video"}
-                    onClick={() =>
-                      setFormData((prev) => ({ ...prev, viewingMode: "video" }))
-                    }
-                    className={cn(
-                      "flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-all",
-                      formData.viewingMode === "video"
-                        ? "bg-white text-stone-900 shadow-xs"
-                        : "text-stone-500 hover:text-stone-800",
-                    )}
-                  >
-                    <Video className="h-3.5 w-3.5 shrink-0" />
-                    Xem qua video
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                <label className={labelClass}>Ngân sách dự kiến</label>
-                <input
-                  type="text"
-                  name="budget"
-                  maxLength={200}
-                  value={formData.budget}
-                  onChange={handleChange}
-                  placeholder="VD: 7 – 9 triệu/tháng"
-                  className={inputClass}
-                />
-              </div>
-
-              <div className="space-y-2">
-                {formData.extraSlots.map((slot, idx) => (
-                  <div
-                    key={idx}
-                    className="rounded-xl border border-stone-200/80 bg-stone-50/50 p-2 space-y-1.5"
-                  >
-                    <div className="flex items-center justify-between px-1">
-                      <span className="text-[11px] font-semibold text-stone-500">
-                        Phương án {idx + 2}
-                      </span>
-                      <button
-                        type="button"
-                        aria-label={`Xóa phương án ${idx + 2}`}
-                        onClick={() =>
-                          setFormData((prev) => ({
-                            ...prev,
-                            extraSlots: prev.extraSlots.filter(
-                              (_, i) => i !== idx,
-                            ),
-                          }))
-                        }
-                        className="inline-flex items-center gap-0.5 text-[11px] font-medium text-rose-600 hover:text-rose-700"
-                      >
-                        <X className="h-3 w-3" /> Xóa
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 items-end gap-2">
-                      <label className="flex min-w-0 flex-col gap-1">
-                        <span className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-semibold text-stone-600">
-                          <CalendarDays className="h-3.5 w-3.5 text-[#9b8052] shrink-0" />
-                          Ngày xem
-                        </span>
-                        <input
-                          aria-label={`Ngày xem phương án ${idx + 2}`}
-                          required={Boolean(slot.time)}
-                          type="date"
-                          min={todayIso}
-                          value={slot.date}
-                          onChange={(e) =>
-                            setFormData((prev) => ({
-                              ...prev,
-                              extraSlots: prev.extraSlots.map((s, i) =>
-                                i === idx ? { ...s, date: e.target.value } : s,
-                              ),
-                            }))
-                          }
-                          className={dateTimeInputClass}
-                        />
-                      </label>
-                      <label className="flex min-w-0 flex-col gap-1">
-                        <span className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-semibold text-stone-600">
-                          <Clock className="h-3.5 w-3.5 text-[#9b8052] shrink-0" />
-                          Giờ xem
-                        </span>
-                        <input
-                          aria-label={`Giờ xem phương án ${idx + 2}`}
-                          type="time"
-                          min="08:00"
-                          max="22:00"
-                          value={slot.time}
-                          onChange={(e) =>
-                            setFormData((prev) => ({
-                              ...prev,
-                              extraSlots: prev.extraSlots.map((s, i) =>
-                                i === idx ? { ...s, time: e.target.value } : s,
-                              ),
-                            }))
-                          }
-                          className={dateTimeInputClass}
-                        />
-                      </label>
-                    </div>
-                  </div>
-                ))}
-
-                {formData.extraSlots.length < 2 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setFormData((prev) => ({
-                        ...prev,
-                        extraSlots: [
-                          ...prev.extraSlots,
-                          { date: "", time: "" },
-                        ],
-                      }))
-                    }
-                    className="inline-flex items-center gap-1 rounded-full border border-dashed border-stone-300 bg-white px-3 py-1 text-xs font-semibold text-stone-700 transition-colors hover:border-[#cda533] hover:text-[#9b8052]"
-                  >
-                    <Plus className="h-3.5 w-3.5" /> Thêm khung giờ dự phòng
-                  </button>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <label className="flex min-w-0 flex-col gap-1.5">
-                  <span className={labelClass}>Liên hệ qua</span>
-                  <div className="relative min-w-0">
-                    <select
-                      name="contactChannel"
-                      value={formData.contactChannel}
-                      onChange={handleChange}
-                      className={`${inputClass} appearance-none bg-white pr-9`}
-                    >
-                      <option value="zalo">Zalo</option>
-                      <option value="phone">Điện thoại</option>
-                      <option value="whatsapp">WhatsApp</option>
-                      <option value="email">Email</option>
-                    </select>
-                    <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-stone-400" />
-                  </div>
-                </label>
-                <label className="flex min-w-0 flex-col gap-1.5">
-                  <span className={labelClass}>Dự kiến chuyển vào</span>
-                  <input
-                    type="date"
-                    name="moveInDate"
-                    min={formData.bookingDate || todayIso}
-                    value={formData.moveInDate}
-                    onChange={handleChange}
-                    className={dateTimeInputClass}
-                  />
-                </label>
-              </div>
-
-              {formData.contactChannel === "email" && (
-                <label className="flex flex-col gap-1.5">
-                  <span className={labelClass}>
-                    Email liên hệ <span className="text-rose-500">*</span>
-                  </span>
-                  <input
-                    type="email"
-                    required
-                    maxLength={120}
-                    name="contactEmail"
-                    placeholder="name@example.com"
-                    value={formData.contactEmail}
-                    onChange={handleChange}
-                    className={inputClass}
-                  />
-                </label>
-              )}
-
-              <div className="flex flex-col gap-1.5">
-                <label className={labelClass}>Lưu ý thêm</label>
-                <textarea
-                  name="notes"
-                  maxLength={2000}
-                  value={formData.notes}
-                  onChange={handleChange}
-                  placeholder="Nhu cầu thêm: nuôi thú cưng, gửi xe điện, thời hạn thuê..."
-                  className="w-full min-w-0 max-w-full rounded-xl border border-stone-200/90 bg-stone-50/60 px-3 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 outline-none transition-all focus:border-[#b8922a] focus:bg-white focus:ring-2 focus:ring-[#cda533]/20 resize-none h-20"
-                />
-              </div>
+                );
+              })}
             </div>
-          )}
+            <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Chọn buổi xem">
+              {ONE_TAP_PERIOD_OPTIONS.map((opt) => {
+                const slotInfo = resolveOneTapViewingSlot(oneTapDay, opt.id);
+                const active = oneTapPeriod === opt.id && !slotInfo.disabled;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={slotInfo.disabled}
+                    aria-pressed={active}
+                    onClick={() => setOneTapPeriod(opt.id)}
+                    className={cn(
+                      "min-h-[40px] rounded-xl border px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
+                      active
+                        ? "border-[#9b8052] bg-[#9b8052] text-white shadow-xs"
+                        : "border-stone-200 bg-white text-stone-700 hover:border-stone-300",
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[11px] text-stone-500">
+              Đã chọn: <strong className="text-stone-800">{selectedOneTapSlot.label}</strong>
+            </p>
+          </div>
         </>
       );
     }
@@ -1205,7 +1140,7 @@ export default function BookingWidget({
 
   return (
     <>
-      <div className="hidden lg:block sticky top-[calc(var(--site-header-height)+0.75rem)]">
+      <div className="mt-6 lg:mt-0 block lg:sticky lg:top-[calc(var(--site-header-height)+0.75rem)]">
         {isAdminRole ? (
           <div className="overflow-hidden rounded-2xl border border-stone-200/90 bg-white shadow-[0_12px_36px_rgba(28,25,23,0.08)]">
             <div className="border-b border-stone-200/80 bg-[#faf8f4] px-5 py-4 space-y-1.5">
@@ -1330,7 +1265,7 @@ export default function BookingWidget({
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      onClick={handleZaloTap}
+                      onClick={() => handleZaloTap("booking_widget_rented")}
                       className="flex items-center justify-center min-h-[44px] rounded-xl border border-[#0068FF]/30 bg-[#0068FF]/5 text-[#0068FF] font-semibold text-xs sm:text-sm hover:bg-[#0068FF]/10 transition-colors motion-reduce:transition-none gap-1.5 cursor-pointer"
                     >
                       <MessageCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -1363,11 +1298,135 @@ export default function BookingWidget({
                     Gọi 081.2442.111
                   </a>
                 </div>
+              ) : completedStep1 && !useCtvFields ? (
+                <form onSubmit={handleSaveStep2} className="space-y-3.5">
+                  <div className="flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/90 px-3.5 py-3 text-emerald-950">
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 mt-0.5" />
+                    <div className="space-y-0.5 text-xs">
+                      <p className="font-bold">
+                        Đã đặt lịch xem — {completedStep1.slotLabel}
+                      </p>
+                      <p className="text-emerald-900/80">
+                        Chuyên viên sẽ liên hệ Zalo <strong>{completedStep1.phone}</strong>. Bước 2 (tùy chọn): bổ sung nhu cầu bên dưới.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <p className={labelClass}>Hình thức xem nhà</p>
+                    <div
+                      role="radiogroup"
+                      aria-label="Hình thức xem nhà"
+                      className="grid grid-cols-2 gap-1.5 rounded-xl border border-stone-200/80 bg-stone-100/80 p-1"
+                    >
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={formData.viewingMode === "in_person"}
+                        onClick={() =>
+                          setFormData((prev) => ({
+                            ...prev,
+                            viewingMode: "in_person",
+                          }))
+                        }
+                        className={cn(
+                          "flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-all",
+                          formData.viewingMode === "in_person"
+                            ? "bg-white text-stone-900 shadow-xs"
+                            : "text-stone-500 hover:text-stone-800",
+                        )}
+                      >
+                        <Home className="h-3.5 w-3.5 shrink-0" />
+                        Xem trực tiếp
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={formData.viewingMode === "video"}
+                        onClick={() =>
+                          setFormData((prev) => ({ ...prev, viewingMode: "video" }))
+                        }
+                        className={cn(
+                          "flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-all",
+                          formData.viewingMode === "video"
+                            ? "bg-white text-stone-900 shadow-xs"
+                            : "text-stone-500 hover:text-stone-800",
+                        )}
+                      >
+                        <Video className="h-3.5 w-3.5 shrink-0" />
+                        Xem qua video
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <label className={labelClass}>Ngân sách dự kiến (tùy chọn)</label>
+                    <input
+                      type="text"
+                      name="budget"
+                      maxLength={200}
+                      value={formData.budget}
+                      onChange={handleChange}
+                      placeholder="VD: 7 – 9 triệu/tháng"
+                      className={inputClass}
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <label className={labelClass}>Ngày dự kiến vào ở (tùy chọn)</label>
+                    <input
+                      type="date"
+                      name="moveInDate"
+                      min={todayIso}
+                      value={formData.moveInDate}
+                      onChange={handleChange}
+                      className={inputClass}
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <label className={labelClass}>Ghi chú thêm (tùy chọn)</label>
+                    <textarea
+                      name="notes"
+                      rows={2}
+                      maxLength={1000}
+                      value={formData.notes}
+                      onChange={handleChange}
+                      placeholder="VD: cần ban công, chỗ để ô tô, nuôi thú cưng..."
+                      className="w-full rounded-xl border border-stone-200/90 bg-stone-50/60 px-3 py-2 text-sm text-stone-900 placeholder:text-stone-400 outline-none focus:border-[#b8922a] focus:bg-white focus:ring-2 focus:ring-[#cda533]/20"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => {
+                        setCompletedStep1(null);
+                        setShowStep2(false);
+                      }}
+                      className="h-11 rounded-xl border-stone-300 text-stone-700"
+                    >
+                      Xong / Bỏ qua
+                    </Button>
+                    <Button
+                      type="submit"
+                      disabled={isSavingStep2}
+                      className="h-11 rounded-xl bg-stone-900 hover:bg-stone-800 text-white font-semibold"
+                    >
+                      {isSavingStep2 ? (
+                        <Loader2 className="animate-spin h-4 w-4" />
+                      ) : (
+                        "Lưu bổ sung"
+                      )}
+                    </Button>
+                  </div>
+                </form>
               ) : (
                 <form onSubmit={handleSubmit} className="flex flex-col gap-3.5">
                   {renderLeadFields()}
 
-                  {!isCollaborator && !isOpen && !isMobile && (
+                  {!isCollaborator && !isOpen && (
                     <TurnstileWidget
                       onToken={setTurnstileToken}
                       onExpire={() => setTurnstileToken("")}
@@ -1394,7 +1453,7 @@ export default function BookingWidget({
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
-                        onClick={handleZaloTap}
+                        onClick={() => handleZaloTap("booking_widget")}
                         className="flex items-center justify-center min-h-[44px] rounded-xl border border-[#0068FF]/30 bg-[#0068FF]/5 text-[#0068FF] font-semibold text-xs sm:text-sm hover:bg-[#0068FF]/10 transition-colors motion-reduce:transition-none gap-1.5 cursor-pointer"
                       >
                         <MessageCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -1411,7 +1470,7 @@ export default function BookingWidget({
                     </div>
 
                     <a
-                      href="tel:0812442111"
+                      href={HOTLINE_TEL_HREF}
                       onClick={() =>
                         trackEvent("click_call", {
                           apartment_id: apartment.id,
@@ -1441,68 +1500,43 @@ export default function BookingWidget({
         )}
       </div>
 
-      {/* Thanh CTA cố định trên di động */}
+      {/* Mobile Sticky Bottom Dock 50/50 (Gọi Ngay | Chat Zalo) */}
       <div
         className={cn(
-          "listing-sticky-cta lg:hidden fixed left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-stone-200 px-3 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] overflow-x-hidden shadow-[0_-6px_20px_rgba(0,0,0,0.06)]",
+          "listing-sticky-cta md:hidden fixed left-0 right-0 bottom-[calc(4rem+var(--safe-bottom))] z-[60] bg-white/95 backdrop-blur-md border-t border-stone-200 px-3 py-2.5 shadow-[0_-6px_20px_rgba(0,0,0,0.06)]",
           (hideMobileBar || customRequestOpen) && "hidden",
         )}
       >
-        <div
-          className={cn(
-            "mx-auto max-w-2xl gap-2",
-            showRentedAlternative
-              ? "grid grid-cols-2 sm:flex sm:items-center"
-              : "flex items-center",
-          )}
-        >
+        <div className="mx-auto grid max-w-lg grid-cols-2 gap-2.5">
           <a
-            href="tel:0812442111"
+            href={HOTLINE_TEL_HREF}
             onClick={() =>
               trackEvent("click_call", {
                 apartment_id: apartment.id,
                 public_number: apartment.publicNumber,
                 district: apartment.district,
                 price: apartment.price,
-                placement: "mobile_sticky_cta",
+                placement: "pdp_mobile_dock",
               })
             }
             aria-label="Gọi ngay tư vấn căn hộ"
-            className="min-h-[44px] min-w-[44px] shrink-0 inline-flex items-center justify-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs sm:text-sm font-bold text-stone-900 hover:bg-stone-50 active:scale-[0.98] transition-all motion-reduce:transition-none whitespace-nowrap"
+            className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm font-bold text-stone-900 hover:bg-stone-50 active:scale-[0.98] transition-all whitespace-nowrap"
           >
             <Phone className="h-4 w-4 text-[#9b8052] shrink-0" aria-hidden="true" />
-            Gọi ngay
+            Gọi Ngay
           </a>
 
-          <button
-            type="button"
-            onClick={handleZaloTap}
-            aria-label="Nhắn Zalo tư vấn căn hộ"
-            className="min-h-[44px] min-w-[44px] shrink-0 inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#0068FF]/30 bg-[#0068FF]/10 px-3 py-2 text-xs sm:text-sm font-bold text-[#0068FF] hover:bg-[#0068FF]/15 active:scale-[0.98] transition-all motion-reduce:transition-none whitespace-nowrap cursor-pointer"
+          <a
+            href={zaloDeepLink}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={handleZaloDockTap}
+            aria-label="Chat Zalo tư vấn căn hộ"
+            className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#0068FF] px-3 py-2 text-sm font-bold text-white shadow-sm hover:bg-[#0057d6] active:scale-[0.98] transition-all whitespace-nowrap"
           >
-            <MessageCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-            Nhắn Zalo
-          </button>
-
-          {showRentedAlternative ? (
-            <button
-              type="button"
-              onClick={() => setCustomRequestOpen(true)}
-              className="col-span-2 sm:flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 bg-stone-900 hover:bg-stone-800 active:scale-[0.98] text-white font-semibold text-xs sm:text-sm px-3.5 py-2 rounded-xl shadow-sm transition-all motion-reduce:transition-none whitespace-nowrap cursor-pointer"
-            >
-              <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
-              Nhận 5 căn tương tự qua Zalo
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setIsOpen(true)}
-              className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 bg-stone-900 hover:bg-stone-800 active:scale-[0.98] text-white font-semibold text-xs sm:text-sm px-3.5 py-2 rounded-xl shadow-sm transition-all motion-reduce:transition-none whitespace-nowrap cursor-pointer"
-            >
-              <CalendarCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
-              {getMobileButtonText()}
-            </button>
-          )}
+            <ZaloSvgIcon size={20} />
+            Chat Zalo
+          </a>
         </div>
       </div>
 

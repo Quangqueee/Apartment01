@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { useAuth } from "@/context/auth-context";
 import { useNavProgress } from "@/components/navigation-progress";
 import { ADMIN_PATH } from "@/lib/constants";
+import { isAdmin, isAgent, isCollaborator } from "@/lib/rbac";
 import { SITE_PATHS } from "@/lib/site";
 import { districtFromPathname } from "@/lib/districts";
 import { useEffect, useState } from "react";
@@ -36,7 +37,7 @@ const navItems: NavItem[] = [
     id: "schedule",
     href: "/profile/bookings",
     guestHref: "/login?redirect=/profile/bookings",
-    label: "Lịch dẫn",
+    label: "Lịch xem nhà",
     icon: CalendarDays,
   },
   { id: "search", href: SITE_PATHS.search, label: "Tìm kiếm", icon: Search },
@@ -84,9 +85,13 @@ function isNavActive(id: NavId, pathname: string): boolean {
 export default function MobileNav() {
   const pathname = usePathname();
   const router = useRouter();
-  const { user, loading: authLoading } = useAuth();
+  const { user, userData, loading: authLoading } = useAuth();
   const { pendingPath } = useNavProgress();
   const [mounted, setMounted] = useState(false);
+  const isStaffRole =
+    isAdmin(userData?.role) ||
+    isCollaborator(userData?.role) ||
+    isAgent(userData?.role);
 
   useEffect(() => {
     setMounted(true);
@@ -150,7 +155,11 @@ export default function MobileNav() {
               ? user
                 ? "Tài khoản"
                 : "Đăng nhập"
-              : item.label;
+              : item.id === "schedule"
+                ? user && isStaffRole
+                  ? "Lịch dẫn khách"
+                  : "Lịch xem nhà"
+                : item.label;
 
           const isActive = isNavActive(item.id, pathname);
           const isPending = Boolean(

@@ -7,6 +7,7 @@ import { usePathname } from "next/navigation";
 import { useAuth } from "@/context/auth-context";
 import { ADMIN_PATH } from "@/lib/constants";
 import { isAdmin, isAgent, isCollaborator } from "@/lib/rbac";
+import { trackEvent } from "@/lib/analytics";
 
 /* SVG FACEBOOK */
 const FacebookSvgIcon = () => (
@@ -25,12 +26,13 @@ const FacebookSvgIcon = () => (
 );
 
 /* SVG ZALO */
-const ZaloSvgIcon = () => (
+export const ZaloSvgIcon = ({ size = 28 }: { size?: number }) => (
   <svg
     xmlns="http://www.w3.org/2000/svg"
-    width="28"
-    height="28"
+    width={size}
+    height={size}
     viewBox="0 0 48 48"
+    aria-hidden="true"
   >
     <path
       fill="#2962ff"
@@ -68,7 +70,7 @@ export default function MultiContact() {
 
   if (pathname.startsWith(`/${ADMIN_PATH}`)) return null;
   if (pathname.startsWith("/huong-dan-cong-viec")) return null;
-  if (/^\/apartments\/[^/]+/.test(pathname)) return null;
+  if (/^\/(apartments|can-ho)\/[^/]+/.test(pathname)) return null;
   if (isStaffUi) return null;
   if (loading && user) return null;
 
@@ -105,6 +107,7 @@ export default function MultiContact() {
             href="https://zalo.me/0812442111"
             target="_blank"
             rel="noopener noreferrer"
+            onClick={() => trackEvent("click_zalo", { placement: "multi_contact_fab" })}
             className="flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-gray-50 transition-colors group"
           >
             <div className="w-7 h-7 flex items-center justify-center shrink-0">
@@ -118,6 +121,7 @@ export default function MultiContact() {
           {/* 3. Gọi điện thoại */}
           <a
             href="tel:+84812442111"
+            onClick={() => trackEvent("click_call", { placement: "multi_contact_fab" })}
             className="flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-gray-50 transition-colors group"
           >
             <div className="w-7 h-7 rounded-full bg-yellow-600 text-white flex items-center justify-center shrink-0 shadow-sm">

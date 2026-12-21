@@ -2,14 +2,14 @@
 
 - Branch: `feat/seo-openbook-cro`
 - Spec gốc: `docs/nestliving-upgrade-spec.md`
-- Trạng thái hiện tại: `GD1AB_XONG_CHO_TEST_LOCAL`
+- Trạng thái hiện tại: `GD1C_XONG_CHO_TEST_LOCAL`
 
 ## Danh sách chặng
 
 - [x] GĐ0: Khảo sát repo, root cause `"Đang tải..."` / Soft-404, danh sách file ảnh hưởng
 - [x] GĐ1A: SSR/ISR cho Homepage & PDP + kiểm tra `robots.txt` + xử lý `SoldOut` / `404`
 - [x] GĐ1B: URL ngữ nghĩa + mã căn `HR-xxxx` + `301 Redirect` từ `/apartments/[id]`
-- [ ] GĐ1C: Gỡ ép đăng nhập khi lưu tin, đổi `"Lịch dẫn"` → `"Lịch xem nhà"`, Mobile Sticky Dock Zalo/Gọi, Form 2 bước, GA4 events
+- [x] GĐ1C: Gỡ ép đăng nhập khi lưu tin, đổi `"Lịch dẫn"` → `"Lịch xem nhà"`, Mobile Sticky Dock Zalo/Gọi, Form 2 bước, GA4 events
 - [ ] TOOL-FEE: Tool trích xuất chi phí điện/nước/dịch vụ/wifi từ content SEO AI + CSS Grid 2×2 + unit test
 - [ ] GĐ2A: Homepage 9 khối tinh gọn (màu xanh rêu – vàng gold – trắng)
 - [ ] GĐ2B: PDP 65/35 Sticky + Bento media + Open-Book Pricing 4 dòng gọn + Tiện nghi Có/Không + Bản đồ POI 200m
@@ -65,12 +65,15 @@
 
 ## Ghi chú bàn giao (agent tự cập nhật sau mỗi đầu việc)
 
-- File vừa sửa/tạo/xoá:
-  - Xoá: `src/app/loading.tsx`, `src/app/(public)/loading.tsx` (giữ `src/app/[adminPath]/loading.tsx` và `NavigationProgressProvider`).
-  - Tạo mới: `src/lib/apartment-url.ts`, `tests/apartment-url.test.cjs`, `src/lib/apartment-page-metadata.ts`, `src/components/apartment-route-error.tsx`, `src/app/apartments/[id]/error.tsx`, `src/app/can-ho/[slug]/{page,not-found,error}.tsx`.
-  - Sửa: `src/lib/data.ts`, `src/app/apartments/[id]/page.tsx`, `src/app/sitemap.ts`, `src/lib/structured-data.ts`, `src/lib/telegram-bot.ts`, `src/lib/site.ts`, `src/lib/apartment-cache.ts`, `src/lib/landlord-admin-client.ts`, `src/components/{apartment-card,apartment-details-page-client,compare-page-client,viewing-cart-page-client,proposal-view-client,proposals-manager,duplicate-quick-compare-modal,duplicate-warning-panel,mobile-nav}.tsx`.
+- File vừa sửa/tạo/xoá (GĐ1C):
+  - Tạo mới: `src/lib/zalo-contact.ts` (helper deep link Zalo tự điền sẵn `HR-xxxx`, phố/ngõ/quận công khai, giá thuê — không lộ PII).
+  - Sửa thuật ngữ `"Lịch dẫn"` → `"Lịch xem nhà"` cho khách/người dùng thường (giữ `"Lịch dẫn khách"` ở giao diện nội bộ CTV/Admin & Telegram): `src/components/mobile-nav.tsx`, `src/components/header.tsx`, `src/app/(public)/profile/bookings/page.tsx`, `src/app/(public)/profile/page.tsx`.
+  - Gỡ ép đăng nhập khi lưu tin + tự gộp `localStorage` → Firestore khi đăng nhập (`mergeFavoriteIds`): `src/lib/favorites-client.ts`, `src/context/auth-context.tsx`, `src/components/apartment-card.tsx`, `src/components/apartment-details-page-client.tsx`, `src/app/(public)/favorites/page.tsx`.
+  - Mobile Sticky Bottom Dock 50/50 (`md:hidden`: `Gọi Ngay` | `Chat Zalo`, chừa `--safe-bottom`, không đè `mobile-nav`): `src/components/multi-contact.tsx`, `src/components/booking-widget.tsx`, `src/app/globals.css`, `src/components/apartment-details-page-client.tsx`.
+  - Form đặt lịch 2 bước (Bước 1 đúng 3 trường: Tên, SĐT/Zalo, Khung giờ 1 chạm Hôm nay/Ngày mai/Cuối tuần + Sáng/Chiều/Tối; giữ nguyên Turnstile + rate-limit + Telegram; Bước 2 tùy chọn cập nhật qua `PATCH /api/viewing-bookings`): `src/lib/viewing-booking.ts`, `src/app/api/viewing-bookings/route.ts`, `src/components/booking-widget.tsx`, `src/components/custom-request-form.tsx`.
+  - GA4 / Meta Pixel (`trackEvent` dùng chung `event_id` / `eventID`): bổ sung `save_listing` (`AddToWishlist`) trong `src/lib/analytics.ts`, cập nhật `tests/attribution-analytics.test.mjs`, sửa mock `adminDb.where().where()` còn thiếu từ GĐ1A trong `tests/custom-request-api.test.cjs`.
 - Lệnh verify cuối cùng:
   - `npm run typecheck` → exit 0 (0 lỗi)
-  - `node --test tests/apartment-url.test.cjs tests/apartment-pii.test.cjs tests/source-code-display.test.cjs tests/apartment-availability.test.mjs` → 18/18 pass
-  - `npm run build` → exit 0 (route `/can-ho/[slug]` SSG/ISR 2m, `/sitemap.xml` 1h)
-- Việc dang dở cần làm tiếp nếu phiên bị ngắt: Chờ người dùng test local GĐ1A/GĐ1B bằng `npm run start` rồi chuyển sang GĐ1C (chưa deploy production).
+  - `node --test tests/rate-limit-turnstile.test.cjs tests/custom-request-api.test.cjs tests/attribution-analytics.test.mjs` → 11/11 pass
+  - `npm run build` → exit 0 (đã compile & build production thành công, chưa deploy)
+- Việc dang dở cần làm tiếp nếu phiên bị ngắt: Chờ người dùng test local GĐ1C (đặc biệt viewport mobile 375px) trước khi chuyển sang `TOOL-FEE` (chưa deploy production).

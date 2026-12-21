@@ -8,7 +8,15 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import TurnstileWidget from "@/components/turnstile-widget";
 import { HANOI_DISTRICTS } from "@/lib/constants";
-import { validViewingPhone } from "@/lib/viewing-booking";
+import {
+  getDefaultOneTapSelection,
+  ONE_TAP_DAY_OPTIONS,
+  ONE_TAP_PERIOD_OPTIONS,
+  resolveOneTapViewingSlot,
+  validViewingPhone,
+  type OneTapDayPreset,
+  type OneTapPeriodPreset,
+} from "@/lib/viewing-booking";
 import {
   getAttributionPayload,
   type AttributionPayload,
@@ -82,13 +90,26 @@ export default function CustomRequestForm({
   const [moveInTimeframe, setMoveInTimeframe] = useState<string>(
     CUSTOM_REQUEST_TIMEFRAMES[0],
   );
+  const [note, setNote] = useState("");
+  const defaultOneTap = getDefaultOneTapSelection();
+  const [selectedDay, setSelectedDay] = useState<OneTapDayPreset>(defaultOneTap.day);
+  const [selectedPeriod, setSelectedPeriod] = useState<OneTapPeriodPreset>(
+    defaultOneTap.period,
+  );
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
+  const [step2Error, setStep2Error] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
+  const [isSavingStep2, setIsSavingStep2] = useState(false);
+  const [submittedRequestId, setSubmittedRequestId] = useState<string | null>(null);
+  const [submittedSlotLabel, setSubmittedSlotLabel] = useState("");
+  const [step2Done, setStep2Done] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState("");
   const [turnstileResetSignal, setTurnstileResetSignal] = useState(0);
+
+  const selectedSlot = resolveOneTapViewingSlot(selectedDay, selectedPeriod);
+  const noteInputId = useId();
 
   const hasEditedContactRef = useRef(false);
   const requestIdRef = useRef<string | null>(null);
@@ -125,24 +146,26 @@ export default function CustomRequestForm({
       ? [district, ...HANOI_DISTRICTS]
       : [...HANOI_DISTRICTS];
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmitStep1 = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
 
-    const cleanDistrict = district.trim();
+    const cleanDistrict = district.trim() || HANOI_DISTRICTS[0];
     const cleanName = name.trim();
     const cleanPhone = phone.trim();
 
-    if (!cleanDistrict) {
-      setErrorMessage("Vui lòng chọn quận/khu vực bạn muốn tìm.");
-      return;
-    }
     if (cleanName.length < 2) {
       setErrorMessage("Vui lòng nhập họ tên (ít nhất 2 ký tự).");
       return;
     }
     if (!validViewingPhone(cleanPhone)) {
-      setErrorMessage("Số điện thoại chưa hợp lệ. Vui lòng nhập SĐT Việt Nam (VD: 0912345678).");
+      setErrorMessage(
+        "Số điện thoại chưa hợp lệ. Vui lòng nhập SĐT Việt Nam (VD: 0912345678).",
+      );
+      return;
+    }
+    if (selectedSlot.disabled) {
+      setErrorMessage("Khung giờ vừa chọn đã sát giờ. Vui lòng chọn khung giờ khác.");
       return;
     }
 
@@ -153,6 +176,7 @@ export default function CustomRequestForm({
       requestIdRef.current = generateRequestId();
       attributionRef.current = getAttributionPayload();
     }
+    const activeRequestId = requestIdRef.current;
 
     try {
       const headers: Record<string, string> = {
@@ -173,10 +197,10 @@ export default function CustomRequestForm({
         headers,
         body: JSON.stringify({
           type: "custom_request",
-          requestId: requestIdRef.current,
+          requestId: activeRequestId,
           district: cleanDistrict,
           budgetRange,
-          moveInTimeframe,
+          moveInTimeframe: selectedSlot.label,
           name: cleanName,
           phone: cleanPhone,
           note: sourceApartmentCode
@@ -194,6 +218,7 @@ export default function CustomRequestForm({
         return {};
       })) as {
         error?: string;
+        id?: string;
         created?: boolean;
       };
 
@@ -219,16 +244,17 @@ export default function CustomRequestForm({
 
       requestIdRef.current = null;
       attributionRef.current = null;
-      setSubmitted(true);
+      setSubmittedRequestId(data.id || activeRequestId);
+      setSubmittedSlotLabel(selectedSlot.label);
+      setStep2Done(false);
+      setStep2Error("");
 
       toast({
-        title: "Đã nhận yêu cầu tìm căn!",
+        title: "Đã nhận yêu cầu!",
         description:
-          "Tư vấn viên sẽ chọn lọc và gửi 5 căn phù hợp nhất qua Zalo cho bạn.",
+          "Bạn có thể bổ sung thêm tiêu chí bên dưới (không bắt buộc) để lọc căn chính xác hơn.",
         className: "bg-emerald-50 text-emerald-950 border-emerald-200",
       });
-
-      onSuccess?.();
     } catch {
       setErrorMessage(
         "Kết nối mạng bị gián đoạn. Vui lòng bấm gửi lại để hoàn tất.",
@@ -237,6 +263,65 @@ export default function CustomRequestForm({
       setIsSubmitting(false);
       setTurnstileToken("");
       setTurnstileResetSignal((prev) => prev + 1);
+    }
+  };
+
+  const handleSubmitStep2 = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!submittedRequestId || isSavingStep2) return;
+
+    setStep2Error("");
+    setIsSavingStep2(true);
+    try {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (user) {
+        const idToken = await user.getIdToken().catch(() => "");
+        if (idToken) headers.Authorization = `Bearer ${idToken}`;
+      }
+
+      const composedNote = [
+        sourceApartmentCode
+          ? `Khách xem căn #${sourceApartmentCode} đã thuê và yêu cầu 5 căn tương tự.`
+          : "",
+        note.trim(),
+      ]
+        .filter(Boolean)
+        .join(" · ");
+
+      const response = await fetch("/api/viewing-bookings", {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({
+          type: "custom_request",
+          requestId: submittedRequestId,
+          phone: phone.trim(),
+          district: district.trim(),
+          budgetRange,
+          moveInTimeframe,
+          note: composedNote,
+        }),
+      });
+      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      if (!response.ok) {
+        setStep2Error(
+          data.error || "Không thể lưu tiêu chí bổ sung. Bạn có thể bỏ qua bước này.",
+        );
+        return;
+      }
+
+      setStep2Done(true);
+      toast({
+        title: "Đã cập nhật tiêu chí tìm căn!",
+        description: `Chuyên viên khu vực ${district} sẽ gửi danh sách qua Zalo ${phone}.`,
+        className: "bg-emerald-50 text-emerald-950 border-emerald-200",
+      });
+      onSuccess?.();
+    } catch {
+      setStep2Error("Kết nối mạng bị gián đoạn. Bạn vẫn đã được ghi nhận yêu cầu ở Bước 1.");
+    } finally {
+      setIsSavingStep2(false);
     }
   };
 
@@ -253,7 +338,7 @@ export default function CustomRequestForm({
         className,
       );
 
-  if (submitted) {
+  if (submittedRequestId && step2Done) {
     return (
       <section className={wrapperClass} aria-live="polite">
         <div className="flex flex-col items-center text-center py-4 sm:py-6 gap-3">
@@ -262,21 +347,23 @@ export default function CustomRequestForm({
           </div>
           <div className="space-y-1 max-w-md">
             <h3 className="text-lg font-bold text-stone-900">
-              Đã nhận yêu cầu tìm căn theo nhu cầu!
+              Đã ghi nhận yêu cầu của bạn!
             </h3>
             <p className="text-sm text-stone-600 leading-relaxed">
               Chuyên viên khu vực <strong className="text-stone-900">{district}</strong>{" "}
               đang lọc 5 căn trống tầm giá{" "}
-              <strong className="text-stone-900">{budgetRange}</strong> để gửi qua Zalo{" "}
-              <strong className="text-stone-900">{phone}</strong> trong ít phút.
+              <strong className="text-stone-900">{budgetRange}</strong> và liên hệ Zalo{" "}
+              <strong className="text-stone-900">{phone}</strong> ({submittedSlotLabel}).
             </p>
           </div>
           <Button
             type="button"
             variant="outline"
             onClick={() => {
-              setSubmitted(false);
+              setSubmittedRequestId(null);
+              setStep2Done(false);
               setErrorMessage("");
+              setStep2Error("");
             }}
             className="min-h-[44px] rounded-xl border-stone-300 text-stone-800 hover:bg-stone-100"
           >
@@ -287,41 +374,21 @@ export default function CustomRequestForm({
     );
   }
 
-  return (
-    <section
-      className={wrapperClass}
-      aria-label="Gửi yêu cầu tìm căn hộ theo nhu cầu"
-    >
-      {!isModal && (
-        <div className={cn("mb-4", isCompact ? "space-y-1" : "space-y-1.5")}>
-          <div className="inline-flex items-center gap-1.5 rounded-full bg-[#cda533]/15 px-3 py-1 text-xs font-bold text-[#7c5d22]">
-            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Miễn phí lọc căn · Nhận qua Zalo trong 5 phút</span>
+  if (submittedRequestId) {
+    return (
+      <section className={wrapperClass} aria-live="polite">
+        <div className="mb-4 flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50/90 px-4 py-3 text-emerald-950">
+          <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600 mt-0.5" />
+          <div className="space-y-0.5 text-sm">
+            <p className="font-bold">Đã nhận yêu cầu — {submittedSlotLabel}</p>
+            <p className="text-xs text-emerald-900/80">
+              Chuyên viên sẽ nhắn Zalo <strong>{phone}</strong> sớm nhất. Bước 2 (tùy chọn): bổ sung thêm tiêu chí để lọc căn chuẩn hơn.
+            </p>
           </div>
-          <h3
-            className={cn(
-              "font-headline font-bold text-stone-900",
-              isCompact ? "text-lg sm:text-xl" : "text-xl sm:text-2xl",
-            )}
-          >
-            {isCompact
-              ? "Chưa ưng căn nào? Nhận 5 căn đúng gu qua Zalo"
-              : "Để lại nhu cầu — Nhận 5 căn phù hợp nhất qua Zalo"}
-          </h3>
-          <p className="text-xs sm:text-sm text-stone-600 leading-relaxed">
-            Chọn nhanh khu vực, tầm giá và thời gian dọn vào. Chúng tôi gửi ảnh thực tế, video &amp; giá chốt trực tiếp.
-          </p>
         </div>
-      )}
 
-      <form onSubmit={handleSubmit} className="space-y-4">
-        <div
-          className={cn(
-            "grid gap-3.5",
-            isCompact ? "grid-cols-1 md:grid-cols-3" : "grid-cols-1 sm:grid-cols-2",
-          )}
-        >
-          <div className={cn("space-y-1.5", isCompact ? "md:col-span-1" : "sm:col-span-2")}>
+        <form onSubmit={handleSubmitStep2} className="space-y-4">
+          <div className="space-y-1.5">
             <label
               htmlFor={districtSelectId}
               className="block text-xs font-bold uppercase tracking-wide text-stone-700"
@@ -342,7 +409,154 @@ export default function CustomRequestForm({
             </select>
           </div>
 
-          <div className={cn("space-y-1.5", isCompact ? "md:col-span-1" : "sm:col-span-1")}>
+          <div className="space-y-2">
+            <p className="text-xs font-bold uppercase tracking-wide text-stone-700">
+              Ngân sách dự kiến / tháng
+            </p>
+            <div className="flex flex-wrap gap-2" role="group" aria-label="Ngân sách dự kiến">
+              {CUSTOM_REQUEST_BUDGET_CHIPS.map((chip) => {
+                const active = budgetRange === chip;
+                return (
+                  <button
+                    key={chip}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setBudgetRange(chip)}
+                    className={cn(
+                      "min-h-[44px] px-3.5 py-2 rounded-xl text-sm font-semibold whitespace-nowrap border transition-colors cursor-pointer",
+                      active
+                        ? "bg-stone-900 text-white border-stone-900 shadow-sm"
+                        : "bg-white text-stone-800 border-stone-300 hover:border-stone-400 hover:bg-stone-50",
+                    )}
+                  >
+                    {chip}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-xs font-bold uppercase tracking-wide text-stone-700">
+              Thời gian dự kiến vào ở
+            </p>
+            <div
+              className="flex flex-wrap gap-2"
+              role="group"
+              aria-label="Thời gian dự kiến vào ở"
+            >
+              {CUSTOM_REQUEST_TIMEFRAMES.map((time) => {
+                const active = moveInTimeframe === time;
+                return (
+                  <button
+                    key={time}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setMoveInTimeframe(time)}
+                    className={cn(
+                      "min-h-[44px] px-3.5 py-2 rounded-xl text-sm font-semibold whitespace-nowrap border transition-colors cursor-pointer",
+                      active
+                        ? "bg-[#9b8052] text-white border-[#9b8052] shadow-sm"
+                        : "bg-white text-stone-800 border-stone-300 hover:border-stone-400 hover:bg-stone-50",
+                    )}
+                  >
+                    {time}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor={noteInputId}
+              className="block text-xs font-bold uppercase tracking-wide text-stone-700"
+            >
+              Ghi chú thêm (tùy chọn)
+            </label>
+            <Input
+              id={noteInputId}
+              type="text"
+              maxLength={350}
+              placeholder="VD: cần ban công, nuôi mèo, chỗ đỗ ô tô..."
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              className="min-h-[44px] rounded-xl border-stone-300 bg-white text-base text-stone-900 placeholder:text-stone-400"
+            />
+          </div>
+
+          {step2Error && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{step2Error}</span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setStep2Done(true);
+                onSuccess?.();
+              }}
+              className="min-h-[46px] rounded-xl border-stone-300 text-stone-700"
+            >
+              Bỏ qua
+            </Button>
+            <Button
+              type="submit"
+              disabled={isSavingStep2}
+              className="min-h-[46px] rounded-xl bg-stone-900 hover:bg-stone-800 text-white font-bold gap-2"
+            >
+              {isSavingStep2 ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  Đang lưu...
+                </>
+              ) : (
+                "Lưu bổ sung"
+              )}
+            </Button>
+          </div>
+        </form>
+      </section>
+    );
+  }
+
+  return (
+    <section
+      className={wrapperClass}
+      aria-label="Gửi yêu cầu tìm căn hộ theo nhu cầu"
+    >
+      {!isModal && (
+        <div className={cn("mb-4", isCompact ? "space-y-1" : "space-y-1.5")}>
+          <div className="inline-flex items-center gap-1.5 rounded-full bg-[#cda533]/15 px-3 py-1 text-xs font-bold text-[#7c5d22]">
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Bước 1/2 · Chỉ mất 10 giây qua Zalo</span>
+          </div>
+          <h3
+            className={cn(
+              "font-headline font-bold text-stone-900",
+              isCompact ? "text-lg sm:text-xl" : "text-xl sm:text-2xl",
+            )}
+          >
+            {isCompact
+              ? "Chưa ưng căn nào? Nhận 5 căn đúng gu qua Zalo"
+              : "Để lại SĐT & giờ xem — Nhận 5 căn phù hợp qua Zalo"}
+          </h3>
+          <p className="text-xs sm:text-sm text-stone-600 leading-relaxed">
+            Chỉ cần nhập tên, SĐT/Zalo và chọn khung giờ 1 chạm. Tiêu chí chi tiết có thể bổ sung sau.
+          </p>
+        </div>
+      )}
+
+      <form onSubmit={handleSubmitStep1} className="space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div className="space-y-1.5">
             <label
               htmlFor={nameInputId}
               className="block text-xs font-bold uppercase tracking-wide text-stone-700"
@@ -364,7 +578,7 @@ export default function CustomRequestForm({
             />
           </div>
 
-          <div className={cn("space-y-1.5", isCompact ? "md:col-span-1" : "sm:col-span-1")}>
+          <div className="space-y-1.5">
             <label
               htmlFor={phoneInputId}
               className="block text-xs font-bold uppercase tracking-wide text-stone-700"
@@ -390,56 +604,57 @@ export default function CustomRequestForm({
 
         <div className="space-y-2">
           <p className="text-xs font-bold uppercase tracking-wide text-stone-700">
-            Ngân sách dự kiến / tháng
+            Khung giờ xem 1 chạm
           </p>
-          <div className="flex flex-wrap gap-2" role="group" aria-label="Ngân sách dự kiến">
-            {CUSTOM_REQUEST_BUDGET_CHIPS.map((chip) => {
-              const active = budgetRange === chip;
+          <div className="grid grid-cols-3 gap-2" role="group" aria-label="Chọn ngày xem">
+            {ONE_TAP_DAY_OPTIONS.map((opt) => {
+              const active = selectedDay === opt.id;
               return (
                 <button
-                  key={chip}
+                  key={opt.id}
                   type="button"
                   aria-pressed={active}
-                  onClick={() => setBudgetRange(chip)}
+                  onClick={() => {
+                    setSelectedDay(opt.id);
+                    const nextSlot = resolveOneTapViewingSlot(opt.id, selectedPeriod);
+                    if (nextSlot.disabled) {
+                      const fallback = ONE_TAP_PERIOD_OPTIONS.find(
+                        (p) => !resolveOneTapViewingSlot(opt.id, p.id).disabled,
+                      );
+                      if (fallback) setSelectedPeriod(fallback.id);
+                    }
+                  }}
                   className={cn(
-                    "min-h-[44px] px-3.5 py-2 rounded-xl text-sm font-semibold whitespace-nowrap border transition-colors motion-reduce:transition-none cursor-pointer",
+                    "min-h-[42px] px-2 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap border transition-colors cursor-pointer",
                     active
                       ? "bg-stone-900 text-white border-stone-900 shadow-sm"
                       : "bg-white text-stone-800 border-stone-300 hover:border-stone-400 hover:bg-stone-50",
                   )}
                 >
-                  {chip}
+                  {opt.label}
                 </button>
               );
             })}
           </div>
-        </div>
-
-        <div className="space-y-2">
-          <p className="text-xs font-bold uppercase tracking-wide text-stone-700">
-            Thời gian dự kiến vào ở
-          </p>
-          <div
-            className="flex flex-wrap gap-2"
-            role="group"
-            aria-label="Thời gian dự kiến vào ở"
-          >
-            {CUSTOM_REQUEST_TIMEFRAMES.map((time) => {
-              const active = moveInTimeframe === time;
+          <div className="grid grid-cols-3 gap-2" role="group" aria-label="Chọn buổi xem">
+            {ONE_TAP_PERIOD_OPTIONS.map((opt) => {
+              const slotInfo = resolveOneTapViewingSlot(selectedDay, opt.id);
+              const active = selectedPeriod === opt.id && !slotInfo.disabled;
               return (
                 <button
-                  key={time}
+                  key={opt.id}
                   type="button"
+                  disabled={slotInfo.disabled}
                   aria-pressed={active}
-                  onClick={() => setMoveInTimeframe(time)}
+                  onClick={() => setSelectedPeriod(opt.id)}
                   className={cn(
-                    "min-h-[44px] px-3.5 py-2 rounded-xl text-sm font-semibold whitespace-nowrap border transition-colors motion-reduce:transition-none cursor-pointer",
+                    "min-h-[42px] px-2 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
                     active
                       ? "bg-[#9b8052] text-white border-[#9b8052] shadow-sm"
                       : "bg-white text-stone-800 border-stone-300 hover:border-stone-400 hover:bg-stone-50",
                   )}
                 >
-                  {time}
+                  {opt.label}
                 </button>
               );
             })}

@@ -21,7 +21,7 @@ export default function FavoritesPage() {
     async function fetchFavorites() {
       if (authLoading || !favoritesReady) return;
 
-      if (!user || favoriteIds.length === 0) {
+      if (favoriteIds.length === 0) {
         setFavorites([]);
         setUnavailableCount(0);
         setLoading(false);
@@ -48,7 +48,7 @@ export default function FavoritesPage() {
     }
 
     fetchFavorites();
-  }, [user, favoriteIds, favoritesReady, authLoading]);
+  }, [favoriteIds, favoritesReady, authLoading]);
 
   if (authLoading || !favoritesReady || loading)
     return (
@@ -87,23 +87,24 @@ export default function FavoritesPage() {
         </section>
 
         <section className="max-w-[1920px] mx-auto px-6 py-5 lg:py-5">
-          {!user ? (
-            <div className="max-w-md mx-auto text-center py-20 bg-gray-50 rounded-[3rem] border border-gray-100 shadow-sm px-10">
-              <Heart className="h-12 w-12 text-gray-200 mx-auto mb-6" />
-              <h2 className="text-2xl font-black text-gray-900 uppercase tracking-tighter">
-                Yêu cầu đăng nhập
-              </h2>
-              <p className="text-sm text-gray-500 mt-4 leading-relaxed">
-                Đăng nhập để xem lại những căn hộ bạn đã chọn từ mọi thiết bị.
-              </p>
+          {!user && favorites.length > 0 && (
+            <div className="mb-8 flex flex-col gap-3 rounded-2xl border border-[#e7dcc1] bg-[#faf7f0] px-5 py-4 text-sm text-stone-700 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-3">
+                <Heart className="h-5 w-5 shrink-0 text-[#9b8052]" />
+                <span>
+                  Các căn hộ đang được lưu tạm trên thiết bị này. Đăng nhập để đồng bộ lên mọi thiết bị.
+                </span>
+              </div>
               <Link
-                href="/login"
-                className="mt-10 block w-full bg-gray-900 text-white py-5 rounded-2xl font-black text-xs uppercase tracking-widest hover:bg-primary transition-all shadow-xl"
+                href="/login?redirect=/favorites"
+                className="inline-flex min-h-[40px] shrink-0 items-center justify-center rounded-xl bg-stone-900 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-stone-800 whitespace-nowrap"
               >
-                Đăng nhập ngay
+                Đăng nhập đồng bộ
               </Link>
             </div>
-          ) : favorites.length === 0 ? (
+          )}
+
+          {favorites.length === 0 ? (
             <div className="py-32 text-center border-2 border-dashed border-gray-100 rounded-[3rem]">
               <House className="mx-auto h-16 w-16 text-gray-200 mb-8" />
               <h3 className="text-xl font-black text-gray-400 uppercase tracking-widest">

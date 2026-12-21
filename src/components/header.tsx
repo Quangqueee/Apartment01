@@ -373,7 +373,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
             href: "/profile/apartments",
           },
           {
-            label: "Lịch xem phòng",
+            label: "Lịch xem nhà",
             href: "/profile/bookings",
           },
         ]

@@ -1,6 +1,6 @@
 "use client";
 import { watchDoc, watchQuery } from "@/lib/firestore-listener";
-import { createContext, useContext, useEffect, useState, useMemo } from "react";
+import { createContext, useContext, useEffect, useState, useMemo, useRef } from "react";
 import { onAuthStateChanged, User } from "firebase/auth";
 import {
   collection,
@@ -10,6 +10,12 @@ import {
 } from "firebase/firestore";
 import { auth, db } from "@/firebase/app";
 import { mergeFavoriteIds } from "@/lib/favorites";
+import {
+  getGuestFavoriteIds,
+  GUEST_FAVORITES_EVENT,
+  GUEST_FAVORITES_STORAGE_KEY,
+  syncGuestFavoritesToFirestore,
+} from "@/lib/favorites-client";
 
 export type UserRole =
   | "user"
@@ -78,7 +84,29 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     string[]
   >([]);
   const [subcollectionReady, setSubcollectionReady] = useState(false);
+  const [guestFavoriteIds, setGuestFavoriteIds] = useState<string[]>([]);
+  const [guestFavoritesLoaded, setGuestFavoritesLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
+  const syncedGuestUidRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const syncLocalFavorites = () => {
+      setGuestFavoriteIds(getGuestFavoriteIds());
+    };
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === GUEST_FAVORITES_STORAGE_KEY || event.key === null) {
+        syncLocalFavorites();
+      }
+    };
+    syncLocalFavorites();
+    setGuestFavoritesLoaded(true);
+    window.addEventListener(GUEST_FAVORITES_EVENT, syncLocalFavorites);
+    window.addEventListener("storage", handleStorage);
+    return () => {
+      window.removeEventListener(GUEST_FAVORITES_EVENT, syncLocalFavorites);
+      window.removeEventListener("storage", handleStorage);
+    };
+  }, []);
 
   useEffect(() => {
     let unsubscribeUserDoc: (() => void) | null = null;
@@ -108,6 +136,17 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       if (currentUser) {
         setLoading(true);
         const uid = currentUser.uid;
+        if (syncedGuestUidRef.current !== uid) {
+          syncedGuestUidRef.current = uid;
+          void syncGuestFavoritesToFirestore({
+            uid,
+            email: currentUser.email,
+            displayName: currentUser.displayName,
+          }).catch((error) => {
+            syncedGuestUidRef.current = null;
+            console.warn("syncGuestFavoritesToFirestore:", error);
+          });
+        }
         const userDocRef = doc(db, "users", uid);
         setSubcollectionReady(false);
         setSubcollectionFavoriteIds([]);
@@ -179,6 +218,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
           },
         );
       } else {
+        syncedGuestUidRef.current = null;
         setUserData(null);
         setSubcollectionFavoriteIds([]);
         setSubcollectionReady(true);
@@ -193,10 +233,17 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   }, []);
 
   const favoriteIds = useMemo(
-    () => mergeFavoriteIds(userData?.favorites, subcollectionFavoriteIds),
-    [userData?.favorites, subcollectionFavoriteIds],
+    () =>
+      user
+        ? mergeFavoriteIds(userData?.favorites, [
+            ...subcollectionFavoriteIds,
+            ...guestFavoriteIds,
+          ])
+        : guestFavoriteIds,
+    [user, userData?.favorites, subcollectionFavoriteIds, guestFavoriteIds],
   );
-  const favoritesReady = !loading && (!user || subcollectionReady);
+  const favoritesReady =
+    !loading && (user ? subcollectionReady : guestFavoritesLoaded);
 
   const value = useMemo(
     () => ({ user, userData, favoriteIds, favoritesReady, loading }),

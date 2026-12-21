@@ -324,9 +324,17 @@ test('getRelatedApartments prioritizes non-rented ±15% up to 6 listings and fal
       '@/firebase/server-init': { firestore: {} },
       '@/firebase/admin-init': {
         adminDb: {
-          collection: () => ({
-            where: () => ({ limit: () => ({ get: async () => ({ size: 0, docs: [] }) }) }),
-          }),
+          collection: (name) => {
+            const makeQuery = (constraints = []) => ({
+              where: (field, op, val) => makeQuery([...constraints, { type: 'where', field, op, val }]),
+              limit: (n) => makeQuery([...constraints, { type: 'limit', n }]),
+              get: async () => {
+                const matched = evaluateQuery({ collectionName: name, constraints });
+                return { docs: matched, size: matched.length, forEach: (cb) => matched.forEach(cb) };
+              },
+            });
+            return makeQuery();
+          },
         },
       },
       '@/lib/apartment-cache': {
