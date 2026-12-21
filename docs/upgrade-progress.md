@@ -2,7 +2,7 @@
 
 - Branch: `feat/seo-openbook-cro`
 - Spec gốc: `docs/nestliving-upgrade-spec.md`
-- Trạng thái hiện tại: `TOOL_FEE_XONG_CHO_TEST_LOCAL`
+- Trạng thái hiện tại: `GD2A_XONG_CHO_TEST_LOCAL`
 
 ## Danh sách chặng
 
@@ -11,7 +11,7 @@
 - [x] GĐ1B: URL ngữ nghĩa + mã căn `HR-xxxx` + `301 Redirect` từ `/apartments/[id]`
 - [x] GĐ1C: Gỡ ép đăng nhập khi lưu tin, đổi `"Lịch dẫn"` → `"Lịch xem nhà"`, Mobile Sticky Dock Zalo/Gọi, Form 2 bước, GA4 events
 - [x] TOOL-FEE: Tool trích xuất chi phí điện/nước/dịch vụ/wifi từ content SEO AI + CSS Grid 2×2 + unit test
-- [ ] GĐ2A: Homepage 9 khối tinh gọn (màu xanh rêu – vàng gold – trắng)
+- [x] GĐ2A: Homepage 9 khối tinh gọn (màu xanh rêu – vàng gold – trắng)
 - [ ] GĐ2B: PDP 65/35 Sticky + Bento media + Open-Book Pricing 4 dòng gọn + Tiện nghi Có/Không + Bản đồ POI 200m
 - [ ] GĐ2C: Tối ưu ảnh WebP/AVIF, LCP/CLS + JSON-LD 4 tầng SSR từ server
 - [ ] GĐ3: Split-View Map chuẩn Baymard + 8 trang quận (rule ≥ 5 căn) + Tool tính điện EVN
@@ -88,4 +88,15 @@
   - `node --test tests/seo-fee-extractor.test.mjs tests/lease-terms-extractor.test.mjs` → 19/19 pass
   - `npm run typecheck` → exit 0 (0 lỗi)
   - `npm run build` → exit 0 (build production thành công, chưa deploy, chưa chạy `--apply`)
-- Việc dang dở cần làm tiếp nếu phiên bị ngắt: Chờ người dùng test local `TOOL-FEE` (form thêm/sửa căn hộ + PDP khách + tùy chọn chạy `node scripts/normalize-fees-from-seo.cjs --dry-run`) trước khi chuyển sang `GĐ2A`.
+- File vừa sửa/tạo (GĐ2A):
+  - Dữ liệu, cấu hình & Schema: `src/lib/site.ts` (địa chỉ mặc định `173B Trường Chinh`, thêm `googleMapsReviewUrl`), `src/lib/utils.ts` (thêm `formatVndRound`), `src/lib/data.ts` (`HOME_INNER_DISTRICTS` 8 quận nội đô, đếm số căn thực bằng Admin SDK `.count().get()` trong `getCachedFeaturedDistrictStats` v4, ưu tiên căn `available` mới nhất trong `getCachedFeaturedHomeApartments` v2), `src/lib/faq.ts` (`HOME_FAQ_ITEMS` 5 câu 40–80 từ tiếng Việt chuẩn gốc), `src/lib/structured-data.ts` (`buildHomeFaqJsonLd`).
+  - Header & Footer: `src/components/district-nav.tsx` (nhãn `"Theo Quận"`, tông `#2D4A3E` – `#CDA533`), `src/components/header.tsx` (nền xanh rêu đặc `bg-[#2D4A3E]` cố định để đảm bảo tương phản khi cuộn, đúng 5 mục `Căn hộ`, `Bản đồ`, `Theo Quận`, `Cẩm nang`, `Ký gửi`; góc phải Zalo, Hotline `081.2442.111`, icon Đã lưu có số lượng `favoriteIds` không cần đăng nhập, placeholder `VI / EN`; giữ nguyên công cụ CTV/Admin khi đã đăng nhập), `src/components/footer.tsx` (3 cột SEO & Pháp lý nền `#1E332A`, `173B Trường Chinh`, `08:00 – 22:00`, Hotline/Zalo, `"Bảo lưu mọi quyền."`).
+  - Hero, Bộ lọc & Thẻ căn hộ / Quận: `src/components/hero.tsx` (ảnh thật `hero-bg.webp` `quality={60}`, H1 `"Căn hộ cho thuê tại Hà Nội — Ảnh thật, giá minh bạch"`, thanh tín hiệu niềm tin), `src/components/filter-controls.tsx` (thanh lọc 4 trường VND tròn kèm số căn thực DB + 5 chip 1 chạm `Ô tô đỗ cửa`, `Thang máy`, `Dưới 8 triệu`, `Thú cưng`, `Ban công`), `src/components/apartment-card.tsx` (giá VND tròn đậm `#2D4A3E`, badge `Đang trống` xanh rêu, lớp 4 hiển thị ngày trống/xác nhận chống trùng lặp), `src/components/featured-districts.tsx` (lưới 8 quận nội đô số căn thực + 4 thẻ nhu cầu nhanh + banner mở bản đồ `/tim-kiem?view=map`).
+  - Khối Homepage mới & ghép 9 khối: `src/components/home-verification-section.tsx` (Kiểm duyệt 4 bước & PCCC, không dựng đối tác B2B giả), `src/components/home-process-reviews-section.tsx` (Quy trình thuê 4 bước + CTA đánh giá Google Maps, không bịa review giả), `src/components/home-faq-section.tsx` (5 câu Accordion), `src/components/home-zalo-banner.tsx` (Banner Zalo 15 phút + GA4 `click_zalo`/`click_call`), `src/app/page.tsx` (9 khối cuộn dọc, `<JsonLd id="schema-home-faq" />`, bỏ `<main>` lồng nhau, hiển thị 8 căn trống mới nhất).
+- Lệnh verify cuối cùng (GĐ2A):
+  - `npm run typecheck` → exit 0 (0 lỗi)
+  - `npm run build` → exit 0 (build production thành công, chưa deploy)
+  - Kiểm tra SSR HTML (`http://localhost:3011/`): Status `200`, đủ H1 mới, có `"@type":"FAQPage"`, không có `"Đang tải..."`, đủ `173B Trường Chinh` / `081.2442.111` / `Bảo lưu mọi quyền`, không còn `"All rights reserved"`, ảnh Hero `q=60` HTTP `200 OK`, Header đặc `bg-[#2D4A3E]`.
+  - Kiểm tra responsive trình duyệt (`1440×900` & `375×812`): `0px` tràn ngang cả hai viewport; đủ 9 khối, Header 5 mục + góc phải tương phản rõ khi cuộn, Footer 3 cột, lưới 8 căn hộ (giá VND tròn) và 8 quận nội đô hiển thị số căn thực từ DB (`Đống Đa` 741, `Thanh Xuân` 518, `Ba Đình` 928, `Cầu Giấy` 887, `Hai Bà Trưng` 247, `Tây Hồ` 1.334, `Hoàn Kiếm` 102, `Nam Từ Liêm` 284).
+- Ghi nhận nhỏ (không chặn GĐ2A, xử lý ở chặng sau nếu cần): Nút `CONTACT` nổi hiện tại hơi che badge DMCA ở góc phải Footer desktop và rìa phải nội dung mobile; căn `HR-001535` hiển thị `20.690.000đ/tháng` theo đúng dữ liệu DB (`20.69` triệu).
+- Việc dang dở cần làm tiếp nếu phiên bị ngắt: Chờ người dùng nghiệm thu local `GĐ2A` trước khi chuyển sang `GĐ2B` (PDP 65/35 Sticky + Bento media + Open-Book Pricing).

@@ -14,6 +14,17 @@ export function formatPrice(price: number) {
     .replace(" ₫", "  VND/tháng");
 }
 
+export function formatVndRound(priceInMillion: number): string {
+  if (
+    typeof priceInMillion !== "number" ||
+    !Number.isFinite(priceInMillion) ||
+    priceInMillion <= 0
+  ) {
+    return "Liên hệ";
+  }
+  return `${Math.round(priceInMillion * 1_000_000).toLocaleString("vi-VN")}đ`;
+}
+
 export function timestampSeconds(timestamp: {
   seconds?: number;
   _seconds?: number;

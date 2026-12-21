@@ -42,11 +42,14 @@ export const SITE = {
     process.env.NEXT_PUBLIC_SITE_FOUNDER_TITLE?.trim() || "Chuyên viên tư vấn",
   streetAddress:
     process.env.NEXT_PUBLIC_SITE_ADDRESS?.trim() ||
-    (hasCustomSiteBrand ? "Hà Nội" : "21X Văn Chương"),
+    (hasCustomSiteBrand ? "Hà Nội" : "173B Trường Chinh"),
   addressLocality:
     process.env.NEXT_PUBLIC_SITE_DISTRICT?.trim() || "Đống Đa",
   addressRegion: "Hà Nội",
   addressCountry: "VN",
+  googleMapsReviewUrl:
+    process.env.NEXT_PUBLIC_GOOGLE_MAPS_REVIEW_URL?.trim() ||
+    "https://www.google.com/maps/search/?api=1&query=Hanoi+Residences+173B+Truong+Chinh+Ha+Noi",
   geo: {
     latitude: 21.0015,
     longitude: 105.8317,

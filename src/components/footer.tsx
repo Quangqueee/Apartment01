@@ -3,115 +3,182 @@ import {
   Phone,
   Mail,
   MapPin,
+  Clock,
   Facebook,
   Instagram,
   MessageCircle,
 } from "lucide-react";
 import { SITE, SITE_PATHS } from "@/lib/site";
 import { districtPath } from "@/lib/districts";
+import { HOTLINE_TEL_HREF, ZALO_PHONE_NUMBER } from "@/lib/zalo-contact";
+
+const FOOTER_DISTRICTS = [
+  "Đống Đa",
+  "Thanh Xuân",
+  "Ba Đình",
+  "Cầu Giấy",
+  "Hai Bà Trưng",
+  "Tây Hồ",
+  "Hoàn Kiếm",
+  "Nam Từ Liêm",
+] as const;
 
 export default function Footer() {
   return (
-    <footer className="border-t bg-secondary/30 text-secondary-foreground">
-      <div className="container mx-auto overflow-x-hidden px-4 py-12 lg:py-16">
-        <div className="grid grid-cols-1 gap-10 md:grid-cols-2 lg:grid-cols-4 lg:gap-8">
+    <footer className="border-t border-[#CDA533]/25 bg-[#1E332A] text-stone-100">
+      <div className="container mx-auto overflow-x-hidden px-4 py-12 lg:py-14">
+        <div className="grid grid-cols-1 gap-10 md:grid-cols-3 lg:gap-12">
+          {/* Cột 1: Thương hiệu & Liên hệ văn phòng */}
           <div className="space-y-4">
-            <h2 className="font-headline text-2xl font-bold tracking-tight">
-              {SITE.name}
-            </h2>
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              Không gian sống lý tưởng. Giải pháp tối ưu cho mọi ngân sách.
-            </p>
-            <div className="flex gap-4 pt-2">
+            <div>
+              <h2 className="font-headline text-2xl font-bold tracking-tight text-white">
+                {SITE.name}
+              </h2>
+              <p className="mt-2 text-sm leading-relaxed text-stone-300">
+                Nền tảng cho thuê căn hộ tại Hà Nội với ảnh thực tế, giá thuê
+                minh bạch bằng đồng Việt Nam và miễn phí hoàn toàn cho khách
+                thuê.
+              </p>
+            </div>
+
+            <ul className="space-y-2.5 text-sm text-stone-200">
+              <li className="flex items-start gap-2.5">
+                <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#CDA533]" />
+                <span>
+                  {SITE.streetAddress}, {SITE.addressLocality},{" "}
+                  {SITE.addressRegion}
+                </span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <Clock className="mt-0.5 h-4 w-4 shrink-0 text-[#CDA533]" />
+                <span>
+                  Giờ hỗ trợ: {SITE.openingHours.opens} –{" "}
+                  {SITE.openingHours.closes} (Thứ 2 – Chủ nhật)
+                </span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <Phone className="mt-0.5 h-4 w-4 shrink-0 text-[#CDA533]" />
+                <a
+                  href={HOTLINE_TEL_HREF}
+                  className="font-semibold tabular-nums transition-colors hover:text-[#F1D47E]"
+                >
+                  {SITE.telephoneDisplay}
+                </a>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <MessageCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#CDA533]" />
+                <a
+                  href={`https://zalo.me/${ZALO_PHONE_NUMBER}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="tabular-nums transition-colors hover:text-[#F1D47E]"
+                >
+                  Zalo: {ZALO_PHONE_NUMBER}
+                </a>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <Mail className="mt-0.5 h-4 w-4 shrink-0 text-[#CDA533]" />
+                <a
+                  href={`mailto:${SITE.email}`}
+                  className="break-all transition-colors hover:text-[#F1D47E]"
+                >
+                  {SITE.email}
+                </a>
+              </li>
+            </ul>
+
+            <div className="flex gap-3 pt-1">
+              {SITE.sameAs[0] && (
+                <a
+                  href={SITE.sameAs[0]}
+                  className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-white/5 text-stone-200 transition-colors hover:border-[#CDA533] hover:text-[#F1D47E]"
+                  aria-label="Trang Facebook"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <Facebook className="h-4 w-4" />
+                </a>
+              )}
+              {SITE.sameAs[1] && (
+                <a
+                  href={SITE.sameAs[1]}
+                  className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-white/5 text-stone-200 transition-colors hover:border-[#CDA533] hover:text-[#F1D47E]"
+                  aria-label="Trang Instagram"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <Instagram className="h-4 w-4" />
+                </a>
+              )}
               <a
-                href={SITE.sameAs[0]}
-                className="text-muted-foreground transition-colors hover:text-primary"
-                aria-label="Facebook"
+                href={`https://zalo.me/${ZALO_PHONE_NUMBER}`}
+                className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-white/5 text-stone-200 transition-colors hover:border-[#CDA533] hover:text-[#F1D47E]"
+                aria-label="Nhắn Zalo"
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                <Facebook className="h-5 w-5" />
-              </a>
-              <a
-                href={SITE.sameAs[1]}
-                className="text-muted-foreground transition-colors hover:text-primary"
-                aria-label="Instagram"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <Instagram className="h-5 w-5" />
-              </a>
-              <a
-                href={SITE.sameAs[2]}
-                className="text-muted-foreground transition-colors hover:text-primary"
-                aria-label="Zalo"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <MessageCircle className="h-5 w-5" />
+                <MessageCircle className="h-4 w-4" />
               </a>
             </div>
           </div>
 
+          {/* Cột 2: Khu vực cho thuê (SEO 8 quận nội đô) */}
           <div>
-            <h3 className="mb-4 text-base font-semibold">Khám phá</h3>
-            <ul className="space-y-3 text-sm text-muted-foreground">
-              <li>
-                <Link href="/" className="transition-colors hover:text-primary">
-                  Trang chủ
-                </Link>
-              </li>
-              <li>
-                <Link
-                  href={SITE_PATHS.search}
-                  className="transition-colors hover:text-primary"
-                >
-                  Danh sách căn hộ
-                </Link>
-              </li>
+            <h3 className="mb-4 text-sm font-bold uppercase tracking-wider text-[#F1D47E]">
+              Khu vực cho thuê tại Hà Nội
+            </h3>
+            <ul className="grid grid-cols-2 gap-x-4 gap-y-2.5 text-sm text-stone-200">
+              {FOOTER_DISTRICTS.map((name) => (
+                <li key={name}>
+                  <Link
+                    href={districtPath(name)}
+                    className="transition-colors hover:text-[#F1D47E]"
+                  >
+                    Căn hộ {name}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+            <div className="mt-5 flex flex-wrap gap-x-5 gap-y-2 border-t border-white/10 pt-4 text-sm text-stone-300">
+              <Link
+                href={SITE_PATHS.search}
+                className="transition-colors hover:text-[#F1D47E]"
+              >
+                Tất cả căn hộ
+              </Link>
+              <Link
+                href="/tim-kiem?view=map"
+                className="transition-colors hover:text-[#F1D47E]"
+              >
+                Bản đồ căn hộ
+              </Link>
+              <Link
+                href="/submit-apartment"
+                className="transition-colors hover:text-[#F1D47E]"
+              >
+                Ký gửi cho thuê
+              </Link>
+            </div>
+          </div>
+
+          {/* Cột 3: Hỗ trợ & Pháp lý */}
+          <div>
+            <h3 className="mb-4 text-sm font-bold uppercase tracking-wider text-[#F1D47E]">
+              Hỗ trợ &amp; Pháp lý
+            </h3>
+            <ul className="space-y-3 text-sm text-stone-200">
               <li>
                 <Link
                   href={SITE_PATHS.about}
-                  className="transition-colors hover:text-primary"
+                  className="transition-colors hover:text-[#F1D47E]"
                 >
                   Về chúng tôi
                 </Link>
               </li>
               <li>
                 <Link
-                  href={SITE_PATHS.partnerRegister}
-                  className="transition-colors hover:text-primary"
-                >
-                  Dành cho Chủ nhà & Nhà đầu tư
-                </Link>
-              </li>
-            </ul>
-            <p className="mb-2 mt-6 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Khu vực cho thuê
-            </p>
-            <ul className="grid grid-cols-2 gap-x-3 gap-y-2 text-sm text-muted-foreground">
-              {["Tây Hồ", "Ba Đình", "Cầu Giấy", "Đống Đa", "Thanh Xuân", "Nam Từ Liêm"].map(
-                (name) => (
-                  <li key={name}>
-                    <Link
-                      href={districtPath(name)}
-                      className="transition-colors hover:text-primary"
-                    >
-                      {name}
-                    </Link>
-                  </li>
-                ),
-              )}
-            </ul>
-          </div>
-
-          <div>
-            <h3 className="mb-4 text-base font-semibold">Hỗ trợ khách hàng</h3>
-            <ul className="space-y-3 text-sm text-muted-foreground">
-              <li>
-                <Link
                   href={SITE_PATHS.faq}
-                  className="transition-colors hover:text-primary"
+                  className="transition-colors hover:text-[#F1D47E]"
                 >
                   Câu hỏi thường gặp
                 </Link>
@@ -119,7 +186,7 @@ export default function Footer() {
               <li>
                 <Link
                   href={SITE_PATHS.privacy}
-                  className="transition-colors hover:text-primary"
+                  className="transition-colors hover:text-[#F1D47E]"
                 >
                   Chính sách bảo mật
                 </Link>
@@ -127,62 +194,39 @@ export default function Footer() {
               <li>
                 <Link
                   href={SITE_PATHS.terms}
-                  className="transition-colors hover:text-primary"
+                  className="transition-colors hover:text-[#F1D47E]"
                 >
                   Điều khoản dịch vụ
                 </Link>
               </li>
-            </ul>
-          </div>
-
-          <div>
-            <h3 className="mb-4 text-base font-semibold">Liên hệ</h3>
-            <ul className="space-y-4 text-sm text-muted-foreground">
-              <li className="flex items-start gap-3">
-                <Phone className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
-                <a
-                  href={`tel:${SITE.telephone}`}
-                  className="transition-colors hover:text-primary"
+              <li>
+                <Link
+                  href={SITE_PATHS.partnerRegister}
+                  className="transition-colors hover:text-[#F1D47E]"
                 >
-                  {SITE.telephoneDisplay} (Quang)
-                </a>
-              </li>
-              <li className="flex items-start gap-3">
-                <Mail className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
-                <a
-                  href={`mailto:${SITE.email}`}
-                  className="break-all transition-colors hover:text-primary"
-                >
-                  {SITE.email}
-                </a>
-              </li>
-              <li className="flex items-start gap-3">
-                <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
-                <span>
-                  {SITE.streetAddress}, {SITE.addressLocality},{" "}
-                  {SITE.addressRegion}
-                </span>
+                  Hợp tác chủ nhà &amp; nhà đầu tư
+                </Link>
               </li>
             </ul>
           </div>
         </div>
 
-        <div className="mt-12 flex flex-col items-center justify-between gap-4 border-t pt-6 text-sm text-muted-foreground md:flex-row">
+        <div className="mt-10 flex flex-col items-center justify-between gap-4 border-t border-white/10 pt-6 text-xs text-stone-300 md:flex-row">
           <p>
-            &copy; {new Date().getFullYear()} {SITE.name}. All rights reserved.
+            &copy; {new Date().getFullYear()} {SITE.name}. Bảo lưu mọi quyền.
           </p>
 
           <div className="flex items-center gap-2">
             <a
               href="https://www.dmca.com/Protection/Status.aspx?ID=a6b9ac16-e5b4-48be-b3c0-2fb3a6f9ff25"
-              title="DMCA.com Protection Status"
+              title="Chứng nhận bảo vệ nội dung DMCA"
               className="dmca-badge"
               target="_blank"
               rel="noopener noreferrer"
             >
               <img
                 src="https://images.dmca.com/Badges/DMCA_logo-grn-btn100w.png?ID=a6b9ac16-e5b4-48be-b3c0-2fb3a6f9ff25"
-                alt="DMCA.com Protection Status"
+                alt="Chứng nhận bảo vệ nội dung DMCA"
               />
             </a>
           </div>

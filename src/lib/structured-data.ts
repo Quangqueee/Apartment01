@@ -1,6 +1,6 @@
 import type { Apartment, RoomType } from "@/lib/types";
 import type { DistrictLanding } from "@/lib/districts";
-import { FAQ_ITEMS } from "@/lib/faq";
+import { FAQ_ITEMS, HOME_FAQ_ITEMS } from "@/lib/faq";
 import { SITE, SITE_PATHS, absoluteUrl } from "@/lib/site";
 import { buildApartmentPath } from "@/lib/apartment-url";
 import { sanitizePublicDetails } from "@/lib/ctv-share-kit";
@@ -145,6 +145,22 @@ export function buildFaqJsonLd() {
     "@type": "FAQPage",
     name: `Câu hỏi thường gặp | ${SITE.name}`,
     mainEntity: FAQ_ITEMS.map((item) => ({
+      "@type": "Question",
+      name: item.question,
+      acceptedAnswer: {
+        "@type": "Answer",
+        text: item.answer,
+      },
+    })),
+  };
+}
+
+export function buildHomeFaqJsonLd() {
+  return {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    name: `Câu hỏi thường gặp khi thuê căn hộ tại Hà Nội | ${SITE.name}`,
+    mainEntity: HOME_FAQ_ITEMS.map((item) => ({
       "@type": "Question",
       name: item.question,
       acceptedAnswer: {

@@ -93,7 +93,16 @@ function getSearchRelevanceTier(score: number): number {
   return 1; // khớp phụ trong mô tả
 }
 
-const FEATURED_DISTRICTS = ["Tây Hồ", "Ba Đình", "Đống Đa", "Cầu Giấy"] as const;
+export const HOME_INNER_DISTRICTS = [
+  "Đống Đa",
+  "Thanh Xuân",
+  "Ba Đình",
+  "Cầu Giấy",
+  "Hai Bà Trưng",
+  "Tây Hồ",
+  "Hoàn Kiếm",
+  "Nam Từ Liêm",
+] as const;
 
 const apartmentsCollection = collection(firestore, "apartments");
 const usersCollection = collection(firestore, "users");
@@ -817,14 +826,24 @@ export const getCachedFeaturedHomeApartments = unstable_cache(
       .sort((a, b) => getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a))
       .map(toApartmentCardPayload);
 
-    const combined: Apartment[] = [];
+    const nowMs = Date.now();
     const seen = new Set<string>();
+    const deduped: Apartment[] = [];
     for (const apt of [...featured, ...home.apartments]) {
       if (seen.has(apt.id)) continue;
       seen.add(apt.id);
-      combined.push(apt);
-      if (combined.length >= 12) break;
+      deduped.push(apt);
     }
+
+    // Ưu tiên căn đang trống (available) mới nhất lên đầu lưới Trang chủ
+    const combined = deduped
+      .sort((a, b) => {
+        const aAvail = getApartmentAvailabilityStatus(a, nowMs).state === "available" ? 0 : 1;
+        const bAvail = getApartmentAvailabilityStatus(b, nowMs).state === "available" ? 0 : 1;
+        if (aAvail !== bAvail) return aAvail - bAvail;
+        return getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a);
+      })
+      .slice(0, 12);
 
     return cloneListingPage({
       apartments: combined,
@@ -832,7 +851,7 @@ export const getCachedFeaturedHomeApartments = unstable_cache(
       nextCursor: null,
     });
   },
-  ["home-featured-apartments-v1"],
+  ["home-featured-apartments-v2"],
   { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
 );
 
@@ -943,14 +962,24 @@ export const getCachedLoadMoreApartments = unstable_cache(
 export const getCachedFeaturedDistrictStats = unstable_cache(
   async () => {
     const stats = await Promise.all(
-      FEATURED_DISTRICTS.map(async (name) => ({
-        name,
-        count: await getPublishedCountByDistrict(name),
-      })),
+      HOME_INNER_DISTRICTS.map(async (name) => {
+        try {
+          const snap = await adminDb
+            .collection("apartments")
+            .where("submissionStatus", "==", "published")
+            .where("district", "==", name)
+            .count()
+            .get();
+          return { name, count: snap.data().count };
+        } catch (err) {
+          console.warn(`getCachedFeaturedDistrictStats admin fallback (${name}):`, err);
+          return { name, count: await getPublishedCountByDistrict(name) };
+        }
+      }),
     );
     return stats;
   },
-  ["featured-district-stats-v3"],
+  ["featured-district-stats-v4"],
   { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
 );
 

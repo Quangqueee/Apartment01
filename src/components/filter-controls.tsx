@@ -1,19 +1,14 @@
 "use client";
 
 import { useState, useTransition, useEffect, Suspense } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import {
-  APARTMENT_CATEGORIES,
-  HANOI_DISTRICTS,
-  PRICE_RANGES,
-  ROOM_TYPES,
-  SHORT_TERM_PUBLIC_ACCESS,
-} from "@/lib/constants";
+import { HANOI_DISTRICTS, ROOM_TYPES } from "@/lib/constants";
 import { buildSearchHref } from "@/lib/districts";
 import {
   MapPin,
@@ -23,11 +18,11 @@ import {
   Search,
   ChevronDown,
   Check,
-  Building2,
-  Building,
-  Home,
-  BriefcaseBusiness,
-  RotateCcw,
+  Car,
+  ArrowUpDown,
+  Wallet,
+  PawPrint,
+  Sun,
 } from "lucide-react";
 import {
   parsePriceInput,
@@ -35,89 +30,81 @@ import {
   serializePriceRange,
   PRICE_FILTER_MIN,
 } from "@/lib/price-range";
-import { cn } from "@/lib/utils";
-import type { ApartmentCategory } from "@/lib/types";
+import { cn, formatVndRound } from "@/lib/utils";
 
 type FilterState = {
   query: string;
-  category: ApartmentCategory;
   district: string[];
   roomType: string[];
-  available: boolean;
-  tags: string[];
   priceMinInput: string;
   priceMaxInput: string;
 };
 
 const DEFAULT_FILTERS: FilterState = {
   query: "",
-  category: "serviced_apartment",
   district: [],
   roomType: [],
-  available: false,
-  tags: [],
   priceMinInput: "",
   priceMaxInput: "",
 };
 
-const CATEGORY_TABS: {
-  value: ApartmentCategory;
-  label: string;
-  icon: React.ComponentType<{ className?: string }>;
-}[] = [
-  { value: "serviced_apartment", label: "CHDV", icon: Building2 },
-  { value: "condo", label: "Chung cư", icon: Building },
-  { value: "whole_house", label: "Nhà nguyên căn", icon: Home },
-  { value: "office", label: "Sàn văn phòng", icon: BriefcaseBusiness },
-];
+const VND_PRICE_PRESETS = [
+  { label: "Dưới 6.000.000đ", value: "0-6" },
+  { label: "6.000.000 – 8.000.000đ", value: "6-8" },
+  { label: "8.000.000 – 12.000.000đ", value: "8-12" },
+  { label: "12.000.000 – 18.000.000đ", value: "12-18" },
+  { label: "Trên 18.000.000đ", value: "18-" },
+] as const;
+
+const ONE_TAP_CHIPS = [
+  {
+    label: "Ô tô đỗ cửa",
+    href: "/tim-kiem?query=%C3%B4+t%C3%B4+%C4%91%E1%BB%97+c%E1%BB%ADa",
+    icon: Car,
+  },
+  {
+    label: "Thang máy",
+    href: "/tim-kiem?query=thang+m%C3%A1y",
+    icon: ArrowUpDown,
+  },
+  {
+    label: "Dưới 8 triệu",
+    href: "/tim-kiem?price=0-8",
+    icon: Wallet,
+  },
+  {
+    label: "Thú cưng",
+    href: "/tim-kiem?tags=pet_friendly",
+    icon: PawPrint,
+  },
+  {
+    label: "Ban công",
+    href: "/tim-kiem?query=ban+c%C3%B4ng",
+    icon: Sun,
+  },
+] as const;
 
 function FilterControlsInner({ totalListings }: { totalListings?: number }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [isPending, startTransition] = useTransition();
-
-  const [rentalMode, setRentalMode] = useState<"long" | "short">("long");
-  const [categoryTouched, setCategoryTouched] = useState(false);
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
 
   useEffect(() => {
     const urlPriceRange = parsePriceRange(searchParams.get("price") || "");
     const isDefaultMin = urlPriceRange.min === PRICE_FILTER_MIN;
     const isDefaultMax = urlPriceRange.max === null;
-    const urlCat = searchParams.get("category") || "";
-    const validCat = APARTMENT_CATEGORIES.find((c) => c.value === urlCat)?.value;
-    const rawAvailable = searchParams.get("available");
 
     setFilters({
       query: searchParams.get("query") || "",
-      category: validCat || "serviced_apartment",
       district: searchParams.get("district")?.split(",").filter(Boolean) || [],
       roomType: searchParams.get("roomType")?.split(",").filter(Boolean) || [],
-      available: rawAvailable === "1" || rawAvailable === "true",
-      tags:
-        searchParams
-          .get("tags")
-          ?.split(",")
-          .map((item) => item.trim())
-          .filter(Boolean) || [],
       priceMinInput: isDefaultMin ? "" : String(urlPriceRange.min),
       priceMaxInput: isDefaultMax ? "" : String(urlPriceRange.max),
     });
-    if (validCat) setCategoryTouched(true);
   }, [searchParams]);
 
   const handleApply = () => {
-    if (rentalMode === "short") {
-      const params = new URLSearchParams();
-      if (filters.district[0]) params.set("district", filters.district[0]);
-      if (filters.roomType[0]) params.set("roomType", filters.roomType[0]);
-      const qs = params.toString();
-      startTransition(() => {
-        router.push(qs ? `/can-ho-ngan-han?${qs}` : "/can-ho-ngan-han");
-      });
-      return;
-    }
-
     const rawMin = parsePriceInput(filters.priceMinInput) ?? PRICE_FILTER_MIN;
     const rawMax = parsePriceInput(filters.priceMaxInput);
     const normalizedMin = rawMax !== null ? Math.min(rawMin, rawMax) : rawMin;
@@ -125,13 +112,10 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
     const hasPriceFilter =
       normalizedMin > PRICE_FILTER_MIN || normalizedMax !== null;
 
-    const currentSort = searchParams.get("sort");
-
     startTransition(() => {
       router.push(
         buildSearchHref({
           query: filters.query.trim(),
-          category: categoryTouched ? filters.category : undefined,
           districts: filters.district,
           price: hasPriceFilter
             ? serializePriceRange({
@@ -140,9 +124,6 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
               })
             : undefined,
           roomType: filters.roomType.join(","),
-          available: filters.available || undefined,
-          tags: filters.tags.length > 0 ? filters.tags.join(",") : undefined,
-          sort: currentSort || undefined,
         }),
       );
     });
@@ -157,287 +138,64 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
     }));
   };
 
-  const handleReset = () => {
-    setFilters(DEFAULT_FILTERS);
-    setCategoryTouched(false);
-    setRentalMode("long");
-  };
-
-  const hasActiveFilters =
-    filters.query !== "" ||
-    categoryTouched ||
-    filters.district.length > 0 ||
-    filters.roomType.length > 0 ||
-    filters.available ||
-    filters.tags.length > 0 ||
-    filters.priceMinInput.trim() !== "" ||
-    filters.priceMaxInput.trim() !== "";
-
-  const categorySummary = categoryTouched
-    ? APARTMENT_CATEGORIES.find((c) => c.value === filters.category)?.shortLabel ||
-      "CHDV"
-    : "Mọi hạng mục";
-
   const districtSummary =
     filters.district.length === 0
       ? "Tất cả quận"
-      : filters.district.length <= 2
-        ? filters.district.join(", ")
+      : filters.district.length === 1
+        ? filters.district[0]
         : `${filters.district.length} quận đã chọn`;
 
   const roomTypeSummary =
     filters.roomType.length === 0
-      ? "Mọi loại"
+      ? "Tất cả loại"
       : filters.roomType.length === 1
         ? ROOM_TYPES.find((r) => r.value === filters.roomType[0])?.label ||
           filters.roomType[0]
         : `${filters.roomType.length} loại phòng`;
 
   const priceSummary = (() => {
-    const min = filters.priceMinInput.trim();
-    const max = filters.priceMaxInput.trim();
-    if (!min && !max) return "Mọi mức giá";
-    if (min && max) return `${min} – ${max}tr`;
-    if (min) return `Từ ${min}tr`;
-    return `Đến ${max}tr`;
+    const min = parsePriceInput(filters.priceMinInput);
+    const max = parsePriceInput(filters.priceMaxInput);
+    if (min === null && max === null) return "Mọi mức giá";
+    if (min !== null && max !== null) {
+      return `${formatVndRound(min)} – ${formatVndRound(max)}`;
+    }
+    if (min !== null) return `Từ ${formatVndRound(min)}`;
+    return `Đến ${formatVndRound(max!)}`;
   })();
 
+  const searchButtonLabel =
+    typeof totalListings === "number" && totalListings > 0
+      ? `Tìm trong ${totalListings.toLocaleString("vi-VN")} căn`
+      : "Tìm căn hộ";
+
   return (
-    <div className="w-full max-w-5xl select-none">
-      {/* Cụm Tab hạng mục gắn trên hộp tìm kiếm kiểu Nestliving (Desktop; trên mobile gộp gọn xuống lưới chọn bên dưới) */}
-      <div className="hidden lg:flex items-end gap-1">
-        {CATEGORY_TABS.map((tab) => {
-          const Icon = tab.icon;
-          const active =
-            rentalMode === "long" &&
-            categoryTouched &&
-            filters.category === tab.value;
-          return (
-            <button
-              key={tab.value}
-              type="button"
-              onClick={() => {
-                setRentalMode("long");
-                setCategoryTouched(true);
-                setFilters((prev) => ({ ...prev, category: tab.value }));
-              }}
-              className={cn(
-                "inline-flex shrink-0 items-center gap-1.5 rounded-t-xl px-4 py-2.5 text-sm font-semibold transition-all whitespace-nowrap",
-                active
-                  ? "bg-white text-stone-900 shadow-xs"
-                  : "bg-[#161615]/60 text-white/90 backdrop-blur-md hover:bg-[#161615]/80 hover:text-white",
-              )}
-            >
-              <Icon className="h-3.5 w-3.5 shrink-0" />
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Hộp tìm kiếm trắng liền khối kiểu Nestliving */}
-      <div
-        className={cn(
-          "rounded-2xl bg-white p-3.5 shadow-[0_24px_60px_rgba(0,0,0,0.34)] sm:p-4 md:p-5",
-          categoryTouched && filters.category === "serviced_apartment" && "lg:rounded-tl-none",
-        )}
-      >
-        {/* Thanh phụ: Dài hạn / Ngắn hạn + Thống kê số căn */}
-        <div className="mb-3 flex items-center justify-between gap-2 border-b border-stone-100 pb-3 sm:mb-4 sm:pb-3.5">
-          <div className="inline-flex items-center rounded-full bg-stone-100 p-0.5 sm:p-1">
-            <button
-              type="button"
-              onClick={() => setRentalMode("long")}
-              className={cn(
-                "rounded-full px-3 py-1 text-xs font-semibold transition-all sm:px-3.5",
-                rentalMode === "long"
-                  ? "bg-[#1c3326] text-white shadow-2xs"
-                  : "text-stone-600 hover:text-stone-900",
-              )}
-            >
-              Dài hạn
-            </button>
-            {SHORT_TERM_PUBLIC_ACCESS && (
-              <button
-                type="button"
-                onClick={() => setRentalMode("short")}
-                className={cn(
-                  "rounded-full px-3 py-1 text-xs font-semibold transition-all sm:px-3.5",
-                  rentalMode === "short"
-                    ? "bg-[#1c3326] text-white shadow-2xs"
-                    : "text-stone-600 hover:text-stone-900",
-                )}
-              >
-                Ngắn hạn
-              </button>
-            )}
-          </div>
-
-          <div className="flex min-w-0 items-center gap-2.5">
-            {typeof totalListings === "number" && totalListings > 0 && (
-              <p className="truncate text-[11px] font-medium text-stone-500 sm:text-xs">
-                <span className="hidden sm:inline">Hiện có </span>
-                <strong className="font-semibold text-stone-800">
-                  {totalListings.toLocaleString("vi-VN")}
-                </strong>{" "}
-                <span className="sm:hidden">căn tại Hà Nội</span>
-                <span className="hidden sm:inline">
-                  bất động sản cho thuê tại Hà Nội.
-                </span>
-              </p>
-            )}
-            {hasActiveFilters && (
-              <button
-                type="button"
-                onClick={handleReset}
-                className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-stone-400 transition-colors hover:text-rose-600"
-              >
-                <RotateCcw className="h-3 w-3" />
-                <span className="hidden sm:inline">Đặt lại</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Hàng các ô lọc chính: Mobile 2x2 gọn gàng (Hạng mục, Khu vực, Loại phòng, Giá), Desktop 5 cột liền mạch */}
-        <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)_minmax(0,0.9fr)_minmax(0,0.95fr)_auto] lg:items-center lg:gap-0">
-          {/* 1. Từ khóa / Địa chỉ / Mã HR */}
-          <div className="col-span-2 rounded-xl border border-stone-200/90 bg-stone-50/70 px-3 py-2.5 transition-colors focus-within:border-[#cda533] focus-within:bg-white lg:col-span-1 lg:rounded-none lg:border-0 lg:bg-transparent lg:py-1 lg:pl-1 lg:pr-4">
-            <label
-              htmlFor="hero-search-query"
-              className="hidden text-[10px] font-bold uppercase tracking-wider text-stone-400 lg:block"
-            >
-              Từ khóa / Địa chỉ
-            </label>
-            <div className="flex items-center gap-2 lg:mt-1">
-              <Search className="h-4 w-4 shrink-0 text-stone-400" />
-              <input
-                id="hero-search-query"
-                type="search"
-                enterKeyHint="search"
-                placeholder="Tìm phố, tòa nhà, mã HR-..."
-                value={filters.query}
-                onChange={(e) =>
-                  setFilters((prev) => ({ ...prev, query: e.target.value }))
-                }
-                onKeyDown={(e) => e.key === "Enter" && handleApply()}
-                className="w-full bg-transparent text-sm font-semibold text-stone-900 placeholder:font-normal placeholder:text-stone-400 focus:outline-none [&::-webkit-search-cancel-button]:appearance-none"
-              />
-            </div>
-          </div>
-
-          {/* 1b. Hạng mục BĐS (chỉ hiện trong lưới chọn trên mobile/tablet; trên desktop nằm ở tab phía trên) */}
-          <div className="col-span-1 lg:hidden">
+    <div className="w-full max-w-5xl space-y-3.5">
+      {/* Thanh lọc 4 trường VND tròn trên nền trắng */}
+      <div className="rounded-2xl bg-white p-3 shadow-[0_24px_60px_rgba(0,0,0,0.28)] sm:p-4">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.15fr)_minmax(0,1.25fr)_auto] lg:items-center lg:gap-0">
+          {/* 1. Khu vực (Quận) */}
+          <div className="lg:pr-3">
             <Popover>
               <PopoverTrigger asChild>
                 <button
                   type="button"
                   className={cn(
-                    "flex w-full flex-col rounded-xl border px-3 py-2 text-left transition-colors",
-                    categoryTouched
-                      ? "border-[#cda533]/60 bg-[#faf7f0]"
-                      : "border-stone-200/90 bg-stone-50/50 hover:border-stone-300",
-                  )}
-                >
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-stone-400">
-                    Hạng mục
-                  </span>
-                  <span className="mt-0.5 flex w-full items-center justify-between gap-1.5 text-xs sm:text-sm font-semibold text-stone-900">
-                    <span className="inline-flex min-w-0 items-center gap-1.5">
-                      <Building2 className="h-3.5 w-3.5 shrink-0 text-stone-400" />
-                      <span className="truncate">{categorySummary}</span>
-                    </span>
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-stone-400" />
-                  </span>
-                </button>
-              </PopoverTrigger>
-              <PopoverContent
-                className="z-[150] w-56 rounded-2xl border-stone-200 bg-white p-2 shadow-2xl"
-                align="start"
-              >
-                <div className="grid grid-cols-1 gap-0.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRentalMode("long");
-                      setCategoryTouched(false);
-                      setFilters((prev) => ({
-                        ...prev,
-                        category: "serviced_apartment",
-                      }));
-                    }}
-                    className={cn(
-                      "flex items-center justify-between rounded-xl px-3 py-2 text-left text-sm font-medium transition-colors",
-                      !categoryTouched
-                        ? "bg-[#faf7f0] font-semibold text-stone-900"
-                        : "text-stone-700 hover:bg-stone-50",
-                    )}
-                  >
-                    <span>Tất cả hạng mục</span>
-                    {!categoryTouched && (
-                      <Check className="h-3.5 w-3.5 text-[#1c3326]" />
-                    )}
-                  </button>
-                  {CATEGORY_TABS.map((tab) => {
-                    const Icon = tab.icon;
-                    const active =
-                      categoryTouched && filters.category === tab.value;
-                    return (
-                      <button
-                        key={tab.value}
-                        type="button"
-                        onClick={() => {
-                          setRentalMode("long");
-                          setCategoryTouched(true);
-                          setFilters((prev) => ({
-                            ...prev,
-                            category: tab.value,
-                          }));
-                        }}
-                        className={cn(
-                          "flex items-center justify-between rounded-xl px-3 py-2 text-left text-sm font-medium transition-colors",
-                          active
-                            ? "bg-[#faf7f0] font-semibold text-stone-900"
-                            : "text-stone-700 hover:bg-stone-50",
-                        )}
-                      >
-                        <span className="inline-flex items-center gap-2">
-                          <Icon className="h-3.5 w-3.5 text-stone-400" />
-                          <span>{tab.label}</span>
-                        </span>
-                        {active && (
-                          <Check className="h-3.5 w-3.5 text-[#1c3326]" />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </PopoverContent>
-            </Popover>
-          </div>
-
-          {/* 2. Khu vực (Quận) */}
-          <div className="col-span-1 lg:border-l lg:border-stone-200/80 lg:px-4">
-            <Popover>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  className={cn(
-                    "flex w-full flex-col rounded-xl border px-3 py-2 text-left transition-colors lg:rounded-lg lg:border-0 lg:bg-transparent lg:px-1 lg:py-1 lg:hover:bg-stone-50",
+                    "flex w-full flex-col rounded-xl border px-3 py-2.5 text-left transition-colors lg:rounded-lg lg:border-0 lg:bg-transparent lg:px-2 lg:py-1.5 lg:hover:bg-[#F7F8F5]",
                     filters.district.length > 0
-                      ? "border-[#cda533]/60 bg-[#faf7f0]"
-                      : "border-stone-200/90 bg-stone-50/50 hover:border-stone-300",
+                      ? "border-[#CDA533]/60 bg-[#FAF7EE]"
+                      : "border-stone-200 bg-stone-50/70 hover:border-stone-300",
                   )}
                 >
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-stone-400">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-stone-500">
                     Khu vực
                   </span>
-                  <span className="mt-0.5 flex w-full items-center justify-between gap-1.5 text-xs sm:text-sm font-semibold text-stone-900 lg:mt-1 lg:gap-2">
+                  <span className="mt-0.5 flex w-full items-center justify-between gap-2 text-sm font-semibold text-stone-900">
                     <span className="inline-flex min-w-0 items-center gap-1.5">
-                      <MapPin className="h-3.5 w-3.5 shrink-0 text-stone-400 lg:h-4 lg:w-4" />
+                      <MapPin className="h-4 w-4 shrink-0 text-[#2D4A3E]" />
                       <span className="truncate">{districtSummary}</span>
                     </span>
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-stone-400 lg:h-4 lg:w-4" />
+                    <ChevronDown className="h-4 w-4 shrink-0 text-stone-400" />
                   </span>
                 </button>
               </PopoverTrigger>
@@ -463,7 +221,7 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
                         className={cn(
                           "flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium transition-colors",
                           checked
-                            ? "bg-[#faf7f0] font-semibold text-stone-900"
+                            ? "bg-[#F3F6F4] font-semibold text-[#2D4A3E]"
                             : "text-stone-700 hover:bg-stone-50",
                         )}
                       >
@@ -471,7 +229,7 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
                           className={cn(
                             "flex h-4 w-4 shrink-0 items-center justify-center rounded border",
                             checked
-                              ? "border-[#1c3326] bg-[#1c3326] text-white"
+                              ? "border-[#2D4A3E] bg-[#2D4A3E] text-white"
                               : "border-stone-300 bg-white",
                           )}
                         >
@@ -486,28 +244,28 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
             </Popover>
           </div>
 
-          {/* 3. Loại phòng */}
-          <div className="col-span-1 lg:border-l lg:border-stone-200/80 lg:px-4">
+          {/* 2. Loại phòng */}
+          <div className="lg:border-l lg:border-stone-200 lg:px-3">
             <Popover>
               <PopoverTrigger asChild>
                 <button
                   type="button"
                   className={cn(
-                    "flex w-full flex-col rounded-xl border px-3 py-2 text-left transition-colors lg:rounded-lg lg:border-0 lg:bg-transparent lg:px-1 lg:py-1 lg:hover:bg-stone-50",
+                    "flex w-full flex-col rounded-xl border px-3 py-2.5 text-left transition-colors lg:rounded-lg lg:border-0 lg:bg-transparent lg:px-2 lg:py-1.5 lg:hover:bg-[#F7F8F5]",
                     filters.roomType.length > 0
-                      ? "border-[#cda533]/60 bg-[#faf7f0]"
-                      : "border-stone-200/90 bg-stone-50/50 hover:border-stone-300",
+                      ? "border-[#CDA533]/60 bg-[#FAF7EE]"
+                      : "border-stone-200 bg-stone-50/70 hover:border-stone-300",
                   )}
                 >
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-stone-400">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-stone-500">
                     Loại phòng
                   </span>
-                  <span className="mt-0.5 flex w-full items-center justify-between gap-1.5 text-xs sm:text-sm font-semibold text-stone-900 lg:mt-1 lg:gap-2">
+                  <span className="mt-0.5 flex w-full items-center justify-between gap-2 text-sm font-semibold text-stone-900">
                     <span className="inline-flex min-w-0 items-center gap-1.5">
-                      <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-stone-400 lg:h-4 lg:w-4" />
+                      <LayoutGrid className="h-4 w-4 shrink-0 text-[#2D4A3E]" />
                       <span className="truncate">{roomTypeSummary}</span>
                     </span>
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-stone-400 lg:h-4 lg:w-4" />
+                    <ChevronDown className="h-4 w-4 shrink-0 text-stone-400" />
                   </span>
                 </button>
               </PopoverTrigger>
@@ -533,7 +291,7 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
                         className={cn(
                           "flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium transition-colors",
                           checked
-                            ? "bg-[#faf7f0] font-semibold text-stone-900"
+                            ? "bg-[#F3F6F4] font-semibold text-[#2D4A3E]"
                             : "text-stone-700 hover:bg-stone-50",
                         )}
                       >
@@ -541,7 +299,7 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
                           className={cn(
                             "flex h-4 w-4 shrink-0 items-center justify-center rounded border",
                             checked
-                              ? "border-[#1c3326] bg-[#1c3326] text-white"
+                              ? "border-[#2D4A3E] bg-[#2D4A3E] text-white"
                               : "border-stone-300 bg-white",
                           )}
                         >
@@ -556,45 +314,45 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
             </Popover>
           </div>
 
-          {/* 4. Ngân sách / tháng */}
-          <div className="col-span-1 lg:border-l lg:border-stone-200/80 lg:px-4">
+          {/* 3. Ngân sách (VND tròn / tháng) */}
+          <div className="lg:border-l lg:border-stone-200 lg:px-3">
             <Popover>
               <PopoverTrigger asChild>
                 <button
                   type="button"
                   className={cn(
-                    "flex w-full flex-col rounded-xl border px-3 py-2 text-left transition-colors lg:rounded-lg lg:border-0 lg:bg-transparent lg:px-1 lg:py-1 lg:hover:bg-stone-50",
+                    "flex w-full flex-col rounded-xl border px-3 py-2.5 text-left transition-colors lg:rounded-lg lg:border-0 lg:bg-transparent lg:px-2 lg:py-1.5 lg:hover:bg-[#F7F8F5]",
                     filters.priceMinInput.trim() || filters.priceMaxInput.trim()
-                      ? "border-[#cda533]/60 bg-[#faf7f0]"
-                      : "border-stone-200/90 bg-stone-50/50 hover:border-stone-300",
+                      ? "border-[#CDA533]/60 bg-[#FAF7EE]"
+                      : "border-stone-200 bg-stone-50/70 hover:border-stone-300",
                   )}
                 >
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-stone-400">
-                    Giá / tháng
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-stone-500">
+                    Ngân sách / tháng
                   </span>
-                  <span className="mt-0.5 flex w-full items-center justify-between gap-1.5 text-xs sm:text-sm font-semibold text-stone-900 lg:mt-1 lg:gap-2">
+                  <span className="mt-0.5 flex w-full items-center justify-between gap-2 text-sm font-semibold text-stone-900">
                     <span className="inline-flex min-w-0 items-center gap-1.5">
-                      <Banknote className="h-3.5 w-3.5 shrink-0 text-stone-400 lg:h-4 lg:w-4" />
-                      <span className="truncate">{priceSummary}</span>
+                      <Banknote className="h-4 w-4 shrink-0 text-[#2D4A3E]" />
+                      <span className="truncate tabular-nums">{priceSummary}</span>
                     </span>
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-stone-400 lg:h-4 lg:w-4" />
+                    <ChevronDown className="h-4 w-4 shrink-0 text-stone-400" />
                   </span>
                 </button>
               </PopoverTrigger>
               <PopoverContent
-                className="z-[150] w-72 rounded-2xl border-stone-200 bg-white p-3.5 shadow-2xl space-y-3"
-                align="end"
+                className="z-[150] w-80 space-y-3 rounded-2xl border-stone-200 bg-white p-3.5 shadow-2xl"
+                align="start"
               >
-                <p className="text-[11px] font-bold uppercase tracking-wider text-stone-400">
-                  Mức giá phổ biến (triệu/tháng)
+                <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
+                  Khoảng giá phổ biến (VND / tháng)
                 </p>
                 <div className="flex flex-wrap gap-1.5">
-                  {PRICE_RANGES.map((preset) => (
+                  {VND_PRICE_PRESETS.map((preset) => (
                     <button
                       key={preset.value}
                       type="button"
                       onClick={() => handleSelectPricePreset(preset.value)}
-                      className="rounded-full border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs font-semibold text-stone-700 transition-colors hover:border-[#cda533] hover:bg-[#faf7f0] hover:text-stone-900"
+                      className="rounded-full border border-stone-200 bg-stone-50 px-3 py-1.5 text-xs font-semibold tabular-nums text-stone-700 transition-colors hover:border-[#CDA533] hover:bg-[#FAF7EE] hover:text-[#2D4A3E]"
                     >
                       {preset.label}
                     </button>
@@ -603,13 +361,14 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
                 <div className="grid grid-cols-2 gap-2 border-t border-stone-100 pt-3">
                   <div>
                     <label className="text-[11px] font-semibold text-stone-500">
-                      Tối thiểu (tr)
+                      Tối thiểu (triệu đ)
                     </label>
                     <input
                       type="number"
                       inputMode="decimal"
                       step={0.5}
-                      placeholder="VD: 5"
+                      min={0}
+                      placeholder="VD: 6"
                       value={filters.priceMinInput}
                       onChange={(e) =>
                         setFilters((prev) => ({
@@ -617,18 +376,19 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
                           priceMinInput: e.target.value,
                         }))
                       }
-                      className="mt-1 h-9 w-full rounded-lg border border-stone-200 px-2.5 text-sm font-semibold text-stone-900 outline-none focus:border-[#cda533]"
+                      className="mt-1 h-9 w-full rounded-lg border border-stone-200 px-2.5 text-sm font-semibold tabular-nums text-stone-900 outline-none focus:border-[#CDA533]"
                     />
                   </div>
                   <div>
                     <label className="text-[11px] font-semibold text-stone-500">
-                      Tối đa (tr)
+                      Tối đa (triệu đ)
                     </label>
                     <input
                       type="number"
                       inputMode="decimal"
                       step={0.5}
-                      placeholder="VD: 15"
+                      min={0}
+                      placeholder="VD: 12"
                       value={filters.priceMaxInput}
                       onChange={(e) =>
                         setFilters((prev) => ({
@@ -636,7 +396,7 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
                           priceMaxInput: e.target.value,
                         }))
                       }
-                      className="mt-1 h-9 w-full rounded-lg border border-stone-200 px-2.5 text-sm font-semibold text-stone-900 outline-none focus:border-[#cda533]"
+                      className="mt-1 h-9 w-full rounded-lg border border-stone-200 px-2.5 text-sm font-semibold tabular-nums text-stone-900 outline-none focus:border-[#CDA533]"
                     />
                   </div>
                 </div>
@@ -644,65 +404,67 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
             </Popover>
           </div>
 
-          {/* 5. Nút Tìm nhà kiểu Nestliving */}
-          <div className="col-span-2 pt-0.5 lg:col-span-1 lg:pl-3 lg:pt-0">
+          {/* 4. Từ khóa / Đường phố / Mã căn */}
+          <div className="rounded-xl border border-stone-200 bg-stone-50/70 px-3 py-2.5 transition-colors focus-within:border-[#CDA533] focus-within:bg-white lg:rounded-none lg:border-0 lg:border-l lg:border-stone-200 lg:bg-transparent lg:px-4 lg:py-1.5">
+            <label
+              htmlFor="hero-search-query"
+              className="block text-[10px] font-bold uppercase tracking-wider text-stone-500"
+            >
+              Từ khóa / Đường phố
+            </label>
+            <div className="mt-0.5 flex items-center gap-1.5">
+              <Search className="h-4 w-4 shrink-0 text-[#2D4A3E]" />
+              <input
+                id="hero-search-query"
+                type="search"
+                enterKeyHint="search"
+                placeholder="Phố, ngõ, mã HR-..."
+                value={filters.query}
+                onChange={(e) =>
+                  setFilters((prev) => ({ ...prev, query: e.target.value }))
+                }
+                onKeyDown={(e) => e.key === "Enter" && handleApply()}
+                className="w-full bg-transparent text-sm font-semibold text-stone-900 placeholder:font-normal placeholder:text-stone-400 focus:outline-none [&::-webkit-search-cancel-button]:appearance-none"
+              />
+            </div>
+          </div>
+
+          {/* Nút tìm kèm số căn thực từ DB */}
+          <div className="sm:col-span-2 lg:col-span-1 lg:pl-2">
             <button
               type="button"
               onClick={handleApply}
               disabled={isPending}
-              className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#1c3326] px-6 text-sm font-semibold text-white shadow-sm transition-all hover:bg-[#14261c] active:scale-[0.98] disabled:opacity-70 lg:h-[52px] lg:w-auto lg:min-w-[138px]"
+              className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#2D4A3E] px-5 text-sm font-bold text-white shadow-sm transition-all hover:bg-[#233B31] active:scale-[0.98] disabled:opacity-70 lg:h-[54px] lg:w-auto lg:min-w-[168px]"
             >
               {isPending ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
                 <>
-                  <Search className="h-4 w-4" />
-                  <span>Tìm nhà</span>
+                  <Search className="h-4 w-4 shrink-0 text-[#CDA533]" />
+                  <span className="whitespace-nowrap">{searchButtonLabel}</span>
                 </>
               )}
             </button>
           </div>
         </div>
+      </div>
 
-        {rentalMode === "long" && (
-          <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-stone-100 pt-3">
-            <button
-              type="button"
-              aria-pressed={filters.available}
-              onClick={() =>
-                setFilters((prev) => ({ ...prev, available: !prev.available }))
-              }
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors",
-                filters.available
-                  ? "border-[#1c3326] bg-[#1c3326] text-white"
-                  : "border-stone-200 bg-stone-50 text-stone-700 hover:border-stone-300",
-              )}
+      {/* 5 chip lọc 1 chạm */}
+      <div className="flex flex-wrap items-center gap-2">
+        {ONE_TAP_CHIPS.map((chip) => {
+          const Icon = chip.icon;
+          return (
+            <Link
+              key={chip.label}
+              href={chip.href}
+              className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-[#182922]/70 px-3.5 py-1.5 text-xs font-semibold text-white backdrop-blur-sm transition-all hover:border-[#CDA533] hover:bg-[#CDA533] hover:text-[#1A2D25]"
             >
-              Chỉ xem căn đang trống
-            </button>
-            <button
-              type="button"
-              aria-pressed={filters.tags.includes("pet_friendly")}
-              onClick={() =>
-                setFilters((prev) => ({
-                  ...prev,
-                  tags: prev.tags.includes("pet_friendly")
-                    ? prev.tags.filter((item) => item !== "pet_friendly")
-                    : [...prev.tags, "pet_friendly"],
-                }))
-              }
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors",
-                filters.tags.includes("pet_friendly")
-                  ? "border-[#cda533] bg-[#cda533] text-white"
-                  : "border-stone-200 bg-stone-50 text-stone-700 hover:border-stone-300",
-              )}
-            >
-              Cho phép thú cưng
-            </button>
-          </div>
-        )}
+              <Icon className="h-3.5 w-3.5 shrink-0 text-[#CDA533]" />
+              <span>{chip.label}</span>
+            </Link>
+          );
+        })}
       </div>
     </div>
   );
@@ -716,7 +478,7 @@ export default function FilterControls({
   return (
     <Suspense
       fallback={
-        <div className="h-36 w-full max-w-5xl rounded-2xl bg-white/90 animate-pulse" />
+        <div className="h-36 w-full max-w-5xl rounded-2xl bg-white/95 shadow-xl" />
       }
     >
       <FilterControlsInner totalListings={totalListings} />

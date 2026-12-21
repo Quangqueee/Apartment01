@@ -26,7 +26,7 @@ import {
   Maximize2,
   Check,
 } from "lucide-react";
-import { formatRelativeTime, formatPrice, cn, timestampSeconds } from "@/lib/utils";
+import { formatRelativeTime, formatVndRound, cn, timestampSeconds } from "@/lib/utils";
 import { ROOM_TYPES, getApartmentCategoryMeta } from "@/lib/constants";
 import { getApartmentAvailabilityStatus } from "@/lib/apartment-availability";
 import { buildApartmentPath } from "@/lib/apartment-url";
@@ -161,10 +161,7 @@ export default memo(function ApartmentCard({
   const roomTypeLabel =
     ROOM_TYPES.find((item) => item.value === apartment.roomType)?.label ||
     apartment.roomType;
-  const compactPriceLabel =
-    typeof apartment.price === "number"
-      ? `${Number(apartment.price.toFixed(2))} tr`
-      : formatPrice(apartment.price);
+  const compactPriceLabel = formatVndRound(apartment.price);
   /** Desktop (md+): open details in a new tab; mobile stays same-tab. */
   const detailsLinkTarget = isMobile
     ? undefined
@@ -461,7 +458,7 @@ export default memo(function ApartmentCard({
     if (availability.isFutureExpected) TagIcon = Clock3;
   } else if (availability.state === "available") {
     tagLabel = availability.shortLabel;
-    tagBgClass = "bg-emerald-600";
+    tagBgClass = "bg-[#2D4A3E]";
     TagIcon = CheckCircle2;
   } else if (!isCollaborator && apartment.tags?.includes("pet_friendly")) {
     tagLabel = "Cho phép thú cưng";
@@ -753,15 +750,17 @@ export default memo(function ApartmentCard({
             >
               <span
                 className={cn(
-                  "font-body font-bold tracking-tight text-stone-900 tabular-nums",
-                  isCompact ? "text-[15px]" : "text-[16.5px]",
+                  "font-body font-extrabold tracking-tight text-[#2D4A3E] tabular-nums",
+                  isCompact ? "text-[14.5px]" : "text-[16px]",
                 )}
               >
                 {compactPriceLabel}
               </span>
-              <span className="text-[11px] font-medium text-stone-500">
-                /tháng
-              </span>
+              {compactPriceLabel !== "Liên hệ" && (
+                <span className="text-[11px] font-medium text-stone-500">
+                  /tháng
+                </span>
+              )}
             </Link>
 
             <div className="flex shrink-0 items-center gap-0.5">
@@ -861,17 +860,23 @@ export default memo(function ApartmentCard({
               {displayTitle}
             </div>
 
-            {/* Hàng 3: Vị trí (trái) & Ngày cập nhật (phải) */}
+            {/* Lớp 4: Vị trí công khai (trái) & Ngày trống / thời điểm xác nhận (phải) */}
             <div className="mt-1.5 flex items-center justify-between gap-2 text-xs">
-              <p className="flex min-w-0 items-center gap-1 font-medium text-stone-500">
-                <MapPin className="h-3.5 w-3.5 shrink-0 text-stone-400" />
+              <p className="flex min-w-0 items-center gap-1 font-medium text-stone-600">
+                <MapPin className="h-3.5 w-3.5 shrink-0 text-[#2D4A3E]/70" />
                 <span className="truncate">
                   {apartment.district ? `${apartment.district}, Hà Nội` : "Hà Nội"}
                 </span>
               </p>
-              <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-stone-400 whitespace-nowrap">
+              <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-stone-500 whitespace-nowrap">
                 <Clock3 className="h-3 w-3 shrink-0" />
-                <span>{formatRelativeTime(timeToDisplay)}</span>
+                <span>
+                  {availability.expectedAvailableShort
+                    ? `Trống ${availability.expectedAvailableShort}`
+                    : availability.state === "available"
+                      ? "Ở ngay"
+                      : formatRelativeTime(timeToDisplay)}
+                </span>
               </span>
             </div>
 
