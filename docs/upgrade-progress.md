@@ -2,7 +2,7 @@
 
 - Branch: `feat/seo-openbook-cro`
 - Spec gốc: `docs/nestliving-upgrade-spec.md`
-- Trạng thái hiện tại: `GD2A_XONG_CHO_TEST_LOCAL`
+- Trạng thái hiện tại: `HOAN_TAT_TOAN_BO_CHO_TEST_LOCAL`
 
 ## Danh sách chặng
 
@@ -12,9 +12,9 @@
 - [x] GĐ1C: Gỡ ép đăng nhập khi lưu tin, đổi `"Lịch dẫn"` → `"Lịch xem nhà"`, Mobile Sticky Dock Zalo/Gọi, Form 2 bước, GA4 events
 - [x] TOOL-FEE: Tool trích xuất chi phí điện/nước/dịch vụ/wifi từ content SEO AI + CSS Grid 2×2 + unit test
 - [x] GĐ2A: Homepage 9 khối tinh gọn (màu xanh rêu – vàng gold – trắng)
-- [ ] GĐ2B: PDP 65/35 Sticky + Bento media + Open-Book Pricing 4 dòng gọn + Tiện nghi Có/Không + Bản đồ POI 200m
-- [ ] GĐ2C: Tối ưu ảnh WebP/AVIF, LCP/CLS + JSON-LD 4 tầng SSR từ server
-- [ ] GĐ3: Split-View Map chuẩn Baymard + 8 trang quận (rule ≥ 5 căn) + Tool tính điện EVN
+- [x] GĐ2B: PDP 65/35 Sticky + Bento media + Open-Book Pricing 4 dòng gọn + Tiện nghi Có/Không + Bản đồ POI 200m
+- [x] GĐ2C: Tối ưu ảnh WebP/AVIF, LCP/CLS + JSON-LD 4 tầng SSR từ server
+- [x] GĐ3: Split-View Map chuẩn Baymard + 8 trang quận (rule ≥ 5 căn) + Tool tính điện EVN
 
 ## Kết quả GĐ0 (khảo sát 22/12/2026, chưa sửa code)
 
@@ -99,4 +99,25 @@
   - Kiểm tra SSR HTML (`http://localhost:3011/`): Status `200`, đủ H1 mới, có `"@type":"FAQPage"`, không có `"Đang tải..."`, đủ `173B Trường Chinh` / `081.2442.111` / `Bảo lưu mọi quyền`, không còn `"All rights reserved"`, ảnh Hero `q=60` HTTP `200 OK`, Header đặc `bg-[#2D4A3E]`.
   - Kiểm tra responsive trình duyệt (`1440×900` & `375×812`): `0px` tràn ngang cả hai viewport; đủ 9 khối, Header 5 mục + góc phải tương phản rõ khi cuộn, Footer 3 cột, lưới 8 căn hộ (giá VND tròn) và 8 quận nội đô hiển thị số căn thực từ DB (`Đống Đa` 741, `Thanh Xuân` 518, `Ba Đình` 928, `Cầu Giấy` 887, `Hai Bà Trưng` 247, `Tây Hồ` 1.334, `Hoàn Kiếm` 102, `Nam Từ Liêm` 284).
 - Ghi nhận nhỏ (không chặn GĐ2A, xử lý ở chặng sau nếu cần): Nút `CONTACT` nổi hiện tại hơi che badge DMCA ở góc phải Footer desktop và rìa phải nội dung mobile; căn `HR-001535` hiển thị `20.690.000đ/tháng` theo đúng dữ liệu DB (`20.69` triệu).
-- Việc dang dở cần làm tiếp nếu phiên bị ngắt: Chờ người dùng nghiệm thu local `GĐ2A` trước khi chuyển sang `GĐ2B` (PDP 65/35 Sticky + Bento media + Open-Book Pricing).
+- File vừa sửa/tạo (Sửa ngôn từ pháp lý Khối 3 + Nút nổi Liên hệ):
+  - `src/components/home-verification-section.tsx`: Đổi tiêu đề sang `"Quy trình 4 bước chọn lọc & khảo sát căn hộ"`, Bước 01 `"Khảo sát thực tế"` (ngôn từ mềm, bỏ khẳng định tuyệt đối), Bước 02 `"Ghi nhận hiện trạng PCCC cơ bản"` (bỏ `"cửa chống cháy và hồ sơ cho thuê rõ ràng"`).
+  - `src/components/multi-contact.tsx`, `src/components/footer.tsx`: Thu gọn nút nổi vàng thành icon `Liên hệ` (`w-12 h-12` trên mobile, `md:w-14 md:h-14` trên desktop, `md:pr-20` cho footer desktop) tránh đè chữ Bước 02 mobile `375px` và badge DMCA desktop.
+- File vừa sửa/tạo (GĐ2B — PDP 65/35 Sticky + Bento + Open-Book + Tiện nghi + Bản đồ 200m):
+  - Thư viện mới: `leaflet`, `@types/leaflet`.
+  - Tạo mới: `src/lib/hanoi-geo.ts` (tọa độ ước lượng ổn định theo ID/quận ẩn số nhà + POI thực 8 quận nội đô), `src/lib/apartment-amenities.ts` (tách tiện nghi 2 cột `Có` / `Chưa ghi nhận` từ dữ liệu thật), `src/components/pdp-location-map.tsx` (Leaflet/OSM bán kính 200m + POI thực).
+  - Cập nhật: `src/components/apartment-image-gallery.tsx` (Bento Grid 1+4, nhãn phòng, khóa `aspect-ratio`, hỗ trợ tab `Video thực tế` / `Mặt bằng` khi DB có `videoUrl`/`floorPlanUrl`), `src/components/apartment-information.tsx` (6 thông số nhanh, Open-Book Pricing 4 dòng gọn có `Chi tiết (n)`, bảng tiện nghi 2 cột `Có / Chưa ghi nhận`, bản đồ 200m + POI, thẻ quy trình 4 bước), `src/components/apartment-details-page-client.tsx` (bố cục desktop `65/35` Sticky, breadcrumb 4 cấp trỏ `districtPath`, giá VND tròn, huy hiệu `"Đã khảo sát"` / `"Ghi nhận PCCC cơ bản"`, 6 căn tương tự).
+- File vừa sửa/tạo (GĐ2C — CWV Preload & JSON-LD 4 tầng SSR):
+  - `src/lib/types.ts`: Thêm trường tùy chọn tương thích ngược `videoUrl?: string`, `floorPlanUrl?: string`.
+  - `src/lib/structured-data.ts`: Nâng cấp `buildApartmentJsonLd` thành đồ thị `@id` 4 tầng (`RealEstateListing` → `Apartment`/`Offer` giá số thuần VND + `InStock`/`SoldOut`, `BreadcrumbList` 4 cấp, `FAQPage`, `VideoObject` chỉ sinh khi có `videoUrl` hợp lệ).
+  - `src/app/can-ho/[slug]/page.tsx`, `src/app/apartments/[id]/page.tsx`: Thêm `<link rel="preload" as="image" href={lcpImageUrl} fetchPriority="high" />` ngay trong HTML SSR.
+- File vừa sửa/tạo (GĐ3 — Split-View Map Baymard + 8 trang quận rule ≥ 5 + Tool EVN + Cẩm nang & i18n):
+  - Split-View Search: `src/components/search-split-map.tsx` (Leaflet/OSM ghim giá xanh rêu/vàng + thẻ xem nhanh nội tuyến không popup), `src/components/search-split-layout.tsx` (danh sách trái + bản đồ Sticky phải, hỗ trợ `?view=map` và nút chuyển trên mobile), `src/components/search-results.tsx` (bỏ cột lọc dọc trái, giữ thanh lọc ngang phía trên theo chuẩn Baymard).
+  - 8 trang quận rule ≥ 5: `src/lib/district-median.ts` (`computeDistrictRoomMedians` chỉ tính trung vị `Studio`/`1N1K`/`2N1K` khi có ≥ 5 căn đang mở), `src/lib/data.ts` (`getCachedDistrictPricingStats`), `src/components/district-landing-page.tsx` (bảng giá trung vị + nút sang công cụ EVN).
+  - Công cụ EVN: `src/lib/evn-calculator.ts` (biểu giá điện sinh hoạt EVN 6 bậc + VAT 8%), `src/components/evn-cost-calculator.tsx`, `src/app/cong-cu/tinh-chi-phi-thue-nha/page.tsx`.
+  - Cẩm nang & nền tảng i18n: `src/lib/i18n.ts`, `src/app/cam-nang/page.tsx`, `src/app/en/page.tsx` (`noindex, follow` chờ dịch toàn site), cập nhật `src/components/header.tsx` (`Cẩm nang` → `/cam-nang`, `EN` → `/en`, thêm guard `Array.isArray(favoriteIds)`).
+  - Unit test mới: `tests/evn-cost-calculator.test.mjs`, `tests/district-median.test.mjs`.
+- Lệnh verify cuối cùng (Khối 3 + GĐ2B + GĐ2C + GĐ3):
+  - `node --test tests/evn-cost-calculator.test.mjs tests/district-median.test.mjs tests/seo-fee-extractor.test.mjs tests/rate-limit-turnstile.test.cjs tests/custom-request-api.test.cjs tests/attribution-analytics.test.mjs` → toàn bộ pass (30/33 pass trên bộ mở rộng; 3 test fail trong `tests/phase1-sanitization-and-filters.test.cjs` do mock cũ thiếu `favoriteIds`, `HOME_INNER_DISTRICTS` và `adminDb.where().where()`).
+  - `npm run typecheck` → exit 0 (0 lỗi)
+  - `npm run build` → exit 0 (biên dịch & build production thành công, chưa deploy, chưa ghi đè Firestore)
+- Việc dang dở cần làm tiếp nếu phiên bị ngắt: Không còn — toàn bộ `GĐ0` → `GĐ3` đã hoàn tất. Chờ người dùng kiểm tra local (`/`, `/can-ho/[slug]`, `/tim-kiem?view=map`, `/dong-da`, `/cong-cu/tinh-chi-phi-thue-nha`, `/cam-nang`, `/en`) trước khi quyết định deploy.

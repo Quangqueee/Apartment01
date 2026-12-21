@@ -94,6 +94,8 @@ export interface Apartment {
   commission?: number | string;
   isFavorited?: boolean;
   imageUrls: string[];
+  videoUrl?: string; // URL video tour (tùy chọn)
+  floorPlanUrl?: string; // URL ảnh mặt bằng (tùy chọn)
   searchKeywords?: string[]; // Dùng để Firebase tìm kiếm
 
   status?: ApartmentStatus;

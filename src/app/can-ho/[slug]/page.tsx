@@ -69,9 +69,18 @@ export default async function CanHoPage({ params }: PageProps) {
 
   const relatedApartments = await getRelatedApartments(apartment);
   const publicRelated = relatedApartments.map(toApartmentCardPayload);
+  const lcpImageUrl = apartment.imageUrls?.[0];
 
   return (
     <>
+      {lcpImageUrl ? (
+        <link
+          rel="preload"
+          as="image"
+          href={lcpImageUrl}
+          fetchPriority="high"
+        />
+      ) : null}
       <JsonLd
         id="schema-apartment"
         data={buildApartmentJsonLd(apartment)}

@@ -1,4 +1,9 @@
-import { getCachedPublishedApartments } from "@/lib/data";
+import {
+  getCachedDistrictPricingStats,
+  getCachedPublishedApartments,
+} from "@/lib/data";
+import { Calculator } from "lucide-react";
+import type { DistrictRoomMedianStat } from "@/lib/district-median";
 import Header from "@/components/header";
 import Footer from "@/components/footer";
 import SearchPagination from "@/components/search-pagination";
@@ -22,22 +27,27 @@ export default async function DistrictLandingPage({
   let apartments: Apartment[] = [];
   let totalResults = 0;
   let nextCursor: string | null = null;
+  let medianStats: DistrictRoomMedianStat[] = [];
 
   try {
-    const result = await getCachedPublishedApartments(
-      "",
-      landing.name,
-      "",
-      "",
-      1,
-      SEARCH_PAGE_SIZE,
-      "",
-      "",
-      "",
-    );
+    const [result, stats] = await Promise.all([
+      getCachedPublishedApartments(
+        "",
+        landing.name,
+        "",
+        "",
+        1,
+        SEARCH_PAGE_SIZE,
+        "",
+        "",
+        "",
+      ),
+      getCachedDistrictPricingStats(landing.name),
+    ]);
     apartments = result.apartments;
     totalResults = result.totalResults;
     nextCursor = result.nextCursor;
+    medianStats = stats;
   } catch (error) {
     console.error("Lỗi khi tải danh sách căn hộ theo quận:", error);
   }
@@ -64,6 +74,63 @@ export default async function DistrictLandingPage({
         <DistrictLandingHero landing={landing} totalResults={totalResults} />
 
         <section className="mx-auto w-full max-w-[1920px] overflow-x-hidden px-4 pb-8 pt-6 lg:px-8 md:pb-10 md:pt-8">
+          {/* Bảng giá thuê trung vị theo loại căn (chỉ hiển thị khi nhóm >= 5 căn đang mở) */}
+          {medianStats.length > 0 && (
+            <div className="mb-7 rounded-2xl border border-stone-200 bg-[#F7F8F5] p-5">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-bold uppercase tracking-wider text-[#B89124]">
+                    Thống kê trực tiếp từ kho căn đang mở
+                  </p>
+                  <h2 className="mt-0.5 font-headline text-lg font-bold text-[#1E332A] md:text-xl">
+                    Giá thuê trung vị tại {landing.name}
+                  </h2>
+                </div>
+                <Link
+                  href="/cong-cu/tinh-chi-phi-thue-nha"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#2D4A3E] bg-white px-4 py-2 text-xs font-bold text-[#2D4A3E] transition-colors hover:bg-[#2D4A3E] hover:text-white"
+                >
+                  <Calculator className="h-3.5 w-3.5 text-[#CDA533]" />
+                  <span>Tính tổng chi phí điện EVN</span>
+                </Link>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                {medianStats.map((stat) => (
+                  <div
+                    key={stat.roomType}
+                    className="rounded-xl border border-stone-200 bg-white p-4"
+                  >
+                    <p className="text-xs font-semibold text-stone-500">
+                      {stat.label}
+                    </p>
+                    {stat.hasEnoughSample && stat.medianVnd !== null ? (
+                      <>
+                        <p className="mt-1 text-xl font-extrabold tabular-nums text-[#2D4A3E]">
+                          {stat.medianVnd.toLocaleString("vi-VN")}đ
+                          <span className="text-xs font-medium text-stone-500">
+                            /tháng
+                          </span>
+                        </p>
+                        <p className="mt-1 text-[11px] text-stone-500">
+                          Trung vị từ {stat.count} căn đang mở
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="mt-1 text-sm font-bold text-stone-500">
+                          Chưa đủ mẫu thống kê
+                        </p>
+                        <p className="mt-1 text-[11px] text-stone-400">
+                          Hiện có {stat.count} căn đang mở (cần ≥ 5 căn)
+                        </p>
+                      </>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="mb-5 flex flex-wrap items-start justify-between gap-3 overflow-x-hidden">
             <div className="min-w-0">
               <h2 className="font-headline text-xl font-bold tracking-tight text-gray-900 md:text-2xl">

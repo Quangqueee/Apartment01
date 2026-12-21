@@ -211,7 +211,7 @@ export default function Footer() {
           </div>
         </div>
 
-        <div className="mt-10 flex flex-col items-center justify-between gap-4 border-t border-white/10 pt-6 text-xs text-stone-300 md:flex-row">
+        <div className="mt-10 flex flex-col items-center justify-between gap-4 border-t border-white/10 pt-6 text-xs text-stone-300 md:flex-row md:pr-20">
           <p>
             &copy; {new Date().getFullYear()} {SITE.name}. Bảo lưu mọi quyền.
           </p>

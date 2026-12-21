@@ -2,7 +2,7 @@
 import JSZip from "jszip";
 import dynamic from "next/dynamic";
 import { Progress } from "@/components/ui/progress";
-import { formatPrice } from "@/lib/utils";
+import { formatPrice, formatVndRound } from "@/lib/utils";
 import BookingWidget from "@/components/booking-widget";
 import {
   Heart,
@@ -67,7 +67,7 @@ import Footer from "@/components/footer";
 import { setApartmentFavorite } from "@/lib/favorites-client";
 import { getApartmentById } from "@/lib/data-client";
 import { maskPublicAddressInText } from "@/lib/seo-content-cleaner";
-import { buildSearchHref } from "@/lib/districts";
+import { buildSearchHref, districtPath } from "@/lib/districts";
 import ApartmentImageGallery from "@/components/apartment-image-gallery";
 import RelatedApartments from "@/components/related-apartments";
 import ApartmentInformation from "@/components/apartment-information";
@@ -722,10 +722,7 @@ export default function ApartmentDetailsPageClient({
     districts: apartment.district ? [apartment.district] : [],
     available: true,
   });
-  const formattedPrice =
-    typeof apartment.price === "number"
-      ? `₫${(apartment.price * 1000000).toLocaleString("vi-VN")}`
-      : formatPrice(apartment.price);
+  const formattedPrice = formatVndRound(apartment.price);
   const displayDate = apartment.updatedAt?.seconds
     ? apartment.updatedAt
     : apartment.createdAt;
@@ -936,16 +933,16 @@ export default function ApartmentDetailsPageClient({
                 href="/tim-kiem"
                 className="shrink-0 underline-offset-2 hover:text-stone-900 hover:underline"
               >
-                Hà Nội
+                Căn hộ Hà Nội
               </Link>
               {apartment.district && (
                 <>
                   <span className="text-stone-300">/</span>
                   <Link
-                    href={buildSearchHref({ districts: [apartment.district] })}
+                    href={districtPath(apartment.district)}
                     className="shrink-0 underline-offset-2 hover:text-stone-900 hover:underline"
                   >
-                    {apartment.district}
+                    Quận {apartment.district}
                   </Link>
                 </>
               )}
@@ -962,6 +959,8 @@ export default function ApartmentDetailsPageClient({
             <ApartmentImageGallery
               imageUrls={apartment.imageUrls}
               apartmentCode={downloadListingCode}
+              videoUrl={apartment.videoUrl}
+              floorPlanUrl={apartment.floorPlanUrl}
               onLightboxChange={setIsGalleryLightboxOpen}
             >
               {isCollaborator && (
@@ -1008,8 +1007,8 @@ export default function ApartmentDetailsPageClient({
         </div>
 
         <div className="mx-auto max-w-[1260px] px-4 md:px-6 mt-0 md:mt-7 mb-6 lg:mb-14 pb-32 lg:pb-0">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-0 lg:gap-8">
-            <div className="lg:col-span-8">
+          <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,65%)_minmax(0,35%)] gap-0 lg:gap-8">
+            <div className="min-w-0">
               <div className="pt-5 pb-5 md:pt-1 md:pb-6 space-y-4">
                 {isRented && (
                   <div
@@ -1299,8 +1298,15 @@ export default function ApartmentDetailsPageClient({
                         {tag}
                       </span>
                     ))}
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs">
-                      <BadgeCheck aria-hidden="true" className="h-3.5 w-3.5" />
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[#2D4A3E] px-3 py-1.5 text-xs font-semibold text-white shadow-2xs">
+                      <BadgeCheck aria-hidden="true" className="h-3.5 w-3.5 text-[#CDA533]" />
+                      Đã khảo sát
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-[#2D4A3E]/25 bg-[#F3F6F4] px-3 py-1.5 text-xs font-semibold text-[#2D4A3E]">
+                      <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5 text-[#2D4A3E]" />
+                      Ghi nhận PCCC cơ bản
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[#CDA533] px-3 py-1.5 text-xs font-bold text-[#1A2D25] shadow-2xs">
                       0đ phí môi giới
                     </span>
                   </div>
@@ -1311,7 +1317,7 @@ export default function ApartmentDetailsPageClient({
                 <div className="mb-6">
                   <RelatedApartments
                     embedded
-                    related={initialRelated}
+                    related={initialRelated.slice(0, 6)}
                     title={`Căn tương tự đang trống tại ${apartment.district || "Hà Nội"}`}
                     subtitle="Ưu tiên căn cùng khu vực và tầm giá ±15%"
                     viewAllHref={similarSearchHref}
@@ -1336,7 +1342,7 @@ export default function ApartmentDetailsPageClient({
               />
             </div>
 
-            <div className="lg:col-span-4 relative">
+            <div className="relative min-w-0">
               <BookingWidget
                 apartment={apartment}
                 isFavorited={isFavorited}
@@ -1356,7 +1362,7 @@ export default function ApartmentDetailsPageClient({
         </div>
         {!isRented && initialRelated.length > 0 && (
           <RelatedApartments
-            related={initialRelated}
+            related={initialRelated.slice(0, 6)}
             viewAllHref={similarSearchHref}
           />
         )}

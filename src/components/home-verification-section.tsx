@@ -3,16 +3,16 @@ import { Camera, ShieldCheck, ReceiptText, CalendarCheck2 } from "lucide-react";
 const VERIFICATION_STEPS = [
   {
     number: "01",
-    title: "Khảo sát & quay chụp thực tế",
+    title: "Khảo sát thực tế",
     description:
-      "Mỗi căn hộ đều được đội ngũ kiểm tra không gian, ánh sáng và tình trạng nội thất trực tiếp trước khi đăng tải.",
+      "Đội ngũ khảo sát thực tế không gian, ánh sáng và tình trạng nội thất theo nguồn tin từ chủ nhà, cập nhật lại khi có thay đổi.",
     icon: Camera,
   },
   {
     number: "02",
-    title: "Kiểm tra PCCC & pháp lý",
+    title: "Ghi nhận hiện trạng PCCC cơ bản",
     description:
-      "Ưu tiên các tòa nhà trang bị lối thoát hiểm, bình chữa cháy, cửa chống cháy và hồ sơ cho thuê rõ ràng.",
+      "Ưu tiên giới thiệu các tòa nhà có trang bị cơ bản như bình chữa cháy, lối thoát hiểm và hỗ trợ khách thuê đối chiếu thông tin với chủ nhà trước khi ký hợp đồng.",
     icon: ShieldCheck,
   },
   {
@@ -46,7 +46,7 @@ export default function HomeVerificationSection() {
             id="verification-heading"
             className="mt-1.5 font-headline text-2xl font-bold tracking-tight text-[#1E332A] md:text-3xl"
           >
-            Cam kết kiểm duyệt 4 bước &amp; an toàn PCCC
+            Quy trình 4 bước chọn lọc &amp; khảo sát căn hộ
           </h2>
           <p className="mt-2 text-sm leading-relaxed text-stone-600">
             Chúng tôi chọn lọc kỹ từng căn hộ trước khi giới thiệu để bạn yên

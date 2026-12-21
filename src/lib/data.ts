@@ -49,6 +49,7 @@ import {
   normalizeAvailabilityFilter,
 } from "./apartment-availability";
 import { APARTMENT_CATEGORIES, normalizeApartmentCategory } from "./constants";
+import { computeDistrictRoomMedians, type DistrictRoomMedianStat } from "./district-median";
 
 export { toApartment } from "./apartment-mapper";
 
@@ -980,6 +981,35 @@ export const getCachedFeaturedDistrictStats = unstable_cache(
     return stats;
   },
   ["featured-district-stats-v4"],
+  { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
+);
+
+/** Tính giá thuê trung vị theo loại căn (Studio, 1N1K, 2N1K) cho từng quận — chỉ trả số khi >= 5 căn đang mở. */
+export const getCachedDistrictPricingStats = unstable_cache(
+  async (district: string): Promise<DistrictRoomMedianStat[]> => {
+    try {
+      const snap = await adminDb
+        .collection("apartments")
+        .where("submissionStatus", "==", "published")
+        .where("district", "==", district)
+        .select("roomType", "price", "status", "submissionStatus")
+        .get();
+      const rows = snap.docs.map((docSnap) => {
+        const d = docSnap.data() as Record<string, unknown>;
+        return {
+          roomType: typeof d.roomType === "string" ? d.roomType : "",
+          price: typeof d.price === "number" ? d.price : 0,
+          status: d.status === "rented" ? ("rented" as const) : ("available" as const),
+          submissionStatus: "published" as const,
+        };
+      });
+      return computeDistrictRoomMedians(rows);
+    } catch (err) {
+      console.warn(`getCachedDistrictPricingStats (${district}):`, err);
+      return computeDistrictRoomMedians([]);
+    }
+  },
+  ["district-pricing-medians-v1"],
   { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
 );
 

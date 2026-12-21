@@ -76,7 +76,7 @@ export default function MultiContact() {
 
   return (
     <>
-      <div className="fixed z-30 bottom-[calc(5rem+var(--safe-bottom))] right-4 md:bottom-8 md:right-8 flex flex-col items-end gap-3 pointer-events-none">
+      <div className="fixed z-30 bottom-[calc(4.75rem+var(--safe-bottom))] right-3 md:bottom-6 md:right-6 flex flex-col items-end gap-2.5 pointer-events-none">
         {/* KHUNG POP-UP LIÊN HỆ */}
         <div
           className={cn(
@@ -133,30 +133,32 @@ export default function MultiContact() {
           </a>
         </div>
 
-        {/* NÚT BẤM CHÍNH ĐÃ ĐƯỢC CỐ ĐỊNH TRÒN ĐẦY ĐỦ (w-16 h-16) */}
+        {/* NÚT BẤM CHÍNH — gọn trên mobile 375px để không đè chữ */}
         <div className="relative pointer-events-auto mt-1">
-          <div className="absolute inset-[-4px] rounded-full bg-[#cda533]/40 animate-pulse-hard-ring"></div>
+          <div className="absolute inset-[-3px] rounded-full bg-[#CDA533]/35 animate-pulse-hard-ring"></div>
 
           <button
+            type="button"
             onClick={() => setIsOpen(!isOpen)}
+            aria-label="Liên hệ nhanh"
             className={cn(
-              "relative flex flex-col items-center justify-center w-16 h-16 rounded-full cursor-pointer",
-              "bg-gradient-to-r from-[#cda533] to-[#b88e22] hover:from-[#e3b944] hover:to-[#cda533]",
-              "text-white shadow-[0_10px_25px_rgba(205,165,51,0.4)]",
+              "relative flex flex-col items-center justify-center w-12 h-12 md:w-14 md:h-14 rounded-full cursor-pointer opacity-90 hover:opacity-100",
+              "bg-gradient-to-r from-[#CDA533] to-[#B89124] hover:from-[#e3b944] hover:to-[#CDA533]",
+              "text-[#1A2D25] shadow-[0_8px_20px_rgba(205,165,51,0.38)]",
               "transition-all duration-300 hover:scale-105 active:scale-95",
             )}
             title="Liên hệ nhanh"
           >
             {isOpen ? (
-              <X size={24} className="transition-transform duration-300" />
+              <X size={20} className="transition-transform duration-300" />
             ) : (
               <>
                 <MessageSquareText
-                  size={20}
-                  className="animate-tada-hard mb-0.5"
+                  size={18}
+                  className="animate-tada-hard md:mb-0.5"
                 />
-                <span className="text-[10px] font-extrabold tracking-wider leading-none uppercase antialiased drop-shadow-sm">
-                  Contact
+                <span className="hidden md:block text-[9px] font-extrabold tracking-wide leading-none uppercase antialiased">
+                  Liên hệ
                 </span>
               </>
             )}

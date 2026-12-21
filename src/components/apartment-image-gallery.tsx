@@ -9,12 +9,24 @@ const ImageLightbox = dynamic(() => import("@/components/image-lightbox"), {
   ssr: false,
 });
 
+import { Images, Video, LayoutTemplate } from "lucide-react";
+
 type ApartmentImageGalleryProps = {
   imageUrls: string[];
   apartmentCode?: string;
+  videoUrl?: string;
+  floorPlanUrl?: string;
   onLightboxChange?: (isOpen: boolean) => void;
   children?: React.ReactNode;
 };
+
+const BENTO_ROOM_LABELS = [
+  "Ảnh thực tế chính",
+  "Góc phòng 2",
+  "Góc phòng 3",
+  "Góc phòng 4",
+  "Góc phòng 5",
+];
 
 const TAP_MAX_MS = 400;
 const TAP_MAX_MOVE = 12;
@@ -22,9 +34,12 @@ const TAP_MAX_MOVE = 12;
 export default function ApartmentImageGallery({
   imageUrls,
   apartmentCode,
+  videoUrl,
+  floorPlanUrl,
   onLightboxChange,
   children,
 }: ApartmentImageGalleryProps) {
+  const [activeMediaTab, setActiveMediaTab] = useState<"photos" | "video" | "floorplan">("photos");
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [lightboxMounted, setLightboxMounted] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState(0);
@@ -121,11 +136,80 @@ export default function ApartmentImageGallery({
     if (touchActiveRef.current) gestureRef.current.moved = true;
   };
 
+  const hasExtraMedia = Boolean(videoUrl?.trim() || floorPlanUrl?.trim());
+
   if (!imageUrls || imageUrls.length === 0) return null;
 
   return (
     <>
-      <div className="relative group overflow-hidden md:rounded-[2rem]">
+      <div className="space-y-3">
+        {hasExtraMedia && (
+          <div className="flex flex-wrap items-center gap-2 px-4 md:px-0">
+            <button
+              type="button"
+              onClick={() => setActiveMediaTab("photos")}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors",
+                activeMediaTab === "photos"
+                  ? "border-[#2D4A3E] bg-[#2D4A3E] text-white"
+                  : "border-stone-200 bg-white text-stone-700 hover:border-[#CDA533]",
+              )}
+            >
+              <Images className="h-3.5 w-3.5" />
+              Ảnh thực tế ({imageUrls.length})
+            </button>
+            {videoUrl?.trim() && (
+              <button
+                type="button"
+                onClick={() => setActiveMediaTab("video")}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors",
+                  activeMediaTab === "video"
+                    ? "border-[#2D4A3E] bg-[#2D4A3E] text-white"
+                    : "border-stone-200 bg-white text-stone-700 hover:border-[#CDA533]",
+                )}
+              >
+                <Video className="h-3.5 w-3.5" />
+                Video thực tế
+              </button>
+            )}
+            {floorPlanUrl?.trim() && (
+              <button
+                type="button"
+                onClick={() => setActiveMediaTab("floorplan")}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors",
+                  activeMediaTab === "floorplan"
+                    ? "border-[#2D4A3E] bg-[#2D4A3E] text-white"
+                    : "border-stone-200 bg-white text-stone-700 hover:border-[#CDA533]",
+                )}
+              >
+                <LayoutTemplate className="h-3.5 w-3.5" />
+                Mặt bằng
+              </button>
+            )}
+          </div>
+        )}
+
+        {activeMediaTab === "video" && videoUrl?.trim() ? (
+          <div className="relative aspect-video w-full overflow-hidden bg-black md:rounded-3xl">
+            <video
+              src={videoUrl}
+              controls
+              playsInline
+              className="h-full w-full object-contain"
+            />
+          </div>
+        ) : activeMediaTab === "floorplan" && floorPlanUrl?.trim() ? (
+          <div className="relative aspect-[16/10] w-full overflow-hidden border border-stone-200 bg-[#F7F8F5] md:rounded-3xl">
+            <img
+              src={floorPlanUrl}
+              alt="Mặt bằng thiết kế căn hộ"
+              className="h-full w-full object-contain"
+            />
+          </div>
+        ) : (
+      <div className="relative group overflow-hidden md:rounded-3xl">
         <div className="relative md:hidden">
           {!hasLoadedAnyImage && (
             <div
@@ -168,12 +252,12 @@ export default function ApartmentImageGallery({
           </div>
         </div>
 
-        <div className="relative hidden md:grid grid-cols-4 grid-rows-2 gap-2 h-[480px]">
+        <div className="relative hidden md:grid grid-cols-4 grid-rows-2 gap-2 aspect-[16/7] max-h-[480px] w-full">
           {imageUrls.slice(0, 5).map((url, idx) => (
             <div
               key={`${url}-${idx}`}
               className={cn(
-                "relative cursor-pointer overflow-hidden bg-gray-200 hover:brightness-90 transition-all duration-500",
+                "relative cursor-pointer overflow-hidden bg-gray-200 hover:brightness-95 transition-all duration-300",
                 idx === 0 ? "col-span-2 row-span-2" : "col-span-1 row-span-1",
               )}
               onPointerDown={rememberGestureStart}
@@ -182,7 +266,7 @@ export default function ApartmentImageGallery({
             >
               <Image
                 src={url}
-                alt={`Apartment photo ${idx + 1}`}
+                alt={`${BENTO_ROOM_LABELS[idx] || `Ảnh căn hộ ${idx + 1}`}`}
                 fill
                 sizes={idx === 0 ? "(max-width: 1024px) 100vw, 50vw" : "25vw"}
                 quality={60}
@@ -194,9 +278,12 @@ export default function ApartmentImageGallery({
                 className="object-cover [-webkit-touch-callout:default]"
                 style={{ WebkitTouchCallout: "default" }}
               />
+              <span className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 rounded-full bg-[#182922]/75 px-2.5 py-0.5 text-[11px] font-medium text-white backdrop-blur-xs">
+                {BENTO_ROOM_LABELS[idx] || `Ảnh ${idx + 1}`}
+              </span>
               {idx === 4 && imageUrls.length > 5 && (
-                <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1 bg-black/45 px-4 text-center text-white backdrop-blur-[2px] pointer-events-none">
-                  <span className="rounded-full border border-white/30 bg-black/35 px-4 py-1.5 text-sm font-semibold tracking-tight text-white shadow-sm">
+                <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1 bg-[#182922]/55 px-4 text-center text-white backdrop-blur-[2px] pointer-events-none">
+                  <span className="rounded-full border border-[#CDA533]/60 bg-[#182922]/80 px-4 py-1.5 text-sm font-semibold tracking-tight text-white shadow-sm">
                     Xem thêm {imageUrls.length - 5} ảnh
                   </span>
                 </div>
@@ -206,6 +293,8 @@ export default function ApartmentImageGallery({
         </div>
 
         {children}
+      </div>
+        )}
       </div>
 
       {lightboxMounted && (

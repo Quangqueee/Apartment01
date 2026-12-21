@@ -7,13 +7,12 @@ import {
 import Header from "@/components/header";
 import Footer from "@/components/footer";
 import SortControls from "@/components/sort-controls";
-import SearchSidebar from "@/components/search-sidebar";
 import SearchMobileBar from "@/components/search-mobile-bar";
 import SearchTopBar from "@/components/search-top-bar";
 import SearchFilterTags from "@/components/search-filter-tags";
 import SearchPagination from "@/components/search-pagination";
 import DesktopScrollTop from "@/components/desktop-scroll-top";
-import ApartmentCard from "@/components/apartment-card";
+import SearchSplitLayout from "@/components/search-split-layout";
 import CustomRequestForm from "@/components/custom-request-form";
 import { APARTMENT_CATEGORIES } from "@/lib/constants";
 import { normalizeAvailabilityFilter } from "@/lib/apartment-availability";
@@ -99,6 +98,8 @@ export default async function SearchResults({
   const availableParam = availabilityFilter === "any" ? "" : availabilityFilter;
   const tags = toParamString(searchParams.tags);
   const sort = toParamString(searchParams.sort);
+  const viewParam = toParamString(searchParams.view);
+  const initialViewMode: "list" | "map" = viewParam === "map" ? "map" : "list";
   const cursor = toParamString(searchParams.cursor);
   const before = toParamString(searchParams.before);
   const requestedPage = Math.max(
@@ -179,44 +180,24 @@ export default async function SearchResults({
       </Suspense>
 
       <main className="flex-1 overflow-x-clip">
+        {/* Bố cục Split-View chuẩn Baymard: thanh lọc ngang trên + danh sách trái + bản đồ giá phải */}
         <section className="mx-auto w-full max-w-[1920px] overflow-x-clip px-4 py-5 lg:px-8 md:py-6">
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-[288px_minmax(0,1fr)] xl:gap-8">
-            <aside className="hidden lg:block">
-              <div className="sticky top-[calc(var(--site-header-height)+1rem)] max-h-[calc(100dvh-var(--site-header-height)-2rem)] overflow-x-hidden overflow-y-auto rounded-2xl border border-stone-200/80 bg-[#faf9f6] p-4">
-                <Suspense fallback={null}>
-                  <SearchSidebar
-                    hideTopQuery
-                    hideDistricts
-                    autoApply
-                    className="min-h-0"
-                    categoryCounts={categoryCounts}
-                  />
-                </Suspense>
-              </div>
-            </aside>
+          <div className="min-w-0">
+            <SearchResultsHeading
+              title={headingTitle}
+              totalResults={totalResults}
+              shownStart={shownStart}
+              shownEnd={shownEnd}
+            />
+            <Suspense fallback={null}>
+              <SearchFilterTags />
+            </Suspense>
 
-            <div className="min-w-0 overflow-x-hidden">
-              <SearchResultsHeading
-                title={headingTitle}
-                totalResults={totalResults}
-                shownStart={shownStart}
-                shownEnd={shownEnd}
-              />
-              <Suspense fallback={null}>
-                <SearchFilterTags />
-              </Suspense>
-              {apartments.length > 0 ? (
-                <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:gap-7 2xl:grid-cols-4">
-                  {apartments.map((apartment, index) => (
-                    <ApartmentCard
-                      key={apartment.id}
-                      apartment={apartment}
-                      imagePriority={index < 2}
-                    />
-                  ))}
-                </div>
-              ) : (
-                <div className="flex h-56 flex-col items-center justify-center rounded-2xl border border-dashed border-stone-200 bg-[#faf9f6]/60 text-center px-4">
+            <SearchSplitLayout
+              apartments={apartments}
+              initialViewMode={initialViewMode}
+              emptyNode={
+                <div className="flex h-56 flex-col items-center justify-center rounded-2xl border border-dashed border-stone-200 bg-[#faf9f6]/60 px-4 text-center">
                   <h2 className="font-headline text-2xl text-stone-900">
                     Không tìm thấy căn hộ nào
                   </h2>
@@ -224,40 +205,40 @@ export default async function SearchResults({
                     Hãy thử thay đổi bộ lọc hoặc gửi nhu cầu để nhận 5 căn phù hợp qua Zalo.
                   </p>
                 </div>
-              )}
+              }
+            />
 
-              {apartments.length <= 3 && (
-                <CustomRequestForm
-                  variant="prominent"
-                  defaultDistrict={selectedDistricts[0] || ""}
-                  className="mt-6"
-                />
-              )}
-
-              <SearchPagination
-                placement="bottom"
-                currentPage={currentPage}
-                totalPages={totalPages}
-                nextCursor={nextCursor}
-                prevAnchor={apartments[0]?.id ?? null}
-                query={query}
-                district={district}
-                category={category}
-                price={price}
-                roomType={roomType}
-                available={availableParam}
-                tags={tags}
-                sort={sort}
+            {apartments.length <= 3 && (
+              <CustomRequestForm
+                variant="prominent"
+                defaultDistrict={selectedDistricts[0] || ""}
+                className="mt-6"
               />
+            )}
 
-              {apartments.length > 3 && (
-                <CustomRequestForm
-                  variant="compact"
-                  defaultDistrict={selectedDistricts[0] || ""}
-                  className="mt-8"
-                />
-              )}
-            </div>
+            <SearchPagination
+              placement="bottom"
+              currentPage={currentPage}
+              totalPages={totalPages}
+              nextCursor={nextCursor}
+              prevAnchor={apartments[0]?.id ?? null}
+              query={query}
+              district={district}
+              category={category}
+              price={price}
+              roomType={roomType}
+              available={availableParam}
+              tags={tags}
+              sort={sort}
+            />
+
+            {apartments.length > 3 && (
+              <CustomRequestForm
+                variant="compact"
+                defaultDistrict={selectedDistricts[0] || ""}
+                className="mt-8"
+              />
+            )}
           </div>
         </section>
       </main>

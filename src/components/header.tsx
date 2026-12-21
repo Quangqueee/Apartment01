@@ -199,13 +199,13 @@ function LanguageSwitchPlaceholder({ className }: { className?: string }) {
       >
         VI
       </span>
-      <span
-        className="cursor-not-allowed px-2 py-0.5 text-white/60"
-        title="Phiên bản tiếng Anh sắp ra mắt"
-        aria-disabled="true"
+      <Link
+        href="/en"
+        className="rounded-full px-2 py-0.5 text-white/75 transition-colors hover:bg-white/10 hover:text-white"
+        title="English version (coming soon)"
       >
         EN
-      </span>
+      </Link>
     </div>
   );
 }
@@ -231,7 +231,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
   const canAccessAdminPanel =
     userRole === "admin" || userRole === "director" || userRole === "agent";
   const isAdminOrDirector = userRole === "admin" || userRole === "director";
-  const savedCount = favoriteIds.length;
+  const savedCount = Array.isArray(favoriteIds) ? favoriteIds.length : 0;
 
   useEffect(() => {
     setIsMobileMenuOpen(false);
@@ -390,7 +390,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                 Bản đồ
               </Link>
               <DistrictNav label="Theo Quận" tone="light" />
-              <Link href={SITE_PATHS.faq} className={navLinkClass(SITE_PATHS.faq)}>
+              <Link href="/cam-nang" className={navLinkClass("/cam-nang")}>
                 Cẩm nang
               </Link>
               <Link
@@ -556,7 +556,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                   onNavigate={() => setIsMobileMenuOpen(false)}
                 />
                 <MobileNavLink
-                  href={SITE_PATHS.faq}
+                  href="/cam-nang"
                   icon={CircleHelp}
                   label="Cẩm nang"
                   onClick={() => setIsMobileMenuOpen(false)}
