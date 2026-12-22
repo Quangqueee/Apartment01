@@ -108,7 +108,7 @@ import {
   useRef,
   useCallback,
 } from "react";
-import { formatDate } from "@/lib/utils";
+import { formatDate, formatRelativeTime, timestampSeconds } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
 import {
   Tooltip,
@@ -2049,11 +2049,13 @@ export default function ApartmentsPage() {
                   ROOM_TYPES.find((r) => r.value === apt.roomType)?.label ||
                   apt.roomType ||
                   "";
-                const updatedLabel = formatDate(
-                  apt.updatedAt && apt.updatedAt.seconds > 0
-                    ? apt.updatedAt
-                    : apt.createdAt,
-                );
+                const updatedSource = timestampSeconds(apt.updatedAt)
+                  ? apt.updatedAt
+                  : apt.createdAt;
+                const updatedExactDate = formatDate(updatedSource);
+                const updatedRelative = formatRelativeTime(updatedSource);
+                const updatedLabel =
+                  updatedRelative !== "N/A" ? updatedRelative : updatedExactDate;
                 const isExplicitCategory = Boolean(
                   apt.category &&
                     APARTMENT_CATEGORIES.some((c) => c.value === apt.category),
@@ -2162,7 +2164,14 @@ export default function ApartmentsPage() {
                               </span>
                             )}
                             {updatedLabel && (
-                              <span className="ml-auto text-stone-400 tabular-nums">
+                              <span
+                                className="ml-auto text-stone-400 tabular-nums"
+                                title={
+                                  updatedExactDate
+                                    ? `Cập nhật: ${updatedExactDate}`
+                                    : undefined
+                                }
+                              >
                                 {updatedLabel}
                               </span>
                             )}

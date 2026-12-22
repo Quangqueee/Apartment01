@@ -96,3 +96,31 @@ test("6. parses street-only address and empty address falls back to district", (
     { query: "Cầu Giấy, Hà Nội, Việt Nam", precision: "district" },
   ]);
 });
+
+test("7. cleans '/?' and '/ ?' junk patterns into alley/sub-alley queries", () => {
+  const q1 = buildGeocodeQueries("279/? ĐỘI CẤN", "Ba Đình");
+  assert.equal(q1[0].query, "Ngõ 279 ĐỘI CẤN, Ba Đình, Hà Nội, Việt Nam");
+  assert.equal(q1[0].precision, "alley");
+
+  const q2 = buildGeocodeQueries("14/ ? NGUYỄN LÂN", "Thanh Xuân");
+  assert.equal(q2[0].query, "Ngõ 14 NGUYỄN LÂN, Thanh Xuân, Hà Nội, Việt Nam");
+  assert.equal(q2[0].precision, "alley");
+
+  const q3 = buildGeocodeQueries("285/35/? Đội Cấn", "Ba Đình");
+  assert.equal(q3[0].query, "Ngách 35, Ngõ 285 Đội Cấn, Ba Đình, Hà Nội, Việt Nam");
+  assert.equal(q3[0].precision, "sub_alley");
+});
+
+test("8. prefixes 'Phố' for streets sharing a district name like Sơn Tây in Ba Đình", () => {
+  const q1 = buildGeocodeQueries("Sơn Tây", "Ba Đình");
+  assert.equal(q1[0].query, "Phố Sơn Tây, Ba Đình, Hà Nội, Việt Nam");
+  assert.equal(q1[0].precision, "street");
+
+  const q2 = buildGeocodeQueries("15 Sơn Tây", "Ba Đình");
+  assert.equal(q2[0].query, "15 Phố Sơn Tây, Ba Đình, Hà Nội, Việt Nam");
+  assert.equal(q2[0].precision, "exact");
+  assert.equal(q2[2].query, "Phố Sơn Tây, Ba Đình, Hà Nội, Việt Nam");
+
+  const q3 = buildGeocodeQueries("Sơn Tây, Ba Đình");
+  assert.equal(q3[0].query, "Phố Sơn Tây, Ba Đình, Hà Nội, Việt Nam");
+});

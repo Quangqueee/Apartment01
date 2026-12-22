@@ -43,8 +43,9 @@ function Calendar({
         ),
         day_range_end: "day-range-end",
         day_selected:
-          "bg-primary text-primary-foreground hover:bg-primary hover:text-primary-foreground focus:bg-primary focus:text-primary-foreground",
-        day_today: "bg-accent text-accent-foreground",
+          "!bg-[#2D4A3E] !text-white font-bold hover:!bg-[#243D33] hover:!text-white focus:!bg-[#2D4A3E] focus:!text-white",
+        day_today:
+          "border border-[#CDA533] bg-[#FAF7EE] font-bold text-[#2D4A3E] hover:bg-[#F3ECD6] aria-selected:border-[#2D4A3E] aria-selected:!bg-[#2D4A3E] aria-selected:!text-white",
         day_outside:
           "day-outside text-muted-foreground aria-selected:bg-accent/50 aria-selected:text-muted-foreground",
         day_disabled: "text-muted-foreground opacity-50",

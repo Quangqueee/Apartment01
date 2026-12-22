@@ -107,6 +107,189 @@ export function isValidHanoiCoords(
   );
 }
 
+export interface DistrictBounds {
+  minLat: number;
+  maxLat: number;
+  minLng: number;
+  maxLng: number;
+}
+
+/**
+ * Vùng bao an toàn (bounding box) theo quận/huyện Hà Nội (nới ~1.2km quanh ranh giới tĩnh
+ * để không loại nhầm các tuyến phố giáp ranh giữa 2 quận).
+ */
+export const HANOI_DISTRICT_BOUNDS: Record<string, DistrictBounds> = {
+  "ba dinh": { minLat: 21.013, maxLat: 21.058, minLng: 105.79, maxLng: 105.86 },
+  "hoan kiem": { minLat: 21.007, maxLat: 21.05, minLng: 105.83, maxLng: 105.876 },
+  "dong da": { minLat: 20.988, maxLat: 21.036, minLng: 105.791, maxLng: 105.853 },
+  "hai ba trung": { minLat: 20.981, maxLat: 21.032, minLng: 105.83, maxLng: 105.892 },
+  "tay ho": { minLat: 21.026, maxLat: 21.107, minLng: 105.782, maxLng: 105.867 },
+  "cau giay": { minLat: 20.995, maxLat: 21.066, minLng: 105.758, maxLng: 105.815 },
+  "thanh xuan": { minLat: 20.967, maxLat: 21.017, minLng: 105.778, maxLng: 105.845 },
+  "nam tu liem": { minLat: 20.97, maxLat: 21.058, minLng: 105.712, maxLng: 105.799 },
+  "bac tu liem": { minLat: 21.025, maxLat: 21.115, minLng: 105.704, maxLng: 105.805 },
+  "hoang mai": { minLat: 20.936, maxLat: 21.009, minLng: 105.811, maxLng: 105.91 },
+  "long bien": { minLat: 20.985, maxLat: 21.095, minLng: 105.846, maxLng: 105.957 },
+  "ha dong": { minLat: 20.925, maxLat: 20.999, minLng: 105.709, maxLng: 105.819 },
+  "thanh tri": { minLat: 20.895, maxLat: 20.98, minLng: 105.78, maxLng: 105.905 },
+  "gia lam": { minLat: 20.945, maxLat: 21.095, minLng: 105.89, maxLng: 106.035 },
+  "hoai duc": { minLat: 20.96, maxLat: 21.09, minLng: 105.64, maxLng: 105.765 },
+  "dong anh": { minLat: 21.06, maxLat: 21.22, minLng: 105.76, maxLng: 105.94 },
+};
+
+const KNOWN_FALLBACK_CENTROIDS: GeoPoint[] = [
+  HANOI_DEFAULT_CENTER,
+  // Các tọa độ tâm TP Hà Nội phổ biến do Geoapify / OSM / Google trả về khi fallback
+  { lat: 21.02945, lng: 105.854444 },
+  { lat: 21.028333, lng: 105.854041 },
+  { lat: 21.028511, lng: 105.854167 },
+  { lat: 21.027764, lng: 105.83416 },
+  { lat: 21.028511, lng: 105.804817 },
+  { lat: 21.0245, lng: 105.84117 },
+  // Tâm quận do Geoapify trả về (phát hiện qua --audit-bad)
+  { lat: 21.02009, lng: 105.83097 }, // Đống Đa
+  { lat: 21.06895, lng: 105.81053 }, // Tây Hồ
+  { lat: 21.03652, lng: 105.82684 }, // Ba Đình
+  { lat: 21.029216, lng: 105.803363 }, // Cầu Giấy
+  { lat: 20.99472, lng: 105.79977 }, // Thanh Xuân
+  ...Object.values(DISTRICT_CENTERS),
+];
+
+const CENTROID_TOLERANCE_DEG = 0.00025; // ~25–30m
+
+function normalizeDistrictKey(district?: string | null): string {
+  if (!district) return "";
+  return district
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "d")
+    .toLowerCase()
+    .trim()
+    .replace(/^(?:quan|huyen|thi\s+xa|tx\.?|q\.?)\s+/, "")
+    .replace(/\s+/g, " ");
+}
+
+/**
+ * Kiểm tra tọa độ có nằm trong bounding box an toàn của quận ghi trên căn hộ hay không.
+ * Nếu thiếu tên quận hoặc chưa khai báo bounding box -> trả true (không chặn oan).
+ */
+export function isWithinDistrictBounds(
+  lat: number,
+  lng: number,
+  district?: string | null,
+): boolean {
+  const key = normalizeDistrictKey(district);
+  if (!key) return true;
+  const bounds = HANOI_DISTRICT_BOUNDS[key];
+  if (!bounds) return true;
+  return (
+    lat >= bounds.minLat &&
+    lat <= bounds.maxLat &&
+    lng >= bounds.minLng &&
+    lng <= bounds.maxLng
+  );
+}
+
+/**
+ * Phát hiện tọa độ trùng khít tâm Hà Nội hoặc tâm quận fallback (~25–30m).
+ */
+export function isCentroidFallbackCoords(lat: number, lng: number): boolean {
+  for (let i = 0; i < KNOWN_FALLBACK_CENTROIDS.length; i += 1) {
+    const c = KNOWN_FALLBACK_CENTROIDS[i];
+    if (
+      Math.abs(lat - c.lat) <= CENTROID_TOLERANCE_DEG &&
+      Math.abs(lng - c.lng) <= CENTROID_TOLERANCE_DEG
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const PRECISE_GEO_LEVELS = new Set(["exact", "sub_alley", "alley", "street"]);
+
+const COARSE_GEO_LEVELS = new Set([
+  "district",
+  "city",
+  "province",
+  "county",
+  "state",
+  "country",
+  "postcode",
+  "fallback",
+  "approximate",
+  "match_by_city_or_disrict",
+  "match_by_city_or_district",
+  "match_by_country_or_state",
+  "match_by_postcode",
+]);
+
+export type InternalGeoRejectReason =
+  | "missing_geo"
+  | "invalid_coords"
+  | "missing_precision"
+  | "coarse_precision"
+  | "city_or_district_centroid"
+  | "out_of_district_bounds";
+
+export function diagnoseInternalGeo(
+  rawGeo: unknown,
+  district?: string | null,
+): { valid: boolean; reason?: InternalGeoRejectReason } {
+  if (!rawGeo || typeof rawGeo !== "object") {
+    return { valid: false, reason: "missing_geo" };
+  }
+  const geo = rawGeo as Record<string, unknown>;
+  if (!isValidHanoiCoords(geo.lat, geo.lng)) {
+    return { valid: false, reason: "invalid_coords" };
+  }
+
+  const lat = geo.lat as number;
+  const lng = geo.lng as number;
+
+  if (typeof geo.source === "string" && geo.source.trim().toLowerCase() === "manual") {
+    return { valid: true };
+  }
+
+  const rawPrecision =
+    typeof geo.precision === "string" ? geo.precision.trim().toLowerCase() : "";
+  if (!rawPrecision) {
+    return { valid: false, reason: "missing_precision" };
+  }
+  if (COARSE_GEO_LEVELS.has(rawPrecision) || !PRECISE_GEO_LEVELS.has(rawPrecision)) {
+    return { valid: false, reason: "coarse_precision" };
+  }
+
+  const extraLevels = [geo.geocodeAccuracy, geo.matchType, geo.resultType];
+  for (const raw of extraLevels) {
+    if (typeof raw === "string" && COARSE_GEO_LEVELS.has(raw.trim().toLowerCase())) {
+      return { valid: false, reason: "coarse_precision" };
+    }
+  }
+
+  if (isCentroidFallbackCoords(lat, lng)) {
+    return { valid: false, reason: "city_or_district_centroid" };
+  }
+
+  if (district && !isWithinDistrictBounds(lat, lng, district)) {
+    return { valid: false, reason: "out_of_district_bounds" };
+  }
+
+  return { valid: true };
+}
+
+/**
+ * Chỉ chấp nhận tọa độ thật mức đường / ngõ / ngách / chính xác cho Bản đồ nội bộ.
+ * Loại bỏ mọi tọa độ thiếu precision, fallback mức quận/thành phố, trùng tâm hoặc lệch quận.
+ */
+export function isPreciseInternalGeo(
+  rawGeo: unknown,
+  district?: string | null,
+): rawGeo is { lat: number; lng: number } {
+  return diagnoseInternalGeo(rawGeo, district).valid;
+}
+
 function applyStableOffset(
   baseLat: number,
   baseLng: number,

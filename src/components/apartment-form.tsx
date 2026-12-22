@@ -44,7 +44,8 @@ import {
   ROOM_TYPES,
   normalizeApartmentCategory,
 } from "@/lib/constants";
-import { Apartment, ApartmentPricingBreakdown, ApartmentStatus, FeatureTag, FeeFieldKey, PricingSource } from "@/lib/types";
+import { Apartment, ApartmentGeo, ApartmentPricingBreakdown, ApartmentStatus, FeatureTag, FeeFieldKey, PricingSource } from "@/lib/types";
+import { parseGoogleMapsCoords } from "@/lib/parse-google-maps-coords";
 import { ApartmentFeePanel, type FeeValuesState } from "@/components/apartment-fee-panel";
 import {
   extractFeesFromSeoContent,
@@ -91,6 +92,8 @@ import {
   CheckCircle2,
   GripVertical,
   ArrowRight,
+  MapPin,
+  ExternalLink,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 
@@ -525,6 +528,18 @@ export default function ApartmentForm({
   const [isGeneratingAi, setIsGeneratingAi] = useState(false);
   const [customAiPrompt, setCustomAiPrompt] = useState("");
   const [actualLandlordPhone, setActualLandlordPhone] = useState("");
+  const [geoInput, setGeoInput] = useState<string>(() =>
+    apartment?.geo &&
+    Number.isFinite(apartment.geo.lat) &&
+    Number.isFinite(apartment.geo.lng)
+      ? `${apartment.geo.lat}, ${apartment.geo.lng}`
+      : "",
+  );
+  const [geoDirty, setGeoDirty] = useState(false);
+  const parsedGeo = useMemo(
+    () => (geoInput.trim() ? parseGoogleMapsCoords(geoInput) : null),
+    [geoInput],
+  );
   const [pricingSource, setPricingSource] = useState<PricingSource | undefined>(
     apartment?.pricingSource,
   );
@@ -1496,11 +1511,27 @@ export default function ApartmentForm({
           normalizedActualPhone = checkedActual.normalized;
         }
         const { imageUrlsJson: _imageUrlsJson, ...adminFields } = adminPayload;
+        let manualGeo: ApartmentGeo | undefined;
+        if ((geoDirty || !apartment?.id) && geoInput.trim()) {
+          if (parsedGeo && !parsedGeo.ok) {
+            throw new Error(parsedGeo.error);
+          }
+          if (parsedGeo?.ok) {
+            manualGeo = {
+              lat: parsedGeo.lat,
+              lng: parsedGeo.lng,
+              precision: "exact",
+              source: "manual",
+              updatedAt: new Date().toISOString(),
+            };
+          }
+        }
         if (!apartment?.id) createRequestIdRef.current ||= crypto.randomUUID();
         createdAdminResult = await saveAdminApartmentClient(
           {
             ...adminFields,
             imageUrls: uploadedUrls,
+            ...(manualGeo ? { geo: manualGeo } : {}),
             ...(!apartment?.id && isDirector && normalizedActualPhone
               ? { actualLandlordPhone: normalizedActualPhone }
               : {}),
@@ -2429,6 +2460,46 @@ export default function ApartmentForm({
                       </FormItem>
                     )}
                   />
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="apartment-manual-geo"
+                      className="flex items-center gap-1.5 text-sm font-medium leading-none text-gray-900"
+                    >
+                      <MapPin className="h-3.5 w-3.5 text-[#2D4A3E]" />
+                      Tọa độ bản đồ (Google Maps)
+                    </label>
+                    <Input
+                      id="apartment-manual-geo"
+                      value={geoInput}
+                      onChange={(e) => {
+                        setGeoInput(e.target.value);
+                        setGeoDirty(true);
+                      }}
+                      placeholder="Dán tọa độ hoặc link Google Maps (tùy chọn, không tốn API)"
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      Chuột phải lên vị trí trên Google Maps → bấm vào số tọa độ để copy rồi dán vào đây.
+                    </p>
+                    {parsedGeo?.ok && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs text-emerald-800">
+                        <span className="font-medium tabular-nums">
+                          Lat: {parsedGeo.lat} · Lng: {parsedGeo.lng}
+                        </span>
+                        <a
+                          href={`https://www.google.com/maps?q=${parsedGeo.lat},${parsedGeo.lng}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-semibold text-emerald-900 underline-offset-2 hover:underline"
+                        >
+                          Kiểm tra trên Google Maps
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      </div>
+                    )}
+                    {parsedGeo && !parsedGeo.ok && geoInput.trim() && (
+                      <p className="text-xs font-medium text-red-600">{parsedGeo.error}</p>
+                    )}
+                  </div>
                   <FormField
                     control={form.control}
                     name="landlordPhoneNumber"

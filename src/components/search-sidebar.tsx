@@ -12,6 +12,7 @@ import type { ApartmentCategory } from "@/lib/types";
 import {
   buildSearchHref,
   districtFromPathname,
+  parseDistrictParam,
 } from "@/lib/districts";
 import {
   parsePriceInput,
@@ -86,8 +87,7 @@ export default function SearchSidebar({
 
     setQuery(searchParams.get("query") || "");
     setCategories(searchParams.get("category")?.split(",").filter(Boolean) || []);
-    const fromQuery =
-      searchParams.get("district")?.split(",").filter(Boolean) || [];
+    const fromQuery = parseDistrictParam(searchParams.getAll("district"));
     const fromPath = districtFromPathname(pathname);
     setDistricts(
       fromQuery.length > 0 ? fromQuery : fromPath ? [fromPath] : [],
@@ -110,8 +110,9 @@ export default function SearchSidebar({
     const hasPriceFilter =
       normalizedMin > PRICE_FILTER_MIN || normalizedMax !== null;
 
-    const currentUrlDistricts =
-      searchParams.get("district")?.split(",").filter(Boolean) || [];
+    const currentUrlDistricts = parseDistrictParam(
+      searchParams.getAll("district"),
+    );
     const fromPath = districtFromPathname(pathname);
     const effectiveDistricts = hideDistricts
       ? currentUrlDistricts.length > 0
@@ -169,8 +170,9 @@ export default function SearchSidebar({
       hideQuery || hideTopQuery
         ? (searchParams.get("query") || "").trim()
         : "";
-    const currentUrlDistricts =
-      searchParams.get("district")?.split(",").filter(Boolean) || [];
+    const currentUrlDistricts = parseDistrictParam(
+      searchParams.getAll("district"),
+    );
     const fromPath = districtFromPathname(pathname);
     const keptDistricts = hideDistricts
       ? currentUrlDistricts.length > 0
@@ -328,9 +330,23 @@ export default function SearchSidebar({
         <>
           <hr className="border-stone-200/70" />
           <div className="space-y-2">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
-              Khu vực
-            </p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
+                Khu vực
+              </p>
+              {districts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDistricts([]);
+                    if (autoApply) navigateWith({ ...currentSnapshot(), districts: [] });
+                  }}
+                  className="text-[11px] font-semibold text-[#2D4A3E] underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D4A3E]/50"
+                >
+                  Xóa chọn
+                </button>
+              )}
+            </div>
             {hideQuery ? (
               <div className="flex flex-wrap gap-2 overflow-x-hidden">
                 {HANOI_DISTRICTS.map((district) => {

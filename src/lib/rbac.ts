@@ -81,6 +81,16 @@ export function isAdminPanelRole(role: UserRole | null | undefined): boolean {
     return role === 'admin' || role === 'director' || role === 'agent';
 }
 
+export function canAccessInternalMap(
+    user?: { role?: UserRole | string | null } | UserRole | string | null,
+): boolean {
+    const role =
+        typeof user === 'string'
+            ? user.toLowerCase()
+            : String(user?.role || '').toLowerCase();
+    return role === 'admin' || role === 'director' || role === 'agent';
+}
+
 export function isCollaborator(role: UserRole | null | undefined): boolean {
     return role === 'collaborator';
 }

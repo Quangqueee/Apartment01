@@ -527,176 +527,176 @@ export default function CustomRequestForm({
     );
   }
 
-  return (
-    <section
-      className={wrapperClass}
-      aria-label="Gửi yêu cầu tìm căn hộ theo nhu cầu"
-    >
-      {!isModal && (
-        <div className={cn("mb-4", isCompact ? "space-y-1" : "space-y-1.5")}>
-          <div className="inline-flex items-center gap-1.5 rounded-full bg-[#cda533]/15 px-3 py-1 text-xs font-bold text-[#7c5d22]">
-            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Bước 1/2 · Chỉ mất 10 giây qua Zalo</span>
-          </div>
-          <h3
-            className={cn(
-              "font-headline font-bold text-stone-900",
-              isCompact ? "text-lg sm:text-xl" : "text-xl sm:text-2xl",
-            )}
-          >
-            {isCompact
-              ? "Chưa ưng căn nào? Nhận 5 căn đúng gu qua Zalo"
-              : "Để lại SĐT & giờ xem — Nhận 5 căn phù hợp qua Zalo"}
-          </h3>
-          <p className="text-xs sm:text-sm text-stone-600 leading-relaxed">
-            Chỉ cần nhập tên, SĐT/Zalo và chọn khung giờ 1 chạm. Tiêu chí chi tiết có thể bổ sung sau.
-          </p>
-        </div>
-      )}
+  // return (
+  //   <section
+  //     className={wrapperClass}
+  //     aria-label="Gửi yêu cầu tìm căn hộ theo nhu cầu"
+  //   >
+  //     {!isModal && (
+  //       <div className={cn("mb-4", isCompact ? "space-y-1" : "space-y-1.5")}>
+  //         <div className="inline-flex items-center gap-1.5 rounded-full bg-[#cda533]/15 px-3 py-1 text-xs font-bold text-[#7c5d22]">
+  //           <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+  //           <span>Bước 1/2 · Chỉ mất 10 giây qua Zalo</span>
+  //         </div>
+  //         <h3
+  //           className={cn(
+  //             "font-headline font-bold text-stone-900",
+  //             isCompact ? "text-lg sm:text-xl" : "text-xl sm:text-2xl",
+  //           )}
+  //         >
+  //           {isCompact
+  //             ? "Chưa ưng căn nào? Nhận 5 căn đúng gu qua Zalo"
+  //             : "Để lại SĐT & giờ xem — Nhận 5 căn phù hợp qua Zalo"}
+  //         </h3>
+  //         <p className="text-xs sm:text-sm text-stone-600 leading-relaxed">
+  //           Chỉ cần nhập tên, SĐT/Zalo và chọn khung giờ 1 chạm. Tiêu chí chi tiết có thể bổ sung sau.
+  //         </p>
+  //       </div>
+  //     )}
 
-      <form onSubmit={handleSubmitStep1} className="space-y-4">
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-          <div className="space-y-1.5">
-            <label
-              htmlFor={nameInputId}
-              className="block text-xs font-bold uppercase tracking-wide text-stone-700"
-            >
-              Họ và tên
-            </label>
-            <Input
-              id={nameInputId}
-              type="text"
-              required
-              autoComplete="name"
-              placeholder="Ví dụ: Minh Anh"
-              value={name}
-              onChange={(e) => {
-                hasEditedContactRef.current = true;
-                setName(e.target.value);
-              }}
-              className="min-h-[44px] rounded-xl border-stone-300 bg-white text-base text-stone-900 placeholder:text-stone-400"
-            />
-          </div>
+  //     <form onSubmit={handleSubmitStep1} className="space-y-4">
+  //       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+  //         <div className="space-y-1.5">
+  //           <label
+  //             htmlFor={nameInputId}
+  //             className="block text-xs font-bold uppercase tracking-wide text-stone-700"
+  //           >
+  //             Họ và tên
+  //           </label>
+  //           <Input
+  //             id={nameInputId}
+  //             type="text"
+  //             required
+  //             autoComplete="name"
+  //             placeholder="Ví dụ: Minh Anh"
+  //             value={name}
+  //             onChange={(e) => {
+  //               hasEditedContactRef.current = true;
+  //               setName(e.target.value);
+  //             }}
+  //             className="min-h-[44px] rounded-xl border-stone-300 bg-white text-base text-stone-900 placeholder:text-stone-400"
+  //           />
+  //         </div>
 
-          <div className="space-y-1.5">
-            <label
-              htmlFor={phoneInputId}
-              className="block text-xs font-bold uppercase tracking-wide text-stone-700"
-            >
-              Số điện thoại / Zalo
-            </label>
-            <Input
-              id={phoneInputId}
-              type="tel"
-              inputMode="tel"
-              required
-              autoComplete="tel"
-              placeholder="09xx xxx xxx"
-              value={phone}
-              onChange={(e) => {
-                hasEditedContactRef.current = true;
-                setPhone(e.target.value);
-              }}
-              className="min-h-[44px] rounded-xl border-stone-300 bg-white text-base text-stone-900 placeholder:text-stone-400"
-            />
-          </div>
-        </div>
+  //         <div className="space-y-1.5">
+  //           <label
+  //             htmlFor={phoneInputId}
+  //             className="block text-xs font-bold uppercase tracking-wide text-stone-700"
+  //           >
+  //             Số điện thoại / Zalo
+  //           </label>
+  //           <Input
+  //             id={phoneInputId}
+  //             type="tel"
+  //             inputMode="tel"
+  //             required
+  //             autoComplete="tel"
+  //             placeholder="09xx xxx xxx"
+  //             value={phone}
+  //             onChange={(e) => {
+  //               hasEditedContactRef.current = true;
+  //               setPhone(e.target.value);
+  //             }}
+  //             className="min-h-[44px] rounded-xl border-stone-300 bg-white text-base text-stone-900 placeholder:text-stone-400"
+  //           />
+  //         </div>
+  //       </div>
 
-        <div className="space-y-2">
-          <p className="text-xs font-bold uppercase tracking-wide text-stone-700">
-            Khung giờ xem 1 chạm
-          </p>
-          <div className="grid grid-cols-3 gap-2" role="group" aria-label="Chọn ngày xem">
-            {ONE_TAP_DAY_OPTIONS.map((opt) => {
-              const active = selectedDay === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => {
-                    setSelectedDay(opt.id);
-                    const nextSlot = resolveOneTapViewingSlot(opt.id, selectedPeriod);
-                    if (nextSlot.disabled) {
-                      const fallback = ONE_TAP_PERIOD_OPTIONS.find(
-                        (p) => !resolveOneTapViewingSlot(opt.id, p.id).disabled,
-                      );
-                      if (fallback) setSelectedPeriod(fallback.id);
-                    }
-                  }}
-                  className={cn(
-                    "min-h-[42px] px-2 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap border transition-colors cursor-pointer",
-                    active
-                      ? "bg-stone-900 text-white border-stone-900 shadow-sm"
-                      : "bg-white text-stone-800 border-stone-300 hover:border-stone-400 hover:bg-stone-50",
-                  )}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-          <div className="grid grid-cols-3 gap-2" role="group" aria-label="Chọn buổi xem">
-            {ONE_TAP_PERIOD_OPTIONS.map((opt) => {
-              const slotInfo = resolveOneTapViewingSlot(selectedDay, opt.id);
-              const active = selectedPeriod === opt.id && !slotInfo.disabled;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  disabled={slotInfo.disabled}
-                  aria-pressed={active}
-                  onClick={() => setSelectedPeriod(opt.id)}
-                  className={cn(
-                    "min-h-[42px] px-2 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
-                    active
-                      ? "bg-[#9b8052] text-white border-[#9b8052] shadow-sm"
-                      : "bg-white text-stone-800 border-stone-300 hover:border-stone-400 hover:bg-stone-50",
-                  )}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+  //       <div className="space-y-2">
+  //         <p className="text-xs font-bold uppercase tracking-wide text-stone-700">
+  //           Khung giờ xem 1 chạm
+  //         </p>
+  //         <div className="grid grid-cols-3 gap-2" role="group" aria-label="Chọn ngày xem">
+  //           {ONE_TAP_DAY_OPTIONS.map((opt) => {
+  //             const active = selectedDay === opt.id;
+  //             return (
+  //               <button
+  //                 key={opt.id}
+  //                 type="button"
+  //                 aria-pressed={active}
+  //                 onClick={() => {
+  //                   setSelectedDay(opt.id);
+  //                   const nextSlot = resolveOneTapViewingSlot(opt.id, selectedPeriod);
+  //                   if (nextSlot.disabled) {
+  //                     const fallback = ONE_TAP_PERIOD_OPTIONS.find(
+  //                       (p) => !resolveOneTapViewingSlot(opt.id, p.id).disabled,
+  //                     );
+  //                     if (fallback) setSelectedPeriod(fallback.id);
+  //                   }
+  //                 }}
+  //                 className={cn(
+  //                   "min-h-[42px] px-2 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap border transition-colors cursor-pointer",
+  //                   active
+  //                     ? "bg-stone-900 text-white border-stone-900 shadow-sm"
+  //                     : "bg-white text-stone-800 border-stone-300 hover:border-stone-400 hover:bg-stone-50",
+  //                 )}
+  //               >
+  //                 {opt.label}
+  //               </button>
+  //             );
+  //           })}
+  //         </div>
+  //         <div className="grid grid-cols-3 gap-2" role="group" aria-label="Chọn buổi xem">
+  //           {ONE_TAP_PERIOD_OPTIONS.map((opt) => {
+  //             const slotInfo = resolveOneTapViewingSlot(selectedDay, opt.id);
+  //             const active = selectedPeriod === opt.id && !slotInfo.disabled;
+  //             return (
+  //               <button
+  //                 key={opt.id}
+  //                 type="button"
+  //                 disabled={slotInfo.disabled}
+  //                 aria-pressed={active}
+  //                 onClick={() => setSelectedPeriod(opt.id)}
+  //                 className={cn(
+  //                   "min-h-[42px] px-2 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
+  //                   active
+  //                     ? "bg-[#9b8052] text-white border-[#9b8052] shadow-sm"
+  //                     : "bg-white text-stone-800 border-stone-300 hover:border-stone-400 hover:bg-stone-50",
+  //                 )}
+  //               >
+  //                 {opt.label}
+  //               </button>
+  //             );
+  //           })}
+  //         </div>
+  //       </div>
 
-        <div className="overflow-hidden">
-          <TurnstileWidget
-            onToken={setTurnstileToken}
-            onExpire={() => setTurnstileToken("")}
-            resetSignal={turnstileResetSignal}
-          />
-        </div>
+  //       <div className="overflow-hidden">
+  //         <TurnstileWidget
+  //           onToken={setTurnstileToken}
+  //           onExpire={() => setTurnstileToken("")}
+  //           resetSignal={turnstileResetSignal}
+  //         />
+  //       </div>
 
-        {errorMessage && (
-          <div
-            role="alert"
-            className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800"
-          >
-            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
-            <span>{errorMessage}</span>
-          </div>
-        )}
+  //       {errorMessage && (
+  //         <div
+  //           role="alert"
+  //           className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800"
+  //         >
+  //           <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+  //           <span>{errorMessage}</span>
+  //         </div>
+  //       )}
 
-        <Button
-          type="submit"
-          disabled={isSubmitting}
-          className="w-full min-h-[48px] rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-sm sm:text-base font-bold shadow-sm transition-colors motion-reduce:transition-none gap-2"
-        >
-          {isSubmitting ? (
-            <>
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              Đang gửi yêu cầu...
-            </>
-          ) : (
-            <>
-              <Send className="h-4 w-4" aria-hidden="true" />
-              Nhận 5 căn tương tự qua Zalo
-            </>
-          )}
-        </Button>
-      </form>
-    </section>
-  );
+  //       <Button
+  //         type="submit"
+  //         disabled={isSubmitting}
+  //         className="w-full min-h-[48px] rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-sm sm:text-base font-bold shadow-sm transition-colors motion-reduce:transition-none gap-2"
+  //       >
+  //         {isSubmitting ? (
+  //           <>
+  //             <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+  //             Đang gửi yêu cầu...
+  //           </>
+  //         ) : (
+  //           <>
+  //             <Send className="h-4 w-4" aria-hidden="true" />
+  //             Nhận 5 căn tương tự qua Zalo
+  //           </>
+  //         )}
+  //       </Button>
+  //     </form>
+  //   </section>
+  // );
 }

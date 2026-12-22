@@ -12,6 +12,39 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const MAX_BATCH_SIZE = 50;
+const NORMALIZE_SELECT_FIELDS = [
+  "electricityFee",
+  "waterFee",
+  "serviceFees",
+  "internetFee",
+  "aiContent",
+  "details",
+  "pricingBreakdown",
+  "publicNumber",
+  "district",
+] as const;
+
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (
+    value !== null &&
+    typeof value === "object" &&
+    Object.getPrototypeOf(value) === Object.prototype
+  ) {
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      if (val !== undefined) {
+        out[key] = stripUndefinedDeep(val);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
 
 const postSchema = z.object({
   dryRun: z.boolean().default(true),
@@ -134,7 +167,10 @@ export async function GET(request: NextRequest) {
     const limit = Math.max(1, Math.min(MAX_BATCH_SIZE, Number.isFinite(rawLimit) ? rawLimit : 25));
     const includeNeedsReview = searchParams.get("includeNeedsReview") === "true";
 
-    const snapshot = await adminDb.collection("apartments").get();
+    const snapshot = await adminDb
+      .collection("apartments")
+      .select(...NORMALIZE_SELECT_FIELDS)
+      .get();
 
     let normalizableTotal = 0;
     let needsReviewTotal = 0;
@@ -192,7 +228,10 @@ export async function POST(request: NextRequest) {
         if (snap.exists) docs.push(snap);
       }
     } else {
-      const snapshot = await adminDb.collection("apartments").get();
+      const snapshot = await adminDb
+        .collection("apartments")
+        .select(...NORMALIZE_SELECT_FIELDS)
+        .get();
       docs.push(...snapshot.docs);
     }
 
@@ -220,7 +259,7 @@ export async function POST(request: NextRequest) {
           internetFee: item.values.internetFee,
           pricingSource: item.pricingSource,
           needsReview: item.needsReview,
-          pricingBreakdown: item.pricingBreakdown,
+          pricingBreakdown: stripUndefinedDeep(item.pricingBreakdown),
         });
       }
       await batch.commit();

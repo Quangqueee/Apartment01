@@ -34,6 +34,7 @@ import { todayVietnamIso } from "@/lib/apartment-availability";
 import type {
   AiContent,
   ApartmentCategory,
+  ApartmentGeo,
   ApartmentPricingBreakdown,
   ApartmentStatus,
   FeatureTag,
@@ -69,6 +70,7 @@ export type AdminApartmentWriteInput = {
   availabilityCheckedAt?: string;
   expectedAvailableDate?: string;
   actualLandlordPhone?: string;
+  geo?: ApartmentGeo | null;
 };
 
 export type LandlordApartmentWriteInput = {
@@ -180,6 +182,7 @@ export async function saveAdminApartmentClient(
           minimumLease: input.minimumLease || "",
           availabilityCheckedAt: input.availabilityCheckedAt || "",
           expectedAvailableDate: input.expectedAvailableDate || "",
+          ...(input.geo !== undefined ? { geo: input.geo } : {}),
           manualUnconfirmed: false,
         },
         {

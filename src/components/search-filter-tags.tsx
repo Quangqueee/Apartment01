@@ -7,6 +7,7 @@ import {
   getAvailabilityFilterLabel,
   normalizeAvailabilityFilter,
 } from "@/lib/apartment-availability";
+import { parseDistrictParam, serializeDistrictParam } from "@/lib/districts";
 import {
   parsePriceRange,
   PRICE_FILTER_MIN,
@@ -40,12 +41,13 @@ export default function SearchFilterTags() {
   const searchParams = useSearchParams();
 
   const query = searchParams.get("query") || "";
-  const categories =
-    searchParams.get("category")?.split(",").filter(Boolean) || [];
-  const districts =
-    searchParams.get("district")?.split(",").filter(Boolean) || [];
-  const roomTypes =
-    searchParams.get("roomType")?.split(",").filter(Boolean) || [];
+  const categories = Array.from(
+    new Set(searchParams.get("category")?.split(",").filter(Boolean) || []),
+  );
+  const districts = parseDistrictParam(searchParams.getAll("district"));
+  const roomTypes = Array.from(
+    new Set(searchParams.get("roomType")?.split(",").filter(Boolean) || []),
+  );
   const price = searchParams.get("price") || "";
   const availability = normalizeAvailabilityFilter(
     searchParams.get("available"),
@@ -83,11 +85,11 @@ export default function SearchFilterTags() {
       id: `district-${district}`,
       label: district,
       remove: (params) => {
-        const next = (params.get("district") || "")
-          .split(",")
-          .map((item) => item.trim())
-          .filter((item) => item && item !== district);
-        if (next.length > 0) params.set("district", next.join(","));
+        const next = parseDistrictParam(params.getAll("district")).filter(
+          (item) => item !== district,
+        );
+        const serialized = serializeDistrictParam(next);
+        if (serialized) params.set("district", serialized);
         else params.delete("district");
       },
     });
@@ -149,7 +151,8 @@ export default function SearchFilterTags() {
           key={tag.id}
           type="button"
           onClick={() => applyParams(tag.remove)}
-          className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-stone-200 bg-[#faf9f6] px-3 py-1 text-xs font-semibold text-stone-800 transition-colors hover:border-[#1B3A2F]/40 hover:bg-[#1B3A2F]/[0.06]"
+          aria-label={`Bỏ bộ lọc ${tag.label}`}
+          className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-stone-200 bg-[#faf9f6] px-3 py-1 text-xs font-semibold text-stone-800 transition-colors hover:border-[#2D4A3E]/40 hover:bg-[#2D4A3E]/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D4A3E]/50"
         >
           <span className="truncate">{tag.label}</span>
           <X className="h-3.5 w-3.5 shrink-0 text-stone-400" />

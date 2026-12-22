@@ -73,10 +73,7 @@ export default async function Home() {
           }
         />
 
-        {/* (3) Cam kết Kiểm duyệt 4 bước & PCCC */}
-        <HomeVerificationSection />
-
-        {/* (4) Lưới Căn hộ trống mới nhất (tối đa 8 thẻ chuẩn 5 lớp) */}
+        {/* (3) Lưới Căn hộ nổi bật (tối đa 8 thẻ chuẩn 5 lớp) */}
         <section
           id="apartments-list"
           aria-labelledby="latest-apartments-heading"
@@ -84,32 +81,22 @@ export default async function Home() {
         >
           <div className="container mx-auto px-4 md:px-6">
             <div className="mb-8 flex flex-col items-center justify-between gap-4 border-b border-stone-200/80 pb-5 md:flex-row md:items-end">
-              <div className="space-y-1 text-center md:text-left">
-                <p className="text-xs font-bold uppercase tracking-wider text-[#B89124]">
-                  Cập nhật liên tục hàng ngày
-                </p>
+              <div className="text-center md:text-left">
                 <h2
                   id="latest-apartments-heading"
                   className="font-headline text-2xl font-bold tracking-tight text-[#1E332A] md:text-3xl"
                 >
-                  Căn hộ trống mới nhất
+                  Căn hộ nổi bật
                 </h2>
-                <p className="text-sm font-medium text-stone-600">
-                  Hiển thị {apartments.length} căn mới xác nhận trong tổng số{" "}
-                  <span className="font-bold text-[#2D4A3E] tabular-nums">
-                    {totalResults.toLocaleString("vi-VN")} căn hộ
-                  </span>{" "}
-                  tại Hà Nội
-                </p>
               </div>
 
-              <Link
+              {/* <Link
                 href="/tim-kiem"
                 className="inline-flex shrink-0 items-center gap-2 rounded-full border border-[#2D4A3E] bg-white px-5 py-2.5 text-sm font-bold text-[#2D4A3E] transition-colors hover:bg-[#2D4A3E] hover:text-white"
               >
-                <span>Xem tất cả ({totalResults.toLocaleString("vi-VN")})</span>
+                <span>Xem tất cả</span>
                 <ArrowRight className="h-4 w-4" />
-              </Link>
+              </Link> */}
             </div>
 
             {apartments.length > 0 ? (
@@ -130,9 +117,7 @@ export default async function Home() {
                     href="/tim-kiem"
                     className="inline-flex items-center gap-2.5 rounded-full bg-[#2D4A3E] px-8 py-3.5 text-sm font-bold text-white shadow-[0_10px_28px_rgba(45,74,62,0.22)] transition-all hover:-translate-y-0.5 hover:bg-[#233B31] active:scale-95"
                   >
-                    <span>
-                      Xem tất cả {totalResults.toLocaleString("vi-VN")} căn hộ
-                    </span>
+                    <span>Xem tất cả căn hộ</span>
                     <ArrowRight className="h-4 w-4 text-[#CDA533]" />
                   </Link>
                 </div>
@@ -140,7 +125,7 @@ export default async function Home() {
             ) : (
               <div className="flex h-52 flex-col items-center justify-center rounded-2xl border border-dashed border-stone-300 bg-[#F7F8F5] text-center">
                 <p className="text-base font-bold text-[#1E332A]">
-                  Hiện đang cập nhật danh sách căn hộ trống mới nhất
+                  Hiện đang cập nhật danh sách căn hộ nổi bật
                 </p>
                 <Link
                   href="/tim-kiem"
@@ -153,12 +138,15 @@ export default async function Home() {
           </div>
         </section>
 
-        {/* (5) Lưới 8 Quận nội đô + 4 thẻ nhu cầu nhanh + banner mở bản đồ */}
+        {/* (4) Lưới 8 Quận nội đô + 4 thẻ nhu cầu nhanh + banner mở bản đồ */}
         <div className="bg-white pb-12 lg:pb-16">
           <div className="container mx-auto px-4 md:px-6">
             <FeaturedDistricts stats={districtStats} />
           </div>
         </div>
+
+        {/* (5) Cam kết Kiểm duyệt 4 bước & PCCC */}
+        <HomeVerificationSection />
 
         {/* (6) Quy trình thuê 4 bước & CTA đánh giá Google Maps */}
         <HomeProcessReviewsSection />

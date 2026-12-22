@@ -1,5 +1,7 @@
 // Dry-run by default: previews Geoapify geocoding queries without calling the API or writing to Firestore.
 // Usage:
+//   node --env-file=.env scripts/geocode-apartments.cjs --audit-bad
+//   node --env-file=.env scripts/geocode-apartments.cjs --reset-bad --project=<project_id>
 //   node scripts/geocode-apartments.cjs --limit=50
 //   node scripts/geocode-apartments.cjs --apply --project=<project_id> --limit=50 --daily-limit=2000
 const fs = require("node:fs");
@@ -18,10 +20,50 @@ const {
   getVietnamDateKey,
   hasValidApartmentGeo,
 } = loadTs(path.resolve(__dirname, "../src/lib/geoapify-geocoder.ts"));
+const { diagnoseInternalGeo, isPreciseInternalGeo } = loadTs(
+  path.resolve(__dirname, "../src/lib/hanoi-geo.ts"),
+);
 
-function parseArgValue(prefix) {
-  const match = process.argv.slice(2).find((arg) => arg.startsWith(prefix));
-  return match ? match.slice(prefix.length) : undefined;
+const isManualGeo = (geo) =>
+  Boolean(geo && typeof geo === "object" && geo.source === "manual");
+
+function loadServiceAccount() {
+  const jsonEnv = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+  if (jsonEnv) {
+    return JSON.parse(jsonEnv);
+  }
+  const candidates = [
+    process.env.FIREBASE_SERVICE_ACCOUNT_PATH,
+    process.env.GOOGLE_APPLICATION_CREDENTIALS,
+    path.resolve("serviceAccountKey.json"),
+    path.resolve("firebase-service-account.json"),
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    const resolved = path.resolve(candidate);
+    if (fs.existsSync(resolved)) {
+      return JSON.parse(fs.readFileSync(resolved, "utf8"));
+    }
+  }
+  throw new Error(
+    "Service account not found. Set FIREBASE_SERVICE_ACCOUNT_JSON, FIREBASE_SERVICE_ACCOUNT_PATH, or provide serviceAccountKey.json.",
+  );
+}
+
+function parseFlagValue(...names) {
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    for (const name of names) {
+      const prefix = `${name}=`;
+      if (arg.startsWith(prefix)) {
+        return arg.slice(prefix.length);
+      }
+      if (arg === name && i + 1 < argv.length) {
+        return argv[i + 1];
+      }
+    }
+  }
+  return undefined;
 }
 
 function readLocalQuota(stateFile, dateKey) {
@@ -51,26 +93,27 @@ function writeLocalQuota(stateFile, dateKey, usedCredits) {
 
 async function main() {
   const args = new Set(process.argv.slice(2));
-  const apply = args.has("--apply");
-  const projectArg = parseArgValue("--project=");
-  const batchLimit = Math.max(1, Number(parseArgValue("--limit=")) || 50);
+  const auditBad = args.has("--audit-bad");
+  const resetBad = !auditBad && args.has("--reset-bad");
+  const apply = !auditBad && !resetBad && args.has("--apply");
+  const projectArg = parseFlagValue("--project");
+  const rawLimit = Number(parseFlagValue("--limit", "--batch-size"));
+  const batchLimit =
+    Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : 50;
+  const rawDailyLimit = Number(parseFlagValue("--daily-limit"));
   const dailyLimit =
-    Math.max(1, Number(parseArgValue("--daily-limit=")) || 0) ||
-    getGeocodeDailyLimit();
+    Number.isFinite(rawDailyLimit) && rawDailyLimit > 0
+      ? Math.floor(rawDailyLimit)
+      : getGeocodeDailyLimit();
   const stateFile = path.resolve(
-    parseArgValue("--state-file=") || path.join(__dirname, ".geocode-quota-state.json"),
+    parseFlagValue("--state-file") || path.join(__dirname, ".geocode-quota-state.json"),
   );
 
-  const credentialPath =
-    process.env.FIREBASE_SERVICE_ACCOUNT_PATH || path.resolve("serviceAccountKey.json");
-  if (!fs.existsSync(credentialPath)) {
+  const credential = loadServiceAccount();
+  if ((apply || resetBad) && projectArg !== credential.project_id) {
     throw new Error(
-      `Service account file not found at ${credentialPath}. Set FIREBASE_SERVICE_ACCOUNT_PATH to run against Firestore.`,
+      "--apply / --reset-bad requires --project=<credential project_id>",
     );
-  }
-  const credential = JSON.parse(fs.readFileSync(credentialPath, "utf8"));
-  if (apply && projectArg !== credential.project_id) {
-    throw new Error("Apply mode requires --project=<credential project_id>");
   }
 
   const apiKey = getGeoapifyApiKey();
@@ -83,6 +126,167 @@ async function main() {
   initializeApp({ credential: cert(credential), projectId: credential.project_id });
   const db = getFirestore();
   const dateKey = getVietnamDateKey();
+
+  if (resetBad) {
+    const apartmentsSnap = await db.collection("apartments").get();
+    const badByReason = {};
+    const toReset = [];
+    let remainingValidGeoCount = 0;
+    let manualProtectedCount = 0;
+
+    for (const docSnap of apartmentsSnap.docs) {
+      const data = docSnap.data() || {};
+      const geo = data.geo;
+      if (geo === undefined || geo === null) continue;
+      if (isManualGeo(geo)) {
+        manualProtectedCount += 1;
+        remainingValidGeoCount += 1;
+        continue;
+      }
+      const district = typeof data.district === "string" ? data.district.trim() : "";
+      const diag = diagnoseInternalGeo(geo, district);
+      if (diag.valid) {
+        remainingValidGeoCount += 1;
+      } else {
+        const reason = diag.reason || "unknown";
+        badByReason[reason] = (badByReason[reason] || 0) + 1;
+        toReset.push(docSnap.ref);
+      }
+    }
+
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < toReset.length; i += CHUNK_SIZE) {
+      const batch = db.batch();
+      const chunk = toReset.slice(i, i + CHUNK_SIZE);
+      for (const ref of chunk) {
+        batch.update(ref, { geo: FieldValue.delete() });
+      }
+      await batch.commit();
+    }
+
+    console.log(
+      JSON.stringify(
+        {
+          mode: "reset-bad",
+          projectId: credential.project_id,
+          totalApartments: apartmentsSnap.size,
+          resetCount: toReset.length,
+          manualProtectedCount,
+          badByReason,
+          remainingValidGeoCount,
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
+  if (auditBad) {
+    const apartmentsSnap = await db.collection("apartments").get();
+    const badByReason = {};
+    const badByDistrict = {};
+    const coordGroups = new Map();
+    const samples = [];
+    let publishedApartments = 0;
+    let withGeoCount = 0;
+    let missingGeoCount = 0;
+    let validPreciseGeoCount = 0;
+    let manualProtectedCount = 0;
+    let badGeoCount = 0;
+    let publishedBadGeoCount = 0;
+
+    for (const docSnap of apartmentsSnap.docs) {
+      const data = docSnap.data() || {};
+      const isPublished = data.submissionStatus === "published";
+      if (isPublished) publishedApartments += 1;
+      const geo = data.geo;
+      if (!geo || typeof geo !== "object") {
+        missingGeoCount += 1;
+        continue;
+      }
+      withGeoCount += 1;
+      if (isManualGeo(geo)) {
+        manualProtectedCount += 1;
+        validPreciseGeoCount += 1;
+        continue;
+      }
+      const district = typeof data.district === "string" ? data.district.trim() : "";
+      const diag = diagnoseInternalGeo(geo, district);
+
+      if (typeof geo.lat === "number" && typeof geo.lng === "number") {
+        const key = `${geo.lat.toFixed(5)},${geo.lng.toFixed(5)}`;
+        let group = coordGroups.get(key);
+        if (!group) {
+          group = { coord: key, count: 0, districts: new Set(), flaggedBadCount: 0 };
+          coordGroups.set(key, group);
+        }
+        group.count += 1;
+        if (district) group.districts.add(district);
+        if (!diag.valid) group.flaggedBadCount += 1;
+      }
+
+      if (diag.valid) {
+        validPreciseGeoCount += 1;
+      } else {
+        badGeoCount += 1;
+        if (isPublished) publishedBadGeoCount += 1;
+        const reason = diag.reason || "unknown";
+        badByReason[reason] = (badByReason[reason] || 0) + 1;
+        const dKey = district || "(trống)";
+        badByDistrict[dKey] = (badByDistrict[dKey] || 0) + 1;
+        if (samples.length < 15) {
+          samples.push({
+            id: docSnap.id,
+            publicNumber: data.publicNumber ?? null,
+            district,
+            lat: geo.lat ?? null,
+            lng: geo.lng ?? null,
+            precision: geo.precision ?? null,
+            reason,
+          });
+        }
+      }
+    }
+
+    const sortedBadByDistrict = Object.fromEntries(
+      Object.entries(badByDistrict).sort((a, b) => b[1] - a[1]),
+    );
+    const topRepeatedCoords = Array.from(coordGroups.values())
+      .filter((g) => g.count >= 5)
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 10)
+      .map((g) => ({
+        coord: g.coord,
+        count: g.count,
+        districts: Array.from(g.districts),
+        flaggedBadCount: g.flaggedBadCount,
+      }));
+
+    console.log(
+      JSON.stringify(
+        {
+          mode: "audit-bad",
+          projectId: credential.project_id,
+          totalApartments: apartmentsSnap.size,
+          publishedApartments,
+          withGeoCount,
+          missingGeoCount,
+          validPreciseGeoCount,
+          manualProtectedCount,
+          badGeoCount,
+          publishedBadGeoCount,
+          badByReason,
+          badByDistrict: sortedBadByDistrict,
+          topRepeatedCoords,
+          samples,
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
 
   const quotaRef = db.doc(`system_meta/geocode_quota_${dateKey}`);
   const [apartmentsSnap, quotaSnap] = await Promise.all([
@@ -101,7 +305,8 @@ async function main() {
   const missingDocs = [];
   let alreadyGeocoded = 0;
   for (const docSnap of apartmentsSnap.docs) {
-    if (hasValidApartmentGeo(docSnap.data()?.geo)) {
+    const geo = docSnap.data()?.geo;
+    if (isManualGeo(geo) || hasValidApartmentGeo(geo)) {
       alreadyGeocoded += 1;
     } else {
       missingDocs.push(docSnap);
@@ -124,6 +329,7 @@ async function main() {
   let creditsSpent = 0;
   let updatedCount = 0;
   let notFoundCount = 0;
+  let rejectedBadGeoCount = 0;
   let stoppedByLimit = false;
   const samples = [];
 
@@ -167,6 +373,14 @@ async function main() {
     remaining = Math.max(0, remaining - result.creditsSpent);
 
     if (result.found && result.geo) {
+      if (!isPreciseInternalGeo(result.geo, district)) {
+        rejectedBadGeoCount += 1;
+        notFoundCount += 1;
+        continue;
+      }
+      if (isManualGeo(data.geo)) {
+        continue;
+      }
       await docSnap.ref.update({ geo: result.geo });
       updatedCount += 1;
       if (samples.length < 10) {
@@ -216,6 +430,7 @@ async function main() {
         remainingCreditsAfter: remaining,
         updatedCount,
         notFoundCount,
+        rejectedBadGeoCount,
         stoppedByLimit,
         samples,
       },

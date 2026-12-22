@@ -2,7 +2,7 @@
 import JSZip from "jszip";
 import dynamic from "next/dynamic";
 import { Progress } from "@/components/ui/progress";
-import { formatPrice, formatVndRound } from "@/lib/utils";
+import { formatPrice, formatVndRound, timestampSeconds } from "@/lib/utils";
 import BookingWidget from "@/components/booking-widget";
 import {
   Heart,
@@ -723,7 +723,7 @@ export default function ApartmentDetailsPageClient({
     available: true,
   });
   const formattedPrice = formatVndRound(apartment.price);
-  const displayDate = apartment.updatedAt?.seconds
+  const displayDate = timestampSeconds(apartment.updatedAt)
     ? apartment.updatedAt
     : apartment.createdAt;
   const statusHeader = "Tình trạng căn";
@@ -758,14 +758,6 @@ export default function ApartmentDetailsPageClient({
     ROOM_TYPES.find((item) => item.value === apartment.roomType)?.label ||
     apartment.roomType ||
     "Căn hộ";
-  const publicMetaTags = [
-    categoryMeta.label,
-    roomTypeLabel,
-    apartment.minimumLease?.trim() ? `HĐ ${apartment.minimumLease.trim()}` : "Thuê dài hạn",
-    ...(apartment.tags?.includes("pet_friendly") ? ["Cho phép thú cưng"] : []),
-    ...(apartment.tags?.includes("lake_view") ? ["Tầm nhìn hồ"] : []),
-    "Xem nhà miễn phí",
-  ];
 
   const adminQuickControlsNode = isAdmin ? (
     <div className="space-y-3">
@@ -1285,31 +1277,6 @@ export default function ApartmentDetailsPageClient({
                     </div>
                     {adminQuickControlsNode}
                   </section>
-                )}
-
-                {/* Nhóm tag đặc trưng kiểu Nestliving — chỉ hiển thị cho khách thuê, ẩn với CTV/Admin/Giám đốc */}
-                {!isCollaborator && (
-                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                    {publicMetaTags.map((tag) => (
-                      <span
-                        key={tag}
-                        className="inline-flex items-center rounded-lg bg-[#f3efe7] px-3 py-1.5 text-xs font-semibold text-stone-700"
-                      >
-                        {tag}
-                      </span>
-                    ))}
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[#2D4A3E] px-3 py-1.5 text-xs font-semibold text-white shadow-2xs">
-                      <BadgeCheck aria-hidden="true" className="h-3.5 w-3.5 text-[#CDA533]" />
-                      Đã khảo sát
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-[#2D4A3E]/25 bg-[#F3F6F4] px-3 py-1.5 text-xs font-semibold text-[#2D4A3E]">
-                      <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5 text-[#2D4A3E]" />
-                      Ghi nhận PCCC cơ bản
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[#CDA533] px-3 py-1.5 text-xs font-bold text-[#1A2D25] shadow-2xs">
-                      0đ phí môi giới
-                    </span>
-                  </div>
                 )}
               </div>
 

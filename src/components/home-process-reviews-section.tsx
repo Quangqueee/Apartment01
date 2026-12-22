@@ -87,8 +87,8 @@ export default function HomeProcessReviewsSection() {
           </div>
         </div>
 
-        {/* Khối CTA đánh giá Google Maps trung thực — không bịa review giả */}
-        <div className="flex flex-col items-start justify-between gap-4 rounded-2xl border border-[#CDA533]/35 bg-white p-6 shadow-2xs md:flex-row md:items-center">
+        {/* Khối CTA đánh giá Google Maps trung thực */}
+        {/* <div className="flex flex-col items-start justify-between gap-4 rounded-2xl border border-[#CDA533]/35 bg-white p-6 shadow-2xs md:flex-row md:items-center">
           <div className="flex items-start gap-4">
             <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#FAF7EE] text-[#2D4A3E]">
               <MapPin className="h-6 w-6 text-[#CDA533]" />
@@ -113,7 +113,7 @@ export default function HomeProcessReviewsSection() {
             <span>Viết đánh giá trên Google Maps</span>
             <ExternalLink className="h-4 w-4" />
           </a>
-        </div>
+        </div> */}
       </div>
     </section>
   );

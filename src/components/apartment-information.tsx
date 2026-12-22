@@ -63,6 +63,8 @@ interface ApartmentInformationProps {
 const knownValue = (value?: string | null) => value?.trim() || "Chưa cập nhật";
 // Tạm ẩn khối Khu vực / Vị trí căn hộ cho đến khi tích hợp bản đồ (Map View)
 const SHOW_LOCATION_SECTION = false;
+// Tạm ẩn mục Tiện nghi căn hộ (2 cột Có ghi nhận / Chưa ghi nhận) chờ hoàn thiện dữ liệu
+const SHOW_AMENITIES_SECTION = false;
 
 export default function ApartmentInformation({
   apartment,
@@ -779,60 +781,62 @@ export default function ApartmentInformation({
         <>
           {pricingSection}
 
-          {/* Bảng tiện nghi 2 cột: Có / Chưa ghi nhận */}
-          <section
-            id="tien-nghi"
-            aria-labelledby="tien-nghi-title"
-            className="scroll-mt-28 border-b border-stone-200 pb-8 md:pb-10"
-          >
-            <p className="mb-1.5 text-xs font-bold uppercase tracking-wider text-[#B89124]">
-              Trang bị theo tin đăng
-            </p>
-            <h2
-              id="tien-nghi-title"
-              className="mb-4 font-headline text-2xl font-bold tracking-tight text-[#1E332A]"
+          {/* Bảng tiện nghi 2 cột: Có / Chưa ghi nhận (tạm ẩn qua SHOW_AMENITIES_SECTION) */}
+          {SHOW_AMENITIES_SECTION && (
+            <section
+              id="tien-nghi"
+              aria-labelledby="tien-nghi-title"
+              className="scroll-mt-28 border-b border-stone-200 pb-8 md:pb-10"
             >
-              Tiện nghi căn hộ
-            </h2>
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <div className="rounded-2xl border border-[#2D4A3E]/20 bg-[#F3F6F4] p-4">
-                <p className="mb-3 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#2D4A3E]">
-                  <Check className="h-4 w-4 text-[#2D4A3E]" />
-                  Có ghi nhận ({amenityChecklist.available.length})
-                </p>
-                {amenityChecklist.available.length > 0 ? (
-                  <ul className="space-y-2 text-sm text-stone-800">
-                    {amenityChecklist.available.map((item) => (
+              <p className="mb-1.5 text-xs font-bold uppercase tracking-wider text-[#B89124]">
+                Trang bị theo tin đăng
+              </p>
+              <h2
+                id="tien-nghi-title"
+                className="mb-4 font-headline text-2xl font-bold tracking-tight text-[#1E332A]"
+              >
+                Tiện nghi căn hộ
+              </h2>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div className="rounded-2xl border border-[#2D4A3E]/20 bg-[#F3F6F4] p-4">
+                  <p className="mb-3 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#2D4A3E]">
+                    <Check className="h-4 w-4 text-[#2D4A3E]" />
+                    Có ghi nhận ({amenityChecklist.available.length})
+                  </p>
+                  {amenityChecklist.available.length > 0 ? (
+                    <ul className="space-y-2 text-sm text-stone-800">
+                      {amenityChecklist.available.map((item) => (
+                        <li key={item} className="flex items-center gap-2">
+                          <Check className="h-4 w-4 shrink-0 text-[#2D4A3E]" />
+                          <span>{item}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-sm text-stone-500">
+                      Đang cập nhật chi tiết tiện nghi — vui lòng hỏi chuyên viên
+                      khi xem nhà.
+                    </p>
+                  )}
+                </div>
+
+                <div className="rounded-2xl border border-stone-200 bg-[#FAFBF9] p-4">
+                  <p className="mb-3 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-stone-500">
+                    <X className="h-4 w-4 text-stone-400" />
+                    Chưa ghi nhận / Cần xác nhận ({amenityChecklist.unconfirmed.length})
+                  </p>
+                  <ul className="space-y-2 text-sm text-stone-500">
+                    {amenityChecklist.unconfirmed.map((item) => (
                       <li key={item} className="flex items-center gap-2">
-                        <Check className="h-4 w-4 shrink-0 text-[#2D4A3E]" />
+                        <X className="h-4 w-4 shrink-0 text-stone-400" />
                         <span>{item}</span>
                       </li>
                     ))}
                   </ul>
-                ) : (
-                  <p className="text-sm text-stone-500">
-                    Đang cập nhật chi tiết tiện nghi — vui lòng hỏi chuyên viên
-                    khi xem nhà.
-                  </p>
-                )}
+                </div>
               </div>
-
-              <div className="rounded-2xl border border-stone-200 bg-[#FAFBF9] p-4">
-                <p className="mb-3 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-stone-500">
-                  <X className="h-4 w-4 text-stone-400" />
-                  Chưa ghi nhận / Cần xác nhận ({amenityChecklist.unconfirmed.length})
-                </p>
-                <ul className="space-y-2 text-sm text-stone-500">
-                  {amenityChecklist.unconfirmed.map((item) => (
-                    <li key={item} className="flex items-center gap-2">
-                      <X className="h-4 w-4 shrink-0 text-stone-400" />
-                      <span>{item}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-          </section>
+            </section>
+          )}
 
           {highlightsSection}
           {overviewSection}

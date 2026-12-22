@@ -135,7 +135,7 @@ export default function FeaturedDistricts({
         })}
       </div>
 
-      {/* Banner mở bản đồ căn hộ */}
+      {/* Banner mở bản đồ căn hộ
       <Link
         href="/tim-kiem?view=map"
         className="group flex flex-col items-start justify-between gap-5 overflow-hidden rounded-3xl bg-gradient-to-r from-[#1E332A] via-[#2D4A3E] to-[#1E332A] p-6 text-white shadow-lg sm:flex-row sm:items-center md:p-8"
@@ -158,7 +158,7 @@ export default function FeaturedDistricts({
           <span>Mở bản đồ căn hộ</span>
           <ArrowRight className="h-4 w-4" />
         </span>
-      </Link>
+      </Link> */}
     </section>
   );
 }

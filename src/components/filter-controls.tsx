@@ -9,13 +9,12 @@ import {
 } from "@/components/ui/popover";
 import {
   APARTMENT_CATEGORIES,
-  HANOI_DISTRICTS,
   ROOM_TYPES,
   SHORT_TERM_PUBLIC_ACCESS,
 } from "@/lib/constants";
-import { buildSearchHref } from "@/lib/districts";
+import { buildSearchHref, parseDistrictParam } from "@/lib/districts";
+import DistrictMultiSelect from "@/components/district-multi-select";
 import {
-  MapPin,
   Banknote,
   LayoutGrid,
   Loader2,
@@ -98,7 +97,7 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
     setFilters({
       query: searchParams.get("query") || "",
       category: validCat || "serviced_apartment",
-      district: searchParams.get("district")?.split(",").filter(Boolean) || [],
+      district: parseDistrictParam(searchParams.getAll("district")),
       roomType: searchParams.get("roomType")?.split(",").filter(Boolean) || [],
       available:
         rawAvailable === "1" ||
@@ -187,13 +186,6 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
     ? APARTMENT_CATEGORIES.find((c) => c.value === filters.category)
         ?.shortLabel || "CHDV"
     : "Mọi hạng mục";
-
-  const districtSummary =
-    filters.district.length === 0
-      ? "Tất cả quận"
-      : filters.district.length <= 2
-        ? filters.district.join(", ")
-        : `${filters.district.length} quận đã chọn`;
 
   const roomTypeSummary =
     filters.roomType.length === 0
@@ -432,72 +424,13 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
 
           {/* 2. Khu vực (Quận) */}
           <div className="col-span-1 lg:border-l lg:border-stone-200/80 lg:px-4">
-            <Popover>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  className={cn(
-                    "flex w-full flex-col rounded-xl border px-3 py-2 text-left transition-colors lg:rounded-lg lg:border-0 lg:bg-transparent lg:px-1 lg:py-1 lg:hover:bg-[#F7F8F5]",
-                    filters.district.length > 0
-                      ? "border-[#CDA533]/60 bg-[#FAF7EE]"
-                      : "border-stone-200/90 bg-stone-50/50 hover:border-stone-300",
-                  )}
-                >
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-stone-400">
-                    Khu vực
-                  </span>
-                  <span className="mt-0.5 flex w-full items-center justify-between gap-1.5 text-xs font-semibold text-stone-900 sm:text-sm lg:mt-1 lg:gap-2">
-                    <span className="inline-flex min-w-0 items-center gap-1.5">
-                      <MapPin className="h-3.5 w-3.5 shrink-0 text-[#2D4A3E] lg:h-4 lg:w-4" />
-                      <span className="truncate">{districtSummary}</span>
-                    </span>
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-stone-400 lg:h-4 lg:w-4" />
-                  </span>
-                </button>
-              </PopoverTrigger>
-              <PopoverContent
-                className="z-[150] max-h-[290px] w-64 overflow-y-auto rounded-2xl border-stone-200 bg-white p-2 shadow-2xl"
-                align="start"
-              >
-                <div className="grid grid-cols-1 gap-0.5">
-                  {HANOI_DISTRICTS.map((district) => {
-                    const checked = filters.district.includes(district);
-                    return (
-                      <button
-                        key={district}
-                        type="button"
-                        onClick={() =>
-                          setFilters((prev) => ({
-                            ...prev,
-                            district: checked
-                              ? prev.district.filter((d) => d !== district)
-                              : [...prev.district, district],
-                          }))
-                        }
-                        className={cn(
-                          "flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium transition-colors",
-                          checked
-                            ? "bg-[#F3F6F4] font-semibold text-[#2D4A3E]"
-                            : "text-stone-700 hover:bg-stone-50",
-                        )}
-                      >
-                        <span
-                          className={cn(
-                            "flex h-4 w-4 shrink-0 items-center justify-center rounded border",
-                            checked
-                              ? "border-[#2D4A3E] bg-[#2D4A3E] text-white"
-                              : "border-stone-300 bg-white",
-                          )}
-                        >
-                          {checked && <Check className="h-3 w-3 stroke-[3]" />}
-                        </span>
-                        <span>{district}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </PopoverContent>
-            </Popover>
+            <DistrictMultiSelect
+              variant="hero"
+              value={filters.district}
+              onChange={(next) =>
+                setFilters((prev) => ({ ...prev, district: next }))
+              }
+            />
           </div>
 
           {/* 3. Loại phòng */}

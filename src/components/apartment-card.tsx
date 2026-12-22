@@ -519,10 +519,10 @@ export default memo(function ApartmentCard({
               {canViewCommission && displayCommission && (
                 <div
                   className={cn(
-                    "max-w-full truncate rounded-md bg-emerald-600/95 font-bold text-white shadow-sm backdrop-blur-xs",
+                    "max-w-full truncate rounded-md bg-emerald-600/95 font-extrabold text-white shadow-sm backdrop-blur-xs",
                     isCompact
-                      ? "px-1.5 py-0.5 text-[10px]"
-                      : "px-2 py-0.5 text-[11px]",
+                      ? "px-2 py-0.5 text-[11px]"
+                      : "px-2.5 py-1 text-xs",
                   )}
                 >
                   HH: {displayCommission}
@@ -533,13 +533,13 @@ export default memo(function ApartmentCard({
                 <div
                   className={cn(
                     tagBgClass,
-                    "inline-flex max-w-full items-center gap-1 truncate rounded-md font-bold uppercase tracking-wide text-white shadow-sm",
+                    "inline-flex max-w-full items-center gap-1.5 truncate rounded-md font-extrabold uppercase tracking-wide text-white shadow-sm",
                     isCompact
-                      ? "px-2 py-0.5 text-[10px]"
-                      : "px-2.5 py-1 text-[10px]",
+                      ? "px-2.5 py-1 text-[11px]"
+                      : "px-3 py-1.5 text-xs",
                   )}
                 >
-                  {TagIcon && <TagIcon className="h-3 w-3 shrink-0" />}
+                  {TagIcon && <TagIcon className="h-3.5 w-3.5 shrink-0" />}
                   <span className="truncate">{tagLabel}</span>
                 </div>
               )}
@@ -547,10 +547,10 @@ export default memo(function ApartmentCard({
 
             <div
               className={cn(
-                "min-w-0 max-w-[52%] truncate rounded-md bg-stone-900/80 font-bold text-white shadow-sm backdrop-blur-md",
+                "min-w-0 max-w-[52%] truncate rounded-md bg-stone-900/85 font-extrabold text-white shadow-sm backdrop-blur-md",
                 isCompact
-                  ? "px-1.5 py-0.5 text-[10px]"
-                  : "px-2 py-0.5 text-[11px]",
+                  ? "px-2 py-0.5 text-[11px]"
+                  : "px-2.5 py-1 text-xs",
               )}
             >
               Mã: {canViewInternalSourceCode(userData?.role)
@@ -571,7 +571,10 @@ export default memo(function ApartmentCard({
                 <div
                   className={cn(
                     tagBgClass,
-                    "truncate rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white shadow-sm backdrop-blur-xs",
+                    "truncate rounded-md font-extrabold uppercase tracking-wide text-white shadow-sm backdrop-blur-xs",
+                    isCompact
+                      ? "px-2 py-0.5 text-[11px]"
+                      : "px-2.5 py-1 text-[11px] sm:text-xs",
                   )}
                 >
                   {tagLabel}
@@ -583,10 +586,10 @@ export default memo(function ApartmentCard({
               {showPublicCodeBadge && (
                 <div
                   className={cn(
-                    "shrink-0 rounded-md border border-black/10 bg-white/95 font-mono font-bold text-stone-900 shadow-sm backdrop-blur-md",
+                    "shrink-0 rounded-md border border-black/10 bg-white/95 font-mono font-extrabold text-stone-900 shadow-sm backdrop-blur-md",
                     isCompact
-                      ? "px-1.5 py-0.5 text-[10px]"
-                      : "px-2 py-0.5 text-[11px]",
+                      ? "px-2 py-0.5 text-[11px]"
+                      : "px-2.5 py-1 text-xs",
                   )}
                 >
                   {publicListingCode}
@@ -875,13 +878,7 @@ export default memo(function ApartmentCard({
               </p>
               <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-stone-500 whitespace-nowrap">
                 <Clock3 className="h-3 w-3 shrink-0" />
-                <span>
-                  {availability.expectedAvailableShort
-                    ? `Trống ${availability.expectedAvailableShort}`
-                    : availability.state === "available"
-                      ? "Ở ngay"
-                      : formatRelativeTime(timeToDisplay)}
-                </span>
+                <span>{formatRelativeTime(timeToDisplay)}</span>
               </span>
             </div>
 

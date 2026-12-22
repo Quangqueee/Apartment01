@@ -6,8 +6,8 @@ import {
   Clock,
   Facebook,
   Instagram,
-  MessageCircle,
 } from "lucide-react";
+import { ZaloSvgIcon } from "@/components/icons/zalo-icon";
 import { SITE, SITE_PATHS } from "@/lib/site";
 import { districtPath } from "@/lib/districts";
 import { HOTLINE_TEL_HREF, ZALO_PHONE_NUMBER } from "@/lib/zalo-contact";
@@ -66,7 +66,7 @@ export default function Footer() {
                 </a>
               </li>
               <li className="flex items-start gap-2.5">
-                <MessageCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#CDA533]" />
+                <ZaloSvgIcon size={18} className="mt-0.5 shrink-0" />
                 <a
                   href={`https://zalo.me/${ZALO_PHONE_NUMBER}`}
                   target="_blank"
@@ -117,7 +117,7 @@ export default function Footer() {
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                <MessageCircle className="h-4 w-4" />
+                <ZaloSvgIcon size={20} />
               </a>
             </div>
           </div>

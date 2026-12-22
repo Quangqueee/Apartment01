@@ -20,8 +20,41 @@ import {
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/hooks/use-toast";
-import { auth } from "@/firebase";
+import { useAuth } from "@/context/auth-context";
 import { cn } from "@/lib/utils";
+
+async function fetchJsonWithTimeout(
+  url: string,
+  options: RequestInit,
+  timeoutMs: number,
+): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    const rawText = await res.text();
+    let data: Record<string, unknown> = {};
+    if (rawText) {
+      try {
+        data = JSON.parse(rawText) as Record<string, unknown>;
+      } catch {
+        data = {
+          error: `Server trả về phản hồi không hợp lệ (HTTP ${res.status}).`,
+        };
+      }
+    }
+    return { ok: res.ok, status: res.status, data };
+  } catch (err) {
+    if ((err as Error)?.name === "AbortError") {
+      throw new Error(
+        `Hết thời gian chờ (${Math.round(timeoutMs / 1000)}s). Vui lòng thử lại.`,
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export type AdminDataToolTab = "fees" | "geocode";
 
@@ -94,6 +127,7 @@ export function AdminDataToolsModal({
   onDataChanged,
 }: AdminDataToolsModalProps) {
   const { toast } = useToast();
+  const { user, loading: authLoading } = useAuth();
   const [activeTab, setActiveTab] = useState<AdminDataToolTab>(initialTab);
 
   // Fee normalizer state
@@ -101,6 +135,7 @@ export function AdminDataToolsModal({
   const [includeNeedsReview, setIncludeNeedsReview] = useState(false);
   const [feeLoading, setFeeLoading] = useState(false);
   const [feeApplying, setFeeApplying] = useState(false);
+  const [feeError, setFeeError] = useState<string | null>(null);
   const [feeSummary, setFeeSummary] = useState<{
     totalApartments: number;
     normalizableTotal: number;
@@ -112,6 +147,7 @@ export function AdminDataToolsModal({
   const [geoStats, setGeoStats] = useState<GeocodeStats | null>(null);
   const [geoLoading, setGeoLoading] = useState(false);
   const [geoRunning, setGeoRunning] = useState(false);
+  const [geoError, setGeoError] = useState<string | null>(null);
   const [geoItems, setGeoItems] = useState<GeocodeResultItem[]>([]);
   const [geoLastMode, setGeoLastMode] = useState<"preview" | "apply" | null>(null);
   const [geoLastSpent, setGeoLastSpent] = useState(0);
@@ -120,30 +156,43 @@ export function AdminDataToolsModal({
   useEffect(() => {
     if (open) {
       setActiveTab(initialTab);
+      setGeoError(null);
+      setFeeError(null);
     }
   }, [open, initialTab]);
 
   const getToken = useCallback(async () => {
-    const token = await auth.currentUser?.getIdToken();
-    if (!token) throw new Error("Vui lòng đăng nhập lại.");
+    if (!user) throw new Error("Vui lòng đăng nhập lại bằng tài khoản Admin/Giám đốc.");
+    const token = await user.getIdToken();
+    if (!token) throw new Error("Không lấy được phiên đăng nhập. Vui lòng đăng nhập lại.");
     return token;
-  }, []);
+  }, [user]);
 
   const loadGeoStats = useCallback(async () => {
     setGeoLoading(true);
+    setGeoError(null);
     try {
       const token = await getToken();
-      const res = await fetch("/api/apartments/geocode", {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Không thể tải trạng thái tọa độ.");
-      setGeoStats(data);
+      const { ok, data } = await fetchJsonWithTimeout(
+        "/api/apartments/geocode",
+        { headers: { Authorization: `Bearer ${token}` } },
+        30_000,
+      );
+      if (!ok) {
+        throw new Error(
+          typeof data.error === "string"
+            ? data.error
+            : "Không thể tải trạng thái tọa độ.",
+        );
+      }
+      setGeoStats(data as unknown as GeocodeStats);
     } catch (error) {
+      const msg = error instanceof Error ? error.message : "Thử lại sau.";
+      setGeoError(msg);
       toast({
         variant: "destructive",
         title: "Lỗi tải trạng thái Geocode",
-        description: error instanceof Error ? error.message : "Thử lại sau.",
+        description: msg,
       });
     } finally {
       setGeoLoading(false);
@@ -151,32 +200,41 @@ export function AdminDataToolsModal({
   }, [getToken, toast]);
 
   useEffect(() => {
-    if (open && activeTab === "geocode") {
+    if (open && activeTab === "geocode" && !authLoading) {
       void loadGeoStats();
     }
-  }, [open, activeTab, loadGeoStats]);
+  }, [open, activeTab, authLoading, loadGeoStats]);
 
   const handleFeePreview = async () => {
     setFeeLoading(true);
+    setFeeError(null);
     try {
       const token = await getToken();
-      const res = await fetch(
+      const { ok, data } = await fetchJsonWithTimeout(
         `/api/apartments/normalize-fees?limit=${feeBatchSize}&includeNeedsReview=${includeNeedsReview ? "true" : "false"}`,
         { headers: { Authorization: `Bearer ${token}` } },
+        30_000,
       );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Không thể xem trước chuẩn hóa chi phí.");
+      if (!ok) {
+        throw new Error(
+          typeof data.error === "string"
+            ? data.error
+            : "Không thể xem trước chuẩn hóa chi phí.",
+        );
+      }
       setFeeSummary({
-        totalApartments: data.totalApartments ?? 0,
-        normalizableTotal: data.normalizableTotal ?? 0,
-        needsReviewTotal: data.needsReviewTotal ?? 0,
+        totalApartments: Number(data.totalApartments ?? 0),
+        normalizableTotal: Number(data.normalizableTotal ?? 0),
+        needsReviewTotal: Number(data.needsReviewTotal ?? 0),
       });
-      setFeePreviewItems(Array.isArray(data.items) ? data.items : []);
+      setFeePreviewItems(Array.isArray(data.items) ? (data.items as FeePreviewRow[]) : []);
     } catch (error) {
+      const msg = error instanceof Error ? error.message : "Thử lại sau.";
+      setFeeError(msg);
       toast({
         variant: "destructive",
         title: "Lỗi xem trước chi phí SEO",
-        description: error instanceof Error ? error.message : "Thử lại sau.",
+        description: msg,
       });
     } finally {
       setFeeLoading(false);
@@ -186,35 +244,47 @@ export function AdminDataToolsModal({
   const handleFeeApply = async () => {
     if (feePreviewItems.length === 0) return;
     setFeeApplying(true);
+    setFeeError(null);
     try {
       const token = await getToken();
-      const res = await fetch("/api/apartments/normalize-fees", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
+      const { ok, data } = await fetchJsonWithTimeout(
+        "/api/apartments/normalize-fees",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            dryRun: false,
+            limit: feeBatchSize,
+            includeNeedsReview,
+            ids: feePreviewItems.map((item) => item.id),
+          }),
         },
-        body: JSON.stringify({
-          dryRun: false,
-          limit: feeBatchSize,
-          includeNeedsReview,
-          ids: feePreviewItems.map((item) => item.id),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Không thể áp dụng chuẩn hóa chi phí.");
+        120_000,
+      );
+      if (!ok) {
+        throw new Error(
+          typeof data.error === "string"
+            ? data.error
+            : "Không thể áp dụng chuẩn hóa chi phí.",
+        );
+      }
       toast({
-        title: `Đã chuẩn hóa chi phí cho ${data.updatedCount ?? 0} căn`,
+        title: `Đã chuẩn hóa chi phí cho ${Number(data.updatedCount ?? 0)} căn`,
         className: "bg-emerald-50 text-emerald-900 border-emerald-200",
       });
       setFeePreviewItems([]);
       await onDataChanged?.();
       await handleFeePreview();
     } catch (error) {
+      const msg = error instanceof Error ? error.message : "Thử lại sau.";
+      setFeeError(msg);
       toast({
         variant: "destructive",
         title: "Lỗi áp dụng chuẩn hóa",
-        description: error instanceof Error ? error.message : "Thử lại sau.",
+        description: msg,
       });
     } finally {
       setFeeApplying(false);
@@ -223,47 +293,59 @@ export function AdminDataToolsModal({
 
   const handleGeoRun = async (dryRun: boolean) => {
     setGeoRunning(true);
+    setGeoError(null);
     try {
       const token = await getToken();
-      const res = await fetch("/api/apartments/geocode", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
+      const { ok, data } = await fetchJsonWithTimeout(
+        "/api/apartments/geocode",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ dryRun, batchSize: 50 }),
         },
-        body: JSON.stringify({ dryRun, batchSize: 50 }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Không thể chạy geocode.");
+        120_000,
+      );
+      if (!ok) {
+        throw new Error(
+          typeof data.error === "string"
+            ? data.error
+            : "Không thể chạy geocode.",
+        );
+      }
 
       setGeoStats((prev) => ({
-        totalApartments: data.totalApartments ?? prev?.totalApartments ?? 0,
-        geocodedCount: data.geocodedCount ?? prev?.geocodedCount ?? 0,
-        missingGeoCount: data.missingGeoCount ?? prev?.missingGeoCount ?? 0,
-        dateKey: data.dateKey ?? prev?.dateKey ?? "",
-        usedCreditsToday: data.usedCreditsToday ?? prev?.usedCreditsToday ?? 0,
-        dailyLimit: data.dailyLimit ?? prev?.dailyLimit ?? 2000,
-        remainingCredits: data.remainingCredits ?? prev?.remainingCredits ?? 0,
+        totalApartments: Number(data.totalApartments ?? prev?.totalApartments ?? 0),
+        geocodedCount: Number(data.geocodedCount ?? prev?.geocodedCount ?? 0),
+        missingGeoCount: Number(data.missingGeoCount ?? prev?.missingGeoCount ?? 0),
+        dateKey: String(data.dateKey ?? prev?.dateKey ?? ""),
+        usedCreditsToday: Number(data.usedCreditsToday ?? prev?.usedCreditsToday ?? 0),
+        dailyLimit: Number(data.dailyLimit ?? prev?.dailyLimit ?? 2000),
+        remainingCredits: Number(data.remainingCredits ?? prev?.remainingCredits ?? 0),
         hasApiKey: prev?.hasApiKey,
       }));
-      setGeoItems(Array.isArray(data.items) ? data.items : []);
+      setGeoItems(Array.isArray(data.items) ? (data.items as GeocodeResultItem[]) : []);
       setGeoLastMode(dryRun ? "preview" : "apply");
-      setGeoLastSpent(data.creditsSpentThisRun ?? 0);
-      setGeoLastUpdated(data.updatedCount ?? 0);
+      setGeoLastSpent(Number(data.creditsSpentThisRun ?? 0));
+      setGeoLastUpdated(Number(data.updatedCount ?? 0));
 
       if (!dryRun) {
         toast({
-          title: `Đã gắn tọa độ cho ${data.updatedCount ?? 0} căn`,
-          description: `Dùng ${data.creditsSpentThisRun ?? 0} credits trong lô này${data.stoppedByLimit ? " (đã chạm giới hạn ngày)." : "."}`,
+          title: `Đã gắn tọa độ cho ${Number(data.updatedCount ?? 0)} căn`,
+          description: `Dùng ${Number(data.creditsSpentThisRun ?? 0)} credits trong lô này${data.stoppedByLimit ? " (đã chạm giới hạn ngày)." : "."}`,
           className: "bg-emerald-50 text-emerald-900 border-emerald-200",
         });
         await onDataChanged?.();
       }
     } catch (error) {
+      const msg = error instanceof Error ? error.message : "Thử lại sau.";
+      setGeoError(msg);
       toast({
         variant: "destructive",
         title: dryRun ? "Lỗi xem trước Geocode" : "Lỗi chạy Geocode",
-        description: error instanceof Error ? error.message : "Thử lại sau.",
+        description: msg,
       });
     } finally {
       setGeoRunning(false);
@@ -384,6 +466,25 @@ export function AdminDataToolsModal({
               </div>
             </div>
 
+            {feeError && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900">
+                <div className="flex min-w-0 items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                  <span className="break-words">{feeError}</span>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={feeLoading || feeApplying}
+                  onClick={handleFeePreview}
+                  className="h-7 shrink-0 border-rose-300 bg-white px-2.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                >
+                  Thử lại
+                </Button>
+              </div>
+            )}
+
             {feeSummary && (
               <div className="grid grid-cols-3 gap-2.5 text-center">
                 <div className="rounded-xl border border-stone-200 bg-white p-2.5">
@@ -483,6 +584,25 @@ export function AdminDataToolsModal({
               </div>
             )}
 
+            {geoError && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900">
+                <div className="flex min-w-0 items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                  <span className="break-words">{geoError}</span>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={geoLoading || geoRunning}
+                  onClick={() => void loadGeoStats()}
+                  className="h-7 shrink-0 border-rose-300 bg-white px-2.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                >
+                  Thử lại
+                </Button>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
               <div className="rounded-xl border border-stone-200 bg-[#F7F8F5] p-3">
                 <p className="text-[11px] font-medium text-stone-500">
@@ -491,10 +611,12 @@ export function AdminDataToolsModal({
                 <p className="mt-0.5 text-lg font-bold tabular-nums text-[#1E332A]">
                   {geoLoading && !geoStats ? (
                     "..."
+                  ) : !geoStats ? (
+                    "—"
                   ) : (
                     <>
-                      {(geoStats?.geocodedCount ?? 0).toLocaleString("vi-VN")} /{" "}
-                      {(geoStats?.totalApartments ?? 0).toLocaleString("vi-VN")}
+                      {geoStats.geocodedCount.toLocaleString("vi-VN")} /{" "}
+                      {geoStats.totalApartments.toLocaleString("vi-VN")}
                     </>
                   )}
                 </p>
@@ -506,10 +628,12 @@ export function AdminDataToolsModal({
                 <p className="mt-0.5 text-lg font-bold tabular-nums text-[#1E332A]">
                   {geoLoading && !geoStats ? (
                     "..."
+                  ) : !geoStats ? (
+                    "—"
                   ) : (
                     <>
-                      {(geoStats?.usedCreditsToday ?? 0).toLocaleString("vi-VN")} /{" "}
-                      {(geoStats?.dailyLimit ?? 2000).toLocaleString("vi-VN")}
+                      {geoStats.usedCreditsToday.toLocaleString("vi-VN")} /{" "}
+                      {geoStats.dailyLimit.toLocaleString("vi-VN")}
                     </>
                   )}
                 </p>
@@ -521,7 +645,9 @@ export function AdminDataToolsModal({
                 <p className="mt-0.5 text-lg font-bold tabular-nums text-stone-900">
                   {geoLoading && !geoStats
                     ? "..."
-                    : (geoStats?.missingGeoCount ?? 0).toLocaleString("vi-VN")}
+                    : !geoStats
+                      ? "—"
+                      : geoStats.missingGeoCount.toLocaleString("vi-VN")}
                 </p>
               </div>
             </div>

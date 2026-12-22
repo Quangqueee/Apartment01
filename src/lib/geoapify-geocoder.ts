@@ -1,8 +1,30 @@
-import { buildGeocodeQueries } from "./vietnamese-address-parser";
+import {
+  buildGeocodeQueries,
+  parseVietnameseAddress,
+} from "./vietnamese-address-parser";
+import {
+  isCentroidFallbackCoords,
+  isPreciseInternalGeo,
+  isWithinDistrictBounds,
+} from "./hanoi-geo";
 import type { ApartmentGeo, ApartmentGeoPrecision } from "./types";
 
 export const DEFAULT_GEOCODE_DAILY_LIMIT = 2000;
 const HANOI_PROXIMITY_BIAS = "proximity:105.8225,21.0245";
+const COARSE_GEOAPIFY_RESULT_TYPES = new Set([
+  "city",
+  "district",
+  "county",
+  "state",
+  "country",
+  "postcode",
+]);
+const COARSE_GEOAPIFY_MATCH_TYPES = new Set([
+  "match_by_city_or_disrict",
+  "match_by_city_or_district",
+  "match_by_country_or_state",
+  "match_by_postcode",
+]);
 
 function isWithinHanoiBounds(lat: unknown, lng: unknown): boolean {
   return (
@@ -82,7 +104,25 @@ export async function geocodeAddressWithFallback(params: {
     };
   }
 
-  const queries = buildGeocodeQueries(rawAddress, district);
+  const parsed = parseVietnameseAddress(rawAddress, district);
+  const resolvedDistrict = parsed.district || district?.trim() || "";
+  const queries = buildGeocodeQueries(rawAddress, district).filter(
+    (candidate) => candidate.precision !== "district",
+  );
+
+  if (parsed.street) {
+    const cleanStreetQuery = resolvedDistrict
+      ? `${parsed.street}, ${resolvedDistrict}, Hà Nội`
+      : `${parsed.street}, Hà Nội`;
+    const normalizedStreetKey = cleanStreetQuery.trim().toLowerCase();
+    const alreadyExists = queries.some(
+      (c) => c.query.trim().toLowerCase() === normalizedStreetKey,
+    );
+    if (!alreadyExists) {
+      queries.push({ query: cleanStreetQuery, precision: "street" });
+    }
+  }
+
   if (queries.length === 0) {
     return {
       found: false,
@@ -137,7 +177,10 @@ export async function geocodeAddressWithFallback(params: {
       const payload = (await response.json()) as {
         features?: Array<{
           geometry?: { coordinates?: [number, number] };
-          properties?: { rank?: { match_type?: string; confidence?: number } };
+          properties?: {
+            result_type?: string;
+            rank?: { match_type?: string; confidence?: number };
+          };
         }>;
       };
 
@@ -149,6 +192,22 @@ export async function geocodeAddressWithFallback(params: {
       const lat = Number(coords[1]);
       if (!isWithinHanoiBounds(lat, lng)) continue;
 
+      const resultType = String(feature?.properties?.result_type || "")
+        .trim()
+        .toLowerCase();
+      const matchType = String(feature?.properties?.rank?.match_type || "")
+        .trim()
+        .toLowerCase();
+      if (
+        COARSE_GEOAPIFY_RESULT_TYPES.has(resultType) ||
+        COARSE_GEOAPIFY_MATCH_TYPES.has(matchType)
+      ) {
+        continue;
+      }
+
+      if (isCentroidFallbackCoords(lat, lng)) continue;
+      if (district && !isWithinDistrictBounds(lat, lng, district)) continue;
+
       // Hạ mức precision nếu kết quả API chỉ khớp rộng hơn
       let precision: ApartmentGeoPrecision = candidate.precision;
       const confidence = feature?.properties?.rank?.confidence ?? 0;
@@ -156,15 +215,20 @@ export async function geocodeAddressWithFallback(params: {
         precision = "street";
       }
 
+      const geo: ApartmentGeo = {
+        lat: Number(lat.toFixed(6)),
+        lng: Number(lng.toFixed(6)),
+        precision,
+        queryUsed: candidate.query,
+        geocodedAt: new Date().toISOString(),
+      };
+      if (!isPreciseInternalGeo(geo, resolvedDistrict || district)) {
+        continue;
+      }
+
       return {
         found: true,
-        geo: {
-          lat: Number(lat.toFixed(6)),
-          lng: Number(lng.toFixed(6)),
-          precision,
-          queryUsed: candidate.query,
-          geocodedAt: new Date().toISOString(),
-        },
+        geo,
         creditsSpent,
         stoppedByLimit: false,
       };

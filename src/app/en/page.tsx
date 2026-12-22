@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { ArrowRight, MessageCircle, Phone } from "lucide-react";
+import { ArrowRight, Phone } from "lucide-react";
+import { ZaloSvgIcon } from "@/components/icons/zalo-icon";
 import Header from "@/components/header";
 import Footer from "@/components/footer";
 import { getDictionary } from "@/lib/i18n";
@@ -53,7 +54,7 @@ export default function EnglishHomeScaffoldPage() {
                 rel="noopener noreferrer"
                 className="inline-flex items-center justify-center gap-2 rounded-full bg-[#2D4A3E] px-6 py-3 text-sm font-bold text-white hover:bg-[#233B31]"
               >
-                <MessageCircle className="h-4 w-4 text-[#CDA533]" />
+                <ZaloSvgIcon size={18} className="shrink-0" />
                 {dict.ctaZalo}
               </a>
               <a

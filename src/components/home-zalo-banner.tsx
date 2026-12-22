@@ -1,6 +1,7 @@
 "use client";
 
-import { MessageCircle, Phone, Clock } from "lucide-react";
+import { Phone, Clock } from "lucide-react";
+import { ZaloSvgIcon } from "@/components/icons/zalo-icon";
 import { SITE } from "@/lib/site";
 import { HOTLINE_TEL_HREF, ZALO_PHONE_NUMBER } from "@/lib/zalo-contact";
 import { trackEvent } from "@/lib/analytics";
@@ -53,7 +54,7 @@ export default function HomeZaloBanner() {
                 }
                 className="inline-flex items-center justify-center gap-2 rounded-full bg-[#CDA533] px-6 py-3.5 text-sm font-bold text-[#1A2D25] shadow-md transition-all hover:bg-[#B89124] active:scale-[0.98]"
               >
-                <MessageCircle className="h-4 w-4 shrink-0" />
+                <ZaloSvgIcon size={20} className="shrink-0" />
                 <span>Nhắn tiêu chí qua Zalo</span>
               </a>
               <a

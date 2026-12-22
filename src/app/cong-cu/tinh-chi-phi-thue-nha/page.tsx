@@ -6,9 +6,9 @@ import Footer from "@/components/footer";
 import EvnCostCalculator from "@/components/evn-cost-calculator";
 
 export const metadata: Metadata = {
-  title: "Tính tổng chi phí thuê nhà thật tại Hà Nội (so sánh điện EVN)",
+  title: "Tính tổng chi phí thuê nhà thật tại Hà Nội",
   description:
-    "Công cụ ước tính tổng chi phí thuê căn hộ thực tế hàng tháng tại Hà Nội gồm giá thuê gốc, điện dịch vụ so với bậc thang EVN, nước, dịch vụ và mạng internet.",
+    "Công cụ ước tính tổng chi phí thuê căn hộ thực tế hàng tháng tại Hà Nội gồm giá thuê gốc, điện dịch vụ, nước (theo người hoặc theo khối), phí dịch vụ chung và mạng internet.",
   alternates: {
     canonical: "/cong-cu/tinh-chi-phi-thue-nha",
   },
@@ -48,9 +48,9 @@ export default function EvnCostCalculatorPage() {
               Tính tổng chi phí thuê nhà thật tại Hà Nội
             </h1>
             <p className="text-sm leading-relaxed text-stone-600 md:text-base">
-              Đừng chỉ nhìn giá thuê niêm yết. Nhập thêm số người ở, mùa dùng
-              điều hòa và các khoản phụ phí để biết chính xác số tiền cần dự trù
-              mỗi tháng và chênh lệch giữa điện dịch vụ với bậc thang EVN.
+              Đừng chỉ nhìn giá thuê niêm yết. Nhập thêm số người ở, mức dùng
+              điện, đơn giá nước (theo người hoặc theo khối), phí dịch vụ chung
+              và mạng internet để dự trù chính xác tổng chi phí mỗi tháng.
             </p>
           </div>
 

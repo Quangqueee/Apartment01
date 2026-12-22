@@ -5,6 +5,7 @@ import { z } from "zod";
 import { adminAuth, adminDb } from "@/firebase/admin-init";
 import { splitApartmentWritePayload } from "@/lib/apartment-pii";
 import { todayVietnamIso } from "@/lib/apartment-availability";
+import { isValidHanoiCoords } from "@/lib/hanoi-geo";
 import { getPartnerSyncConfig } from "@/lib/partner-sync";
 import { dispatchApartmentToPartner } from "@/lib/partner-sync-server";
 import {
@@ -56,6 +57,15 @@ const schema = z.discriminatedUnion("kind", [
     availabilityCheckedAt: z.string().max(20).optional(),
     expectedAvailableDate: z.string().max(20).optional(),
     actualLandlordPhone: z.string().trim().max(MAX_PHONE_LIST_LENGTH).optional(),
+    geo: z
+      .object({
+        lat: z.number().finite(),
+        lng: z.number().finite(),
+        precision: z.enum(["exact", "sub_alley", "alley", "street", "district"]),
+        source: z.string().max(40).optional(),
+        updatedAt: z.string().max(50).optional(),
+      })
+      .optional(),
   }).strict() }).strict(),
   z.object({ kind: z.literal("landlord"), requestId: z.string().uuid(), data: z.object({
     ...common,
@@ -88,7 +98,20 @@ export async function POST(request: NextRequest) {
     let payload: Record<string, unknown>;
     let actualLandlordPhone = "";
     if (input.kind === "admin") {
-      const { actualLandlordPhone: rawActualPhone, ...data } = input.data;
+      const { actualLandlordPhone: rawActualPhone, geo: rawGeo, ...data } = input.data;
+      let normalizedGeo: Record<string, unknown> | undefined;
+      if (rawGeo) {
+        if (!isValidHanoiCoords(rawGeo.lat, rawGeo.lng)) {
+          throw new CreateError(400, "Tọa độ bản đồ nằm ngoài phạm vi Hà Nội hợp lệ.");
+        }
+        normalizedGeo = {
+          lat: Number(rawGeo.lat.toFixed(6)),
+          lng: Number(rawGeo.lng.toFixed(6)),
+          precision: "exact",
+          source: "manual",
+          updatedAt: rawGeo.updatedAt || new Date().toISOString(),
+        };
+      }
       actualLandlordPhone = (rawActualPhone || "").trim();
       if (actualLandlordPhone && actor?.role !== "director") {
         throw new CreateError(403, "Chỉ Giám đốc mới được lưu số chủ nhà thật.");
@@ -125,6 +148,7 @@ export async function POST(request: NextRequest) {
         ...(data.pricingBreakdown !== undefined
           ? { pricingBreakdown: data.pricingBreakdown }
           : {}),
+        ...(normalizedGeo ? { geo: normalizedGeo } : {}),
         deposit: data.deposit || "",
         minimumLease: data.minimumLease || "",
         availabilityCheckedAt:

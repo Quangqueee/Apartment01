@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import { MapPin, ShieldCheck, Navigation } from "lucide-react";
 import type { Apartment } from "@/lib/types";
 import { getDistrictPois, getPublicApproximateCoords } from "@/lib/hanoi-geo";
+import { addVietnamArchipelagoLabels } from "@/lib/leaflet-sovereignty";
 
 interface PdpLocationMapProps {
   apartment: Pick<Apartment, "id" | "district" | "geo">;
@@ -53,6 +54,8 @@ export default function PdpLocationMap({ apartment }: PdpLocationMapProps) {
           '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors',
       }).addTo(map);
 
+      addVietnamArchipelagoLabels(L, map);
+
       // Vòng tròn bán kính 200m (ẩn số nhà để bảo mật)
       L.circle([coords.lat, coords.lng], {
         radius: 200,
@@ -98,15 +101,12 @@ export default function PdpLocationMap({ apartment }: PdpLocationMapProps) {
           id="vi-tri-title"
           className="font-headline text-2xl font-bold tracking-tight text-[#1E332A]"
         >
-          Khu vực {apartment.district || "Hà Nội"} (bán kính 200m)
+          Khu vực {apartment.district || "Hà Nội"}
         </h2>
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-[#2D4A3E]/20 bg-[#F3F6F4] px-3 py-1 text-xs font-semibold text-[#2D4A3E]">
-          <ShieldCheck className="h-3.5 w-3.5 text-[#CDA533]" />
-          Ẩn số nhà để bảo mật
-        </span>
+
       </div>
 
-      <div className="overflow-hidden rounded-2xl border border-stone-200 bg-[#F7F8F5]">
+      <div className="relative z-10 isolate overflow-hidden rounded-2xl border border-stone-200 bg-[#F7F8F5]">
         <div
           ref={mapContainerRef}
           className="hr-map-osm-muted h-[260px] w-full sm:h-[300px]"

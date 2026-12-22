@@ -2,10 +2,20 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { ArrowRight, Calculator, Zap, Users, Info } from "lucide-react";
+import {
+  ArrowRight,
+  Calculator,
+  Droplets,
+  Info,
+  Users,
+  Wifi,
+  Zap,
+} from "lucide-react";
 import {
   calculateRealRentCost,
+  DEFAULT_KWH_BY_SEASON,
   type ElectricSeason,
+  type WaterBillingMode,
 } from "@/lib/evn-calculator";
 import { cn } from "@/lib/utils";
 
@@ -18,7 +28,12 @@ export default function EvnCostCalculator() {
   const [season, setSeason] = useState<ElectricSeason>("summer");
   const [customKwhInput, setCustomKwhInput] = useState("");
   const [serviceElectricRate, setServiceElectricRate] = useState(4_000);
+
+  const [waterMode, setWaterMode] = useState<WaterBillingMode>("per_person");
   const [waterFeePerPerson, setWaterFeePerPerson] = useState(100_000);
+  const [waterRatePerM3, setWaterRatePerM3] = useState(30_000);
+  const [waterUsageM3, setWaterUsageM3] = useState(5);
+
   const [serviceFeePerPerson, setServiceFeePerPerson] = useState(150_000);
   const [wifiFee, setWifiFee] = useState(100_000);
 
@@ -37,7 +52,10 @@ export default function EvnCostCalculator() {
             ? parsedCustomKwh
             : null,
         serviceElectricRate,
+        waterMode,
         waterFeePerPerson,
+        waterRatePerM3,
+        waterUsageM3,
         serviceFeePerPerson,
         wifiFee,
       }),
@@ -47,7 +65,10 @@ export default function EvnCostCalculator() {
       season,
       parsedCustomKwh,
       serviceElectricRate,
+      waterMode,
       waterFeePerPerson,
+      waterRatePerM3,
+      waterUsageM3,
       serviceFeePerPerson,
       wifiFee,
     ],
@@ -120,9 +141,15 @@ export default function EvnCostCalculator() {
               onChange={(e) => setSeason(e.target.value as ElectricSeason)}
               className="mt-1.5 h-10 w-full rounded-xl border border-stone-200 bg-[#FAFBF9] px-3 text-sm font-semibold text-stone-800 outline-none focus:border-[#CDA533]"
             >
-              <option value="summer">Mùa hè (dùng điều hòa nhiều)</option>
-              <option value="normal">Trung bình quanh năm</option>
-              <option value="winter">Mùa đông (ít dùng điều hòa)</option>
+              <option value="summer">
+                Mùa hè (dùng điều hòa nhiều) — {DEFAULT_KWH_BY_SEASON.summer} kWh
+              </option>
+              <option value="normal">
+                Trung bình — {DEFAULT_KWH_BY_SEASON.normal} kWh
+              </option>
+              <option value="winter">
+                Mùa đông (ít dùng điều hòa) — {DEFAULT_KWH_BY_SEASON.winter} kWh
+              </option>
             </select>
           </div>
 
@@ -133,7 +160,7 @@ export default function EvnCostCalculator() {
             <input
               type="number"
               min={0}
-              placeholder={`Ước tính: ${result.kwh} kWh`}
+              placeholder={`Mặc định: ${DEFAULT_KWH_BY_SEASON[season]} kWh`}
               value={customKwhInput}
               onChange={(e) => setCustomKwhInput(e.target.value)}
               className="mt-1 h-10 w-full rounded-xl border border-stone-200 bg-white px-3 text-sm font-semibold tabular-nums outline-none focus:border-[#CDA533]"
@@ -156,18 +183,97 @@ export default function EvnCostCalculator() {
             />
           </div>
 
-          <div>
-            <label className="text-xs font-semibold text-stone-600">
-              Tiền nước (đ/người/tháng)
-            </label>
-            <input
-              type="number"
-              step={10_000}
-              min={0}
-              value={waterFeePerPerson}
-              onChange={(e) => setWaterFeePerPerson(Number(e.target.value) || 0)}
-              className="mt-1 h-10 w-full rounded-xl border border-stone-200 bg-white px-3 text-sm font-semibold tabular-nums outline-none focus:border-[#CDA533]"
-            />
+          {/* Tiền nước: chuyển đổi giữa Theo người và Theo khối */}
+          <div className="space-y-3 rounded-2xl border border-stone-200/80 bg-[#FAFBF9] p-4 sm:col-span-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-stone-600">
+                <Droplets className="h-3.5 w-3.5 text-[#2D4A3E]" />
+                Cách tính tiền nước
+              </label>
+              <div
+                role="group"
+                aria-label="Phương thức tính tiền nước"
+                className="inline-flex rounded-full border border-stone-200 bg-white p-0.5 text-xs font-semibold"
+              >
+                <button
+                  type="button"
+                  onClick={() => setWaterMode("per_person")}
+                  aria-pressed={waterMode === "per_person"}
+                  className={cn(
+                    "rounded-full px-3 py-1 transition-colors",
+                    waterMode === "per_person"
+                      ? "bg-[#2D4A3E] text-white"
+                      : "text-stone-600 hover:text-[#1E332A]",
+                  )}
+                >
+                  Theo người
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWaterMode("per_m3")}
+                  aria-pressed={waterMode === "per_m3"}
+                  className={cn(
+                    "rounded-full px-3 py-1 transition-colors",
+                    waterMode === "per_m3"
+                      ? "bg-[#2D4A3E] text-white"
+                      : "text-stone-600 hover:text-[#1E332A]",
+                  )}
+                >
+                  Theo khối
+                </button>
+              </div>
+            </div>
+
+            {waterMode === "per_person" ? (
+              <div>
+                <label className="text-xs font-semibold text-stone-600">
+                  Tiền nước (đ/người/tháng)
+                </label>
+                <input
+                  type="number"
+                  step={10_000}
+                  min={0}
+                  value={waterFeePerPerson}
+                  onChange={(e) =>
+                    setWaterFeePerPerson(Number(e.target.value) || 0)
+                  }
+                  className="mt-1 h-10 w-full rounded-xl border border-stone-200 bg-white px-3 text-sm font-semibold tabular-nums outline-none focus:border-[#CDA533]"
+                />
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="text-xs font-semibold text-stone-600">
+                    Đơn giá nước (đ/m³)
+                  </label>
+                  <input
+                    type="number"
+                    step={1_000}
+                    min={0}
+                    value={waterRatePerM3}
+                    onChange={(e) =>
+                      setWaterRatePerM3(Number(e.target.value) || 0)
+                    }
+                    className="mt-1 h-10 w-full rounded-xl border border-stone-200 bg-white px-3 text-sm font-semibold tabular-nums outline-none focus:border-[#CDA533]"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-stone-600">
+                    Số khối dự kiến (m³/tháng)
+                  </label>
+                  <input
+                    type="number"
+                    step={0.5}
+                    min={0}
+                    value={waterUsageM3}
+                    onChange={(e) =>
+                      setWaterUsageM3(Math.max(0, Number(e.target.value) || 0))
+                    }
+                    className="mt-1 h-10 w-full rounded-xl border border-stone-200 bg-white px-3 text-sm font-semibold tabular-nums outline-none focus:border-[#CDA533]"
+                  />
+                </div>
+              </div>
+            )}
           </div>
 
           <div>
@@ -186,8 +292,9 @@ export default function EvnCostCalculator() {
             />
           </div>
 
-          <div className="sm:col-span-2">
-            <label className="text-xs font-semibold text-stone-600">
+          <div>
+            <label className="flex items-center gap-1.5 text-xs font-semibold text-stone-600">
+              <Wifi className="h-3.5 w-3.5 text-[#2D4A3E]" />
               Tiền mạng internet (đ/phòng/tháng)
             </label>
             <input
@@ -202,28 +309,29 @@ export default function EvnCostCalculator() {
         </div>
       </div>
 
-      {/* Cột kết quả & so sánh EVN */}
+      {/* Cột kết quả & bảng kê chi tiết */}
       <div className="space-y-5">
         <div className="rounded-3xl bg-gradient-to-br from-[#2D4A3E] via-[#243D33] to-[#1A2D25] p-6 text-white shadow-lg">
           <p className="text-xs font-bold uppercase tracking-wider text-[#F1D47E]">
-            Tổng chi phí thực tế ước tính (điện dịch vụ)
+            Tổng chi phí thực tế ước tính
           </p>
           <p className="mt-2 text-3xl font-extrabold tabular-nums text-white sm:text-4xl">
-            {formatVnd(result.totalWithServiceElectric)}
-            <span className="text-sm font-medium text-stone-300">/tháng</span>
+            {formatVnd(result.totalMonthlyCost)}
+            <span className="ml-1 text-sm font-medium text-stone-300">
+              /tháng
+            </span>
           </p>
           <div className="mt-4 grid grid-cols-2 gap-3 border-t border-white/15 pt-4 text-xs text-stone-200">
             <div>
-              <p className="text-stone-300">Nếu dùng điện dân EVN</p>
-              <p className="mt-0.5 text-base font-bold tabular-nums text-[#F1D47E]">
-                {formatVnd(result.totalWithEvnElectric)}
+              <p className="text-stone-300">Giá thuê gốc</p>
+              <p className="mt-0.5 text-base font-bold tabular-nums text-white">
+                {formatVnd(baseRentVnd)}
               </p>
             </div>
             <div>
-              <p className="text-stone-300">Chênh lệch tiền điện / tháng</p>
-              <p className="mt-0.5 text-base font-bold tabular-nums text-white">
-                {result.electricDifference >= 0 ? "+" : ""}
-                {formatVnd(result.electricDifference)}
+              <p className="text-stone-300">Tổng phụ phí dự kiến</p>
+              <p className="mt-0.5 text-base font-bold tabular-nums text-[#F1D47E]">
+                {formatVnd(result.extraFeesTotal)}
               </p>
             </div>
           </div>
@@ -240,53 +348,65 @@ export default function EvnCostCalculator() {
           </Link>
         </div>
 
-        {/* Bảng so sánh chi tiết */}
+        {/* Bảng kê chi tiết từng khoản phí */}
         <div className="rounded-2xl border border-stone-200 bg-white p-5">
           <h3 className="font-headline text-base font-bold text-[#1E332A]">
-            So sánh tiền điện ({result.kwh} kWh/tháng)
+            Bảng kê chi phí hàng tháng
           </h3>
           <div className="mt-3 space-y-2 text-sm">
+            <div className="flex items-center justify-between rounded-xl bg-[#FAFBF9] px-3.5 py-2.5">
+              <span className="font-medium text-stone-700">Giá thuê gốc</span>
+              <span className="font-bold tabular-nums text-[#1E332A]">
+                {formatVnd(baseRentVnd)}
+              </span>
+            </div>
+
             <div className="flex items-center justify-between rounded-xl bg-[#FAF7EE] px-3.5 py-2.5">
               <span className="font-medium text-stone-700">
-                Điện dịch vụ ({formatVnd(serviceElectricRate)}/kWh)
+                Điện dịch vụ ({result.kwh} kWh × {formatVnd(serviceElectricRate)})
               </span>
               <span className="font-bold tabular-nums text-[#1E332A]">
                 {formatVnd(result.serviceElectricTotal)}
               </span>
             </div>
+
             <div className="flex items-center justify-between rounded-xl bg-[#F3F6F4] px-3.5 py-2.5">
               <span className="font-medium text-stone-700">
-                Bậc thang EVN + VAT 8% (TB ~{formatVnd(result.evnBill.averagePerKwh)}/kWh)
+                Tiền nước (
+                {waterMode === "per_m3"
+                  ? `${waterUsageM3} m³ × ${formatVnd(waterRatePerM3)}`
+                  : `${occupants} người × ${formatVnd(waterFeePerPerson)}`}
+                )
               </span>
               <span className="font-bold tabular-nums text-[#2D4A3E]">
-                {formatVnd(result.evnBill.totalWithVat)}
+                {formatVnd(result.waterTotal)}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between rounded-xl bg-[#FAFBF9] px-3.5 py-2.5">
+              <span className="font-medium text-stone-700">
+                Phí dịch vụ chung ({occupants} người ×{" "}
+                {formatVnd(serviceFeePerPerson)})
+              </span>
+              <span className="font-bold tabular-nums text-[#1E332A]">
+                {formatVnd(result.serviceTotal)}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between rounded-xl bg-[#FAFBF9] px-3.5 py-2.5">
+              <span className="font-medium text-stone-700">Mạng internet</span>
+              <span className="font-bold tabular-nums text-[#1E332A]">
+                {formatVnd(result.wifiFee)}
               </span>
             </div>
           </div>
 
-          <div className="mt-4 space-y-1.5 border-t border-stone-100 pt-3 text-xs text-stone-600">
-            {result.evnBill.tiers.map((t) => (
-              <div key={t.tier} className="flex items-center justify-between">
-                <span>
-                  {t.label}: {t.kwh} kWh × {formatVnd(t.unitPrice)}
-                </span>
-                <span className="font-semibold tabular-nums">
-                  {formatVnd(t.amount)}
-                </span>
-              </div>
-            ))}
-            <div className="flex items-center justify-between pt-1 font-medium text-stone-700">
-              <span>Thuế GTGT (VAT 8%)</span>
-              <span className="tabular-nums">{formatVnd(result.evnBill.vatAmount)}</span>
-            </div>
-          </div>
-
-          <p className="mt-3 flex items-start gap-1.5 text-[11px] leading-relaxed text-stone-500">
+          <p className="mt-4 flex items-start gap-1.5 text-[11px] leading-relaxed text-stone-500">
             <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#B89124]" />
             <span>
-              Số liệu tính theo biểu giá điện sinh hoạt EVN tham chiếu và mức
-              tiêu thụ ước lượng; hóa đơn thực tế phụ thuộc công tơ và thói quen
-              sử dụng từng hộ.
+              Số liệu mang tính tham khảo dựa trên đơn giá bạn nhập và mức tiêu
+              thụ ước lượng; chi phí thực tế phụ thuộc công tơ và quy định từng
+              tòa nhà.
             </span>
           </p>
         </div>

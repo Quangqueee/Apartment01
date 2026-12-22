@@ -22,16 +22,20 @@ import {
   arrayUnion,
   arrayRemove,
 } from "firebase/firestore";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { unstable_cache } from "next/cache";
 import { firestore } from "@/firebase/server-init";
 import { adminDb } from "@/firebase/admin-init";
-import { Apartment, ApartmentCategory, Favorite, FeatureTag, UserProfile } from "./types";
+import { Apartment, ApartmentCategory, Favorite, FeatureTag, MapApartmentPin, MapPinStatusTone, UserProfile } from "./types";
+import { buildApartmentSlug } from "./apartment-url";
+import { isPreciseInternalGeo } from "./hanoi-geo";
+import { getPublicListingCode } from "./source-code";
 import {
   planApartmentTextSearch,
   scoreApartmentSearchMatch,
 } from "./utils";
 import { isPriceInRange, parsePriceRange } from "./price-range";
-import { APARTMENTS_CACHE_TAG } from "./apartment-cache-tag";
+import { APARTMENTS_CACHE_TAG, MAP_PINS_CACHE_TAG } from "./apartment-cache-tag";
 import { LISTING_REVALIDATE } from "./cache-policy";
 import { mergeFavoriteIds, normalizeFavoriteIds } from "./favorites";
 import {
@@ -50,6 +54,7 @@ import {
 } from "./apartment-availability";
 import { APARTMENT_CATEGORIES, normalizeApartmentCategory } from "./constants";
 import { computeDistrictRoomMedians, type DistrictRoomMedianStat } from "./district-median";
+import { parseDistrictParam } from "./districts";
 
 export { toApartment } from "./apartment-mapper";
 
@@ -117,6 +122,8 @@ type PublicSearchPoolEntry = {
   apt: Apartment;
   rawTitle: string;
   address: string;
+  sourceCode: string;
+  commission?: number | string;
 };
 
 const PUBLIC_SEARCH_POOL_TTL_MS = 5 * 60 * 1000;
@@ -155,7 +162,15 @@ async function getCachedPublicSearchPool(): Promise<PublicSearchPoolEntry[]> {
         typeof contact?.address === "string" ? contact.address.trim() : "";
       const rawTitle =
         typeof staff?.rawTitle === "string" ? staff.rawTitle.trim() : "";
-      return { apt, rawTitle, address };
+      const sourceCode =
+        typeof staff?.sourceCode === "string"
+          ? staff.sourceCode.trim()
+          : apt.sourceCode || "";
+      const commission =
+        staff?.commission !== undefined && staff?.commission !== null
+          ? (staff.commission as number | string)
+          : apt.commission;
+      return { apt, rawTitle, address, sourceCode, commission };
     });
 
     globalSearchPoolStore.__hrPublicSearchPool = {
@@ -178,7 +193,9 @@ async function getCachedPublicSearchPool(): Promise<PublicSearchPoolEntry[]> {
 export async function getApartments(
   options: {
     query?: string;
+    /** @deprecated Dùng `districts`. Giữ tương thích ngược. */
     district?: string;
+    districts?: string[];
     category?: string;
     priceRange?: string;
     roomType?: string;
@@ -197,6 +214,7 @@ export async function getApartments(
   const {
     query: searchQuery,
     district,
+    districts,
     category,
     priceRange,
     roomType,
@@ -219,13 +237,12 @@ export async function getApartments(
   // dùng toán tử so sánh (==) trên field đó.
   whereClauses.push(where("submissionStatus", "==", "published"));
 
-  // Multi-select filter: "district"/"roomType" trên URL có thể là chuỗi nhiều giá trị
-  // phân tách bằng dấu phẩy (vd: "Ba Đình,Tây Hồ") -> parse thành mảng, trim khoảng
-  // trắng thừa và loại bỏ phần tử rỗng trước khi đưa vào query.
-  const districtArray =
-    district && district !== "all"
-      ? district.split(",").map((d) => d.trim()).filter(Boolean)
-      : [];
+  // Multi-select filter: chuẩn hóa cả mảng `districts` và chuỗi `district` cũ (slug/tên, dấu phẩy).
+  const districtArray = parseDistrictParam([
+    ...(districts ?? []),
+    ...(district ? [district] : []),
+  ]);
+  const districtSet = districtArray.length > 0 ? new Set(districtArray) : null;
   const roomTypeArray =
     roomType && roomType !== "all"
       ? roomType.split(",").map((r) => r.trim()).filter(Boolean)
@@ -263,48 +280,55 @@ export async function getApartments(
       (tag) => Array.isArray(apt.tags) && apt.tags.includes(tag as FeatureTag),
     );
 
-  // Firestore giới hạn toán tử 'in' tối đa 30 giá trị/query — chặn sớm thay vì
-  // tự ý chia nhỏ thành nhiều query (cần bàn thêm nếu gặp trường hợp này).
-  if (districtArray.length > 30 || roomTypeArray.length > 30) {
-    throw new Error(
-      "Số lượng giá trị lọc (district/roomType) vượt quá giới hạn 30 của toán tử Firestore 'in'. Cần thiết kế lại truy vấn (ví dụ chia nhỏ thành nhiều query) trước khi tiếp tục.",
+  // Firestore giới hạn tổng tích disjunctions của các toán tử 'in' tối đa 30/query.
+  // Đẩy tối đa các bộ lọc vừa ngưỡng xuống Firestore; phần vượt ngưỡng lọc in-memory để không lỗi.
+  let disjunctionBudget = 1;
+  const tryReserveDisjunction = (count: number) => {
+    if (count <= 0) return false;
+    if (count === 1) return true;
+    if (disjunctionBudget * count <= 30) {
+      disjunctionBudget *= count;
+      return true;
+    }
+    return false;
+  };
+
+  const pushDistrictToFirestore = tryReserveDisjunction(districtArray.length);
+  const pushRoomTypeToFirestore = tryReserveDisjunction(roomTypeArray.length);
+  const pushCategoryToFirestore = tryReserveDisjunction(categoryArray.length);
+
+  if (pushDistrictToFirestore) {
+    whereClauses.push(
+      districtArray.length === 1
+        ? where("district", "==", districtArray[0])
+        : where("district", "in", districtArray),
+    );
+  }
+  if (pushRoomTypeToFirestore) {
+    whereClauses.push(
+      roomTypeArray.length === 1
+        ? where("roomType", "==", roomTypeArray[0])
+        : where("roomType", "in", roomTypeArray),
+    );
+  }
+  if (pushCategoryToFirestore) {
+    whereClauses.push(
+      categoryArray.length === 1
+        ? where("category", "==", categoryArray[0])
+        : where("category", "in", categoryArray),
     );
   }
 
-  // Đổi so khớp tuyệt đối (==) sang "nằm trong mảng" (in) để hỗ trợ multi-select.
-  // Mảng rỗng (không lọc) -> không thêm whereClause, giữ nguyên hành vi lấy tất cả.
-  if (districtArray.length > 0) {
-    whereClauses.push(where("district", "in", districtArray));
-  }
-
-  if (roomTypeArray.length > 0) {
-    whereClauses.push(where("roomType", "in", roomTypeArray));
-  }
-
-  // Dùng composite index Firestore trực tiếp cho `category` để chỉ đọc đúng `pageSize` doc/trang
-  // kể cả khi dữ liệu tăng lên hàng chục nghìn căn. Nếu tổ hợp disjunction vượt giới hạn 30 của
-  // Firestore (nhiều quận × nhiều loại phòng × nhiều hạng mục), tự động chuyển sang lọc trên ứng dụng.
-  const disjunctionCount =
-    Math.max(1, districtArray.length) *
-    Math.max(1, roomTypeArray.length) *
-    (categoryArray.length > 1 ? categoryArray.length : 1);
-  const pushCategoryToFirestore =
-    categoryArray.length === 1 ||
-    (categoryArray.length > 1 && disjunctionCount <= 30);
-
-  if (pushCategoryToFirestore) {
-    if (categoryArray.length === 1) {
-      whereClauses.push(where("category", "==", categoryArray[0]));
-    } else {
-      whereClauses.push(where("category", "in", categoryArray));
-    }
-  }
+  const hasInMemoryOnlyFilter =
+    (districtArray.length > 0 && !pushDistrictToFirestore) ||
+    (roomTypeArray.length > 0 && !pushRoomTypeToFirestore) ||
+    (categoryArray.length > 0 && !pushCategoryToFirestore);
 
   const parsedPriceRange =
     priceRange && priceRange !== "all" ? parsePriceRange(priceRange) : null;
 
   const matchesAllFiltersInMemory = (apt: Apartment) => {
-    if (districtArray.length > 0 && !districtArray.includes(apt.district)) {
+    if (districtSet && !districtSet.has(apt.district)) {
       return false;
     }
     if (roomTypeArray.length > 0 && !roomTypeArray.includes(apt.roomType)) {
@@ -553,18 +577,13 @@ export async function getApartments(
     }
   }
 
-  // Fallback lọc hạng mục trên ứng dụng chỉ khi chọn nhiều hạng mục kết hợp quá giới hạn 30 disjunction của Firestore
-  if (categoryArray.length > 0 && !pushCategoryToFirestore) {
+  // Fallback lọc trên ứng dụng khi tổ hợp district × roomType × category vượt giới hạn 30 disjunction của Firestore
+  if (hasInMemoryOnlyFilter) {
     try {
       const snapshot = await getDocs(buildSortedQuery());
       const matched = snapshot.docs
         .map(toApartment)
-        .filter(
-          (apt) =>
-            matchesCategory(apt) &&
-            matchesAvailability(apt) &&
-            matchesTags(apt),
-        );
+        .filter(matchesAllFiltersInMemory);
       if (
         sortBy === "price-asc" ||
         sortBy === "price-desc" ||
@@ -579,11 +598,11 @@ export async function getApartments(
       }
       return paginateSlice(matched, matched.length);
     } catch (error) {
-      console.error("Category-filtered apartment query failed, using fallback:", error);
+      console.error("In-memory filtered apartment query failed, using fallback:", error);
       try {
         return await fallbackQueryAndFilter();
       } catch (fallbackErr) {
-        console.warn("Category-filtered apartment fallback query failed:", fallbackErr);
+        console.warn("In-memory filtered apartment fallback query failed:", fallbackErr);
         return { apartments: [], totalResults: 0, nextCursor: null };
       }
     }
@@ -1298,4 +1317,339 @@ export async function getRelatedApartments(currentApartment: Apartment): Promise
     console.error("Lỗi khi tìm căn hộ gợi ý:", error);
     return [];
   }
+}
+
+export interface InternalMapPinsOptions {
+  query?: string;
+  /** @deprecated Dùng `districts`. Giữ tương thích ngược. */
+  district?: string;
+  districts?: string[];
+  category?: string;
+  priceRange?: string;
+  roomType?: string;
+  availability?: string;
+  tags?: string | string[];
+}
+
+export async function getInternalMapPins(
+  options: InternalMapPinsOptions = {},
+): Promise<{ pins: MapApartmentPin[]; totalWithCoords: number }> {
+  const {
+    query: searchQuery,
+    district,
+    districts,
+    category,
+    priceRange,
+    roomType,
+    availability,
+    tags,
+  } = options;
+
+  const pool = await getCachedPublicSearchPool();
+  const nowMs = Date.now();
+
+  const districtArray = parseDistrictParam([
+    ...(districts ?? []),
+    ...(district ? [district] : []),
+  ]);
+  const districtSet = districtArray.length > 0 ? new Set(districtArray) : null;
+  const roomTypeArray =
+    roomType && roomType !== "all"
+      ? roomType.split(",").map((r) => r.trim()).filter(Boolean)
+      : [];
+  const categoryArray =
+    category && category !== "all"
+      ? category.split(",").map((c) => c.trim()).filter(Boolean)
+      : [];
+  const parsedPriceRange =
+    priceRange && priceRange !== "all" ? parsePriceRange(priceRange) : null;
+  const availabilityFilter = normalizeAvailabilityFilter(availability);
+  const tagsArray = (
+    Array.isArray(tags)
+      ? tags
+      : typeof tags === "string"
+        ? tags.split(",")
+        : []
+  )
+    .map((t) => t.trim())
+    .filter((t) => t && t !== "all");
+
+  const trimmedQuery = searchQuery?.trim() || "";
+  const numericCode = /^(?:HR[- ]?|#)0*(\d{1,12})$/i.exec(trimmedQuery)?.[1];
+  const publicCodeId = /^HR-([A-Za-z0-9_-]{1,128})$/i.exec(trimmedQuery)?.[1];
+  const searchPlan =
+    trimmedQuery && !numericCode && !publicCodeId
+      ? planApartmentTextSearch(trimmedQuery)
+      : null;
+
+  const pins: MapApartmentPin[] = [];
+
+  for (const entry of pool) {
+    const { apt } = entry;
+    if (!isPreciseInternalGeo(apt.geo, apt.district)) continue;
+
+    if (districtSet && !districtSet.has(apt.district)) {
+      continue;
+    }
+    if (roomTypeArray.length > 0 && !roomTypeArray.includes(apt.roomType)) {
+      continue;
+    }
+    if (
+      categoryArray.length > 0 &&
+      !categoryArray.includes(normalizeApartmentCategory(apt.category))
+    ) {
+      continue;
+    }
+    if (parsedPriceRange && !isPriceInRange(apt.price, parsedPriceRange)) {
+      continue;
+    }
+    if (!matchesAvailabilityFilter(apt, availabilityFilter, nowMs)) {
+      continue;
+    }
+    if (
+      tagsArray.length > 0 &&
+      !tagsArray.every(
+        (tag) => Array.isArray(apt.tags) && apt.tags.includes(tag as FeatureTag),
+      )
+    ) {
+      continue;
+    }
+
+    if (numericCode) {
+      if (apt.publicNumber !== Number(numericCode)) continue;
+    } else if (publicCodeId) {
+      if (apt.id !== publicCodeId) continue;
+    } else if (searchPlan) {
+      const score = scoreApartmentSearchMatch(
+        {
+          ...apt,
+          title: entry.rawTitle || apt.title,
+          address: entry.address,
+          sourceCode: entry.sourceCode || undefined,
+          landlordPhoneNumber: undefined,
+        },
+        searchPlan.meaningfulTokens,
+        entry.rawTitle && entry.rawTitle !== apt.title ? [apt.title] : [],
+        searchPlan.normalizedPhrase,
+        searchPlan.rawQuery,
+      );
+      if (score <= 0) continue;
+    }
+
+    const avail = getApartmentAvailabilityStatus(apt, nowMs);
+    let statusTone: MapPinStatusTone;
+    let statusLabel: string;
+    if (avail.state === "rented") {
+      if (avail.isFutureExpected) {
+        statusTone = "upcoming";
+        statusLabel = avail.shortLabel || "Sắp trống";
+      } else {
+        statusTone = "rented";
+        statusLabel = "Đã cho thuê";
+      }
+    } else if (avail.state === "available") {
+      statusTone = "available";
+      statusLabel = avail.shortLabel || "Đang trống";
+    } else {
+      statusTone = "unconfirmed";
+      statusLabel = avail.shortLabel || "Cần xác nhận";
+    }
+
+    pins.push({
+      id: apt.id,
+      slug: buildApartmentSlug(apt),
+      lat: apt.geo!.lat,
+      lng: apt.geo!.lng,
+      price: apt.price || 0,
+      district: apt.district || "",
+      address: entry.address || entry.rawTitle || apt.title || "Căn hộ cho thuê",
+      sourceCode: entry.sourceCode || "",
+      commission: entry.commission ?? null,
+      area: Number.isFinite(apt.area) ? apt.area : 0,
+      roomType: apt.roomType || "",
+      category: apt.category || "serviced_apartment",
+      status: apt.status || "available",
+      statusLabel,
+      statusTone,
+      publicCode: getPublicListingCode(apt.id, apt.publicNumber),
+      thumbnail: apt.imageUrls?.[0] || "",
+      updatedAt: getApartmentRecencySeconds(apt) * 1000,
+    });
+  }
+
+  return { pins, totalWithCoords: pins.length };
+}
+
+const INTERNAL_MAP_PINS_REVALIDATE = 600; // 10 phút
+const INTERNAL_MAP_PINS_RAM_TTL_MS = INTERNAL_MAP_PINS_REVALIDATE * 1000;
+const UNSTABLE_CACHE_SAFE_MAX_BYTES = 1_800_000; // dưới ngưỡng 2MB của Next.js Data Cache
+
+export interface InternalMapPinsSnapshot {
+  version: string;
+  total: number;
+  generatedAt: number;
+  pins: MapApartmentPin[];
+}
+
+interface CachedGzippedMapPinsEntry {
+  version: string;
+  total: number;
+  generatedAt: number;
+  gzipBase64: string;
+  oversized: boolean;
+}
+
+const globalInternalMapPinsStore = globalThis as typeof globalThis & {
+  __hrInternalMapPinsRamFallback?:
+    | (InternalMapPinsSnapshot & { fetchedAt: number })
+    | null;
+  __hrInternalMapPinsDecoded?: InternalMapPinsSnapshot | null;
+};
+
+async function buildInternalMapPinsSnapshot(): Promise<InternalMapPinsSnapshot> {
+  const [aptSnap, { contactMap, staffMap }] = await Promise.all([
+    adminDb
+      .collection("apartments")
+      .where("submissionStatus", "==", "published")
+      .get(),
+    fetchApartmentPrivateMapsServer("apartments"),
+  ]);
+
+  const pins: MapApartmentPin[] = [];
+  let maxUpdatedAt = 0;
+
+  for (const docSnap of aptSnap.docs) {
+    const apt = toApartment(docSnap as unknown as Record<string, unknown>);
+    if (!isPreciseInternalGeo(apt.geo, apt.district)) continue;
+
+    const contact = contactMap.get(docSnap.id);
+    const staff = staffMap.get(docSnap.id);
+    const contactAddress =
+      typeof contact?.address === "string" ? contact.address.trim() : "";
+    const rawTitle =
+      typeof staff?.rawTitle === "string" ? staff.rawTitle.trim() : "";
+    const sourceCode =
+      typeof staff?.sourceCode === "string"
+        ? staff.sourceCode.trim()
+        : apt.sourceCode || "";
+    const commission =
+      staff?.commission !== undefined && staff?.commission !== null
+        ? (staff.commission as number | string)
+        : (apt.commission ?? null);
+    const updatedAt = getApartmentRecencySeconds(apt) * 1000;
+    if (updatedAt > maxUpdatedAt) maxUpdatedAt = updatedAt;
+
+    pins.push({
+      id: apt.id,
+      slug: buildApartmentSlug(apt),
+      lat: apt.geo!.lat,
+      lng: apt.geo!.lng,
+      price: apt.price || 0,
+      district: apt.district || "",
+      roomType: apt.roomType || "",
+      category: normalizeApartmentCategory(apt.category),
+      status: apt.status || "available",
+      area: Number.isFinite(apt.area) ? apt.area : 0,
+      address: contactAddress || rawTitle || apt.title || "Căn hộ cho thuê",
+      sourceCode,
+      commission,
+      publicCode: getPublicListingCode(apt.id, apt.publicNumber),
+      thumbnail: apt.imageUrls?.[0] || "",
+      updatedAt,
+    });
+  }
+
+  const generatedAt = Date.now();
+  const version = `${generatedAt}-${pins.length}-${maxUpdatedAt}`;
+  return { version, total: pins.length, generatedAt, pins };
+}
+
+const getCachedInternalMapPinsGzipped = unstable_cache(
+  async (): Promise<CachedGzippedMapPinsEntry> => {
+    const snapshot = await buildInternalMapPinsSnapshot();
+    const gzipBase64 = gzipSync(JSON.stringify(snapshot.pins)).toString(
+      "base64",
+    );
+
+    if (Buffer.byteLength(gzipBase64, "utf8") > UNSTABLE_CACHE_SAFE_MAX_BYTES) {
+      globalInternalMapPinsStore.__hrInternalMapPinsRamFallback = {
+        ...snapshot,
+        fetchedAt: Date.now(),
+      };
+      return {
+        version: snapshot.version,
+        total: snapshot.total,
+        generatedAt: snapshot.generatedAt,
+        gzipBase64: "",
+        oversized: true,
+      };
+    }
+
+    return {
+      version: snapshot.version,
+      total: snapshot.total,
+      generatedAt: snapshot.generatedAt,
+      gzipBase64,
+      oversized: false,
+    };
+  },
+  ["internal-map-pins-v2"],
+  {
+    revalidate: INTERNAL_MAP_PINS_REVALIDATE,
+    tags: [APARTMENTS_CACHE_TAG, MAP_PINS_CACHE_TAG],
+  },
+);
+
+export async function getCachedInternalMapPinsPayload(): Promise<InternalMapPinsSnapshot> {
+  const ramFallback = globalInternalMapPinsStore.__hrInternalMapPinsRamFallback;
+  if (
+    ramFallback &&
+    Date.now() - ramFallback.fetchedAt < INTERNAL_MAP_PINS_RAM_TTL_MS
+  ) {
+    return {
+      version: ramFallback.version,
+      total: ramFallback.total,
+      generatedAt: ramFallback.generatedAt,
+      pins: ramFallback.pins,
+    };
+  }
+
+  const cached = await getCachedInternalMapPinsGzipped();
+  if (cached.oversized) {
+    const freshRam = globalInternalMapPinsStore.__hrInternalMapPinsRamFallback;
+    if (
+      freshRam &&
+      Date.now() - freshRam.fetchedAt < INTERNAL_MAP_PINS_RAM_TTL_MS
+    ) {
+      return {
+        version: freshRam.version,
+        total: freshRam.total,
+        generatedAt: freshRam.generatedAt,
+        pins: freshRam.pins,
+      };
+    }
+    const rebuilt = await buildInternalMapPinsSnapshot();
+    globalInternalMapPinsStore.__hrInternalMapPinsRamFallback = {
+      ...rebuilt,
+      fetchedAt: Date.now(),
+    };
+    return rebuilt;
+  }
+
+  const decoded = globalInternalMapPinsStore.__hrInternalMapPinsDecoded;
+  if (decoded && decoded.version === cached.version) {
+    return decoded;
+  }
+
+  const pins = JSON.parse(
+    gunzipSync(Buffer.from(cached.gzipBase64, "base64")).toString("utf8"),
+  ) as MapApartmentPin[];
+  const snapshot: InternalMapPinsSnapshot = {
+    version: cached.version,
+    total: cached.total,
+    generatedAt: cached.generatedAt,
+    pins,
+  };
+  globalInternalMapPinsStore.__hrInternalMapPinsDecoded = snapshot;
+  return snapshot;
 }

@@ -1,6 +1,6 @@
 export type ViewingSlot = { date: string; time: string };
 export type ViewingMode = "in_person" | "video";
-export type ContactChannel = "zalo" | "phone" | "whatsapp" | "email";
+export type ContactChannel = "zalo" | "phone" | "whatsapp" | "telegram" | "email";
 export type ViewingPreferences = {
   mode: ViewingMode;
   slots: ViewingSlot[];
@@ -69,7 +69,7 @@ export function viewingSlotLabel(slot: ViewingSlot) {
 
 export function viewingPreferencesLabel(value?: ViewingPreferences | null) {
   if (!value) return "";
-  const channel = { zalo: "Zalo", phone: "điện thoại", whatsapp: "WhatsApp", email: "email" }[value.contactChannel] || "điện thoại";
+  const channel = { zalo: "Zalo", phone: "điện thoại", whatsapp: "WhatsApp", telegram: "Telegram", email: "email" }[value.contactChannel] || "điện thoại";
   return `${value.mode === "video" ? "Video" : "Trực tiếp"} · ${value.slots.map(viewingSlotLabel).join("; ")} · Liên hệ: ${channel}${value.contactChannel === "email" && value.contactEmail ? ` (${value.contactEmail})` : ""}${value.moveInDate ? ` · Chuyển vào: ${viewingSlotLabel({ date: value.moveInDate, time: "" }).replace(" (giờ linh hoạt)", "")}` : ""}`;
 }
 
@@ -182,4 +182,48 @@ export function getDefaultOneTapSelection(now = new Date()): {
     }
   }
   return { day: "tomorrow", period: "morning" };
+}
+
+export const VIEWING_TIME_SLOTS: ReadonlyArray<string> = Array.from(
+  { length: 27 },
+  (_, idx) => {
+    const totalMinutes = 8 * 60 + idx * 30;
+    return `${pad2(Math.floor(totalMinutes / 60))}:${pad2(totalMinutes % 60)}`;
+  },
+);
+
+export function getAvailableTimeSlotsForDate(
+  isoDate: string,
+  now = new Date(),
+): string[] {
+  const todayIso = localViewingNow(now).slice(0, 10);
+  if (!isoDate || isoDate > todayIso) {
+    return [...VIEWING_TIME_SLOTS];
+  }
+  if (isoDate < todayIso) {
+    return [];
+  }
+  const earliest = localViewingNow(new Date(now.getTime() + 2 * 60 * 60 * 1000));
+  const earliestDate = earliest.slice(0, 10);
+  if (earliestDate > todayIso) return [];
+  const earliestTime = earliest.slice(11, 16);
+  return VIEWING_TIME_SLOTS.filter((slot) => slot >= earliestTime);
+}
+
+export function getDefaultViewingDateTime(now = new Date()): {
+  date: string;
+  time: string;
+} {
+  const todayIso = localViewingNow(now).slice(0, 10);
+  const todaySlots = getAvailableTimeSlotsForDate(todayIso, now);
+  if (todaySlots.length > 0) {
+    return { date: todayIso, time: todaySlots[0] };
+  }
+  return { date: addDaysToIso(todayIso, 1), time: "09:30" };
+}
+
+export function formatViewingDateVi(isoDate: string): string {
+  if (!validViewingDate(isoDate)) return isoDate;
+  const [y, m, d] = isoDate.split("-");
+  return `${d}/${m}/${y}`;
 }

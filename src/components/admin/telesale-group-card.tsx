@@ -17,12 +17,12 @@ import {
   Loader2,
   Lock,
   LockOpen,
-  MessageCircle,
   Pencil,
   Phone,
   Save,
   X,
 } from "lucide-react";
+import { ZaloSvgIcon } from "@/components/icons/zalo-icon";
 import { Button } from "@/components/ui/button";
 import { ExpectedDatePill } from "@/components/admin/expected-date-pill";
 import { TelesaleApartmentQuickPopover } from "@/components/admin/telesale-apartment-quick-popover";
@@ -311,7 +311,7 @@ function TelesaleGroupCardInner({
                 className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
                 title="Copy danh sách phòng & mở Zalo"
               >
-                <MessageCircle className="h-3.5 w-3.5 text-blue-600" />
+                <ZaloSvgIcon size={14} className="shrink-0" />
                 Zalo
               </button>
             </>

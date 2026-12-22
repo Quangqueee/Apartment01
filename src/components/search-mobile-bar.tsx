@@ -11,7 +11,7 @@ import {
 } from "@/lib/apartment-availability";
 import type { ApartmentCategory } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { buildSearchHref } from "@/lib/districts";
+import { buildSearchHref, parseDistrictParam } from "@/lib/districts";
 import {
   parsePriceRange,
   PRICE_FILTER_MIN,
@@ -41,8 +41,7 @@ export default function SearchMobileBar({
 
   const categories =
     searchParams.get("category")?.split(",").filter(Boolean) || [];
-  const districts =
-    searchParams.get("district")?.split(",").filter(Boolean) || [];
+  const districts = parseDistrictParam(searchParams.getAll("district"));
   const roomTypes =
     searchParams.get("roomType")?.split(",").filter(Boolean) || [];
   const availability = normalizeAvailabilityFilter(

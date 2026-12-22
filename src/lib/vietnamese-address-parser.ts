@@ -105,6 +105,13 @@ function stripInternalNoise(raw: string): string {
   // Chuẩn hóa gạch chéo xung quanh số nhà/ngõ
   text = text.replace(/\s*\/\s*/g, "/");
 
+  // Chuyển số nhà chưa rõ dạng "285/35/?" -> "Ngách 35, Ngõ 285" hoặc "279/?" -> "Ngõ 279"
+  text = text.replace(/(\d+[a-z]?)\/(\d+[a-z]?)\/\?+(?=$|[\s,])/giu, "Ngách $2, Ngõ $1");
+  text = text.replace(/(\d+[a-z]?)\/\?+(?=$|[\s,])/giu, "Ngõ $1");
+
+  // Loại bỏ ký tự rác "/?" hoặc "?" còn sót lại
+  text = text.replace(/\/\?+/g, "").replace(/\?+/g, " ");
+
   // Bỏ ký tự dư thừa
   text = text.replace(/[;|]+/g, ", ");
   return normalizeSpaces(text);
@@ -136,7 +143,10 @@ function stripStreetPrefix(street: string): string {
   );
 }
 
-function cleanDistrictSegment(segment: string): {
+function cleanDistrictSegment(
+  segment: string,
+  hintDistrict = "",
+): {
   district: string;
   ward: string;
   remainder: string;
@@ -144,22 +154,46 @@ function cleanDistrictSegment(segment: string): {
   let ward = "";
   let district = "";
   const kept: string[] = [];
+  const parts = segment
+    .split(",")
+    .map((p) => normalizeSpaces(p))
+    .filter(Boolean);
+  const hintFolded = foldForMatch(hintDistrict);
 
-  for (const part of segment.split(",").map((p) => normalizeSpaces(p)).filter(Boolean)) {
+  // Phát hiện trước xem có phần sau nào chứa quận/huyện tường minh hoặc khớp quận không
+  const explicitDistrictIndexes = new Set<number>();
+  for (let i = 0; i < parts.length; i += 1) {
+    if (/^(?:quận|quan|huyện|huyen|thị xã|thi xa)\s+/iu.test(parts[i])) {
+      explicitDistrictIndexes.add(i);
+    }
+  }
+
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
     const folded = foldForMatch(part);
     if (/^(?:phường|phuong)\s+/i.test(part)) {
       ward = normalizeSpaces(part.replace(/^(?:phường|phuong)\s+/iu, ""));
       continue;
     }
-    if (/^(?:quận|quan|huyện|huyen)\s+/i.test(part)) {
-      const stripped = normalizeSpaces(part.replace(/^(?:quận|quan|huyện|huyen)\s+/iu, ""));
+    if (explicitDistrictIndexes.has(i)) {
+      const stripped = normalizeSpaces(
+        part.replace(/^(?:quận|quan|huyện|huyen|thị xã|thi xa)\s+/iu, ""),
+      );
       district = findCanonicalDistrict(stripped) || stripped;
       continue;
     }
     const matchedDistrict = findCanonicalDistrict(part);
     if (matchedDistrict && folded.length <= foldForMatch(matchedDistrict).length + 6) {
-      district = matchedDistrict;
-      continue;
+      const matchedFolded = foldForMatch(matchedDistrict);
+      const isAmbiguousFirstSegment =
+        i === 0 &&
+        ((hintFolded && matchedFolded !== hintFolded) ||
+          explicitDistrictIndexes.size > 0 ||
+          parts.length > 1);
+      if (!isAmbiguousFirstSegment) {
+        district = matchedDistrict;
+        continue;
+      }
     }
     kept.push(part);
   }
@@ -198,7 +232,10 @@ export function parseVietnameseAddress(
   }
 
   const expanded = expandAbbreviations(stripInternalNoise(raw));
-  const { district: parsedDistrict, ward, remainder } = cleanDistrictSegment(expanded);
+  const { district: parsedDistrict, ward, remainder } = cleanDistrictSegment(
+    expanded,
+    hintDistrict,
+  );
   const district = parsedDistrict || hintDistrict;
 
   let houseNumber = "";
@@ -286,7 +323,18 @@ export function buildGeocodeQueries(
     candidates.push({ query, precision });
   };
 
-  const { houseNumber, subAlley, alley, street, ward, district } = parsed;
+  const { houseNumber, subAlley, alley, street: rawStreet, ward, district } = parsed;
+  const streetFolded = foldForMatch(rawStreet);
+  const districtFolded = foldForMatch(district);
+  const matchesOtherDistrictName =
+    Boolean(streetFolded) &&
+    KNOWN_HANOI_DISTRICTS.some(
+      (d) => foldForMatch(d) === streetFolded && foldForMatch(d) !== districtFolded,
+    );
+  const street =
+    matchesOtherDistrictName && !/^(?:phố|pho|đường|duong)\s+/iu.test(rawStreet)
+      ? `Phố ${rawStreet}`
+      : rawStreet;
 
   if (houseNumber && subAlley && alley && street) {
     // 1. Chuẩn đầy đủ: Số 2, Ngách 35, Ngõ 285 Đội Cấn, Ba Đình, Hà Nội, Việt Nam

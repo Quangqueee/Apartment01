@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import {
   buildDistrictLandingHref,
   buildSearchHref,
+  parseDistrictParam,
   type SearchViewMode,
 } from "@/lib/districts";
 
@@ -68,7 +69,7 @@ const buildHref = ({
   return buildSearchHref({
     query,
     category,
-    districts: district ? district.split(",").filter(Boolean) : [],
+    districts: parseDistrictParam(district),
     price,
     roomType,
     available: available || undefined,

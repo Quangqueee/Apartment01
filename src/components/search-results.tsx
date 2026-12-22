@@ -16,7 +16,12 @@ import DesktopScrollTop from "@/components/desktop-scroll-top";
 import SearchSplitLayout from "@/components/search-split-layout";
 import CustomRequestForm from "@/components/custom-request-form";
 import { APARTMENT_CATEGORIES } from "@/lib/constants";
-import type { SearchViewMode } from "@/lib/districts";
+import {
+  formatDistrictHeading,
+  parseDistrictParam,
+  serializeDistrictParam,
+  type SearchViewMode,
+} from "@/lib/districts";
 import { normalizeAvailabilityFilter } from "@/lib/apartment-availability";
 import type { Apartment, ApartmentCategory } from "@/lib/types";
 import { Suspense } from "react";
@@ -91,7 +96,8 @@ export default async function SearchResults({
   searchParams: Record<string, string | string[] | undefined>;
 }) {
   const query = toParamString(searchParams.query);
-  const district = toParamString(searchParams.district);
+  const selectedDistricts = parseDistrictParam(searchParams.district);
+  const district = serializeDistrictParam(selectedDistricts) || "";
   const category = toParamString(searchParams.category);
   const price = toParamString(searchParams.price);
   const roomType = toParamString(searchParams.roomType);
@@ -111,7 +117,7 @@ export default async function SearchResults({
   );
 
   const selectedCategories = category.split(",").map((c) => c.trim()).filter(Boolean);
-  const selectedDistricts = district.split(",").map((d) => d.trim()).filter(Boolean);
+  const districtHeading = formatDistrictHeading(selectedDistricts);
   const baseCategoryTitle =
     selectedCategories.length === 1
       ? (
@@ -119,10 +125,9 @@ export default async function SearchResults({
             ?.label || "căn hộ"
         ).toLowerCase() + " cho thuê"
       : "căn hộ cho thuê";
-  const headingTitle =
-    selectedDistricts.length === 1
-      ? `${baseCategoryTitle} tại ${selectedDistricts[0]}`
-      : baseCategoryTitle;
+  const headingTitle = districtHeading
+    ? `${baseCategoryTitle} tại ${districtHeading}`
+    : baseCategoryTitle;
 
   let apartments: Apartment[] = [];
   let totalResults = 0;
@@ -134,7 +139,7 @@ export default async function SearchResults({
     // Cursor cũ trên URL vẫn điều hướng theo page để số lượng luôn đồng bộ.
     const defaultListing =
       !query &&
-      !district &&
+      selectedDistricts.length === 0 &&
       !category &&
       !price &&
       !roomType &&
@@ -189,7 +194,7 @@ export default async function SearchResults({
               apartments={apartments}
               initialViewMode={initialViewMode}
               sidebarNode={
-                <Suspense fallback={null}>
+                <Suspense key="search-sidebar" fallback={null}>
                   <SearchSidebar
                     hideTopQuery
                     hideDistricts
@@ -208,7 +213,7 @@ export default async function SearchResults({
                 />
               }
               filterTagsNode={
-                <Suspense fallback={null}>
+                <Suspense key="search-filter-tags" fallback={null}>
                   <SearchFilterTags />
                 </Suspense>
               }
@@ -223,7 +228,7 @@ export default async function SearchResults({
                 </div>
               }
               afterContentNode={
-                <>
+                <div key="search-after-content">
                   {apartments.length <= 3 && (
                     <CustomRequestForm
                       variant="prominent"
@@ -256,7 +261,7 @@ export default async function SearchResults({
                       className="mt-8"
                     />
                   )}
-                </>
+                </div>
               }
             />
           </Suspense>

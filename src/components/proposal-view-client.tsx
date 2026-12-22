@@ -18,11 +18,11 @@ import {
   Loader2,
   MapPin,
   Maximize2,
-  MessageCircle,
   Phone,
   ShieldCheck,
   Video,
 } from "lucide-react";
+import { ZaloSvgIcon } from "@/components/icons/zalo-icon";
 import Header from "@/components/header";
 import Footer from "@/components/footer";
 import TurnstileWidget from "@/components/turnstile-widget";
@@ -555,7 +555,7 @@ export default function ProposalViewClient({
                       }
                       className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3 text-xs font-bold text-white hover:bg-white/20 transition-colors"
                     >
-                      <MessageCircle className="h-3.5 w-3.5" /> Nhắn Zalo
+                      <ZaloSvgIcon size={16} className="shrink-0" /> Nhắn Zalo
                     </a>
                   </div>
                 </div>
@@ -764,7 +764,7 @@ export default function ProposalViewClient({
                     }
                     className="inline-flex h-11 items-center gap-2 rounded-xl border border-stone-300 bg-white px-5 text-sm font-semibold text-stone-800 hover:bg-stone-50"
                   >
-                    <MessageCircle className="h-4 w-4 text-blue-600" />
+                    <ZaloSvgIcon size={16} className="shrink-0" />
                     Nhắn trực tiếp qua Zalo
                   </a>
                 </div>

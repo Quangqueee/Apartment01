@@ -5,10 +5,13 @@ import {
   unstable_expireTag,
 } from "next/cache";
 import { ADMIN_PATH } from "@/lib/constants";
-import { APARTMENTS_CACHE_TAG } from "@/lib/apartment-cache-tag";
+import {
+  APARTMENTS_CACHE_TAG,
+  MAP_PINS_CACHE_TAG,
+} from "@/lib/apartment-cache-tag";
 import { DISTRICT_LANDINGS } from "@/lib/districts";
 
-export { APARTMENTS_CACHE_TAG };
+export { APARTMENTS_CACHE_TAG, MAP_PINS_CACHE_TAG };
 
 function normalizeApartmentIds(apartmentIds?: string | string[]): string[] {
   if (!apartmentIds) return [];
@@ -18,12 +21,18 @@ function normalizeApartmentIds(apartmentIds?: string | string[]): string[] {
 
 const globalRevalStore = globalThis as typeof globalThis & {
   __hrPublicSearchPool?: unknown;
+  __hrInternalMapPinsRamFallback?: unknown;
+  __hrInternalMapPinsDecoded?: unknown;
 };
 
 function applyLocalRevalidate(apartmentIds?: string | string[]) {
   globalRevalStore.__hrPublicSearchPool = null;
+  globalRevalStore.__hrInternalMapPinsRamFallback = null;
+  globalRevalStore.__hrInternalMapPinsDecoded = null;
   unstable_expireTag(APARTMENTS_CACHE_TAG);
   revalidateTag(APARTMENTS_CACHE_TAG);
+  unstable_expireTag(MAP_PINS_CACHE_TAG);
+  revalidateTag(MAP_PINS_CACHE_TAG);
   revalidatePath("/", "layout");
   revalidatePath("/");
   unstable_expirePath("/");

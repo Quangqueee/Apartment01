@@ -79,6 +79,8 @@ export interface ApartmentGeo {
   lat: number;
   lng: number;
   precision: ApartmentGeoPrecision;
+  source?: "manual" | "geoapify" | string;
+  updatedAt?: string;
   queryUsed?: string;
   geocodedAt?: string;
   publicOffsetApplied?: boolean;
@@ -311,4 +313,27 @@ export interface LandlordApartmentInput {
 
   // ĐỒNG BỘ LUỒNG DỮ LIỆU: Bắt buộc khai báo để TS không ném lỗi
   aiContent?: AiContent | null;
+}
+
+export type MapPinStatusTone = "available" | "upcoming" | "rented" | "unconfirmed";
+
+export interface MapApartmentPin {
+  id: string;
+  slug: string | null;
+  lat: number;
+  lng: number;
+  price: number;
+  district: string;
+  roomType: string;
+  category: string;
+  status: string;
+  area: number;
+  address: string;
+  sourceCode: string;
+  commission?: number | string | null;
+  publicCode: string;
+  thumbnail: string;
+  updatedAt: number;
+  statusLabel?: string;
+  statusTone?: MapPinStatusTone;
 }

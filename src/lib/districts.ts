@@ -179,6 +179,92 @@ export const DISTRICT_LANDINGS: DistrictLanding[] = [
 const bySlug = new Map(DISTRICT_LANDINGS.map((item) => [item.slug, item]));
 const byName = new Map(DISTRICT_LANDINGS.map((item) => [item.name, item]));
 
+function normalizeDistrictKey(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "d")
+    .toLowerCase()
+    .replace(/[-_]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const byNormalizedKey = new Map(
+  DISTRICT_LANDINGS.map((item) => [normalizeDistrictKey(item.name), item]),
+);
+
+export function resolveDistrict(raw: string): DistrictLanding | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.toLowerCase() === "all") return undefined;
+  return (
+    byName.get(trimmed) ||
+    bySlug.get(trimmed.toLowerCase()) ||
+    byNormalizedKey.get(normalizeDistrictKey(trimmed))
+  );
+}
+
+/**
+ * Chuẩn hóa tham số quận (đơn, ngăn cách dấu phẩy, lặp param, slug hoặc tên cũ)
+ * sang mảng tên quận hợp lệ theo hằng số dự án, loại trùng và giữ thứ tự.
+ */
+export function parseDistrictParam(
+  raw?: string | string[] | null,
+): string[] {
+  if (!raw) return [];
+  const items = Array.isArray(raw) ? raw : [raw];
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  for (const item of items) {
+    if (typeof item !== "string") continue;
+    for (const part of item.split(",")) {
+      const landing = resolveDistrict(part);
+      if (!landing || seen.has(landing.name)) continue;
+      seen.add(landing.name);
+      result.push(landing.name);
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Serialize mảng quận sang định dạng URL chuẩn bằng slug:
+ * 0 quận -> undefined, 1 quận -> "ba-dinh", 2+ quận -> "ba-dinh,dong-da".
+ */
+export function serializeDistrictParam(
+  raw?: string | string[] | null,
+): string | undefined {
+  const names = parseDistrictParam(raw);
+  if (names.length === 0) return undefined;
+  return names
+    .map((name) => byName.get(name)?.slug)
+    .filter((slug): slug is string => Boolean(slug))
+    .join(",");
+}
+
+export function formatDistrictHeading(districts: string[]): string {
+  const names = parseDistrictParam(districts);
+  if (names.length === 0) return "";
+  if (names.length === 1) return names[0];
+  if (names.length === 2) return names.join(", ");
+  return `${names.length} quận đã chọn`;
+}
+
+export function formatDistrictTriggerLabel(
+  districts: string[],
+  compact = false,
+): string {
+  const names = parseDistrictParam(districts);
+  if (names.length === 0) return "Tất cả quận";
+  if (names.length === 1) return names[0];
+  return compact
+    ? `Đã chọn ${names.length} quận`
+    : `${names[0]} +${names.length - 1}`;
+}
+
 export function getDistrictBySlug(slug: string): DistrictLanding | undefined {
   return bySlug.get(slug);
 }
@@ -205,6 +291,8 @@ export type SearchViewMode = "grid" | "split" | "map";
 
 export type SearchHrefInput = {
   query?: string;
+  /** @deprecated Dùng `districts` (mảng). Giữ để tương thích ngược. */
+  district?: string;
   districts?: string[];
   category?: string;
   price?: string;
@@ -219,13 +307,16 @@ export type SearchHrefInput = {
 };
 
 export function buildSearchHref(input: SearchHrefInput): string {
-  const districts = (input.districts ?? []).filter(Boolean);
+  const serializedDistrict = serializeDistrictParam([
+    ...(input.districts ?? []),
+    ...(input.district ? [input.district] : []),
+  ]);
   const params = new URLSearchParams();
 
   if (input.query) params.set("query", input.query);
   if (input.category) params.set("category", input.category);
-  if (districts.length > 0) {
-    params.set("district", districts.join(","));
+  if (serializedDistrict) {
+    params.set("district", serializedDistrict);
   }
   if (input.price) params.set("price", input.price);
   if (input.roomType) params.set("roomType", input.roomType);

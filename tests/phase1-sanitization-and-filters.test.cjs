@@ -384,7 +384,7 @@ test('buildSearchHref emits available=now (normalizing 1/true) and tags independ
   assert.equal(params.get('available'), 'now');
   assert.equal(params.get('tags'), 'pet_friendly');
   assert.equal(params.get('sort'), 'price-asc');
-  assert.equal(params.get('district'), 'Tây Hồ');
+  assert.equal(params.get('district'), 'tay-ho');
 
   assert.equal(buildSearchHref({ available: false, tags: '' }), '/tim-kiem');
 });

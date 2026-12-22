@@ -24,6 +24,14 @@ const postSchema = z.object({
   batchSize: z.number().int().min(1).max(MAX_BATCH_SIZE).default(50),
 });
 
+function isProtectedManualGeo(rawGeo: unknown): boolean {
+  return Boolean(
+    rawGeo &&
+      typeof rawGeo === "object" &&
+      (rawGeo as Record<string, unknown>).source === "manual",
+  );
+}
+
 async function getQuotaState(dateKey: string) {
   const ref = adminDb.doc(`system_meta/geocode_quota_${dateKey}`);
   const snap = await ref.get();
@@ -42,13 +50,14 @@ export async function GET(request: NextRequest) {
     await requireAdmin(request, "Chỉ Admin hoặc Giám đốc mới được dùng công cụ này.");
     const dateKey = getVietnamDateKey();
     const [apartmentsSnap, quota] = await Promise.all([
-      adminDb.collection("apartments").get(),
+      adminDb.collection("apartments").select("geo").get(),
       getQuotaState(dateKey),
     ]);
 
     let geocodedCount = 0;
     for (const docSnap of apartmentsSnap.docs) {
-      if (hasValidApartmentGeo(docSnap.data()?.geo)) {
+      const geo = docSnap.data()?.geo;
+      if (isProtectedManualGeo(geo) || hasValidApartmentGeo(geo)) {
         geocodedCount += 1;
       }
     }
@@ -83,14 +92,18 @@ export async function POST(request: NextRequest) {
 
     const dateKey = getVietnamDateKey();
     const [apartmentsSnap, quota] = await Promise.all([
-      adminDb.collection("apartments").get(),
+      adminDb
+        .collection("apartments")
+        .select("geo", "address", "district", "publicNumber")
+        .get(),
       getQuotaState(dateKey),
     ]);
 
     const missingDocs: FirebaseFirestore.QueryDocumentSnapshot[] = [];
     let geocodedCount = 0;
     for (const docSnap of apartmentsSnap.docs) {
-      if (hasValidApartmentGeo(docSnap.data()?.geo)) {
+      const geo = docSnap.data()?.geo;
+      if (isProtectedManualGeo(geo) || hasValidApartmentGeo(geo)) {
         geocodedCount += 1;
       } else {
         missingDocs.push(docSnap);
@@ -209,6 +222,7 @@ export async function POST(request: NextRequest) {
       remaining = Math.max(0, remaining - outcome.creditsSpent);
 
       if (outcome.found && outcome.geo) {
+        if (isProtectedManualGeo(data.geo)) continue;
         await docSnap.ref.update({ geo: outcome.geo });
         updatedCount += 1;
         updatedIds.push(docSnap.id);

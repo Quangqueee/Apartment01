@@ -1,6 +1,6 @@
 import Image from "next/image";
 import Link from "next/link";
-import { ChevronRight, MapPin, Phone } from "lucide-react";
+import { ChevronRight, MapPin, Phone, Sparkles } from "lucide-react";
 import { DISTRICT_LANDINGS, districtPath, type DistrictLanding } from "@/lib/districts";
 import { SITE, SITE_PATHS } from "@/lib/site";
 
@@ -17,81 +17,108 @@ export default function DistrictLandingHero({
   const telHref = `tel:${SITE.telephone.replace(/\s/g, "")}`;
 
   return (
-    <section>
-      <div className="relative h-[280px] w-full overflow-hidden sm:h-[360px] md:h-[440px] lg:h-[520px] xl:h-[580px]">
+    <section className="relative bg-[#FAFBF9]">
+      {/* Hero banner */}
+      <div className="relative h-[300px] w-full overflow-hidden sm:h-[380px] md:h-[440px] lg:h-[480px]">
         <Image
           src={landing.image}
           alt={`Căn hộ cho thuê tại ${landing.name}, Hà Nội`}
           fill
           priority
           fetchPriority="high"
-          quality={75}
+          quality={80}
           sizes="100vw"
-          className="object-cover object-[center_40%]"
+          className="object-cover object-[center_42%]"
         />
-        <div className="absolute inset-0 bg-black/45 bg-gradient-to-t from-black/70 via-black/35 to-black/20" />
+        {/* Overlay gradient xanh rêu sang trọng, giữ ảnh sáng rõ ở phần trên */}
+        <div className="absolute inset-0 bg-gradient-to-t from-[#13241D]/88 via-[#1E332A]/42 to-[#13241D]/15" />
+        <div className="absolute inset-0 bg-gradient-to-r from-[#13241D]/55 via-transparent to-transparent" />
 
         <div className="absolute inset-0 flex flex-col justify-end">
-          <div className="mx-auto w-full max-w-[1920px] px-4 pb-6 pt-4 lg:px-8">
+          <div className="mx-auto w-full max-w-[1440px] px-4 pb-12 pt-6 sm:pb-14 md:px-6 lg:px-8">
             <nav
               aria-label="Breadcrumb"
-              className="mb-2 flex flex-wrap items-center gap-1 text-xs text-white/80 sm:text-sm"
+              className="mb-3 flex flex-wrap items-center gap-1.5 text-xs font-medium text-white/80 sm:text-sm"
             >
-              <Link href={SITE_PATHS.home} className="hover:text-white">
+              <Link
+                href={SITE_PATHS.home}
+                className="transition-colors hover:text-[#F1D47E]"
+              >
                 Trang chủ
               </Link>
-              <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-70" />
-              <Link href={SITE_PATHS.search} className="hover:text-white">
+              <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-60" />
+              <Link
+                href={SITE_PATHS.search}
+                className="transition-colors hover:text-[#F1D47E]"
+              >
                 Căn hộ
               </Link>
-              <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-70" />
-              <span className="font-medium text-white">{landing.name}</span>
+              <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-60" />
+              <span className="font-semibold text-white">{landing.name}</span>
             </nav>
 
-            <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-[0.22em] text-primary sm:text-xs">
-              Hà Nội · {landing.name}
+            <p className="mb-2 inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.2em] text-[#F1D47E] sm:text-xs">
+              <Sparkles className="h-3.5 w-3.5 shrink-0" />
+              <span>Hanoi Residences · {landing.name}</span>
             </p>
-            <h1 className="font-headline max-w-3xl text-2xl font-bold leading-tight tracking-tight text-white sm:text-4xl">
+            <h1 className="font-headline max-w-3xl text-3xl font-bold leading-[1.15] tracking-tight text-white drop-shadow-sm sm:text-4xl lg:text-5xl">
               Căn hộ cho thuê tại {landing.name}
             </h1>
-            <p className="mt-3 inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/15 px-3 py-1.5 text-sm font-medium text-white backdrop-blur-sm">
-              <MapPin className="h-4 w-4 shrink-0 text-primary" />
-              {totalResults.toLocaleString("vi-VN")} căn đang đăng
-            </p>
+            <div className="mt-4 flex flex-wrap items-center gap-2.5">
+              <p className="inline-flex items-center gap-2 rounded-full border border-[#CDA533]/50 bg-[#1A2E26]/70 px-4 py-1.5 text-sm font-semibold text-white shadow-sm backdrop-blur-md">
+                <MapPin className="h-4 w-4 shrink-0 text-[#CDA533]" />
+                <span className="tabular-nums">
+                  {totalResults.toLocaleString("vi-VN")} căn đang đăng
+                </span>
+              </p>
+            </div>
           </div>
         </div>
       </div>
 
-      <div className="mx-auto w-full max-w-[1920px] px-4 pt-5 lg:px-8 md:pt-6">
-        <div className="overflow-x-hidden rounded-2xl border border-gray-100 bg-white p-5 shadow-sm sm:p-7">
+      {/* Khối giới thiệu quận + CTA + chuyển nhanh quận khác */}
+      <div className="relative z-10 mx-auto -mt-8 w-full max-w-[1440px] px-4 md:px-6 lg:px-8">
+        <div className="overflow-hidden rounded-3xl border border-stone-200/80 bg-white p-5 shadow-[0_12px_36px_rgba(30,51,42,0.06)] sm:p-7">
           <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start lg:gap-10">
             <div className="min-w-0">
-              <p className="text-sm leading-relaxed text-muted-foreground md:text-[15px] md:leading-7">
-                {landing.intro} Hiện có {totalResults} căn đang đăng.
+              <p className="text-sm leading-relaxed text-stone-600 md:text-[15px] md:leading-7">
+                {landing.intro}{" "}
+                <span className="font-semibold text-[#1E332A]">
+                  Hiện có{" "}
+                  <span className="tabular-nums">
+                    {totalResults.toLocaleString("vi-VN")}
+                  </span>{" "}
+                  căn đang đăng.
+                </span>
               </p>
-              <ul className="mt-4 flex flex-wrap gap-2">
-                {(landing.highlights ?? []).map((item) => (
-                  <li
-                    key={item}
-                    className="rounded-full border border-primary/20 bg-primary/5 px-3 py-1.5 text-xs font-medium text-gray-800 sm:text-sm"
-                  >
-                    {item}
-                  </li>
-                ))}
-              </ul>
+
+              {(landing.highlights ?? []).length > 0 && (
+                <ul className="mt-4 flex flex-wrap gap-2">
+                  {(landing.highlights ?? []).map((item) => (
+                    <li
+                      key={item}
+                      className="rounded-full border border-[#2D4A3E]/15 bg-[#F7F8F5] px-3.5 py-1.5 text-xs font-semibold text-[#1E332A] sm:text-[13px]"
+                    >
+                      {item}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
 
             <a
               href={telHref}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-gray-900 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-gray-800 lg:w-auto lg:min-w-[220px]"
+              className="inline-flex min-h-[44px] w-full shrink-0 items-center justify-center gap-2 rounded-full bg-[#2D4A3E] px-6 py-3 text-sm font-bold text-white shadow-[0_8px_20px_rgba(45,74,62,0.2)] transition-all hover:-translate-y-0.5 hover:bg-[#233B31] active:scale-[0.98] lg:w-auto lg:min-w-[228px]"
             >
-              <Phone className="h-4 w-4 shrink-0" />
-              Tư vấn {SITE.telephoneDisplay}
+              <Phone className="h-4 w-4 shrink-0 text-[#CDA533]" />
+              <span className="tabular-nums">
+                Tư vấn {SITE.telephoneDisplay}
+              </span>
             </a>
           </div>
 
-          <div className="mt-6 border-t border-gray-100 pt-5">
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-gray-500">
+          <div className="mt-6 border-t border-stone-100 pt-5">
+            <p className="mb-3 text-[11px] font-bold uppercase tracking-[0.14em] text-[#B89124]">
               Khám phá quận khác
             </p>
             <div className="flex flex-wrap gap-2">
@@ -99,7 +126,7 @@ export default function DistrictLandingHero({
                 <Link
                   key={item.slug}
                   href={districtPath(item.name)}
-                  className="rounded-full border border-gray-200 bg-gray-50 px-3 py-1.5 text-xs font-medium text-gray-700 transition-colors hover:border-primary/40 hover:bg-primary/5 hover:text-gray-900 sm:text-sm"
+                  className="inline-flex min-h-[36px] items-center rounded-full border border-stone-200 bg-[#FAFBF9] px-3.5 py-1.5 text-xs font-semibold text-stone-700 transition-colors hover:border-[#CDA533] hover:bg-[#FAF7EE] hover:text-[#1E332A] sm:text-[13px]"
                 >
                   {item.name}
                 </Link>

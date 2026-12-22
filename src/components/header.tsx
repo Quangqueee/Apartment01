@@ -33,9 +33,10 @@ import {
   ClipboardList,
   ShoppingBag,
   Phone,
-  MessageCircle,
   type LucideIcon,
 } from "lucide-react";
+import { ZaloSvgIcon } from "@/components/icons/zalo-icon";
+import { canAccessInternalMap } from "@/lib/rbac";
 import { cn } from "@/lib/utils";
 import { SITE, SITE_PATHS } from "@/lib/site";
 import { ADMIN_PATH } from "@/lib/constants";
@@ -231,6 +232,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
   const canAccessAdminPanel =
     userRole === "admin" || userRole === "director" || userRole === "agent";
   const isAdminOrDirector = userRole === "admin" || userRole === "director";
+  const canViewInternalMap = canAccessInternalMap(userData);
   const savedCount = Array.isArray(favoriteIds) ? favoriteIds.length : 0;
 
   useEffect(() => {
@@ -383,12 +385,14 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
               <Link href={SITE_PATHS.search} className={navLinkClass(SITE_PATHS.search)}>
                 Căn hộ
               </Link>
-              <Link
-                href="/tim-kiem?view=map"
-                className="text-sm font-medium whitespace-nowrap text-stone-100 transition-colors hover:text-[#F1D47E]"
-              >
-                Bản đồ
-              </Link>
+              {canViewInternalMap && (
+                <Link
+                  href="/tim-kiem?view=map"
+                  className="text-sm font-medium whitespace-nowrap text-stone-100 transition-colors hover:text-[#F1D47E]"
+                >
+                  Bản đồ
+                </Link>
+              )}
               <DistrictNav label="Theo Quận" tone="light" />
               <Link href="/cam-nang" className={navLinkClass("/cam-nang")}>
                 Cẩm nang
@@ -410,7 +414,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                 onClick={() => trackEvent("click_zalo", { placement: "header" })}
                 className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-[#CDA533]/70 bg-[#CDA533]/15 px-3 text-xs font-semibold text-[#F1D47E] transition-colors hover:border-[#CDA533] hover:bg-[#CDA533] hover:text-[#1A2D25] whitespace-nowrap"
               >
-                <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+                <ZaloSvgIcon size={16} className="shrink-0" />
                 <span>Zalo</span>
               </a>
 
@@ -533,7 +537,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                   }}
                   className="flex items-center justify-center gap-2 rounded-2xl bg-[#2D4A3E] px-3 py-3 text-sm font-bold text-white shadow-sm"
                 >
-                  <MessageCircle className="h-4 w-4 text-[#CDA533]" />
+                  <ZaloSvgIcon size={18} className="shrink-0" />
                   Nhắn Zalo
                 </a>
                 <a
@@ -563,12 +567,14 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                   label="Căn hộ"
                   onClick={() => setIsMobileMenuOpen(false)}
                 />
-                <MobileNavLink
-                  href="/tim-kiem?view=map"
-                  icon={Map}
-                  label="Bản đồ"
-                  onClick={() => setIsMobileMenuOpen(false)}
-                />
+                {canViewInternalMap && (
+                  <MobileNavLink
+                    href="/tim-kiem?view=map"
+                    icon={Map}
+                    label="Bản đồ"
+                    onClick={() => setIsMobileMenuOpen(false)}
+                  />
+                )}
                 <DistrictNav
                   label="Theo Quận"
                   variant="mobile"
