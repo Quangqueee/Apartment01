@@ -1992,6 +1992,8 @@ export default function SearchSplitMap({
   };
 
   useEffect(() => {
+    const markersById = markersByIdRef.current;
+    const spiderMarkersById = spiderMarkersByIdRef.current;
     return () => {
       if (drawRafRef.current !== null) {
         window.cancelAnimationFrame(drawRafRef.current);
@@ -2007,8 +2009,8 @@ export default function SearchSplitMap({
         districtsLayerRef.current = null;
         poiLayerRef.current = null;
         drawLayerRef.current = null;
-        markersByIdRef.current.clear();
-        spiderMarkersByIdRef.current.clear();
+        markersById.clear();
+        spiderMarkersById.clear();
         clusterMarkersRef.current = [];
         clusterListPopupRef.current = null;
         lastDataKeyRef.current = "";
