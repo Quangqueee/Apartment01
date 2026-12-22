@@ -1,7 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { adminDb } from "@/firebase/admin-init";
 import { authErrorResponse, requireAdmin } from "@/lib/server-auth";
-import { fetchApartmentPrivateMapsServer } from "@/lib/apartment-pii-server";
+import {
+  applyOverlayToRecord,
+  BASE_SNAPSHOT_TTL_MS,
+  getApartmentSnapshotGeneration,
+  getOverlayVersion,
+  getRuntimeOverlaySnapshot,
+  loadApartmentBaseSnapshotSingleflight,
+} from "@/lib/apartment-snapshot";
 import { getApartmentAvailabilityStatus } from "@/lib/apartment-availability";
 import { normalizeApartmentCategory } from "@/lib/constants";
 import {
@@ -10,13 +17,16 @@ import {
 } from "@/lib/telesale";
 import type { RoomType } from "@/lib/types";
 
-const CACHE_TTL_MS = 180_000;
+const CACHE_TTL_MS = BASE_SNAPSHOT_TTL_MS; // 30 phút
 
 type TelesaleAptCacheEntry = {
   expiresAt: number;
+  snapshotFetchedAt: number;
+  overlayVersion: number;
   items: TelesaleApartmentItem[];
 };
 
+// SINGLE-INSTANCE ONLY (maxInstances: 1)
 const globalStore = globalThis as typeof globalThis & {
   __hrTelesaleAptCache?: TelesaleAptCacheEntry;
 };
@@ -123,55 +133,46 @@ export async function getCachedTelesaleApartments(
   forceRefresh = false,
 ): Promise<TelesaleApartmentItem[]> {
   const nowMs = Date.now();
+  const base = await loadApartmentBaseSnapshotSingleflight({
+    forceRefresh,
+    reason: "telesale",
+  });
+  const overlayVersion = getOverlayVersion();
   const cached = globalStore.__hrTelesaleAptCache;
-  if (!forceRefresh && cached && cached.expiresAt > nowMs) {
+  if (
+    !forceRefresh &&
+    cached &&
+    cached.expiresAt > nowMs &&
+    cached.snapshotFetchedAt === base.fetchedAt &&
+    cached.overlayVersion === overlayVersion
+  ) {
     return cached.items;
   }
 
-  const [snap, { contactMap, staffMap }] = await Promise.all([
-    adminDb
-      .collection("apartments")
-      .select(
-        "title",
-        "address",
-        "district",
-        "category",
-        "roomType",
-        "area",
-        "price",
-        "sourceCode",
-        "publicNumber",
-        "landlordPhoneNumber",
-        "status",
-        "manualUnconfirmed",
-        "availabilityCheckedAt",
-        "expectedAvailableDate",
-        "createdAt",
-        "updatedAt",
-        "submissionStatus",
-      )
-      .get(),
-    fetchApartmentPrivateMapsServer("apartments"),
-  ]);
-
+  const overlayMap = getRuntimeOverlaySnapshot();
   const items: TelesaleApartmentItem[] = [];
 
-  for (const doc of snap.docs) {
-    const data = doc.data() || {};
-    const subStatus = String(data.submissionStatus || "");
-    if (subStatus === "rejected" || subStatus === "pending") {
+  for (const rawRecord of base.items) {
+    const record = applyOverlayToRecord(rawRecord, overlayMap.get(rawRecord.id));
+    if (!record || !record.isTelesaleEligible) {
       continue;
     }
 
-    const contact = contactMap.get(doc.id);
-    const staff = staffMap.get(doc.id);
+    const data = record.rawData;
+    const apt = record.apt;
 
-    const createdAtMs = toMillis(data.createdAt);
-    const updatedAtMs = toMillis(data.updatedAt);
-    const availabilityCheckedAt = String(data.availabilityCheckedAt || "").trim();
-    const expectedAvailableDate = String(data.expectedAvailableDate || "").trim();
-    const status = data.status === "rented" ? "rented" : "available";
-    const manualUnconfirmed = Boolean(data.manualUnconfirmed);
+    const createdAtMs = toMillis(apt.createdAt ?? data.createdAt);
+    const updatedAtMs = toMillis(apt.updatedAt ?? data.updatedAt);
+    const availabilityCheckedAt = String(
+      apt.availabilityCheckedAt ?? data.availabilityCheckedAt ?? "",
+    ).trim();
+    const expectedAvailableDate = String(
+      apt.expectedAvailableDate ?? data.expectedAvailableDate ?? "",
+    ).trim();
+    const status = (apt.status ?? data.status) === "rented" ? "rented" : "available";
+    const manualUnconfirmed = Boolean(
+      apt.manualUnconfirmed ?? data.manualUnconfirmed,
+    );
 
     const availability = getApartmentAvailabilityStatus(
       {
@@ -185,47 +186,31 @@ export async function getCachedTelesaleApartments(
       nowMs,
     );
 
-    const landlordPhoneNumber = (
-      typeof contact?.landlordPhoneNumber === "string"
-        ? contact.landlordPhoneNumber
-        : String(data.landlordPhoneNumber || "")
-    ).trim();
+    const landlordPhoneNumber = record.landlordPhoneNumber;
     const extracted = extractNormalizedPhones(landlordPhoneNumber);
     const normalizedPhones = extracted.map((p) => p.normalized);
     const primaryPhoneKey =
       normalizedPhones.length > 0 ? `phone:${normalizedPhones[0]}` : "no_phone";
 
-    const publicNumberRaw = Number(data.publicNumber);
+    const publicNumberRaw = Number(apt.publicNumber ?? data.publicNumber);
     const publicNumber =
       Number.isSafeInteger(publicNumberRaw) && publicNumberRaw > 0
         ? publicNumberRaw
         : null;
 
-    const title = (
-      typeof staff?.rawTitle === "string" && staff.rawTitle.trim()
-        ? staff.rawTitle
-        : String(data.title || "")
-    ).trim();
-    const address = (
-      typeof contact?.address === "string"
-        ? contact.address
-        : String(data.address || "")
-    ).trim();
-    const sourceCode = (
-      typeof staff?.sourceCode === "string"
-        ? staff.sourceCode
-        : String(data.sourceCode || "")
-    ).trim();
+    const title = (record.rawTitle || String(apt.title || data.title || "")).trim();
+    const address = (record.address || String(data.address || "")).trim();
+    const sourceCode = (record.sourceCode || String(data.sourceCode || "")).trim();
 
     items.push({
-      id: doc.id,
+      id: record.id,
       title,
       address,
-      district: String(data.district || "").trim(),
-      category: normalizeApartmentCategory(String(data.category || "")),
-      roomType: (String(data.roomType || "studio") as RoomType) || "studio",
-      area: Math.max(0, Number(data.area) || 0),
-      price: Math.max(0, Number(data.price) || 0),
+      district: String(apt.district ?? data.district ?? "").trim(),
+      category: normalizeApartmentCategory(String(apt.category ?? data.category ?? "")),
+      roomType: (String(apt.roomType ?? data.roomType ?? "studio") as RoomType) || "studio",
+      area: Math.max(0, Number(apt.area ?? data.area) || 0),
+      price: Math.max(0, Number(apt.price ?? data.price) || 0),
       sourceCode,
       publicNumber,
       landlordPhoneNumber,
@@ -248,10 +233,14 @@ export async function getCachedTelesaleApartments(
     });
   }
 
-  globalStore.__hrTelesaleAptCache = {
-    expiresAt: nowMs + CACHE_TTL_MS,
-    items,
-  };
+  if (base.generation === getApartmentSnapshotGeneration()) {
+    globalStore.__hrTelesaleAptCache = {
+      expiresAt: nowMs + CACHE_TTL_MS,
+      snapshotFetchedAt: base.fetchedAt,
+      overlayVersion,
+      items,
+    };
+  }
 
   return items;
 }

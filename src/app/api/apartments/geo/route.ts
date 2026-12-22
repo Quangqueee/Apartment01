@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { adminDb } from "@/firebase/admin-init";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
+import { patchApartmentRuntimeOverlay } from "@/lib/apartment-snapshot";
 import { isValidHanoiCoords } from "@/lib/hanoi-geo";
 import { authErrorResponse, requireAdmin } from "@/lib/server-auth";
 import type { ApartmentGeo } from "@/lib/types";
@@ -51,7 +52,11 @@ export async function POST(request: NextRequest) {
 
     await aptRef.update({ geo });
 
-    await revalidateApartmentListings(apartmentId).catch((err) => {
+    patchApartmentRuntimeOverlay(apartmentId, { aptPatch: { geo } });
+    await revalidateApartmentListings(apartmentId, {
+      scope: "map_pins",
+      ramPatched: true,
+    }).catch((err) => {
       console.warn(`POST /api/apartments/geo (${apartmentId}): revalidate failed:`, err);
     });
 

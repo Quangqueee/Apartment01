@@ -49,6 +49,7 @@ import { parseGoogleMapsCoords } from "@/lib/parse-google-maps-coords";
 import { ApartmentFeePanel, type FeeValuesState } from "@/components/apartment-fee-panel";
 import {
   extractFeesFromSeoContent,
+  isCondoCategory,
   mergeExtractedFeesIntoForm,
   normalizeApartmentFeesForSave,
   type FeeFormDiffItem,
@@ -994,7 +995,8 @@ export default function ApartmentForm({
 
   const handleAutoFillFeesFromSeo = () => {
     const extracted = runSeoFeeExtraction();
-    if (extracted.foundCount === 0) {
+    const category = form.getValues("category") || apartment?.category;
+    if (extracted.foundCount === 0 && !isCondoCategory(category)) {
       toast({
         title: "Không tìm thấy chi phí trong SEO/tin gốc",
         description:
@@ -1009,6 +1011,7 @@ export default function ApartmentForm({
       manualFields: manualFeeFields,
       extracted,
       mode: "fill_empty",
+      category,
     });
     if (merged.filledFields.length === 0) {
       toast({
@@ -1021,8 +1024,12 @@ export default function ApartmentForm({
       return;
     }
     applyFeeMergeResult(current, merged, extracted.sourceExcerpts);
+    const defaultNote =
+      merged.filledCondoDefaultFields.length > 0
+        ? ` (gồm ${merged.filledCondoDefaultFields.length} mục mặc định Chung cư)`
+        : "";
     toast({
-      title: `Đã tự điền ${merged.filledFields.length} khoản chi phí`,
+      title: `Đã tự điền ${merged.filledFields.length} khoản chi phí${defaultNote}`,
       description: merged.needsReview
         ? "Có cụm chi phí gộp mơ hồ cần kiểm tra lại (nhãn 'Cần kiểm tra')."
         : "Đã giữ nguyên các ô đã sửa tay. Bạn có thể bấm Hoàn tác nếu cần.",
@@ -1032,7 +1039,8 @@ export default function ApartmentForm({
 
   const handlePreviewNormalizeAllFees = () => {
     const extracted = runSeoFeeExtraction();
-    if (extracted.foundCount === 0) {
+    const category = form.getValues("category") || apartment?.category;
+    if (extracted.foundCount === 0 && !isCondoCategory(category)) {
       toast({
         title: "Không tìm thấy chi phí để chuẩn hoá",
         description:
@@ -1047,6 +1055,7 @@ export default function ApartmentForm({
       manualFields: manualFeeFields,
       extracted,
       mode: "normalize_all",
+      category,
     });
     const hasDiff = merged.diffs.some((d) => d.changed || d.skippedManual);
     if (!hasDiff) {
@@ -1063,6 +1072,7 @@ export default function ApartmentForm({
 
   const handleConfirmNormalizeAllFees = () => {
     const extracted = runSeoFeeExtraction();
+    const category = form.getValues("category") || apartment?.category;
     const current = getCurrentFeeValues();
     const merged = mergeExtractedFeesIntoForm({
       current,
@@ -1070,10 +1080,15 @@ export default function ApartmentForm({
       manualFields: manualFeeFields,
       extracted,
       mode: "normalize_all",
+      category,
     });
     applyFeeMergeResult(current, merged, extracted.sourceExcerpts);
+    const defaultNote =
+      merged.filledCondoDefaultFields.length > 0
+        ? ` (gồm ${merged.filledCondoDefaultFields.length} mục mặc định Chung cư)`
+        : "";
     toast({
-      title: `Đã chuẩn hoá ${merged.filledFields.length} khoản chi phí`,
+      title: `Đã chuẩn hoá ${merged.filledFields.length} khoản chi phí${defaultNote}`,
       description: merged.needsReview
         ? "Vui lòng kiểm tra lại khoản có nhãn 'Cần kiểm tra' trước khi lưu."
         : "Đã cập nhật định dạng chuẩn. Bạn có thể bấm Hoàn tác bất kỳ lúc nào.",

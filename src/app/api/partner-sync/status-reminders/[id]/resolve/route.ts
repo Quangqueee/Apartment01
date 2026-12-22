@@ -4,6 +4,7 @@ import { z } from "zod";
 import { adminDb } from "@/firebase/admin-init";
 import { todayVietnamIso } from "@/lib/apartment-availability";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
+import { patchApartmentRuntimeOverlay } from "@/lib/apartment-snapshot";
 import { patchCachedTelesaleApartments } from "@/lib/telesale-server";
 import type { PartnerStatusReminderItem } from "@/lib/partner-sync";
 import { authErrorResponse, requireAdmin } from "@/lib/server-auth";
@@ -167,8 +168,33 @@ export async function POST(
       };
     });
 
+    if (isPriceChange) {
+      if (nextPrice > 0) {
+        patchApartmentRuntimeOverlay(targetId, {
+          aptPatch: { price: nextPrice },
+        });
+      }
+    } else {
+      const nextState = shouldPush ? "available" : reminder.nextState;
+      patchApartmentRuntimeOverlay(targetId, {
+        aptPatch: {
+          status: nextState === "rented" ? "rented" : "available",
+          ...(nextState === "unconfirmed"
+            ? { manualUnconfirmed: true }
+            : {
+                manualUnconfirmed: false,
+                availabilityCheckedAt: today,
+                expectedAvailableDate: "",
+              }),
+        },
+      });
+    }
+
     after(async () => {
-      await revalidateApartmentListings(targetId).catch((err) => {
+      await revalidateApartmentListings(targetId, {
+        scope: "public_listing",
+        ramPatched: true,
+      }).catch((err) => {
         console.warn("partner-sync resolve revalidate failed:", err);
       });
     });

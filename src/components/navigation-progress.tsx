@@ -164,12 +164,74 @@ export function NavigationProgressProvider({
           onReached={stop}
         />
       </Suspense>
+      <RouteScrollReset />
       <NavigationProgressChrome
         pending={pendingPath !== null}
         overlay={overlay}
       />
     </NavProgressContext.Provider>
   );
+}
+
+function RouteScrollReset() {
+  const pathname = usePathname();
+  const prevPathnameRef = useRef(pathname);
+  const isPopRef = useRef(false);
+  const popTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const onPopState = () => {
+      isPopRef.current = true;
+      if (popTimerRef.current) window.clearTimeout(popTimerRef.current);
+      // Auto-clear so a same-pathname Back (e.g. query change) never blocks a later forward push
+      popTimerRef.current = window.setTimeout(() => {
+        isPopRef.current = false;
+        popTimerRef.current = null;
+      }, 600);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+      if (popTimerRef.current) {
+        window.clearTimeout(popTimerRef.current);
+        popTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevPathnameRef.current === pathname) return;
+    prevPathnameRef.current = pathname;
+
+    if (isPopRef.current) {
+      isPopRef.current = false;
+      if (popTimerRef.current) {
+        window.clearTimeout(popTimerRef.current);
+        popTimerRef.current = null;
+      }
+      return;
+    }
+
+    if (window.location.hash) return;
+
+    const resetScroll = () => {
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" as ScrollBehavior });
+      if (document.documentElement.scrollTop > 0) {
+        document.documentElement.scrollTop = 0;
+      }
+      if (document.body.scrollTop > 0) {
+        document.body.scrollTop = 0;
+      }
+    };
+
+    resetScroll();
+    const rafId = window.requestAnimationFrame(() => {
+      if (window.scrollY > 0) resetScroll();
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [pathname]);
+
+  return null;
 }
 
 function NavigationUrlWatcher({

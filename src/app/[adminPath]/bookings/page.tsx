@@ -250,10 +250,15 @@ export default function AdminBookingsPage() {
       finally { running = false; if (!cancelled) { setLoading(false); if (queued) { queued = false; void refresh(); } } }
     };
     void refresh();
+    let lastFocusRefreshAt = Date.now();
     const unsubscribe = watchDoc(doc(db, 'customerAccessState', 'records'), () => { void refresh(true); }, () => { revision++; setCtvBookings([]); setUserBookings([]); setGuestBookings([]); setSelectedBooking(null); });
-    const interval = setInterval(() => { if (document.visibilityState === 'visible') void refresh(); }, 60000);
-    const onFocus = () => { void refresh(); }; window.addEventListener('focus', onFocus);
-    return () => { cancelled = true; unsubscribe(); clearInterval(interval); window.removeEventListener('focus', onFocus); };
+    const onFocus = () => {
+      if (document.hidden || Date.now() - lastFocusRefreshAt < 120_000) return;
+      lastFocusRefreshAt = Date.now();
+      void refresh();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => { cancelled = true; unsubscribe(); window.removeEventListener('focus', onFocus); };
   }, [user?.uid, userData?.role, authLoading, toast, refreshTick]);
 
   useEffect(() => {

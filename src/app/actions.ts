@@ -4,6 +4,10 @@ import { z } from "zod";
 import { adminDb } from "@/firebase/admin-init";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
 import {
+  VALID_REVALIDATE_SCOPES,
+  type RevalidateScope,
+} from "@/lib/apartment-cache-tag";
+import {
   getApartments,
   getCachedHomeApartmentsPage,
   getCachedLoadMoreApartments,
@@ -35,13 +39,27 @@ function normalizeApartmentIdsInput(apartmentIds?: string | string[]): string[] 
 export async function revalidateApartmentCacheAction(
   idToken: string,
   apartmentIds?: string | string[],
+  options?: { scope?: RevalidateScope; force?: boolean; districts?: string[] },
 ): Promise<{ success: boolean; error?: string }> {
   try {
     const actor = await verifyIdTokenActor(idToken);
     const ids = normalizeApartmentIdsInput(apartmentIds);
+    const requestedScope =
+      options?.scope && VALID_REVALIDATE_SCOPES.includes(options.scope)
+        ? options.scope
+        : undefined;
+    const cleanDistricts = Array.isArray(options?.districts)
+      ? options.districts
+          .filter((d): d is string => typeof d === "string" && d.trim().length > 0)
+          .slice(0, 20)
+      : undefined;
 
     if (actor.role === "admin" || actor.role === "director") {
-      await revalidateApartmentListings(ids.length > 0 ? ids : apartmentIds);
+      await revalidateApartmentListings(ids.length > 0 ? ids : apartmentIds, {
+        scope: requestedScope,
+        force: Boolean(options?.force),
+        districts: cleanDistricts,
+      });
       return { success: true };
     }
 
@@ -77,7 +95,13 @@ export async function revalidateApartmentCacheAction(
       }
     }
 
-    await revalidateApartmentListings(ids);
+    const landlordScope: RevalidateScope =
+      requestedScope === "short_term" ? "short_term" : "public_listing";
+    await revalidateApartmentListings(ids, {
+      scope: landlordScope,
+      force: false,
+      districts: cleanDistricts,
+    });
     return { success: true };
   } catch (error) {
     if (error instanceof ServerAuthError) {

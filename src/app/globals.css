@@ -40,7 +40,6 @@
 }
 
 html {
-  scroll-behavior: smooth;
   scroll-padding-top: var(--site-header-height);
   scrollbar-gutter: stable;
   -webkit-text-size-adjust: 100%;

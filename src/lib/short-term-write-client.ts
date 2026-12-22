@@ -97,7 +97,9 @@ async function revalidateShortTermCacheWithAuth(apartmentId?: string) {
     console.warn("revalidateApartmentCacheAction skipped: missing auth token");
     return;
   }
-  await revalidateApartmentCacheAction(token, apartmentId).catch((err) => {
+  await revalidateApartmentCacheAction(token, apartmentId, {
+    scope: "short_term",
+  }).catch((err) => {
     console.warn("revalidateApartmentCacheAction:", err);
   });
 }

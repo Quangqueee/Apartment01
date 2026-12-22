@@ -1107,7 +1107,10 @@ export default function ApartmentsPage() {
         if (!token) {
           throw new Error("Vui lòng đăng nhập lại.");
         }
-        await revalidateApartmentCacheAction(token);
+        await revalidateApartmentCacheAction(token, undefined, {
+          scope: "full_manual",
+          force: true,
+        });
         toast({
           title: "Đã làm mới cache website",
           description:

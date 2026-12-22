@@ -32,15 +32,21 @@ import { useToast } from "@/hooks/use-toast";
 import { revalidateApartmentCacheAction } from "@/app/actions";
 import { buildApartmentPath } from "@/lib/apartment-url";
 
-async function revalidateCacheWithAuth(apartmentId: string, context: string) {
+async function revalidateCacheWithAuth(
+  apartmentId: string,
+  context: string,
+  scope: "public_listing" | "pii_only" = "public_listing",
+) {
   const token = await auth.currentUser?.getIdToken();
   if (!token) {
     console.warn(`revalidateApartmentCacheAction (${context}) skipped: missing auth token`);
     return;
   }
-  await revalidateApartmentCacheAction(token, apartmentId).catch((err) => {
-    console.warn(`revalidateApartmentCacheAction (${context}):`, err);
-  });
+  await revalidateApartmentCacheAction(token, apartmentId, { scope }).catch(
+    (err) => {
+      console.warn(`revalidateApartmentCacheAction (${context}):`, err);
+    },
+  );
 }
 import {
   notifyPartnerStatusChangeClient,
@@ -881,7 +887,11 @@ export default function DuplicateQuickCompareModal({
           });
         }
       }
-      await revalidateCacheWithAuth(matchId, "phone");
+      await revalidateCacheWithAuth(
+        matchId,
+        "phone",
+        shouldPush ? "public_listing" : "pii_only",
+      );
       setLocalPhones((prev) => ({ ...prev, [matchId]: normalized }));
       onApartmentPhoneUpdated?.(matchId, normalized);
       if (shouldPush) {

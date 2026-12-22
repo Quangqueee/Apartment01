@@ -207,7 +207,6 @@ export default function RootLayout({
   return (
     <html
       lang="vi"
-      data-scroll-behavior="smooth"
       suppressHydrationWarning
       className={cn(
         plusJakartaSansVi.variable,

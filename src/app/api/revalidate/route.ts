@@ -1,6 +1,10 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
+import {
+  VALID_REVALIDATE_SCOPES,
+  type RevalidateScope,
+} from "@/lib/apartment-cache-tag";
 import { authErrorResponse, requireAdmin } from "@/lib/server-auth";
 
 export const dynamic = "force-dynamic";
@@ -42,10 +46,17 @@ export async function POST(request: Request) {
   }
 
   let apartmentIds: string[] = [];
+  let scope: RevalidateScope = "full_manual";
+  let force = true;
+  let districts: string[] | undefined;
+  let hasExplicitParams = false;
   try {
     const body = (await request.json()) as {
       apartmentId?: string | null;
       apartmentIds?: string[] | null;
+      scope?: string | null;
+      force?: boolean;
+      districts?: string[] | null;
     };
     if (Array.isArray(body.apartmentIds)) {
       apartmentIds = body.apartmentIds.filter(
@@ -54,16 +65,42 @@ export async function POST(request: Request) {
     } else if (body.apartmentId) {
       apartmentIds = [body.apartmentId];
     }
+    if (
+      typeof body.scope === "string" &&
+      VALID_REVALIDATE_SCOPES.includes(body.scope as RevalidateScope)
+    ) {
+      scope = body.scope as RevalidateScope;
+      hasExplicitParams = true;
+    }
+    if (typeof body.force === "boolean") {
+      force = body.force;
+      hasExplicitParams = true;
+    } else if (hasExplicitParams && scope !== "full_manual") {
+      force = false;
+    }
+    if (Array.isArray(body.districts)) {
+      districts = body.districts.filter(
+        (d): d is string => typeof d === "string" && d.trim().length > 0,
+      );
+    }
   } catch {
     apartmentIds = [];
   }
 
   try {
-    await revalidateApartmentListings(apartmentIds, { skipRemote: true });
+    await revalidateApartmentListings(apartmentIds, {
+      skipRemote: true,
+      scope,
+      force,
+      districts,
+    });
     return NextResponse.json({
       revalidated: true,
+      scope,
+      force,
       apartmentId: apartmentIds.length === 1 ? apartmentIds[0] : null,
       apartmentIds,
+      districts: districts ?? null,
     });
   } catch (error) {
     console.error("revalidate API:", error);

@@ -13,6 +13,10 @@ import {
   type DraftInboxItem,
 } from "@/lib/draft-inbox";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
+import {
+  loadApartmentBaseSnapshotSingleflight,
+  patchApartmentRuntimeOverlay,
+} from "@/lib/apartment-snapshot";
 import { removeDuplicateCandidateFromCache } from "@/lib/duplicate-candidates-cache";
 
 export interface DraftAdminActor {
@@ -48,10 +52,12 @@ export async function requireDraftAdmin(
  * trong collection `apartments` tham chiếu — khóa cứng không bao giờ xóa nhầm ảnh căn đã đăng.
  */
 export async function loadLiveApartmentDraftImagePaths(): Promise<Set<string>> {
-  const snap = await adminDb.collection("apartments").select("imageUrls").get();
+  const snapshot = await loadApartmentBaseSnapshotSingleflight({
+    reason: "draft_image_paths",
+  });
   const protectedPaths = new Set<string>();
-  for (const doc of snap.docs) {
-    const imgs = doc.data()?.imageUrls;
+  for (const record of snapshot.items) {
+    const imgs = record.apt.imageUrls;
     if (!Array.isArray(imgs)) continue;
     for (const u of imgs) {
       const p = extractStorageObjectPathFromUrl(String(u || ""));
@@ -171,7 +177,11 @@ export async function purgeDraftRecord(
         .catch((err) => {
           console.warn(`purgeDraftRecord(${aptId}): failed to delete landlordContacts:`, err);
         });
-      await revalidateApartmentListings(aptId).catch((err) => {
+      patchApartmentRuntimeOverlay(aptId, null);
+      await revalidateApartmentListings(aptId, {
+        scope: "public_listing",
+        ramPatched: true,
+      }).catch((err) => {
         console.warn(`purgeDraftRecord(${aptId}): revalidateApartmentListings failed:`, err);
       });
     }

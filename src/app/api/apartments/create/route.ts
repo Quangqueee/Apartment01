@@ -262,7 +262,14 @@ export async function POST(request: NextRequest) {
     if (input.kind === "admin" && result.created) {
       try {
         const { revalidateApartmentListings } = await import("@/lib/apartment-cache");
-        await revalidateApartmentListings(result.id);
+        const createdDistrict =
+          typeof payload.district === "string" && payload.district.trim()
+            ? [payload.district.trim()]
+            : undefined;
+        await revalidateApartmentListings(result.id, {
+          scope: "public_listing",
+          districts: createdDistrict,
+        });
       } catch (revalError) {
         console.warn("revalidateApartmentListings failed:", revalError);
       }

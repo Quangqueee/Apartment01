@@ -2,9 +2,43 @@ import type {
   ApartmentPricingBreakdown,
   FeeFieldKey,
   FeeFieldMeta,
+  FeeOrigin,
   PricingSource,
   ServiceFeeBreakdownItem,
 } from "./types";
+
+export const CONDO_DEFAULT_FEES = {
+  electricityFee: "Giá dân",
+  waterFee: "Giá dân",
+  internetFee: "Tự lắp đặt",
+  serviceFees: "Theo toà nhà",
+} as const;
+
+export function isCondoCategory(category?: string | null): boolean {
+  return category === "condo";
+}
+
+export function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (
+    value !== null &&
+    typeof value === "object" &&
+    Object.getPrototypeOf(value) === Object.prototype
+  ) {
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      if (val !== undefined) {
+        out[key] = stripUndefinedDeep(val);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
 
 export const FEE_FIELD_LABELS: Record<FeeFieldKey, string> = {
   electricity: "Giá điện",
@@ -78,6 +112,7 @@ export interface FeeFormDiffItem {
   after: string;
   changed: boolean;
   skippedManual: boolean;
+  origin?: FeeOrigin;
 }
 
 export interface MergeFeesResult {
@@ -91,8 +126,47 @@ export interface MergeFeesResult {
   pricingSource: PricingSource;
   needsReview: boolean;
   filledFields: FeeFieldKey[];
+  updatedFromSeoFields: FeeFieldKey[];
+  filledCondoDefaultFields: FeeFieldKey[];
   skippedManualFields: FeeFieldKey[];
   diffs: FeeFormDiffItem[];
+}
+
+export interface NormalizeApartmentFeesDocInput {
+  category?: string | null;
+  electricityFee?: string | null;
+  waterFee?: string | null;
+  serviceFees?: string | null;
+  internetFee?: string | null;
+  aiContent?: SeoFeeExtractionInput["aiContent"];
+  details?: string | null;
+  description?: string | null;
+  pricingBreakdown?: ApartmentPricingBreakdown | null;
+}
+
+export interface NormalizeApartmentFeesDocResult {
+  extractedFound: boolean;
+  needsReview: boolean;
+  reviewReasons: string[];
+  changed: boolean;
+  updatedFromSeoCount: number;
+  filledCondoDefaultCount: number;
+  primaryOrigin: "seo_ai" | "condo_default" | "mixed" | "unchanged";
+  values: {
+    electricityFee: string;
+    waterFee: string;
+    serviceFees: string;
+    internetFee: string;
+  };
+  pricingSource: PricingSource;
+  pricingBreakdown: ApartmentPricingBreakdown;
+  diffs: Array<{
+    field: "electricityFee" | "waterFee" | "serviceFees" | "internetFee";
+    label: string;
+    before: string;
+    after: string;
+    origin: FeeOrigin;
+  }>;
 }
 
 type CategoryTag = "electricity" | "water" | "wifi" | "service";
@@ -105,6 +179,8 @@ interface ParsedFeeCandidate {
   display: string;
   rawText: string;
   ambiguous: boolean;
+  needsReview?: boolean;
+  reviewReason?: string;
   isPrimaryServiceLabel?: boolean;
   sourcePriority: number;
 }
@@ -149,8 +225,14 @@ export function normalizeFeeUnit(rawUnit: string, field?: FeeFieldKey): string {
   if (!cleaned) return "";
   const f = fold(cleaned).replace(/\s+/g, " ");
 
-  if (/^(?:so|kwh|kw|so dien|ki lo wat|kilowatt)$/.test(f)) return "/kWh";
-  if (/^(?:m3|m³|khoi|met khoi)$/.test(f)) return "/m³";
+  if (/^(?:so|kwh|kw|so dien|ki lo wat|kilowatt)$/.test(f)) {
+    if (field === "water" || field === "wifi") return "";
+    return "/kWh";
+  }
+  if (/^(?:m3|m³|khoi|met khoi)$/.test(f)) {
+    if (field === "electricity" || field === "wifi") return "";
+    return "/m³";
+  }
   if (/^(?:ng|nguoi|dau nguoi|ng\.?)$/.test(f)) return "/người";
   if (/^(?:p|phong|can|ho|can ho)$/.test(f)) return "/phòng";
   if (/^(?:thang|thg|th|month)$/.test(f)) return "/tháng";
@@ -226,6 +308,8 @@ function extractAmountAndUnit(segment: string, field?: FeeFieldKey): {
   amount: number | null;
   unit: string;
   display: string;
+  needsReview?: boolean;
+  reviewReason?: string;
 } | null {
   const cleaned = segment
     .replace(/[.!。;,]+$/, "")
@@ -242,10 +326,25 @@ function extractAmountAndUnit(segment: string, field?: FeeFieldKey): {
   }
   if (/^(?:da bao gom|bao gom)(?:\s+trong\s+(?:gia thue|tien nha|phi dich vu|dich vu))?/i.test(folded)) {
     const inService = /phi dich vu|dich vu/.test(folded);
+    const inRent = /gia thue|tien nha/.test(folded);
     return {
       amount: null,
       unit: "",
-      display: inService ? "Đã bao gồm trong phí dịch vụ" : INCLUDED_LABEL,
+      display: inService
+        ? "Đã bao gồm trong phí dịch vụ"
+        : inRent
+          ? "Đã bao gồm trong giá thuê"
+          : INCLUDED_LABEL,
+    };
+  }
+  if (/^(?:tự\s+lắp(?:\s+đặt)?|tự\s+kéo(?:\s+mạng)?)$/iu.test(cleaned)) {
+    return { amount: null, unit: "", display: "Tự lắp đặt" };
+  }
+  if (/^theo\s+(?:phí\s+)?t[oò][àa]\s+nhà$/iu.test(cleaned)) {
+    return {
+      amount: null,
+      unit: "",
+      display: /phí/iu.test(cleaned) ? "Theo phí toà nhà" : "Theo toà nhà",
     };
   }
   const stateRateMatch = cleaned.match(
@@ -298,7 +397,52 @@ function extractAmountAndUnit(segment: string, field?: FeeFieldKey): {
   rawUnit = rawUnit.replace(/\s+(?:và|va|hoặc|hoac|từ|tu|cho|tối|toi|bao|gồm|gom|đã|da)\b.*$/iu, "").trim();
 
   // Only take recognized unit phrase (handles "1 người", "m3", "xe/tháng")
+  const rawNormalizedNoField = rawUnit ? normalizeFeeUnit(rawUnit) : "";
+  const rawUnitFolded = fold(
+    rawUnit
+      .replace(/^\s*\/\s*/, "")
+      .replace(/\s*\/\s*(?:tháng|thg|th|month)\b/giu, "")
+      .replace(/\b\d+\s*/g, "")
+      .trim(),
+  ).replace(/\s+/g, " ");
   let unit = rawUnit ? normalizeFeeUnit(rawUnit, field) : "";
+  let needsReview = false;
+  let reviewReason: string | undefined;
+
+  if (field === "water") {
+    const isElecUnit =
+      rawNormalizedNoField === "/kWh" ||
+      /^(?:so|kwh|kw|so dien|ki lo wat|kilowatt|dong ho|cong to)$/.test(rawUnitFolded);
+    if (isElecUnit) {
+      if (amount >= 10_000 && amount <= 60_000) {
+        unit = "/m³";
+      } else {
+        unit = "";
+        needsReview = true;
+        reviewReason = `Giá nước có đơn vị điện không hợp lệ ("${segment.trim()}"), cần kiểm tra`;
+      }
+    }
+  } else if (field === "electricity") {
+    const isWaterUnit =
+      rawNormalizedNoField === "/m³" ||
+      /^(?:m3|m³|khoi|met khoi)$/.test(rawUnitFolded);
+    if (isWaterUnit) {
+      unit = "";
+      needsReview = true;
+      reviewReason = `Giá điện có đơn vị nước (/m³) không hợp lệ ("${segment.trim()}"), cần kiểm tra`;
+    }
+  } else if (field === "wifi") {
+    const isUtilityUnit =
+      rawNormalizedNoField === "/kWh" ||
+      rawNormalizedNoField === "/m³" ||
+      /^(?:so|kwh|kw|so dien|ki lo wat|kilowatt|m3|m³|khoi|met khoi)$/.test(rawUnitFolded);
+    if (isUtilityUnit) {
+      unit = "";
+      needsReview = true;
+      reviewReason = `Phí Wifi/Internet có đơn vị không hợp lệ ("${segment.trim()}"), cần kiểm tra`;
+    }
+  }
+
   if (unit && !/^\/(kWh|m³|người|phòng|tháng|xe|thẻ|lần|con)$/.test(unit)) {
     const firstWord = rawUnit.split(/\s+/)[0];
     const fallbackUnit = normalizeFeeUnit(firstWord, field);
@@ -308,7 +452,7 @@ function extractAmountAndUnit(segment: string, field?: FeeFieldKey): {
   }
 
   // Default unit for electricity when purely numeric like "4k" or "4000đ"
-  if (!unit && field === "electricity" && amount >= 1000 && amount <= 15000) {
+  if (!unit && !needsReview && field === "electricity" && amount >= 1000 && amount <= 15000) {
     unit = "/kWh";
   }
 
@@ -316,13 +460,20 @@ function extractAmountAndUnit(segment: string, field?: FeeFieldKey): {
     amount,
     unit,
     display: `${formatVnd(amount)}${unit}`,
+    ...(needsReview ? { needsReview, reviewReason } : {}),
   };
 }
 
 export function normalizeFeeValueString(
   raw: string,
   field: FeeFieldKey,
-): { amount: number | null; unit: string; display: string } {
+): {
+  amount: number | null;
+  unit: string;
+  display: string;
+  needsReview?: boolean;
+  reviewReason?: string;
+} {
   const trimmed = raw.trim();
   if (!trimmed) return { amount: null, unit: "", display: "" };
 
@@ -379,6 +530,13 @@ function cleanLabelDisplay(label: string): string {
     .replace(/[:：–—\s]+$/, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function normalizeServiceItemLabel(label: string): string {
+  const cleaned = cleanLabelDisplay(label);
+  const f = fold(cleaned).replace(/\s+/g, " ").trim();
+  if (/^(?:phi\s+)?(?:gui|de)\s+xe$/.test(f)) return "Phí gửi xe";
+  return cleaned;
 }
 
 function splitCandidateClauses(text: string): string[] {
@@ -443,12 +601,13 @@ function parseLabelValueLine(line: string, sourcePriority: number): ParsedFeeCan
 
   return {
     category,
-    label,
+    label: category === "serviceFee" ? normalizeServiceItemLabel(label) : label,
     amount: parsedValue.amount,
     unit: parsedValue.unit,
     display: parsedValue.display,
     rawText: withoutAddPrefix,
     ambiguous,
+    ...(parsedValue.needsReview ? { needsReview: true, reviewReason: parsedValue.reviewReason } : {}),
     isPrimaryServiceLabel: category === "serviceFee" && !ambiguous && isPrimaryServiceLabel(label),
     sourcePriority,
   };
@@ -543,12 +702,13 @@ function parseInlineCandidates(line: string, sourcePriority: number): ParsedFeeC
 
     items.push({
       category,
-      label: rawLabel,
+      label: category === "serviceFee" ? normalizeServiceItemLabel(rawLabel) : rawLabel,
       amount: parsedValue.amount,
       unit: parsedValue.unit,
       display: parsedValue.display,
       rawText: `${rawLabel}: ${rawValueSegment}`.trim(),
       ambiguous,
+      ...(parsedValue.needsReview ? { needsReview: true, reviewReason: parsedValue.reviewReason } : {}),
       isPrimaryServiceLabel: category === "serviceFee" && !ambiguous && isPrimaryServiceLabel(rawLabel),
       sourcePriority,
     });
@@ -802,7 +962,11 @@ export function extractFeesFromSeoContent(
       display: coreFound.electricity.display,
       source: "auto_seo",
       rawText: coreFound.electricity.rawText,
+      ...(coreFound.electricity.needsReview ? { needsReview: true } : {}),
     };
+    if (coreFound.electricity.reviewReason) {
+      reviewReasons.push(coreFound.electricity.reviewReason);
+    }
   }
 
   if (coreFound.water) {
@@ -813,7 +977,11 @@ export function extractFeesFromSeoContent(
       display: coreFound.water.display,
       source: "auto_seo",
       rawText: coreFound.water.rawText,
+      ...(coreFound.water.needsReview ? { needsReview: true } : {}),
     };
+    if (coreFound.water.reviewReason) {
+      reviewReasons.push(coreFound.water.reviewReason);
+    }
   }
 
   if (chosenServiceItems.length > 0) {
@@ -831,7 +999,11 @@ export function extractFeesFromSeoContent(
       display: coreFound.wifi.display,
       source: "auto_seo",
       rawText: coreFound.wifi.rawText,
+      ...(coreFound.wifi.needsReview ? { needsReview: true } : {}),
     };
+    if (coreFound.wifi.reviewReason) {
+      reviewReasons.push(coreFound.wifi.reviewReason);
+    }
   }
 
   if (reviewReasons.length > 0) {
@@ -868,14 +1040,18 @@ export function mergeExtractedFeesIntoForm(params: {
   manualFields: ReadonlySet<FeeFieldKey>;
   extracted: SeoFeeExtractionResult;
   mode: "fill_empty" | "normalize_all";
+  category?: string | null;
 }): MergeFeesResult {
-  const { current, currentBreakdown, manualFields, extracted, mode } = params;
+  const { current, currentBreakdown, manualFields, extracted, mode, category } = params;
+  const applyCondoDefaults = isCondoCategory(category);
 
   const nextValues = { ...current };
   const nextBreakdown: ApartmentPricingBreakdown = {
     ...(currentBreakdown ? { ...currentBreakdown } : {}),
   };
   const filledFields: FeeFieldKey[] = [];
+  const updatedFromSeoFields: FeeFieldKey[] = [];
+  const filledCondoDefaultFields: FeeFieldKey[] = [];
   const skippedManualFields: FeeFieldKey[] = [];
   const diffs: FeeFormDiffItem[] = [];
 
@@ -886,67 +1062,107 @@ export function mergeExtractedFeesIntoForm(params: {
     const isManual = manualFields.has(key);
     const prevSource = currentBreakdown?.[key]?.source;
 
-    if (!extractedVal) {
-      diffs.push({
-        key,
-        label: FEE_FIELD_LABELS[key],
-        before,
-        after: before,
-        changed: false,
-        skippedManual: false,
-      });
-      continue;
-    }
-
     if (isManual) {
-      skippedManualFields.push(key);
-      diffs.push({
-        key,
-        label: FEE_FIELD_LABELS[key],
-        before,
-        after: before,
-        changed: false,
-        skippedManual: true,
-      });
-      continue;
-    }
-
-    const canWrite =
-      mode === "normalize_all" || !before || prevSource === "auto_seo";
-
-    if (!canWrite) {
-      diffs.push({
-        key,
-        label: FEE_FIELD_LABELS[key],
-        before,
-        after: before,
-        changed: false,
-        skippedManual: false,
-      });
-      continue;
-    }
-
-    const changed = before !== extractedVal;
-    nextValues[flatKey] = extractedVal;
-    if (key === "serviceFee") {
-      if (extracted.breakdown.serviceFee) {
-        nextBreakdown.serviceFee = { ...extracted.breakdown.serviceFee, source: "auto_seo" };
+      if (extractedVal) {
+        skippedManualFields.push(key);
       }
-    } else if (extracted.breakdown[key]) {
-      nextBreakdown[key] = { ...extracted.breakdown[key]!, source: "auto_seo" };
+      diffs.push({
+        key,
+        label: FEE_FIELD_LABELS[key],
+        before,
+        after: before,
+        changed: false,
+        skippedManual: Boolean(extractedVal),
+        origin: "manual",
+      });
+      continue;
     }
 
-    if (changed) {
+    const canWriteSeo =
+      Boolean(extractedVal) &&
+      (mode === "normalize_all" || !before || prevSource === "auto_seo");
+
+    if (canWriteSeo) {
+      const changed = before !== extractedVal;
+      nextValues[flatKey] = extractedVal;
+      if (key === "serviceFee") {
+        if (extracted.breakdown.serviceFee) {
+          nextBreakdown.serviceFee = {
+            ...extracted.breakdown.serviceFee,
+            source: "auto_seo",
+            origin: "seo_ai",
+          };
+        }
+      } else if (extracted.breakdown[key]) {
+        nextBreakdown[key] = {
+          ...extracted.breakdown[key]!,
+          source: "auto_seo",
+          origin: "seo_ai",
+        };
+      }
+
+      if (changed) {
+        filledFields.push(key);
+        updatedFromSeoFields.push(key);
+      }
+
+      diffs.push({
+        key,
+        label: FEE_FIELD_LABELS[key],
+        before,
+        after: extractedVal,
+        changed,
+        skippedManual: false,
+        origin: changed ? "seo_ai" : "unchanged",
+      });
+      continue;
+    }
+
+    // Riêng hạng mục Chung cư (category === "condo"): chỉ điền mặc định khi trường vẫn đang trống / SEO không đề cập
+    if (applyCondoDefaults && !before && !extractedVal) {
+      const defaultVal = CONDO_DEFAULT_FEES[flatKey];
+      nextValues[flatKey] = defaultVal;
+      if (key === "serviceFee") {
+        nextBreakdown.serviceFee = {
+          amount: null,
+          unit: "",
+          display: defaultVal,
+          source: "auto_seo",
+          origin: "condo_default",
+          breakdown: [],
+          otherUnitCount: 0,
+        };
+      } else {
+        nextBreakdown[key] = {
+          amount: null,
+          unit: "",
+          display: defaultVal,
+          source: "auto_seo",
+          origin: "condo_default",
+        };
+      }
       filledFields.push(key);
+      filledCondoDefaultFields.push(key);
+      diffs.push({
+        key,
+        label: FEE_FIELD_LABELS[key],
+        before,
+        after: defaultVal,
+        changed: true,
+        skippedManual: false,
+        origin: "condo_default",
+      });
+      continue;
     }
 
     diffs.push({
       key,
       label: FEE_FIELD_LABELS[key],
       before,
-      after: extractedVal,
-      changed,
+      after: before,
+      changed: false,
       skippedManual: false,
+      origin: "unchanged",
     });
   }
 
@@ -965,9 +1181,13 @@ export function mergeExtractedFeesIntoForm(params: {
   const pricingSource: PricingSource =
     hasAuto && hasManual ? "mixed" : hasAuto ? "auto_seo" : "manual";
 
-  const reviewReasons = nextBreakdown.serviceFee?.needsReview
-    ? extracted.reviewReasons
-    : [];
+  const hasFieldNeedsReview = Boolean(
+    nextBreakdown.electricity?.needsReview ||
+      nextBreakdown.water?.needsReview ||
+      nextBreakdown.serviceFee?.needsReview ||
+      nextBreakdown.wifi?.needsReview,
+  );
+  const reviewReasons = hasFieldNeedsReview ? extracted.reviewReasons : [];
   if (reviewReasons.length > 0) {
     nextBreakdown.reviewReasons = reviewReasons;
   } else {
@@ -978,10 +1198,77 @@ export function mergeExtractedFeesIntoForm(params: {
     values: nextValues,
     pricingBreakdown: nextBreakdown,
     pricingSource,
-    needsReview: Boolean(nextBreakdown.serviceFee?.needsReview),
+    needsReview: hasFieldNeedsReview,
     filledFields,
+    updatedFromSeoFields,
+    filledCondoDefaultFields,
     skippedManualFields,
     diffs,
+  };
+}
+
+export function normalizeApartmentFeesFromDoc(
+  data: NormalizeApartmentFeesDocInput,
+  options?: { mode?: "fill_empty" | "normalize_all"; overwriteAll?: boolean },
+): NormalizeApartmentFeesDocResult {
+  const mode: "fill_empty" | "normalize_all" =
+    options?.mode ?? (options?.overwriteAll ? "normalize_all" : "fill_empty");
+
+  const current = {
+    electricityFee: typeof data.electricityFee === "string" ? data.electricityFee : "",
+    waterFee: typeof data.waterFee === "string" ? data.waterFee : "",
+    serviceFees: typeof data.serviceFees === "string" ? data.serviceFees : "",
+    internetFee: typeof data.internetFee === "string" ? data.internetFee : "",
+  };
+
+  const extracted = extractFeesFromSeoContent({
+    aiContent: data.aiContent || null,
+    details: typeof data.details === "string" ? data.details : "",
+    description: typeof data.description === "string" ? data.description : "",
+  });
+
+  const merged = mergeExtractedFeesIntoForm({
+    current,
+    currentBreakdown: data.pricingBreakdown || null,
+    manualFields: new Set(),
+    extracted,
+    mode,
+    category: data.category,
+  });
+
+  const changedDiffs = merged.diffs
+    .filter((d) => d.changed)
+    .map((d) => ({
+      field: FEE_FIELD_TO_FLAT_KEY[d.key],
+      label: d.label,
+      before: d.before,
+      after: d.after,
+      origin: d.origin || ("seo_ai" as FeeOrigin),
+    }));
+
+  const updatedFromSeoCount = merged.updatedFromSeoFields.length;
+  const filledCondoDefaultCount = merged.filledCondoDefaultFields.length;
+  const primaryOrigin: NormalizeApartmentFeesDocResult["primaryOrigin"] =
+    updatedFromSeoCount > 0 && filledCondoDefaultCount > 0
+      ? "mixed"
+      : updatedFromSeoCount > 0
+        ? "seo_ai"
+        : filledCondoDefaultCount > 0
+          ? "condo_default"
+          : "unchanged";
+
+  return {
+    extractedFound: extracted.foundCount > 0,
+    needsReview: merged.needsReview,
+    reviewReasons: extracted.reviewReasons,
+    changed: changedDiffs.length > 0,
+    updatedFromSeoCount,
+    filledCondoDefaultCount,
+    primaryOrigin,
+    values: merged.values,
+    pricingSource: merged.pricingSource,
+    pricingBreakdown: merged.pricingBreakdown,
+    diffs: changedDiffs,
   };
 }
 
@@ -1098,8 +1385,13 @@ export function normalizeApartmentFeesForSave(input: {
       unit: normalized.unit,
       display: normalized.display,
       source: prevMeta?.source || "manual",
+      ...(prevMeta?.origin ? { origin: prevMeta.origin } : {}),
+      ...(normalized.needsReview ? { needsReview: true } : {}),
       ...(prevMeta?.rawText ? { rawText: prevMeta.rawText } : {}),
     };
+    if (normalized.reviewReason) {
+      reviewReasons.add(normalized.reviewReason);
+    }
     nextBreakdown[field] = meta;
     return normalized.display;
   };
@@ -1128,6 +1420,7 @@ export function normalizeApartmentFeesForSave(input: {
         nextBreakdown.serviceFee = {
           ...parsedSvc.meta,
           source: prevSvc?.source || "manual",
+          ...(prevSvc?.origin ? { origin: prevSvc.origin } : {}),
         };
         parsedSvc.reviewReasons.forEach((r) => reviewReasons.add(r));
       } else {
@@ -1136,13 +1429,19 @@ export function normalizeApartmentFeesForSave(input: {
           unit: "",
           display: serviceFees,
           source: prevSvc?.source || "manual",
+          ...(prevSvc?.origin ? { origin: prevSvc.origin } : {}),
           breakdown: prevSvc?.breakdown || [],
           otherUnitCount: prevSvc?.otherUnitCount || 0,
         };
       }
     }
   } else {
-    reviewReasons.clear();
+    // Only clear stale serviceFee reasons while preserving core utility unit warnings
+    for (const reason of [...reviewReasons]) {
+      if (!/Giá (?:nước|điện)|Phí Wifi\/Internet/.test(reason)) {
+        reviewReasons.delete(reason);
+      }
+    }
   }
 
   const hasAny = Boolean(
@@ -1153,7 +1452,12 @@ export function normalizeApartmentFeesForSave(input: {
   }
 
   const needsReview = Boolean(
-    input.needsReview || nextBreakdown.serviceFee?.needsReview || reviewReasons.size > 0,
+    input.needsReview ||
+      nextBreakdown.electricity?.needsReview ||
+      nextBreakdown.water?.needsReview ||
+      nextBreakdown.serviceFee?.needsReview ||
+      nextBreakdown.wifi?.needsReview ||
+      reviewReasons.size > 0,
   );
 
   return {

@@ -8,6 +8,7 @@ import {
   todayVietnamIso,
 } from "@/lib/apartment-availability";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
+import { patchApartmentRuntimeOverlay } from "@/lib/apartment-snapshot";
 import type {
   PartnerStatusReminderAction,
   PartnerStatusReminderState,
@@ -271,6 +272,49 @@ export async function POST(request: NextRequest) {
         };
       });
 
+    const affectedDistricts = Array.from(
+      new Set(
+        hydratedApartments
+          .map((apt) => String(apt.district || "").trim())
+          .filter(Boolean),
+      ),
+    );
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    for (const apt of hydratedApartments) {
+      const overlayStatus =
+        body.action === "update_price"
+          ? apt.status
+          : body.action === "rented"
+            ? "rented"
+            : body.action === "push_available" || body.action === "available"
+              ? "available"
+              : body.action === "update_expected_date"
+                ? cleanedExpectedDate && cleanedExpectedDate > today
+                  ? "rented"
+                  : cleanedExpectedDate
+                    ? "available"
+                    : apt.status
+                : apt.status;
+      patchApartmentRuntimeOverlay(apt.id, {
+        aptPatch: {
+          status: overlayStatus === "rented" ? "rented" : "available",
+          ...(body.action === "update_price" && typeof body.price === "number"
+            ? { price: body.price }
+            : {}),
+          ...(body.action === "unconfirmed"
+            ? { manualUnconfirmed: true }
+            : body.action === "push_available" ||
+                body.action === "available" ||
+                body.action === "rented"
+              ? { manualUnconfirmed: false, availabilityCheckedAt: today, expectedAvailableDate: "" }
+              : body.action === "update_expected_date"
+                ? { expectedAvailableDate: cleanedExpectedDate }
+                : {}),
+          updatedAt: { seconds: nowSeconds, nanoseconds: 0 },
+        },
+      });
+    }
+
     // Run webhook dispatch, listing revalidation, telemetry log, and local reminder resolution AFTER returning HTTP 200
     after(async () => {
       await Promise.allSettled([
@@ -289,7 +333,11 @@ export async function POST(request: NextRequest) {
           apartmentCount: updatedIds.length,
           statusChangesCount: updatedIds.length,
         }),
-        revalidateApartmentListings(updatedIds).catch((err) => {
+        revalidateApartmentListings(updatedIds, {
+          scope: "public_listing",
+          districts: affectedDistricts.length > 0 ? affectedDistricts : undefined,
+          ramPatched: true,
+        }).catch((err) => {
           console.error("[telesale/apartment-status] Revalidate error:", err);
         }),
         dispatchStatusReminderToPartner({

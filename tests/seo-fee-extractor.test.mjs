@@ -1,9 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  CONDO_DEFAULT_FEES,
   extractFeesFromSeoContent,
   mergeExtractedFeesIntoForm,
   normalizeApartmentFeesForSave,
+  normalizeApartmentFeesFromDoc,
 } from "../src/lib/seo-fee-extractor.ts";
 
 test("1. extracts 4 core slots and sums same-unit service fees", () => {
@@ -106,7 +108,7 @@ test("5. handles special values (Miễn phí, Giá dân, Đã bao gồm) and fal
   });
 
   assert.equal(result.fields.electricityFee, "Giá dân");
-  assert.equal(result.fields.waterFee, "Đã bao gồm");
+  assert.equal(result.fields.waterFee, "Đã bao gồm trong giá thuê");
   assert.equal(result.fields.internetFee, "Miễn phí");
   assert.equal(result.fields.serviceFees, "Miễn phí");
   assert.equal(result.foundCount, 4);
@@ -177,4 +179,153 @@ test("7. normalizeApartmentFeesForSave cleans messy legacy strings consistently"
   assert.equal(normalized.serviceFees, "200.000đ/người");
   assert.equal(normalized.pricingBreakdown?.serviceFee?.amount, 200000);
   assert.equal(normalized.pricingBreakdown?.serviceFee?.breakdown.length, 2);
+});
+
+test("8. condo with no fees in SEO fills all 4 Chung cu defaults with empty unit", () => {
+  const res = normalizeApartmentFeesFromDoc(
+    {
+      category: "condo",
+      electricityFee: "",
+      waterFee: "",
+      serviceFees: "",
+      internetFee: "",
+      aiContent: { description: "Căn hộ chung cư 2PN đẹp, view thoáng, đầy đủ nội thất." },
+    },
+    { overwriteAll: false },
+  );
+
+  assert.equal(res.changed, true);
+  assert.equal(res.updatedFromSeoCount, 0);
+  assert.equal(res.filledCondoDefaultCount, 4);
+  assert.equal(res.primaryOrigin, "condo_default");
+  assert.deepEqual(res.values, {
+    electricityFee: CONDO_DEFAULT_FEES.electricityFee,
+    waterFee: CONDO_DEFAULT_FEES.waterFee,
+    serviceFees: CONDO_DEFAULT_FEES.serviceFees,
+    internetFee: CONDO_DEFAULT_FEES.internetFee,
+  });
+  assert.equal(res.pricingBreakdown.electricity?.unit, "");
+  assert.equal(res.pricingBreakdown.water?.unit, "");
+  assert.equal(res.pricingBreakdown.serviceFee?.unit, "");
+  assert.equal(res.pricingBreakdown.wifi?.unit, "");
+  assert.equal(res.pricingBreakdown.electricity?.origin, "condo_default");
+  assert.equal(res.pricingBreakdown.wifi?.origin, "condo_default");
+  assert.equal(res.pricingBreakdown.serviceFee?.origin, "condo_default");
+});
+
+test("9. condo with explicit service fee in SEO keeps it and fills only 3 missing defaults", () => {
+  const res = normalizeApartmentFeesFromDoc(
+    {
+      category: "condo",
+      electricityFee: "",
+      waterFee: "",
+      serviceFees: "",
+      internetFee: "",
+      aiContent: { description: "Căn hộ chung cư. Phí dịch vụ: 500k/tháng" },
+    },
+    { overwriteAll: false },
+  );
+
+  assert.equal(res.changed, true);
+  assert.equal(res.updatedFromSeoCount, 1);
+  assert.equal(res.filledCondoDefaultCount, 3);
+  assert.equal(res.primaryOrigin, "mixed");
+  assert.equal(res.values.serviceFees, "500.000đ/tháng");
+  assert.equal(res.values.electricityFee, "Giá dân");
+  assert.equal(res.values.waterFee, "Giá dân");
+  assert.equal(res.values.internetFee, "Tự lắp đặt");
+  assert.equal(res.pricingBreakdown.serviceFee?.origin, "seo_ai");
+  assert.equal(res.pricingBreakdown.electricity?.origin, "condo_default");
+  assert.equal(res.pricingBreakdown.water?.origin, "condo_default");
+  assert.equal(res.pricingBreakdown.wifi?.origin, "condo_default");
+});
+
+test("10. non-condo categories (CHDV / whole_house / office) NEVER receive Chung cu defaults", () => {
+  for (const category of ["serviced_apartment", "whole_house", "office", undefined]) {
+    const res = normalizeApartmentFeesFromDoc(
+      {
+        category,
+        electricityFee: "",
+        waterFee: "",
+        serviceFees: "",
+        internetFee: "",
+        aiContent: { description: "Phòng thoáng sáng, nội thất đầy đủ." },
+      },
+      { overwriteAll: true },
+    );
+
+    assert.equal(res.changed, false);
+    assert.equal(res.filledCondoDefaultCount, 0);
+    assert.equal(res.values.electricityFee, "");
+    assert.equal(res.values.waterFee, "");
+    assert.equal(res.values.serviceFees, "");
+    assert.equal(res.values.internetFee, "");
+  }
+});
+
+test("11. normalizeApartmentFeesForSave keeps condo text defaults clean without appending units", () => {
+  const normalized = normalizeApartmentFeesForSave({
+    electricityFee: "Giá dân",
+    waterFee: "Giá dân",
+    serviceFees: "Theo toà nhà",
+    internetFee: "Tự lắp đặt",
+    pricingSource: "auto_seo",
+    pricingBreakdown: {
+      electricity: { amount: null, unit: "", display: "Giá dân", source: "auto_seo", origin: "condo_default" },
+      water: { amount: null, unit: "", display: "Giá dân", source: "auto_seo", origin: "condo_default" },
+      serviceFee: { amount: null, unit: "", display: "Theo toà nhà", source: "auto_seo", origin: "condo_default", breakdown: [], otherUnitCount: 0 },
+      wifi: { amount: null, unit: "", display: "Tự lắp đặt", source: "auto_seo", origin: "condo_default" },
+    },
+  });
+
+  assert.equal(normalized.electricityFee, "Giá dân");
+  assert.equal(normalized.waterFee, "Giá dân");
+  assert.equal(normalized.serviceFees, "Theo toà nhà");
+  assert.equal(normalized.internetFee, "Tự lắp đặt");
+  assert.equal(normalized.pricingBreakdown?.electricity?.unit, "");
+  assert.equal(normalized.pricingBreakdown?.water?.unit, "");
+  assert.equal(normalized.pricingBreakdown?.serviceFee?.unit, "");
+  assert.equal(normalized.pricingBreakdown?.wifi?.unit, "");
+  assert.equal(normalized.pricingBreakdown?.wifi?.origin, "condo_default");
+});
+
+test("12. cross-field unit guards prevent kWh on water, m³ on electricity, and kWh/m³ on wifi", () => {
+  // waterFee "33.000 đ/số" (reasonable water price) -> "33.000đ/m³", never /kWh
+  const waterOk = extractFeesFromSeoContent({
+    aiContent: { description: "Nước: 33.000 đ/số\nGửi xe: 100k/xe\nDịch vụ chung: 150k/người" },
+  });
+  assert.equal(waterOk.fields.waterFee, "33.000đ/m³");
+  assert.equal(waterOk.needsReview, false);
+  assert.match(waterOk.fields.serviceFees, /Phí gửi xe: 100\.000đ\/xe/);
+
+  // waterFee with implausible /kWh price -> strip /kWh + needsReview
+  const waterBad = extractFeesFromSeoContent({
+    aiContent: { description: "Nước: 4.000đ/kWh" },
+  });
+  assert.ok(!waterBad.fields.waterFee.includes("kWh"));
+  assert.equal(waterBad.needsReview, true);
+  assert.equal(waterBad.breakdown.water?.needsReview, true);
+
+  // electricityFee with /m³ -> strip /m³ + needsReview
+  const elecBad = extractFeesFromSeoContent({
+    aiContent: { description: "Điện: 35.000đ/m³" },
+  });
+  assert.ok(!elecBad.fields.electricityFee.includes("m³"));
+  assert.equal(elecBad.needsReview, true);
+  assert.equal(elecBad.breakdown.electricity?.needsReview, true);
+
+  // internetFee with /kWh or /m³ -> strip unit + needsReview
+  const wifiBadKwh = extractFeesFromSeoContent({
+    aiContent: { description: "Wifi: 100.000đ/kWh" },
+  });
+  assert.ok(!wifiBadKwh.fields.internetFee.includes("kWh"));
+  assert.equal(wifiBadKwh.needsReview, true);
+  assert.equal(wifiBadKwh.breakdown.wifi?.needsReview, true);
+
+  const wifiBadM3 = extractFeesFromSeoContent({
+    aiContent: { description: "Wifi: 100.000đ/m³" },
+  });
+  assert.ok(!wifiBadM3.fields.internetFee.includes("m³"));
+  assert.equal(wifiBadM3.needsReview, true);
+  assert.equal(wifiBadM3.breakdown.wifi?.needsReview, true);
 });

@@ -4,6 +4,21 @@ import { z } from "zod";
 import { adminDb } from "@/firebase/admin-init";
 import { authErrorResponse, requireAdmin } from "@/lib/server-auth";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
+import { loadApartmentBaseSnapshotSingleflight } from "@/lib/apartment-snapshot";
+
+const BACKFILL_STATS_TTL_MS = 5 * 60 * 1000;
+const globalBackfillStore = globalThis as typeof globalThis & {
+  __hrBackfillLegacyStatsCache?: {
+    fetchedAt: number;
+    payload: {
+      totalApartments: number;
+      missingPublicNumber: number;
+      missingCategory: number;
+      missingLeaseTerms: number;
+      lastPublicNumber: number;
+    };
+  } | null;
+};
 import {
   hydrateAllApartmentsWithPrivateServer,
   hydrateApartmentsWithPrivateServer,
@@ -47,8 +62,12 @@ function hasValidPublicNumber(value: unknown): value is number {
 export async function GET(request: NextRequest) {
   try {
     await requireAdmin(request, "Chỉ Admin hoặc Giám đốc mới được dùng công cụ này.");
-    const [apartmentsSnap, counterSnap] = await Promise.all([
-      adminDb.collection("apartments").get(),
+    const cached = globalBackfillStore.__hrBackfillLegacyStatsCache;
+    if (cached && Date.now() - cached.fetchedAt < BACKFILL_STATS_TTL_MS) {
+      return NextResponse.json(cached.payload);
+    }
+    const [baseSnapshot, counterSnap] = await Promise.all([
+      loadApartmentBaseSnapshotSingleflight({ reason: "admin_backfill_get" }),
       adminDb.doc("listingCounters/apartments").get(),
     ]);
 
@@ -57,8 +76,8 @@ export async function GET(request: NextRequest) {
     let missingLeaseTerms = 0;
     let maxExistingNumber = 0;
 
-    for (const docSnap of apartmentsSnap.docs) {
-      const data = docSnap.data();
+    for (const record of baseSnapshot.items) {
+      const data = record.rawData;
       if (hasValidPublicNumber(data.publicNumber)) {
         if (data.publicNumber > maxExistingNumber) {
           maxExistingNumber = data.publicNumber;
@@ -78,13 +97,18 @@ export async function GET(request: NextRequest) {
       ? (counterSnap.data()?.last as number)
       : 0;
 
-    return NextResponse.json({
-      totalApartments: apartmentsSnap.size,
+    const payload = {
+      totalApartments: baseSnapshot.items.length,
       missingPublicNumber,
       missingCategory,
       missingLeaseTerms,
       lastPublicNumber: Math.max(counterLast, maxExistingNumber),
-    });
+    };
+    globalBackfillStore.__hrBackfillLegacyStatsCache = {
+      fetchedAt: Date.now(),
+      payload,
+    };
+    return NextResponse.json(payload);
   } catch (error) {
     const authErr = authErrorResponse(error);
     if (authErr) return authErr;
@@ -296,8 +320,10 @@ export async function POST(request: NextRequest) {
     }
 
     if (allUpdatedIds.length > 0) {
+      globalBackfillStore.__hrBackfillLegacyStatsCache = null;
       await revalidateApartmentListings(
         allUpdatedIds.length <= 50 ? allUpdatedIds : undefined,
+        { scope: "public_listing" },
       );
     }
 
