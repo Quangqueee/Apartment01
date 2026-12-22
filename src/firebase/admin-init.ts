@@ -2,7 +2,7 @@ import fs from "fs";
 import path from "path";
 import { cert, getApps, initializeApp, type App, type ServiceAccount } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
-import { getFirestore } from "firebase-admin/firestore";
+import { getFirestore, type Firestore } from "firebase-admin/firestore";
 import { getStorage } from "firebase-admin/storage";
 import { firebaseConfig } from "./config";
 
@@ -108,6 +108,23 @@ function createAdminApp(): App {
 
 const adminApp = createAdminApp();
 
+function createAdminDb(app: App): Firestore {
+  const db = getFirestore(app);
+  try {
+    db.settings({ ignoreUndefinedProperties: true });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (
+      !message.includes("already been initialized") &&
+      !message.includes("already been called") &&
+      !message.includes("Settings have already been set")
+    ) {
+      throw error;
+    }
+  }
+  return db;
+}
+
 export const adminAuth = getAuth(adminApp);
-export const adminDb = getFirestore(adminApp);
+export const adminDb = createAdminDb(adminApp);
 export const adminStorage = getStorage(adminApp);

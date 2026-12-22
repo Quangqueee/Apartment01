@@ -1,10 +1,12 @@
-import type { Firestore } from "firebase-admin/firestore";
+import { FieldValue, type Firestore } from "firebase-admin/firestore";
+import { z } from "zod";
 import {
   ADMIN_PATH,
   ROOM_TYPES,
   getApartmentCategoryMeta,
 } from "@/lib/constants";
 import { SITE } from "@/lib/site";
+import { buildApartmentAbsoluteUrl } from "@/lib/apartment-url";
 import {
   diffDaysIso,
   formatVnd,
@@ -19,6 +21,152 @@ import {
   mergeApartmentPrivateDocs,
 } from "@/lib/apartment-pii";
 import { getPublicListingCode } from "@/lib/source-code";
+
+export interface AttributionTouch {
+  utmSource?: string;
+  utmMedium?: string;
+  utmCampaign?: string;
+  utmContent?: string;
+  utmTerm?: string;
+  fbclid?: string;
+  gclid?: string;
+  ttclid?: string;
+  landingPath?: string;
+  referrer?: string;
+  capturedAt?: string;
+}
+
+export interface LeadAttribution {
+  firstTouch?: AttributionTouch;
+  lastTouch?: AttributionTouch;
+}
+
+function cleanAttributionText(val: unknown, maxLen: number): string | undefined {
+  if (typeof val === "number" && Number.isFinite(val)) {
+    return String(val).slice(0, maxLen);
+  }
+  if (typeof val !== "string") return undefined;
+  const cleaned = val.replace(/[\u0000-\u001F\u007F]/g, "").trim();
+  if (!cleaned) return undefined;
+  return cleaned.slice(0, maxLen);
+}
+
+function normalizeLandingPath(val: unknown): string | undefined {
+  const cleaned = cleanAttributionText(val, 500);
+  if (!cleaned) return undefined;
+  if (/^https?:\/\//i.test(cleaned)) {
+    try {
+      const parsed = new URL(cleaned);
+      return `${parsed.pathname}${parsed.search}`.slice(0, 300) || "/";
+    } catch {
+      return cleaned.slice(0, 300);
+    }
+  }
+  return cleaned.slice(0, 300);
+}
+
+const rawAttributionTouchSchema = z.object({
+  utmSource: z.string().max(200).optional(),
+  utm_source: z.string().max(200).optional(),
+  utmMedium: z.string().max(200).optional(),
+  utm_medium: z.string().max(200).optional(),
+  utmCampaign: z.string().max(300).optional(),
+  utm_campaign: z.string().max(300).optional(),
+  utmContent: z.string().max(200).optional(),
+  utm_content: z.string().max(200).optional(),
+  utmTerm: z.string().max(200).optional(),
+  utm_term: z.string().max(200).optional(),
+  fbclid: z.string().max(300).optional(),
+  gclid: z.string().max(300).optional(),
+  ttclid: z.string().max(300).optional(),
+  landingPath: z.string().max(500).optional(),
+  landing_path: z.string().max(500).optional(),
+  referrer: z.string().max(500).optional(),
+  capturedAt: z.union([z.string().max(80), z.number().finite()]).optional(),
+  timestamp: z.union([z.string().max(80), z.number().finite()]).optional(),
+});
+
+function sanitizeAttributionTouch(
+  raw: z.infer<typeof rawAttributionTouchSchema> | null | undefined,
+): AttributionTouch | undefined {
+  if (!raw) return undefined;
+  const touch: AttributionTouch = {};
+  const utmSource = cleanAttributionText(raw.utmSource ?? raw.utm_source, 100);
+  const utmMedium = cleanAttributionText(raw.utmMedium ?? raw.utm_medium, 100);
+  const utmCampaign = cleanAttributionText(raw.utmCampaign ?? raw.utm_campaign, 150);
+  const utmContent = cleanAttributionText(raw.utmContent ?? raw.utm_content, 100);
+  const utmTerm = cleanAttributionText(raw.utmTerm ?? raw.utm_term, 100);
+  const fbclid = cleanAttributionText(raw.fbclid, 200);
+  const gclid = cleanAttributionText(raw.gclid, 200);
+  const ttclid = cleanAttributionText(raw.ttclid, 200);
+  const landingPath = normalizeLandingPath(raw.landingPath ?? raw.landing_path);
+  const referrer = cleanAttributionText(raw.referrer, 300);
+  const capturedAt = cleanAttributionText(raw.capturedAt ?? raw.timestamp, 64);
+
+  if (utmSource) touch.utmSource = utmSource;
+  if (utmMedium) touch.utmMedium = utmMedium;
+  if (utmCampaign) touch.utmCampaign = utmCampaign;
+  if (utmContent) touch.utmContent = utmContent;
+  if (utmTerm) touch.utmTerm = utmTerm;
+  if (fbclid) touch.fbclid = fbclid;
+  if (gclid) touch.gclid = gclid;
+  if (ttclid) touch.ttclid = ttclid;
+  if (landingPath) touch.landingPath = landingPath;
+  if (referrer) touch.referrer = referrer;
+  if (capturedAt) touch.capturedAt = capturedAt;
+
+  return Object.keys(touch).length > 0 ? touch : undefined;
+}
+
+export const attributionSchema = z
+  .object({
+    firstTouch: rawAttributionTouchSchema.nullable().optional(),
+    lastTouch: rawAttributionTouchSchema.nullable().optional(),
+  })
+  .nullable()
+  .optional()
+  .transform((val): LeadAttribution | undefined => {
+    if (!val) return undefined;
+    const firstTouch = sanitizeAttributionTouch(val.firstTouch);
+    const lastTouch = sanitizeAttributionTouch(val.lastTouch);
+    if (!firstTouch && !lastTouch) return undefined;
+    return {
+      ...(firstTouch ? { firstTouch } : {}),
+      ...(lastTouch ? { lastTouch } : {}),
+    };
+  });
+
+export function formatAttributionLine(
+  attribution?: LeadAttribution | null,
+): string {
+  const touch = attribution?.lastTouch || attribution?.firstTouch;
+  const utmSource = (touch?.utmSource || "").trim();
+  const utmCampaign = (touch?.utmCampaign || "").trim();
+
+  let sourceLabel = "Organic";
+  if (utmSource && utmCampaign) {
+    sourceLabel = `${utmSource} / ${utmCampaign}`;
+  } else if (utmSource) {
+    sourceLabel = utmSource;
+  } else if (touch?.fbclid) {
+    sourceLabel = utmCampaign
+      ? `Facebook Ads / ${utmCampaign}`
+      : "Facebook Ads";
+  } else if (touch?.gclid) {
+    sourceLabel = utmCampaign ? `Google Ads / ${utmCampaign}` : "Google Ads";
+  } else if (touch?.ttclid) {
+    sourceLabel = utmCampaign ? `TikTok Ads / ${utmCampaign}` : "TikTok Ads";
+  } else if (utmCampaign) {
+    sourceLabel = utmCampaign;
+  }
+
+  const landingPath = (touch?.landingPath || "").trim();
+  return `• <b>Nguồn:</b> ${escapeTelegramHtml(sourceLabel)}${
+    landingPath
+      ? ` · <b>Trang đích:</b> <code>${escapeTelegramHtml(landingPath)}</code>`
+      : ""
+  }`;
+}
 
 export interface TelegramConfig {
   botToken: string;
@@ -41,6 +189,7 @@ export interface TelegramSendResult {
  */
 export interface TelegramApartmentRawInfo {
   id?: string;
+  publicNumber?: number;
   sourceCode?: string;
   publicCode?: string;
   title?: string;
@@ -160,9 +309,20 @@ function adminLink(subPath = ""): string {
   return `${base}/${ADMIN_PATH}${cleanSub}`;
 }
 
-function publicApartmentLink(apartmentId?: string): string {
-  if (!apartmentId) return "";
-  return `${SITE.url.replace(/\/+$/, "")}/apartments/${apartmentId}`;
+function publicApartmentLink(
+  apt?:
+    | Pick<
+        TelegramApartmentRawInfo,
+        "id" | "title" | "district" | "address" | "publicNumber" | "publicCode"
+      >
+    | string,
+): string {
+  if (!apt) return "";
+  if (typeof apt === "string") {
+    return `${SITE.url.replace(/\/+$/, "")}/apartments/${apt}`;
+  }
+  if (!apt.id) return "";
+  return buildApartmentAbsoluteUrl(apt, SITE.url);
 }
 
 function bookingStatusLabel(status?: string): string {
@@ -221,16 +381,21 @@ function formatPriceMillion(price?: number | null): string {
  */
 export function buildApartmentRawInfo(
   id: string,
-  data: Record<string, any> | undefined | null,
+  data: Record<string, unknown> | undefined | null,
 ): TelegramApartmentRawInfo {
   const d = data || {};
-  const rawPublicCode = getPublicListingCode(id, d.publicNumber);
+  const rawPublicCode = getPublicListingCode(
+    id,
+    typeof d.publicNumber === "number" ? d.publicNumber : undefined,
+  );
   const publicCode =
     rawPublicCode && rawPublicCode !== "Chưa cấp mã" ? rawPublicCode : "";
   const sourceCode = String(d.sourceCode || "").trim();
 
   return {
     id,
+    publicNumber:
+      typeof d.publicNumber === "number" ? d.publicNumber : undefined,
     sourceCode,
     publicCode,
     title: String(d.title || "").trim(),
@@ -240,7 +405,10 @@ export function buildApartmentRawInfo(
     roomType: String(d.roomType || "").trim(),
     area: Number.isFinite(Number(d.area)) ? Number(d.area) : undefined,
     price: Number.isFinite(Number(d.price)) ? Number(d.price) : undefined,
-    commission: d.commission,
+    commission:
+      typeof d.commission === "string" || typeof d.commission === "number"
+        ? d.commission
+        : undefined,
     landlordPhoneNumber: String(d.landlordPhoneNumber || "").trim(),
     contactPhone: String(d.contactPhone || "").trim(),
     electricityFee: String(d.electricityFee || "").trim(),
@@ -410,7 +578,7 @@ export function formatApartmentDetailLines(
 
   if (apt.id) {
     lines.push(
-      `• 🔗 <a href="${publicApartmentLink(apt.id)}">Xem tin</a> · <a href="${adminLink(`/apartments/${apt.id}/edit`)}">Sửa căn</a>`,
+      `• 🔗 <a href="${publicApartmentLink(apt)}">Xem tin</a> · <a href="${adminLink(`/apartments/${apt.id}/edit`)}">Sửa căn</a>`,
     );
   }
 
@@ -599,6 +767,7 @@ export async function notifyTelegramViewingBooking(params: {
   budget?: string;
   quotedPrice?: string;
   notes?: string;
+  attribution?: LeadAttribution | null;
 }): Promise<TelegramSendResult> {
   const headerMap: Record<typeof params.source, string> = {
     ctv: "🤝 <b>LỊCH DẪN KHÁCH MỚI TỪ CTV</b>",
@@ -657,6 +826,7 @@ export async function notifyTelegramViewingBooking(params: {
       `• <b>Ghi chú khách/CTV:</b> ${escapeTelegramHtml(truncateText(params.notes, 250))}`,
     );
   }
+  lines.push(formatAttributionLine(params.attribution));
 
   lines.push("");
   lines.push("<b>━━ THÔNG TIN CĂN HỘ ━━</b>");
@@ -688,6 +858,7 @@ export async function notifyTelegramViewingCartBooking(params: {
   budget?: string;
   notes?: string;
   apartments: TelegramApartmentRawInfo[];
+  attribution?: LeadAttribution | null;
 }): Promise<TelegramSendResult> {
   const customerTypeLabel =
     params.source === "user"
@@ -729,6 +900,7 @@ export async function notifyTelegramViewingCartBooking(params: {
       `• <b>Ghi chú khách:</b> ${escapeTelegramHtml(truncateText(params.notes, 250))}`,
     );
   }
+  lines.push(formatAttributionLine(params.attribution));
 
   const maxPerApt = params.apartments.length === 1 ? 1200 : 650;
   params.apartments.forEach((apt, idx) => {
@@ -750,6 +922,46 @@ export async function notifyTelegramViewingCartBooking(params: {
 }
 
 // =============================================================================
+// 1C. YÊU CẦU TÌM PHÒNG THEO NHU CẦU (/tim-kiem & trang Quận)
+// =============================================================================
+export async function notifyTelegramCustomRequestBooking(params: {
+  bookingId: string;
+  customerName: string;
+  customerPhone: string;
+  district: string;
+  budgetRange: string;
+  moveInTimeframe: string;
+  note?: string;
+  attribution?: LeadAttribution | null;
+}): Promise<TelegramSendResult> {
+  const proposalQuery = new URLSearchParams({
+    customerName: params.customerName,
+    district: params.district,
+  }).toString();
+
+  const lines: string[] = [
+    "🎯 <b>YÊU CẦU TÌM PHÒNG THEO NHU CẦU MỚI</b>",
+    `• <b>Khách hàng:</b> ${escapeTelegramHtml(params.customerName)} — <code>${escapeTelegramHtml(params.customerPhone)}</code>`,
+    `• <b>Khu vực tìm:</b> <b>${escapeTelegramHtml(params.district)}</b>`,
+    `• <b>Ngân sách:</b> <b>${escapeTelegramHtml(params.budgetRange)}</b>`,
+    `• <b>Thời gian chuyển vào:</b> ${escapeTelegramHtml(params.moveInTimeframe)}`,
+  ];
+
+  if (params.note?.trim()) {
+    lines.push(
+      `• <b>Ghi chú khách:</b> ${escapeTelegramHtml(truncateText(params.note, 300))}`,
+    );
+  }
+  lines.push(formatAttributionLine(params.attribution));
+  lines.push("");
+  lines.push(
+    `🔗 <a href="${adminLink(`/proposals?${proposalQuery}`)}">Tạo giỏ đề xuất (/de-xuat) gửi khách</a> · <a href="${adminLink("/bookings")}">Quản lý lịch hẹn</a>`,
+  );
+
+  return sendTelegramMessage(lines.join("\n"));
+}
+
+// =============================================================================
 // 2. KHÁCH XÁC NHẬN CHỌN CĂN TỪ LINK ĐỀ XUẤT (/de-xuat/[id])
 // =============================================================================
 export async function notifyTelegramProposalConfirmed(params: {
@@ -762,6 +974,7 @@ export async function notifyTelegramProposalConfirmed(params: {
   viewingTime?: string;
   viewingMode?: string;
   feedback?: string;
+  attribution?: LeadAttribution | null;
 }): Promise<TelegramSendResult> {
   const timeStr = formatDateTimeVn(
     params.viewingTime
@@ -779,6 +992,7 @@ export async function notifyTelegramProposalConfirmed(params: {
       `• <b>Lời nhắn khách:</b> ${escapeTelegramHtml(truncateText(params.feedback, 250))}`,
     );
   }
+  lines.push(formatAttributionLine(params.attribution));
 
   const maxPerApt = params.apartments.length <= 2 ? 850 : 500;
   params.apartments.forEach((apt, idx) => {
@@ -822,6 +1036,7 @@ export async function notifyTelegramStayBooking(params: {
   totalAmount: number;
   ctvName?: string;
   notes?: string;
+  attribution?: LeadAttribution | null;
 }): Promise<TelegramSendResult> {
   const lines = [
     "🛏 <b>ĐẶT PHÒNG CĂN HỘ NGẮN HẠN MỚI</b>",
@@ -844,6 +1059,7 @@ export async function notifyTelegramStayBooking(params: {
       `• <b>Ghi chú khách:</b> ${escapeTelegramHtml(truncateText(params.notes, 250))}`,
     );
   }
+  lines.push(formatAttributionLine(params.attribution));
   const rawDesc = cleanRawDetails(params.details, 900);
   if (rawDesc) {
     lines.push("• <b>Thông tin thô căn hộ:</b>");
@@ -1220,21 +1436,310 @@ export async function sendTelegramTestMessage(
 // =============================================================================
 // 14. BẢN TIN TỔNG HỢP SÁNG: LỊCH HÔM NAY + NHẮC HẠN HOA HỒNG + TÁI KÝ HĐ
 // =============================================================================
-function timestampToIsoVietnam(ts: any): string {
-  if (!ts) return "";
-  let ms: number | null = null;
-  if (typeof ts.toMillis === "function") {
-    ms = ts.toMillis();
-  } else if (typeof ts.seconds === "number") {
-    ms = ts.seconds * 1000;
-  } else if (typeof ts._seconds === "number") {
-    ms = ts._seconds * 1000;
-  } else if (typeof ts === "string") {
-    const parsed = Date.parse(ts);
-    if (Number.isFinite(parsed)) ms = parsed;
+function timestampToMillis(ts: unknown): number | null {
+  if (!ts) return null;
+  if (typeof ts === "number" && Number.isFinite(ts)) {
+    return ts;
   }
+  if (typeof ts === "string") {
+    const parsed = Date.parse(ts);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  if (typeof ts === "object") {
+    const obj = ts as {
+      toMillis?: () => number;
+      seconds?: number;
+      _seconds?: number;
+    };
+    if (typeof obj.toMillis === "function") {
+      return obj.toMillis();
+    }
+    if (typeof obj.seconds === "number") {
+      return obj.seconds * 1000;
+    }
+    if (typeof obj._seconds === "number") {
+      return obj._seconds * 1000;
+    }
+  }
+  return null;
+}
+
+function timestampToIsoVietnam(ts: unknown): string {
+  const ms = timestampToMillis(ts);
   if (ms === null || !Number.isFinite(ms)) return "";
   return todayIsoVietnam(new Date(ms));
+}
+
+export interface TelegramSlaOverdueItem {
+  collection:
+    | "user_bookings"
+    | "ctv_bookings"
+    | "guest_consultations"
+    | "stay_bookings";
+  id: string;
+  clientName: string;
+  phone: string;
+  district: string;
+  listingCode: string;
+  waitMinutes: number;
+  status: string;
+}
+
+export interface TelegramSlaCheckResult extends TelegramSendResult {
+  checkedCount: number;
+  overdueCount: number;
+  alertedCount: number;
+  items: TelegramSlaOverdueItem[];
+}
+
+export async function runTelegramSlaCheck(
+  adminDb: Firestore,
+  options?: { nowMs?: number; thresholdMinutes?: number },
+): Promise<TelegramSlaCheckResult> {
+  const nowMs = options?.nowMs ?? Date.now();
+  const thresholdMinutes = Math.max(1, options?.thresholdMinutes ?? 10);
+  const cutoffMs = nowMs - thresholdMinutes * 60 * 1000;
+
+  const [
+    userPendingSnap,
+    ctvPendingSnap,
+    guestPendingSnap,
+    stayPendingSnap,
+    stayAwaitingSnap,
+  ] = await Promise.all([
+    adminDb.collection("user_bookings").where("status", "==", "pending").get(),
+    adminDb.collection("ctv_bookings").where("status", "==", "pending").get(),
+    adminDb
+      .collection("guest_consultations")
+      .where("status", "==", "pending")
+      .get(),
+    adminDb.collection("stay_bookings").where("status", "==", "pending").get(),
+    adminDb
+      .collection("stay_bookings")
+      .where("status", "==", "awaiting_payment")
+      .get(),
+  ]);
+
+  type CandidateBooking = {
+    collection: TelegramSlaOverdueItem["collection"];
+    id: string;
+    ref: FirebaseFirestore.DocumentReference;
+    data: Record<string, unknown>;
+    waitMinutes: number;
+    apartmentId: string;
+  };
+
+  const candidates: CandidateBooking[] = [];
+  const seenKeys = new Set<string>();
+  let checkedCount = 0;
+
+  const collect = (
+    collection: TelegramSlaOverdueItem["collection"],
+    docs: FirebaseFirestore.QueryDocumentSnapshot[],
+  ) => {
+    for (const docSnap of docs) {
+      const key = `${collection}/${docSnap.id}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      checkedCount += 1;
+
+      const data = (docSnap.data() || {}) as Record<string, unknown>;
+      if (data.slaAlertedAt) continue;
+
+      const createdMs = timestampToMillis(data.createdAt);
+      if (createdMs === null || createdMs > cutoffMs) continue;
+
+      const waitMinutes = Math.max(
+        thresholdMinutes,
+        Math.floor((nowMs - createdMs) / 60_000),
+      );
+      candidates.push({
+        collection,
+        id: docSnap.id,
+        ref: docSnap.ref,
+        data,
+        waitMinutes,
+        apartmentId: String(data.apartmentId || "").trim(),
+      });
+    }
+  };
+
+  collect("user_bookings", userPendingSnap.docs);
+  collect("ctv_bookings", ctvPendingSnap.docs);
+  collect("guest_consultations", guestPendingSnap.docs);
+  collect("stay_bookings", stayPendingSnap.docs);
+  collect("stay_bookings", stayAwaitingSnap.docs);
+
+  if (candidates.length === 0) {
+    return {
+      ok: true,
+      skipped: false,
+      checkedCount,
+      overdueCount: 0,
+      alertedCount: 0,
+      items: [],
+    };
+  }
+
+  const aptInfoMap = new Map<string, { district: string; code: string }>();
+  const longTermIds = Array.from(
+    new Set(
+      candidates
+        .filter((c) => c.collection !== "stay_bookings" && c.apartmentId)
+        .map((c) => c.apartmentId),
+    ),
+  ).slice(0, 60);
+  const shortTermIds = Array.from(
+    new Set(
+      candidates
+        .filter((c) => c.collection === "stay_bookings" && c.apartmentId)
+        .map((c) => c.apartmentId),
+    ),
+  ).slice(0, 40);
+
+  if (longTermIds.length > 0 || shortTermIds.length > 0) {
+    try {
+      const refs = [
+        ...longTermIds.flatMap((id) => [
+          adminDb.doc(`apartments/${id}`),
+          adminDb.doc(`apartments/${id}/private/staff`),
+        ]),
+        ...shortTermIds.flatMap((id) => [
+          adminDb.doc(`short_term_apartments/${id}`),
+          adminDb.doc(`short_term_apartments/${id}/private/staff`),
+        ]),
+      ];
+      const snaps = await adminDb.getAll(...refs);
+      longTermIds.forEach((id, idx) => {
+        const mainSnap = snaps[idx * 2];
+        const staffSnap = snaps[idx * 2 + 1];
+        const main = mainSnap?.data() || {};
+        const staff = staffSnap?.data() || {};
+        aptInfoMap.set(`long:${id}`, {
+          district: String(main.district || "").trim(),
+          code: String(staff.sourceCode || main.sourceCode || "").trim(),
+        });
+      });
+      const offset = longTermIds.length * 2;
+      shortTermIds.forEach((id, idx) => {
+        const mainSnap = snaps[offset + idx * 2];
+        const staffSnap = snaps[offset + idx * 2 + 1];
+        const main = mainSnap?.data() || {};
+        const staff = staffSnap?.data() || {};
+        aptInfoMap.set(`short:${id}`, {
+          district: String(main.district || "").trim(),
+          code: String(staff.sourceCode || main.sourceCode || "").trim(),
+        });
+      });
+    } catch (err) {
+      console.warn("runTelegramSlaCheck: failed to lookup apartment metadata:", err);
+    }
+  }
+
+  const overdueItems: TelegramSlaOverdueItem[] = candidates
+    .map((c) => {
+      const metaKey =
+        c.collection === "stay_bookings"
+          ? `short:${c.apartmentId}`
+          : `long:${c.apartmentId}`;
+      const aptMeta = aptInfoMap.get(metaKey);
+      const clientName =
+        String(
+          c.data.clientName || c.data.guestName || c.data.name || "Khách hàng",
+        ).trim() || "Khách hàng";
+      const phone = String(
+        c.data.clientPhone || c.data.guestPhone || c.data.phone || "",
+      ).trim();
+      const listingCode =
+        String(
+          aptMeta?.code ||
+            c.data.apartmentInternalCode ||
+            c.data.apartmentCode ||
+            c.apartmentId ||
+            c.id,
+        ).trim() || c.id;
+      const district = String(
+        aptMeta?.district || c.data.district || "",
+      ).trim();
+
+      return {
+        collection: c.collection,
+        id: c.id,
+        clientName,
+        phone,
+        district,
+        listingCode,
+        waitMinutes: c.waitMinutes,
+        status: String(c.data.status || "pending"),
+      };
+    })
+    .sort((a, b) => b.waitMinutes - a.waitMinutes);
+
+  const hasStayOverdue = overdueItems.some(
+    (item) => item.collection === "stay_bookings",
+  );
+  const lines: string[] = [
+    `🚨 <b>CẢNH BÁO SLA: ${overdueItems.length} ĐƠN CHỜ XÁC NHẬN QUÁ ${thresholdMinutes} PHÚT</b>`,
+    `<i>Kiểm tra lúc ${escapeTelegramHtml(nowVietnamLabel())} (VN)</i>`,
+    "",
+  ];
+  overdueItems.slice(0, 15).forEach((item, idx) => {
+    lines.push(
+      `${idx + 1}. <b>${escapeTelegramHtml(item.clientName)}</b>${
+        item.phone ? ` (<code>${escapeTelegramHtml(item.phone)}</code>)` : ""
+      }${item.district ? ` · ${escapeTelegramHtml(item.district)}` : ""} · <code>${escapeTelegramHtml(item.listingCode)}</code> · chờ <b>${item.waitMinutes} phút</b>`,
+    );
+  });
+  if (overdueItems.length > 15) {
+    lines.push(`… và ${overdueItems.length - 15} đơn khác đang chờ.`);
+  }
+  lines.push("");
+  lines.push(
+    `🔗 <a href="${adminLink("/bookings")}">Xử lý ngay trong Quản lý lịch hẹn</a>${
+      hasStayOverdue
+        ? ` · <a href="${adminLink("/stay-bookings")}">Đơn ngắn hạn</a>`
+        : ""
+    }`,
+  );
+
+  const sendRes = await sendTelegramMessage(lines.join("\n"), {
+    timeoutMs: 8000,
+  });
+
+  if (!sendRes.ok) {
+    return {
+      ...sendRes,
+      checkedCount,
+      overdueCount: overdueItems.length,
+      alertedCount: 0,
+      items: overdueItems,
+    };
+  }
+
+  for (let offset = 0; offset < candidates.length; offset += 450) {
+    const chunk = candidates.slice(offset, offset + 450);
+    if (typeof adminDb.batch === "function") {
+      const batch = adminDb.batch();
+      for (const item of chunk) {
+        batch.update(item.ref, { slaAlertedAt: FieldValue.serverTimestamp() });
+      }
+      await batch.commit();
+    } else {
+      await Promise.all(
+        chunk.map((item) =>
+          item.ref.update({ slaAlertedAt: FieldValue.serverTimestamp() }),
+        ),
+      );
+    }
+  }
+
+  return {
+    ...sendRes,
+    checkedCount,
+    overdueCount: overdueItems.length,
+    alertedCount: candidates.length,
+    items: overdueItems,
+  };
 }
 
 export interface TelegramDailyDigestStats {

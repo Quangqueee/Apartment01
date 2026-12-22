@@ -181,18 +181,13 @@ export default function CtvRegisterPage() {
 
       // Render nội dung Toast cực đẹp với JSX
       toast({
-        title: (
-          <div className="flex items-center gap-3">
-            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-green-100">
-              <CheckCircle2 className="h-5 w-5 text-green-600" />
-            </div>
-            <span className="text-gray-900 font-black text-base tracking-tight">
-              Gửi yêu cầu thành công!
-            </span>
-          </div>
-        ) as any,
+        title: "Gửi yêu cầu thành công!",
         description: (
           <div className="mt-2 space-y-3.5">
+            <div className="flex items-center gap-2 text-emerald-700 font-semibold text-xs">
+              <CheckCircle2 className="h-4 w-4 text-green-600 shrink-0" />
+              <span>Hồ sơ đăng ký CTV đã được tiếp nhận</span>
+            </div>
             <p className="text-gray-600 text-sm leading-relaxed">
               Chúng tôi đã nhận được yêu cầu của bạn. Bạn sẽ được thông báo khi
               hồ sơ của bạn được xét duyệt.
@@ -227,7 +222,7 @@ export default function CtvRegisterPage() {
               <CountdownToast duration={toastDuration} />
             </div>
           </div>
-        ) as any,
+        ),
         duration: toastDuration,
         // Chuyển background Toast về trắng, tăng bo góc để viền chạy đẹp hơn
         // Xóa border-0 đi để viền sáng có đất diễn

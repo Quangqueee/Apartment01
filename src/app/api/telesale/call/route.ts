@@ -63,10 +63,20 @@ export async function POST(request: NextRequest) {
     const auth = await requireTelesaleAdmin(request);
     if ("error" in auth) return auth.error;
 
-    const rawBody = await request.json();
+    const rawBody: unknown = await request.json();
+    if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+      return NextResponse.json(
+        { error: "Dữ liệu không hợp lệ." },
+        { status: 400 },
+      );
+    }
+    const rawRecord = rawBody as Record<string, unknown>;
     const body = requestSchema.parse({
-      mode: rawBody?.mode || "log_call",
-      ...rawBody,
+      ...rawRecord,
+      mode:
+        typeof rawRecord.mode === "string" && rawRecord.mode
+          ? rawRecord.mode
+          : "log_call",
     });
 
     const nowIso = new Date().toISOString();
@@ -88,43 +98,126 @@ export async function POST(request: NextRequest) {
     const contactRef = adminDb.doc(
       `telesale_contacts/${sanitizeContactDocId(body.groupKey)}`,
     );
-    const existingSnap = await contactRef.get();
-    const existing = (existingSnap.data() || {}) as Partial<TelesaleContactRecord>;
 
     if (body.mode === "unclaim") {
-      await contactRef.set(
-        {
+      const updated = await adminDb.runTransaction(async (tx) => {
+        const existingSnap = await tx.get(contactRef);
+        const existing = (existingSnap.data() || {}) as Partial<TelesaleContactRecord>;
+        tx.set(
+          contactRef,
+          {
+            groupKey: body.groupKey,
+            claimedByUid: null,
+            claimedByName: null,
+            claimedDate: null,
+            updatedAt: nowIso,
+          },
+          { merge: true },
+        );
+        const nextContact: TelesaleContactRecord = {
           groupKey: body.groupKey,
+          displayPhone: String(existing.displayPhone || ""),
+          sourceCodes: Array.isArray(existing.sourceCodes) ? existing.sourceCodes : [],
+          lastDisposition: (existing.lastDisposition || "uncalled") as TelesaleDisposition,
+          lastCalledAt: existing.lastCalledAt || null,
+          lastCalledDate: existing.lastCalledDate || null,
+          lastCalledByUid: existing.lastCalledByUid || null,
+          lastCalledByName: existing.lastCalledByName || null,
+          nextCallbackAt: existing.nextCallbackAt || null,
+          note: String(existing.note || ""),
+          totalCalls: Number(existing.totalCalls) || 0,
+          noAnswerStreak: Number(existing.noAnswerStreak) || 0,
           claimedByUid: null,
           claimedByName: null,
           claimedDate: null,
           updatedAt: nowIso,
-        },
-        { merge: true },
-      );
-      const updated: TelesaleContactRecord = {
-        groupKey: body.groupKey,
-        displayPhone: String(existing.displayPhone || ""),
-        sourceCodes: Array.isArray(existing.sourceCodes) ? existing.sourceCodes : [],
-        lastDisposition: (existing.lastDisposition || "uncalled") as TelesaleDisposition,
-        lastCalledAt: existing.lastCalledAt || null,
-        lastCalledDate: existing.lastCalledDate || null,
-        lastCalledByUid: existing.lastCalledByUid || null,
-        lastCalledByName: existing.lastCalledByName || null,
-        nextCallbackAt: existing.nextCallbackAt || null,
-        note: String(existing.note || ""),
-        totalCalls: Number(existing.totalCalls) || 0,
-        noAnswerStreak: Number(existing.noAnswerStreak) || 0,
-        claimedByUid: null,
-        claimedByName: null,
-        claimedDate: null,
-        updatedAt: nowIso,
-      };
+        };
+        return nextContact;
+      });
       return NextResponse.json({ ok: true, contact: updated });
     }
 
     if (body.mode === "claim") {
-      const nextContact: TelesaleContactRecord = {
+      const nextContact = await adminDb.runTransaction(async (tx) => {
+        const existingSnap = await tx.get(contactRef);
+        const existing = (existingSnap.data() || {}) as Partial<TelesaleContactRecord>;
+        const updated: TelesaleContactRecord = {
+          groupKey: body.groupKey,
+          displayPhone: body.displayPhone || String(existing.displayPhone || ""),
+          sourceCodes:
+            body.sourceCodes.length > 0
+              ? body.sourceCodes
+              : Array.isArray(existing.sourceCodes)
+                ? existing.sourceCodes
+                : [],
+          lastDisposition: (existing.lastDisposition || "uncalled") as TelesaleDisposition,
+          lastCalledAt: existing.lastCalledAt || null,
+          lastCalledDate: existing.lastCalledDate || null,
+          lastCalledByUid: existing.lastCalledByUid || null,
+          lastCalledByName: existing.lastCalledByName || null,
+          nextCallbackAt: existing.nextCallbackAt || null,
+          note: String(existing.note || ""),
+          totalCalls: Number(existing.totalCalls) || 0,
+          noAnswerStreak: Number(existing.noAnswerStreak) || 0,
+          claimedByUid: auth.uid,
+          claimedByName: auth.displayName,
+          claimedDate: today,
+          updatedAt: nowIso,
+        };
+        tx.set(contactRef, updated, { merge: true });
+        return updated;
+      });
+      return NextResponse.json({ ok: true, contact: nextContact });
+    }
+
+    if (body.mode === "save_note") {
+      const nextContact = await adminDb.runTransaction(async (tx) => {
+        const existingSnap = await tx.get(contactRef);
+        const existing = (existingSnap.data() || {}) as Partial<TelesaleContactRecord>;
+        const updated: TelesaleContactRecord = {
+          groupKey: body.groupKey,
+          displayPhone: body.displayPhone || String(existing.displayPhone || ""),
+          sourceCodes:
+            body.sourceCodes.length > 0
+              ? body.sourceCodes
+              : Array.isArray(existing.sourceCodes)
+                ? existing.sourceCodes
+                : [],
+          lastDisposition: (existing.lastDisposition || "uncalled") as TelesaleDisposition,
+          lastCalledAt: existing.lastCalledAt || null,
+          lastCalledDate: existing.lastCalledDate || null,
+          lastCalledByUid: existing.lastCalledByUid || null,
+          lastCalledByName: existing.lastCalledByName || null,
+          nextCallbackAt: existing.nextCallbackAt || null,
+          note: body.note,
+          totalCalls: Number(existing.totalCalls) || 0,
+          noAnswerStreak: Number(existing.noAnswerStreak) || 0,
+          claimedByUid: existing.claimedByUid || null,
+          claimedByName: existing.claimedByName || null,
+          claimedDate: existing.claimedDate || null,
+          updatedAt: nowIso,
+        };
+        tx.set(contactRef, updated, { merge: true });
+        return updated;
+      });
+      return NextResponse.json({ ok: true, contact: nextContact });
+    }
+
+    // mode === "log_call"
+    const { nextContact, logId, logData } = await adminDb.runTransaction(async (tx) => {
+      const existingSnap = await tx.get(contactRef);
+      const existing = (existingSnap.data() || {}) as Partial<TelesaleContactRecord>;
+      const isMiss = body.disposition === "no_answer" || body.disposition === "busy";
+      const nextStreak = isMiss ? (Number(existing.noAnswerStreak) || 0) + 1 : 0;
+      const totalCalls = (Number(existing.totalCalls) || 0) + 1;
+      const nextCallbackAt =
+        body.disposition === "callback_scheduled"
+          ? body.nextCallbackAt || null
+          : null;
+      const nextNote =
+        typeof body.note === "string" ? body.note : String(existing.note || "");
+
+      const updated: TelesaleContactRecord = {
         groupKey: body.groupKey,
         displayPhone: body.displayPhone || String(existing.displayPhone || ""),
         sourceCodes:
@@ -133,111 +226,47 @@ export async function POST(request: NextRequest) {
             : Array.isArray(existing.sourceCodes)
               ? existing.sourceCodes
               : [],
-        lastDisposition: (existing.lastDisposition || "uncalled") as TelesaleDisposition,
-        lastCalledAt: existing.lastCalledAt || null,
-        lastCalledDate: existing.lastCalledDate || null,
-        lastCalledByUid: existing.lastCalledByUid || null,
-        lastCalledByName: existing.lastCalledByName || null,
-        nextCallbackAt: existing.nextCallbackAt || null,
-        note: String(existing.note || ""),
-        totalCalls: Number(existing.totalCalls) || 0,
-        noAnswerStreak: Number(existing.noAnswerStreak) || 0,
+        lastDisposition: body.disposition,
+        lastCalledAt: nowIso,
+        lastCalledDate: today,
+        lastCalledByUid: auth.uid,
+        lastCalledByName: auth.displayName,
+        nextCallbackAt,
+        note: nextNote,
+        totalCalls,
+        noAnswerStreak: nextStreak,
         claimedByUid: auth.uid,
         claimedByName: auth.displayName,
         claimedDate: today,
         updatedAt: nowIso,
       };
-      await contactRef.set(nextContact, { merge: true });
-      return NextResponse.json({ ok: true, contact: nextContact });
-    }
 
-    if (body.mode === "save_note") {
-      const nextContact: TelesaleContactRecord = {
+      const callLog: Omit<TelesaleCallLogItem, "id"> = {
+        type: "call",
         groupKey: body.groupKey,
-        displayPhone: body.displayPhone || String(existing.displayPhone || ""),
-        sourceCodes:
-          body.sourceCodes.length > 0
-            ? body.sourceCodes
-            : Array.isArray(existing.sourceCodes)
-              ? existing.sourceCodes
-              : [],
-        lastDisposition: (existing.lastDisposition || "uncalled") as TelesaleDisposition,
-        lastCalledAt: existing.lastCalledAt || null,
-        lastCalledDate: existing.lastCalledDate || null,
-        lastCalledByUid: existing.lastCalledByUid || null,
-        lastCalledByName: existing.lastCalledByName || null,
-        nextCallbackAt: existing.nextCallbackAt || null,
-        note: body.note,
-        totalCalls: Number(existing.totalCalls) || 0,
-        noAnswerStreak: Number(existing.noAnswerStreak) || 0,
-        claimedByUid: existing.claimedByUid || null,
-        claimedByName: existing.claimedByName || null,
-        claimedDate: existing.claimedDate || null,
-        updatedAt: nowIso,
+        displayPhone: updated.displayPhone,
+        disposition: body.disposition,
+        note: nextNote,
+        nextCallbackAt,
+        calledAt: nowIso,
+        calledDate: today,
+        actorUid: auth.uid,
+        actorName: auth.displayName,
+        apartmentCount: body.apartmentCount,
+        statusChangesCount: 0,
       };
-      await contactRef.set(nextContact, { merge: true });
-      return NextResponse.json({ ok: true, contact: nextContact });
-    }
 
-    // mode === "log_call"
-    const isMiss = body.disposition === "no_answer" || body.disposition === "busy";
-    const nextStreak = isMiss ? (Number(existing.noAnswerStreak) || 0) + 1 : 0;
-    const totalCalls = (Number(existing.totalCalls) || 0) + 1;
-    const nextCallbackAt =
-      body.disposition === "callback_scheduled"
-        ? body.nextCallbackAt || null
-        : null;
-    const nextNote =
-      typeof body.note === "string" ? body.note : String(existing.note || "");
+      const logRef = adminDb.collection("telesale_call_logs").doc();
+      tx.set(contactRef, updated, { merge: true });
+      tx.create(logRef, callLog);
 
-    const nextContact: TelesaleContactRecord = {
-      groupKey: body.groupKey,
-      displayPhone: body.displayPhone || String(existing.displayPhone || ""),
-      sourceCodes:
-        body.sourceCodes.length > 0
-          ? body.sourceCodes
-          : Array.isArray(existing.sourceCodes)
-            ? existing.sourceCodes
-            : [],
-      lastDisposition: body.disposition,
-      lastCalledAt: nowIso,
-      lastCalledDate: today,
-      lastCalledByUid: auth.uid,
-      lastCalledByName: auth.displayName,
-      nextCallbackAt,
-      note: nextNote,
-      totalCalls,
-      noAnswerStreak: nextStreak,
-      claimedByUid: auth.uid,
-      claimedByName: auth.displayName,
-      claimedDate: today,
-      updatedAt: nowIso,
-    };
-
-    const logData: Omit<TelesaleCallLogItem, "id"> = {
-      type: "call",
-      groupKey: body.groupKey,
-      displayPhone: nextContact.displayPhone,
-      disposition: body.disposition,
-      note: nextNote,
-      nextCallbackAt,
-      calledAt: nowIso,
-      calledDate: today,
-      actorUid: auth.uid,
-      actorName: auth.displayName,
-      apartmentCount: body.apartmentCount,
-      statusChangesCount: 0,
-    };
-
-    const [, logRef] = await Promise.all([
-      contactRef.set(nextContact, { merge: true }),
-      adminDb.collection("telesale_call_logs").add(logData),
-    ]);
+      return { nextContact: updated, logId: logRef.id, logData: callLog };
+    });
 
     return NextResponse.json({
       ok: true,
       contact: nextContact,
-      log: { id: logRef.id, ...logData },
+      log: { id: logId, ...logData },
     });
   } catch (error) {
     if (error instanceof z.ZodError) {

@@ -1,18 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { adminDb } from "@/firebase/admin-init";
 import { hydrateApartmentsWithPrivateServer } from "@/lib/apartment-pii-server";
 import { getPublicListingCode } from "@/lib/source-code";
 import { normalizeVietnameseText } from "@/lib/apartment-duplicate";
+import { authErrorResponse, requireStaff } from "@/lib/server-auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-const ALLOWED_STAFF_ROLES = new Set([
-  "collaborator",
-  "agent",
-  "admin",
-  "director",
-]);
 
 const PICKER_FIELDS = [
   "title",
@@ -31,28 +25,7 @@ const PICKER_FIELDS = [
 
 export async function GET(request: NextRequest) {
   try {
-    const bearer = request.headers.get("authorization");
-    if (!bearer?.startsWith("Bearer ")) {
-      return NextResponse.json({ error: "Vui lòng đăng nhập." }, { status: 401 });
-    }
-    let uid: string;
-    try {
-      uid = (await adminAuth.verifyIdToken(bearer.slice(7), true)).uid;
-    } catch {
-      return NextResponse.json(
-        { error: "Phiên đăng nhập không hợp lệ." },
-        { status: 401 },
-      );
-    }
-
-    const userSnap = await adminDb.doc(`users/${uid}`).get();
-    const role = String(userSnap.data()?.role || "").toLowerCase();
-    if (!ALLOWED_STAFF_ROLES.has(role)) {
-      return NextResponse.json(
-        { error: "Không có quyền truy cập." },
-        { status: 403 },
-      );
-    }
+    await requireStaff(request, "Không có quyền truy cập.");
 
     const { searchParams } = new URL(request.url);
     const q = (searchParams.get("q") || "").trim();
@@ -121,6 +94,8 @@ export async function GET(request: NextRequest) {
       apartments: filtered.slice(0, 24).map(({ updatedSeconds: _, ...rest }) => rest),
     });
   } catch (error) {
+    const authErr = authErrorResponse(error);
+    if (authErr) return authErr;
     console.error("GET /api/proposals/search-apartments error:", error);
     return NextResponse.json(
       { error: "Không thể tìm kiếm căn hộ.", apartments: [] },

@@ -3,6 +3,38 @@ export type FaqItem = {
   answer: string;
 };
 
+/**
+ * 5 câu hỏi trọng tâm dành cho người thuê căn hộ tại Hà Nội trên Trang chủ
+ * (mỗi câu trả lời 40–80 từ, 100% tiếng Việt chuẩn gốc, dùng chung cho Accordion & FAQPage Schema).
+ */
+export const HOME_FAQ_ITEMS: FaqItem[] = [
+  {
+    question: "Thuê căn hộ qua Hanoi Residences có mất phí môi giới không?",
+    answer:
+      "Khách thuê hoàn toàn không mất phí môi giới hay phí dẫn đi xem nhà. Bạn được chuyên viên tư vấn chọn căn theo đúng ngân sách, sắp xếp lịch xem trực tiếp nhiều căn hộ trong cùng một buổi và hỗ trợ đối chiếu hợp đồng hoàn toàn miễn phí. Chi phí hoa hồng được chi trả bởi chủ nhà hoặc đơn vị vận hành tòa nhà theo thỏa thuận riêng.",
+  },
+  {
+    question: "Hình ảnh và giá thuê trên trang web có đúng thực tế khi đi xem nhà không?",
+    answer:
+      "Toàn bộ căn hộ đăng tải đều ưu tiên ảnh quay chụp thực tế tại hiện trường và được kiểm duyệt trước khi hiển thị. Giá thuê được niêm yết bằng đồng Việt Nam tròn theo tháng để bạn dễ so sánh ngân sách. Trước mỗi lịch hẹn xem nhà, đội ngũ sẽ xác nhận lại tình trạng còn trống, mức giá và các khoản phụ phí trực tiếp với chủ nhà.",
+  },
+  {
+    question: "Ngoài tiền thuê hàng tháng, người thuê cần lưu ý những khoản chi phí nào?",
+    answer:
+      "Ngoài giá thuê cố định ghi trên hợp đồng, các căn hộ tại Hà Nội thường có thêm tiền điện, tiền nước, mạng internet và phí dịch vụ chung như thang máy, dọn vệ sinh khu vực chung hoặc gửi xe máy. Tùy từng tòa nhà, một số khoản có thể đã gộp sẵn trong giá thuê. Mọi khoản phí đều được ghi rõ khi có dữ liệu và trao đổi minh bạch trước khi bạn đặt cọc.",
+  },
+  {
+    question: "Thủ tục đặt cọc, ký hợp đồng và đăng ký tạm trú tại Hà Nội diễn ra ra sao?",
+    answer:
+      "Sau khi chọn được căn hộ ưng ý, bạn sẽ ký thỏa thuận đặt cọc giữ phòng trực tiếp với chủ nhà hoặc người đại diện hợp pháp, thường tương đương một tháng tiền thuê. Hợp đồng thuê dài hạn phổ biến từ sáu đến mười hai tháng và ghi rõ quyền lợi hai bên. Khi nhận bàn giao căn hộ, Hanoi Residences hỗ trợ hướng dẫn chuẩn bị giấy tờ đăng ký tạm trú theo quy định địa phương.",
+  },
+  {
+    question: "Nếu cần tìm gấp căn hộ theo tiêu chí riêng thì đặt lịch xem nhà như thế nào?",
+    answer:
+      "Bạn có thể lọc nhanh theo khu vực, loại phòng, ngân sách hoặc bấm chọn nhu cầu như thang máy, ban công, cho phép nuôi thú cưng ngay trên trang chủ. Nếu cần gợi ý gấp, hãy nhắn trực tiếp qua Zalo hoặc gọi đường dây nóng 081.2442.111 kèm quận mong muốn, khoảng giá và ngày dự kiến dọn vào để nhận ngay năm căn đang trống phù hợp trong vòng mười lăm phút.",
+  },
+];
+
 export const FAQ_ITEMS: FaqItem[] = [
   {
     question: "Hanoi Residences là gì?",

@@ -26,18 +26,25 @@ import {
 } from "lucide-react";
 import Header from "@/components/header";
 import Footer from "@/components/footer";
+import TurnstileWidget from "@/components/turnstile-widget";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/context/auth-context";
 import { useCompare } from "@/context/compare-context";
 import { useToast } from "@/hooks/use-toast";
 import { ROOM_TYPES, getApartmentCategoryMeta } from "@/lib/constants";
 import { getPublicListingCode } from "@/lib/source-code";
+import { buildApartmentPath } from "@/lib/apartment-url";
 import {
   localViewingNow,
   validViewingPhone,
   validateViewingSlots,
 } from "@/lib/viewing-booking";
 import { cn } from "@/lib/utils";
+import { trackEvent } from "@/lib/analytics";
+import {
+  getAttributionPayload,
+  type AttributionPayload,
+} from "@/lib/attribution";
 
 const PENDING_RECEIPT_KEY = "hr_viewing_cart_pending_v1";
 
@@ -71,6 +78,7 @@ export default function ViewingCartPageClient() {
 
   const formOpenedAtRef = useRef<number>(0);
   const requestIdRef = useRef<string | null>(null);
+  const attributionRef = useRef<AttributionPayload | null>(null);
   const initializedSelectionRef = useRef(false);
 
   // Danh sách căn được tick chọn cho lượt xem này (tối đa 4 căn)
@@ -94,9 +102,13 @@ export default function ViewingCartPageClient() {
   const [websiteTrap, setWebsiteTrap] = useState("");
 
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState("");
+  const [turnstileResetSignal, setTurnstileResetSignal] = useState(0);
   const [pendingReceipt, setPendingReceipt] = useState<PendingReceipt | null>(
     null,
   );
+  const role = String(userData?.role || "guest").toLowerCase();
+  const isStaff = ["admin", "director", "collaborator", "agent"].includes(role);
 
   // Khởi tạo ngày & thời điểm mở form ở client (tránh Hydration Mismatch theo múi giờ)
   useEffect(() => {
@@ -212,8 +224,12 @@ export default function ViewingCartPageClient() {
 
     setIsSubmitting(true);
     try {
+      const isNewAttempt = !requestIdRef.current;
       const requestId = requestIdRef.current || crypto.randomUUID();
       requestIdRef.current = requestId;
+      if (isNewAttempt) {
+        attributionRef.current = getAttributionPayload();
+      }
 
       const res = await fetch("/api/viewing-cart-bookings", {
         method: "POST",
@@ -236,6 +252,8 @@ export default function ViewingCartPageClient() {
           notes: notes.trim(),
           website: websiteTrap,
           formOpenedAt: formOpenedAtRef.current,
+          ...(attributionRef.current ? { attribution: attributionRef.current } : {}),
+          ...(!isStaff && turnstileToken ? { turnstileToken } : {}),
         }),
       });
       const result = await res.json();
@@ -244,6 +262,12 @@ export default function ViewingCartPageClient() {
       }
 
       const bookedIds = selectedIds.slice(0, maxViewingBookingSelect);
+      if (result?.created !== false) {
+        trackEvent("generate_lead", {
+          lead_type: "viewing_cart",
+          cart_size: bookedIds.length,
+        });
+      }
       const receipt: PendingReceipt = {
         groupBookingId: result.groupBookingId || requestId,
         codes: Array.isArray(result.codes) ? result.codes : [],
@@ -266,6 +290,7 @@ export default function ViewingCartPageClient() {
       removeManyFromViewingCart(bookedIds);
       setSelectedIds([]);
       requestIdRef.current = null;
+      attributionRef.current = null;
       toast({
         title: `Đã gửi lịch xem ${receipt.count} căn hộ!`,
         description:
@@ -281,6 +306,8 @@ export default function ViewingCartPageClient() {
       });
     } finally {
       setIsSubmitting(false);
+      setTurnstileToken("");
+      setTurnstileResetSignal((prev) => prev + 1);
     }
   };
 
@@ -492,7 +519,7 @@ export default function ViewingCartPageClient() {
                       </button>
 
                       <Link
-                        href={`/apartments/${apt.id}`}
+                        href={buildApartmentPath(apt)}
                         onClick={(e) => e.stopPropagation()}
                         className="relative aspect-[16/10] sm:aspect-[4/3] w-32 sm:w-36 shrink-0 overflow-hidden rounded-xl bg-stone-100"
                       >
@@ -529,7 +556,7 @@ export default function ViewingCartPageClient() {
                             </span>
                           </div>
                           <Link
-                            href={`/apartments/${apt.id}`}
+                            href={buildApartmentPath(apt)}
                             onClick={(e) => e.stopPropagation()}
                             className="block line-clamp-1 text-sm sm:text-base font-bold text-stone-900 hover:text-[#9b8052]"
                           >
@@ -562,7 +589,7 @@ export default function ViewingCartPageClient() {
                           </span>
                         </p>
                         <Link
-                          href={`/apartments/${apt.id}`}
+                          href={buildApartmentPath(apt)}
                           onClick={(e) => e.stopPropagation()}
                           className="inline-flex items-center gap-1 text-xs font-semibold text-stone-600 hover:text-stone-900"
                         >
@@ -774,6 +801,14 @@ export default function ViewingCartPageClient() {
                     (nếu mới đặt 1–2 căn vẫn có thể đặt thêm cho đến khi đủ 4 căn).
                     Các căn chưa chọn vẫn giữ nguyên trong giỏ.
                   </div>
+
+                  {!isStaff && (
+                    <TurnstileWidget
+                      onToken={setTurnstileToken}
+                      onExpire={() => setTurnstileToken("")}
+                      resetSignal={turnstileResetSignal}
+                    />
+                  )}
 
                   <Button
                     type="submit"

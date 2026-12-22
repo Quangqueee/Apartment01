@@ -71,7 +71,7 @@ export const ROOM_TYPES: { label: string; value: RoomType }[] = [
 
 export const SORT_OPTIONS = [
   { label: "Mới nhất", value: "newest" },
-  { label: "Đang trống", value: "available" },
+  { label: "Trống sớm nhất", value: "available" },
   { label: "Giá: Thấp đến cao", value: "price-asc" },
   { label: "Giá: Cao đến thấp", value: "price-desc" },
 ];
@@ -125,16 +125,22 @@ const IS_CUSTOM_SITE_DEPLOYMENT =
   Boolean(process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim()) &&
   process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim() !== "quang-apartment";
 
-export const GTM_ID =
-  process.env.NEXT_PUBLIC_GTM_ID !== undefined
-    ? process.env.NEXT_PUBLIC_GTM_ID.trim()
-    : IS_CUSTOM_SITE_DEPLOYMENT
-      ? ""
-      : "GTM-WBW36JRV";
+export const GTM_ID = (process.env.NEXT_PUBLIC_GTM_ID ?? "").trim();
+
+const explicitGaMeasurementId =
+  process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID?.trim() ||
+  process.env.NEXT_PUBLIC_GA_ID?.trim();
 
 export const GA_MEASUREMENT_ID =
-  process.env.NEXT_PUBLIC_GA_ID !== undefined
-    ? process.env.NEXT_PUBLIC_GA_ID.trim()
-    : IS_CUSTOM_SITE_DEPLOYMENT
+  explicitGaMeasurementId
+    ? explicitGaMeasurementId
+    : process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID !== undefined ||
+        process.env.NEXT_PUBLIC_GA_ID !== undefined
       ? ""
-      : "G-4LKV4KFZW9";
+      : IS_CUSTOM_SITE_DEPLOYMENT
+        ? ""
+        : "G-4LKV4KFZW9";
+
+export const META_PIXEL_ID = (
+  process.env.NEXT_PUBLIC_META_PIXEL_ID ?? ""
+).trim();

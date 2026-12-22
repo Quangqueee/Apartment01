@@ -177,7 +177,12 @@ export default function AdminSubmissionsPage() {
         },
       );
       if (!res.error) {
-        await revalidateApartmentCacheAction(selectedSubmission.id);
+        const token = await user.getIdToken();
+        await revalidateApartmentCacheAction(token, selectedSubmission.id).catch(
+          (err) => {
+            console.warn("revalidateApartmentCacheAction:", err);
+          },
+        );
         // Khi duyệt tin chủ nhà đăng lên -> tự động gửi sang hộp thư đồng bộ của website đối tác
         if (decision === "published") {
           try {
@@ -350,7 +355,7 @@ export default function AdminSubmissionsPage() {
                   </TableCell>
                 </TableRow>
               ) : (
-                submissions.map((apt: any) => (
+                submissions.map((apt) => (
                   <TableRow key={apt.id} className="hover:bg-gray-50">
                     <TableCell className="font-bold text-gray-900 max-w-xs truncate">
                       {apt.title}

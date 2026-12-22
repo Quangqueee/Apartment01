@@ -1,7 +1,12 @@
 import { randomBytes } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { adminDb } from "@/firebase/admin-init";
+import {
+  authErrorResponse,
+  requireAdmin,
+  requireRole,
+} from "@/lib/server-auth";
 import {
   addMonthsIso,
   summarizeDealsRevenue,
@@ -16,6 +21,16 @@ import {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const leadSourceEnum = z.enum([
+  "facebook_ads",
+  "google_ads",
+  "tiktok_ads",
+  "organic",
+  "ctv",
+  "zalo",
+  "other",
+]);
 
 const installmentSchema = z.object({
   id: z.string().trim().min(1).max(64),
@@ -71,48 +86,24 @@ const createDealSchema = z.object({
   installments: z.array(installmentSchema).min(1, "Cần ít nhất 1 đợt thanh toán hoa hồng.").max(36, "Tối đa 36 đợt thanh toán."),
   renewalStatus: z.enum(["none", "contacted", "renewed", "ended"]).optional().default("none"),
   renewalNote: z.string().trim().max(1000).optional().default(""),
+  leadSource: leadSourceEnum.optional(),
+  utmCampaign: z.string().trim().max(150).optional().default(""),
+  utmSource: z.string().trim().max(100).optional().default(""),
+  utmMedium: z.string().trim().max(100).optional().default(""),
+  sourceBookingId: z.string().trim().max(128).optional().default(""),
+  sourceBookingCollection: z.string().trim().max(64).optional().default(""),
   notes: z.string().trim().max(2000).optional().default(""),
 });
 
-async function requireActor(request: NextRequest) {
-  const bearer = request.headers.get("authorization");
-  if (!bearer?.startsWith("Bearer ")) {
-    return {
-      error: NextResponse.json({ error: "Vui lòng đăng nhập." }, { status: 401 }),
-    };
-  }
-  let uid: string;
-  try {
-    uid = (await adminAuth.verifyIdToken(bearer.slice(7), true)).uid;
-  } catch {
-    return {
-      error: NextResponse.json(
-        { error: "Phiên đăng nhập không hợp lệ." },
-        { status: 401 },
-      ),
-    };
-  }
-
-  const snap = await adminDb.doc(`users/${uid}`).get();
-  const userData = snap.data() || {};
-  const role = String(userData.role || "").toLowerCase();
-  return { uid, role, userData };
-}
-
 export async function GET(request: NextRequest) {
   try {
-    const actor = await requireActor(request);
-    if ("error" in actor && actor.error) return actor.error;
+    const actor = await requireRole(
+      request,
+      ["director", "admin", "agent", "collaborator"],
+      "Bạn không có quyền xem dữ liệu deal & hoa hồng.",
+    );
 
     const isAdmin = actor.role === "admin" || actor.role === "director";
-    const isCtv = actor.role === "collaborator" || actor.role === "agent";
-
-    if (!isAdmin && !isCtv) {
-      return NextResponse.json(
-        { error: "Bạn không có quyền xem dữ liệu deal & hoa hồng." },
-        { status: 403 },
-      );
-    }
 
     const { searchParams } = new URL(request.url);
     const monthFilter = (searchParams.get("month") || "").trim();
@@ -153,6 +144,8 @@ export async function GET(request: NextRequest) {
     const summary = summarizeDealsRevenue(sanitizedForCtv, { monthFilter });
     return NextResponse.json({ deals: sanitizedForCtv, summary });
   } catch (error) {
+    const authErr = authErrorResponse(error);
+    if (authErr) return authErr;
     console.error("GET /api/deals error:", error);
     return NextResponse.json(
       { error: "Không thể tải danh sách deal & hoa hồng." },
@@ -163,15 +156,10 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const actor = await requireActor(request);
-    if ("error" in actor && actor.error) return actor.error;
-
-    if (actor.role !== "admin" && actor.role !== "director") {
-      return NextResponse.json(
-        { error: "Chỉ Admin hoặc Giám đốc mới được tạo hợp đồng & lịch hoa hồng." },
-        { status: 403 },
-      );
-    }
+    const actor = await requireAdmin(
+      request,
+      "Chỉ Admin hoặc Giám đốc mới được tạo hợp đồng & lịch hoa hồng.",
+    );
 
     const body = createDealSchema.parse(await request.json());
     const nowIso = new Date().toISOString();
@@ -223,7 +211,9 @@ export async function POST(request: NextRequest) {
       leaseEndDate,
       paymentCycleMonths: body.paymentCycleMonths,
       totalLandlordCommission:
-        totalLandlordCommission || Math.round(body.totalLandlordCommission),
+        body.installments.length > 0
+          ? totalLandlordCommission
+          : Math.round(body.totalLandlordCommission),
       ctvSplitPercent: body.ctvSplitPercent,
       totalCtvCommission,
       installments: body.installments.map((inst) => ({
@@ -233,9 +223,17 @@ export async function POST(request: NextRequest) {
       })),
       renewalStatus: body.renewalStatus,
       renewalNote: body.renewalNote,
+      leadSource: body.leadSource || (body.ctvId || body.ctvName ? "ctv" : "organic"),
+      ...(body.utmCampaign ? { utmCampaign: body.utmCampaign } : {}),
+      ...(body.utmSource ? { utmSource: body.utmSource } : {}),
+      ...(body.utmMedium ? { utmMedium: body.utmMedium } : {}),
+      ...(body.sourceBookingId ? { sourceBookingId: body.sourceBookingId } : {}),
+      ...(body.sourceBookingCollection
+        ? { sourceBookingCollection: body.sourceBookingCollection }
+        : {}),
       notes: body.notes,
       ownerAdminId: actor.uid,
-      ownerAdminName: String(actor.userData?.displayName || "Admin"),
+      ownerAdminName: String(actor.displayName || "Admin"),
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -257,7 +255,9 @@ export async function POST(request: NextRequest) {
           },
           { merge: true },
         )
-        .catch(() => {});
+        .catch((err) => {
+          console.warn(`POST /api/deals: failed to sync CTV bank info for ${body.ctvId}:`, err);
+        });
     }
 
     await notifyTelegramSafe(async () => {
@@ -271,6 +271,8 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ id: code, deal: record });
   } catch (error) {
+    const authErr = authErrorResponse(error);
+    if (authErr) return authErr;
     if (error instanceof z.ZodError) {
       return NextResponse.json(
         { error: error.issues[0]?.message || "Dữ liệu hợp đồng không hợp lệ." },

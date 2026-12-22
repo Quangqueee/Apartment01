@@ -51,11 +51,53 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { formatDate } from "@/lib/utils";
+import type { FirestoreTimestampLike } from "@/lib/types";
+
+interface PartnerRecord {
+  id: string;
+  displayName?: string;
+  email?: string;
+  phoneNumber?: string;
+  district?: string;
+  message?: string;
+  status?: "pending" | "approved" | "rejected" | string;
+  submittedAt?: FirestoreTimestampLike | string | number | null;
+}
+
+interface PartnerStats {
+  total: number;
+  published: number;
+  pending: number;
+  rejected: number;
+}
+
+function formatPartnerDate(
+  val: FirestoreTimestampLike | string | number | null | undefined,
+): string {
+  if (!val) return "";
+  if (typeof val === "object" && typeof val.seconds === "number") {
+    return formatDate({
+      seconds: val.seconds,
+      nanoseconds: val.nanoseconds ?? 0,
+    });
+  }
+  if (typeof val === "string") {
+    const ms = Date.parse(val);
+    if (Number.isFinite(ms)) {
+      return formatDate({ seconds: Math.floor(ms / 1000), nanoseconds: 0 });
+    }
+  }
+  if (typeof val === "number" && Number.isFinite(val)) {
+    const seconds = val > 1e12 ? Math.floor(val / 1000) : val;
+    return formatDate({ seconds, nanoseconds: 0 });
+  }
+  return "";
+}
 
 export default function AdminPartnersPage() {
   const { user, userData, loading } = useAuth();
   const { toast } = useToast();
-  const [partners, setPartners] = useState<any[]>([]);
+  const [partners, setPartners] = useState<PartnerRecord[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isPending, startTransition] = useTransition();
 
@@ -64,10 +106,10 @@ export default function AdminPartnersPage() {
   );
 
   // Modal States
-  const [selectedPartner, setSelectedPartner] = useState<any>(null);
+  const [selectedPartner, setSelectedPartner] = useState<PartnerRecord | null>(null);
   const [detailsModalOpen, setDetailsModalOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
-  const [partnerStats, setPartnerStats] = useState<any>(null);
+  const [partnerStats, setPartnerStats] = useState<PartnerStats | null>(null);
   const [isLoadingStats, setIsLoadingStats] = useState(false);
 
   // State cho Popup xác nhận ngưng hợp tác chuyên nghiệp
@@ -93,7 +135,7 @@ export default function AdminPartnersPage() {
     }
   }, [user, userData, loading, fetchPartners]);
 
-  const handleOpenDetails = async (partner: any) => {
+  const handleOpenDetails = async (partner: PartnerRecord) => {
     setSelectedPartner(partner);
     setRejectReason("");
     setPartnerStats(null);
@@ -154,7 +196,10 @@ export default function AdminPartnersPage() {
     startTransition(async () => {
       const res = await terminatePartnershipClient(selectedPartner.id);
       if (!res.error) {
-        await revalidateApartmentCacheAction();
+        const token = await user.getIdToken();
+        await revalidateApartmentCacheAction(token).catch((err) => {
+          console.warn("revalidateApartmentCacheAction:", err);
+        });
       }
       if (res?.error) {
         toast({ variant: "destructive", title: "Lỗi", description: res.error });
@@ -248,7 +293,7 @@ export default function AdminPartnersPage() {
                   <TableCell className="font-bold">{p.displayName}</TableCell>
                   <TableCell>{p.phoneNumber}</TableCell>
                   <TableCell>{p.district}</TableCell>
-                  <TableCell>{formatDate(p.submittedAt)}</TableCell>
+                  <TableCell>{formatPartnerDate(p.submittedAt)}</TableCell>
                   <TableCell className="text-center">
                     <Button
                       size="sm"
@@ -303,7 +348,7 @@ export default function AdminPartnersPage() {
                   </p>
                   <p>
                     <strong className="text-gray-600">Ngày gửi:</strong>{" "}
-                    {formatDate(selectedPartner.submittedAt)}
+                    {formatPartnerDate(selectedPartner.submittedAt)}
                   </p>
                   <div className="pt-2 border-t mt-2">
                     <strong className="text-gray-600 block mb-1">

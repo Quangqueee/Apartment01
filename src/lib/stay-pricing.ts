@@ -44,14 +44,18 @@ export function quoteStay(apartment: Pick<ShortTermApartment, "nightlyPrice" | "
     checkInAt: `${checkIn}T${startTime}`, checkOutAt: `${checkIn}T${endTime}` };
 }
 
-export function stayInterval(booking: Record<string, any>, apartment: { checkInTime?: string; checkOutTime?: string }) {
+export function stayInterval(booking: Record<string, unknown>, apartment: { checkInTime?: string; checkOutTime?: string }) {
+  const checkInAt = typeof booking.checkInAt === "string" ? booking.checkInAt : "";
+  const checkOutAt = typeof booking.checkOutAt === "string" ? booking.checkOutAt : "";
+  const checkIn = typeof booking.checkIn === "string" ? booking.checkIn : "";
+  const checkOut = typeof booking.checkOut === "string" ? booking.checkOut : "";
   if (booking.stayType === "hourly" && booking.bookingSchemaVersion === 2) {
-    if (!booking.checkInAt || !booking.checkOutAt) return null;
-    return { start: booking.checkInAt, end: booking.checkOutAt };
+    if (!checkInAt || !checkOutAt) return null;
+    return { start: checkInAt, end: checkOutAt };
   }
-  if (booking.bookingSchemaVersion === 2 && typeof booking.checkInAt === "string" && typeof booking.checkOutAt === "string") return { start: booking.checkInAt, end: booking.checkOutAt };
-  if (!validStayDate(booking.checkIn) || !validStayDate(booking.checkOut)) return null;
-  return { start: `${booking.checkIn}T${apartment.checkInTime || "14:00"}`, end: `${booking.checkOut}T${apartment.checkOutTime || "12:00"}` };
+  if (booking.bookingSchemaVersion === 2 && checkInAt && checkOutAt) return { start: checkInAt, end: checkOutAt };
+  if (!validStayDate(checkIn) || !validStayDate(checkOut)) return null;
+  return { start: `${checkIn}T${apartment.checkInTime || "14:00"}`, end: `${checkOut}T${apartment.checkOutTime || "12:00"}` };
 }
 
 export function stayIntervalsOverlap(a: { start: string; end: string }, b: { start: string; end: string }) {

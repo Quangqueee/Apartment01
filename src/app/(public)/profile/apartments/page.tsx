@@ -44,7 +44,7 @@ import Link from "next/link";
 import { revalidateApartmentCacheAction } from "@/app/actions";
 import { consumeApartmentDeleteQuota } from "@/lib/apartment-delete-quota";
 import { deleteApartmentClient } from "@/lib/apartments-write-client";
-import { db } from "@/firebase";
+import { auth, db } from "@/firebase";
 import { Input } from "@/components/ui/input";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import {
@@ -75,8 +75,26 @@ import {
   updateLandlordApartmentStatusClient,
 } from "@/lib/apartments-write-client";
 
+type LandlordApartment = Apartment & { isPushRequested?: boolean };
+
+async function revalidateCacheWithAuth(apartmentId?: string) {
+  const token = await auth.currentUser?.getIdToken();
+  if (!token) {
+    console.warn("revalidateApartmentCacheAction skipped: missing auth token");
+    return;
+  }
+  await revalidateApartmentCacheAction(token, apartmentId).catch((err) => {
+    console.warn("revalidateApartmentCacheAction:", err);
+  });
+}
+
 // Hàm xử lý hiển thị thời gian tương đối
-function formatRelativeTime(timestamp: any) {
+function formatRelativeTime(
+  timestamp:
+    | { seconds?: number; _seconds?: number }
+    | null
+    | undefined,
+) {
   if (!timestamp) return "N/A";
   const timeSeconds = timestamp.seconds || timestamp._seconds;
   if (!timeSeconds) return "N/A";
@@ -111,7 +129,7 @@ function LandlordApartmentsContent() {
   const { toast } = useToast();
   const { user, userData, loading } = useAuth();
 
-  const [apartments, setApartments] = useState<Apartment[]>([]);
+  const [apartments, setApartments] = useState<LandlordApartment[]>([]);
   const [totalApartments, setTotalApartments] = useState(0);
   const [isPending, startTransition] = useTransition();
   const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
@@ -145,8 +163,8 @@ function LandlordApartmentsContent() {
           role: userData?.role,
         });
         const myApartments = result.apartments.filter(
-          (apt: any) => apt.landlordId === user.uid,
-        );
+          (apt) => apt.landlordId === user.uid,
+        ) as LandlordApartment[];
         setApartments(myApartments);
         setTotalApartments(myApartments.length);
       } catch (error) {
@@ -193,18 +211,21 @@ function LandlordApartmentsContent() {
         newStatus,
       );
       if (result?.error) throw new Error(result.error);
-      await revalidateApartmentCacheAction(apartmentId);
+      await revalidateCacheWithAuth(apartmentId);
 
       toast({
         title: "Cập nhật thành công!",
         description: `Trạng thái phòng đã chuyển thành: ${newStatus === "available" ? "Còn trống" : "Tạm hết"}.`,
       });
       fetchApartments();
-    } catch (error: any) {
+    } catch (error: unknown) {
       toast({
         variant: "destructive",
         title: "Thất bại",
-        description: error.message || "Lỗi cập nhật trạng thái.",
+        description:
+          error instanceof Error && error.message
+            ? error.message
+            : "Lỗi cập nhật trạng thái.",
       });
     } finally {
       setUpdatingStatusId(null);
@@ -232,17 +253,20 @@ function LandlordApartmentsContent() {
 
         const target = apartments.find((item) => item.id === apartmentToDelete);
         await deleteApartmentClient(apartmentToDelete, target?.imageUrls);
-        await revalidateApartmentCacheAction(apartmentToDelete);
+        await revalidateCacheWithAuth(apartmentToDelete);
         toast({
           title: "Thành công!",
           description: `Đã xóa căn hộ. Còn ${quota.remaining} lượt xóa trong giờ này.`,
         });
         fetchApartments();
-      } catch (error: any) {
+      } catch (error: unknown) {
         toast({
           variant: "destructive",
           title: "Lỗi!",
-          description: error.message || "Không thể xóa.",
+          description:
+            error instanceof Error && error.message
+              ? error.message
+              : "Không thể xóa.",
         });
       } finally {
         setDialogOpen(false);
@@ -256,17 +280,20 @@ function LandlordApartmentsContent() {
       try {
         const result = await requestPushApartmentClient(id);
         if (result?.error) throw new Error(result.error);
-        await revalidateApartmentCacheAction(id);
+        await revalidateCacheWithAuth(id);
         toast({
           title: "Đã gửi yêu cầu!",
           description: "Yêu cầu đẩy tin đã gửi tới Admin.",
         });
         fetchApartments();
-      } catch (error: any) {
+      } catch (error: unknown) {
         toast({
           variant: "destructive",
           title: "Lỗi!",
-          description: error.message || "Không thể yêu cầu đẩy tin.",
+          description:
+            error instanceof Error && error.message
+              ? error.message
+              : "Không thể yêu cầu đẩy tin.",
         });
       }
     });
@@ -390,7 +417,7 @@ function LandlordApartmentsContent() {
                         </TableCell>
                       </TableRow>
                     ) : (
-                      apartments.map((apt: any) => (
+                      apartments.map((apt) => (
                         <TableRow key={apt.id} className="hover:bg-gray-50">
                           <TableCell className="font-medium">
                             <span
@@ -555,7 +582,7 @@ function LandlordApartmentsContent() {
                   <p>Bạn chưa đăng căn hộ nào.</p>
                 </div>
               ) : (
-                apartments.map((apt: any) => (
+                apartments.map((apt) => (
                   <Card
                     key={apt.id}
                     className="relative bg-white border border-gray-200 rounded-xl shadow-sm"

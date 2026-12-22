@@ -43,7 +43,7 @@ const NOTIFICATION_ICONS: Record<AppNotification["type"], LucideIcon> = {
   submission_reviewed: Home,
 };
 
-const formatNotificationTime = (createdAt: any) => {
+const formatNotificationTime = (createdAt: { toDate?: () => Date } | null | undefined) => {
   if (!createdAt || typeof createdAt.toDate !== "function") return "";
   try {
     return formatDistanceToNow(createdAt.toDate(), {

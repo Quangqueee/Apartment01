@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
+import { createHash } from "node:crypto";
 import { FieldValue } from "firebase-admin/firestore";
 import NodeCache from "node-cache";
 import { z } from "zod";
-import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { adminDb } from "@/firebase/admin-init";
 import { hydrateApartmentsWithPrivateServer } from "@/lib/apartment-pii-server";
 import {
   buildSafePublicLocation,
@@ -21,8 +22,21 @@ import {
   localViewingNow,
   validViewingPhone,
 } from "@/lib/viewing-booking";
-import { extractClientIp } from "@/lib/booking-anti-abuse";
 import {
+  consumeRateLimit,
+  extractClientIp,
+  normalizePhoneKey,
+} from "@/lib/booking-anti-abuse";
+import { verifyTurnstileToken } from "@/lib/turnstile";
+import {
+  authErrorResponse,
+  extractBearerToken,
+  requireStaff,
+  verifyIdTokenActor,
+  type AuthenticatedActor,
+} from "@/lib/server-auth";
+import {
+  attributionSchema,
   buildApartmentRawInfo,
   notifyTelegramProposalConfirmed,
   notifyTelegramSafe,
@@ -34,8 +48,69 @@ export const dynamic = "force-dynamic";
 
 // Cache 60s giảm lượt Firestore read khi khách F5 hoặc nhiều người mở cùng link đề xuất CTV
 const proposalReadCache = new NodeCache({ stdTTL: 60, checkperiod: 120, maxKeys: 500 });
-// Chống ghi viewCount lặp liên tục từ cùng 1 IP trong 30 phút (tiết kiệm lượt Firestore write)
-const proposalViewThrottle = new NodeCache({ stdTTL: 1800, checkperiod: 300, maxKeys: 2000 });
+const VIEW_COUNT_COOLDOWN_MS = 30 * 60 * 1000;
+
+const CLIENT_SELECT_KEYS = new Set([
+  "action",
+  "clientSelectedIds",
+  "clientName",
+  "clientPhone",
+  "viewingDate",
+  "viewingTime",
+  "viewingMode",
+  "clientFeedback",
+  "turnstileToken",
+  "attribution",
+]);
+
+const STAFF_ONLY_KEYS = new Set([
+  "title",
+  "customerName",
+  "note",
+  "internalNote",
+  "advisorName",
+  "advisorPhone",
+  "advisorZalo",
+  "hideDetailedAddress",
+  "apartmentIds",
+  "workflowStatus",
+]);
+
+const STAFF_ROLES = new Set(["director", "admin", "agent", "collaborator"]);
+
+function toMillisLike(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  if (value && typeof value === "object") {
+    const obj = value as { toMillis?: () => number; seconds?: number; _seconds?: number };
+    if (typeof obj.toMillis === "function") return obj.toMillis();
+    const sec = obj.seconds ?? obj._seconds;
+    if (typeof sec === "number" && Number.isFinite(sec)) return sec * 1000;
+  }
+  return null;
+}
+
+async function incrementProposalViewIfDue(
+  docRef: FirebaseFirestore.DocumentReference,
+): Promise<boolean> {
+  const nowMs = Date.now();
+  return adminDb.runTransaction(async (tx) => {
+    const snap = await tx.get(docRef);
+    if (!snap.exists) return false;
+    const data = snap.data() || {};
+    if (data.status === "archived") return false;
+    const lastMs = toMillisLike(data.lastViewCountedAt);
+    if (lastMs !== null && nowMs - lastMs < VIEW_COUNT_COOLDOWN_MS) return false;
+    tx.update(docRef, {
+      viewCount: FieldValue.increment(1),
+      lastViewCountedAt: nowMs,
+    });
+    return true;
+  });
+}
 
 const clientSelectSchema = z.object({
   action: z.literal("select"),
@@ -61,6 +136,8 @@ const clientSelectSchema = z.object({
     .default(""),
   viewingMode: z.enum(["in_person", "video"]).optional().default("in_person"),
   clientFeedback: z.string().trim().max(1000).optional().default(""),
+  turnstileToken: z.string().max(4096).optional().default(""),
+  attribution: attributionSchema,
 });
 
 const workflowStatusEnum = z.enum([
@@ -86,17 +163,12 @@ const staffUpdateSchema = z.object({
   workflowStatus: workflowStatusEnum.optional(),
 });
 
-async function getOptionalActor(request: NextRequest) {
+async function getOptionalVerifiedActor(
+  request: NextRequest,
+): Promise<AuthenticatedActor | null> {
   const bearer = request.headers.get("authorization");
-  if (!bearer?.startsWith("Bearer ")) return null;
-  try {
-    const uid = (await adminAuth.verifyIdToken(bearer.slice(7), true)).uid;
-    const snap = await adminDb.doc(`users/${uid}`).get();
-    const role = String(snap.data()?.role || "").toLowerCase();
-    return { uid, role };
-  } catch {
-    return null;
-  }
+  if (!bearer) return null;
+  return verifyIdTokenActor(extractBearerToken(request));
 }
 
 export async function GET(
@@ -124,15 +196,11 @@ export async function GET(
 
     if (cached) {
       if (!isPreview) {
-        const ip = extractClientIp(request);
-        const throttleKey = `${cleanId}:${ip}`;
-        if (!proposalViewThrottle.get(throttleKey)) {
-          proposalViewThrottle.set(throttleKey, true);
-          adminDb
-            .doc(`proposals/${cleanId}`)
-            .update({ viewCount: FieldValue.increment(1) })
-            .catch(() => {});
-        }
+        await incrementProposalViewIfDue(adminDb.doc(`proposals/${cleanId}`)).catch(
+          (err) => {
+            console.warn(`proposals/${cleanId} viewCount increment failed:`, err);
+          },
+        );
       }
       return NextResponse.json(cached);
     }
@@ -176,17 +244,18 @@ export async function GET(
             : `HR-${aptSnap.id.slice(0, 6).toUpperCase()}`;
         const safeLocation = hideAddr
           ? buildSafePublicLocation(a.title, a.district)
-          : sanitizePublicDetails(a.aiContent?.seoTitle || a.title || "") ||
-            buildSafePublicLocation(a.title, a.district);
+          : maskPublicAddressInText(
+              sanitizePublicDetails(a.aiContent?.seoTitle || a.title || ""),
+              a.district,
+              a.address,
+            ) || buildSafePublicLocation(a.title, a.district);
 
         const sourceHighlights = Array.isArray(a.aiContent?.highlights)
-          ? hideAddr
-            ? a.aiContent.highlights.map((h: unknown) =>
-                typeof h === "string"
-                  ? maskPublicAddressInText(h, a.district, a.address)
-                  : h,
-              )
-            : a.aiContent.highlights
+          ? a.aiContent.highlights.map((h: unknown) =>
+              typeof h === "string"
+                ? maskPublicAddressInText(h, a.district, a.address)
+                : h,
+            )
           : a.aiContent?.highlights;
 
         const rawHighlights = dedupeApartmentHighlights(sourceHighlights, {
@@ -195,8 +264,12 @@ export async function GET(
           maxItems: 6,
         });
 
-        const cleanDescription = sanitizePublicDetails(
-          stripSensitiveSeoText(a.aiContent?.description || a.details || ""),
+        const cleanDescription = maskPublicAddressInText(
+          sanitizePublicDetails(
+            stripSensitiveSeoText(a.aiContent?.description || a.details || ""),
+          ),
+          a.district,
+          a.address,
         ).slice(0, 900);
 
         // Tuyệt đối KHÔNG trả về sourceCode, address nội bộ, landlordPhoneNumber, contactPhone, commission
@@ -225,6 +298,13 @@ export async function GET(
       }
     }
 
+    const viewIncremented = !isPreview
+      ? await incrementProposalViewIfDue(docRef).catch((err) => {
+          console.warn(`proposals/${cleanId} viewCount increment failed:`, err);
+          return false;
+        })
+      : false;
+
     const responsePayload = {
       proposal: {
         id: snap.id,
@@ -240,24 +320,13 @@ export async function GET(
           : [],
         clientFeedback: String(data.clientFeedback || ""),
         clientRespondedAt: data.clientRespondedAt || null,
-        viewCount: Number(data.viewCount || 0) + (isPreview ? 0 : 1),
+        viewCount: Number(data.viewCount || 0) + (viewIncremented ? 1 : 0),
         createdAt: data.createdAt || null,
       },
       apartments,
     };
 
     proposalReadCache.set(cleanId, responsePayload);
-
-    if (!isPreview) {
-      const ip = extractClientIp(request);
-      const throttleKey = `${cleanId}:${ip}`;
-      if (!proposalViewThrottle.get(throttleKey)) {
-        proposalViewThrottle.set(throttleKey, true);
-        await docRef
-          .update({ viewCount: FieldValue.increment(1) })
-          .catch(() => {});
-      }
-    }
 
     return NextResponse.json(responsePayload);
   } catch (error) {
@@ -274,6 +343,31 @@ export async function PATCH(
   context: { params: Promise<{ id: string }> },
 ) {
   try {
+    const actor = await getOptionalVerifiedActor(request);
+    const isStaff = Boolean(actor && STAFF_ROLES.has(actor.role));
+
+    const rawBody: unknown = await request.json();
+    if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+      return NextResponse.json(
+        { error: "Dữ liệu không hợp lệ." },
+        { status: 400 },
+      );
+    }
+
+    const rawRecord = rawBody as Record<string, unknown>;
+    if (!isStaff) {
+      const keys = Object.keys(rawRecord);
+      const hasDisallowedKey = keys.some(
+        (key) => STAFF_ONLY_KEYS.has(key) || !CLIENT_SELECT_KEYS.has(key),
+      );
+      if (rawRecord.action !== "select" || hasDisallowedKey) {
+        return NextResponse.json(
+          { error: "Bạn không có quyền chỉnh sửa giỏ đề xuất." },
+          { status: 403 },
+        );
+      }
+    }
+
     const { id } = await context.params;
     const docRef = adminDb.doc(`proposals/${id}`);
     const snap = await docRef.get();
@@ -285,9 +379,15 @@ export async function PATCH(
     }
 
     const existing = snap.data() || {};
-    const rawBody = await request.json();
 
-    if (rawBody?.action === "select") {
+    if (rawRecord.action === "select") {
+      if (existing.status === "archived") {
+        return NextResponse.json(
+          { error: "Link đề xuất này đã được lưu trữ, không thể gửi phản hồi." },
+          { status: 400 },
+        );
+      }
+
       const parsed = clientSelectSchema.parse(rawBody);
       const allowedSet = new Set<string>(
         Array.isArray(existing.apartmentIds) ? existing.apartmentIds : [],
@@ -310,154 +410,298 @@ export async function PATCH(
       const effectiveDateTime = effectiveTime
         ? `${effectiveDate}T${effectiveTime}`
         : effectiveDate;
-
-      await docRef.update({
-        clientSelectedIds: validSelection,
-        clientFeedback: parsed.clientFeedback,
-        clientPhone: parsed.clientPhone,
-        clientNameConfirmed: effectiveCustomerName,
-        clientViewingDate: effectiveDate,
-        clientViewingTime: effectiveTime,
-        clientViewingMode: parsed.viewingMode,
-        clientRespondedAt: nowIso,
-        workflowStatus: "client_confirmed",
-        updatedAt: nowIso,
-      });
+      const selectionFingerprint = createHash("sha256")
+        .update(
+          JSON.stringify({
+            clientSelectedIds: [...validSelection].sort(),
+            clientName: effectiveCustomerName,
+            clientPhone: normalizePhoneKey(parsed.clientPhone),
+            viewingDate: effectiveDate,
+            viewingTime: effectiveTime,
+            viewingMode: parsed.viewingMode,
+            clientFeedback: parsed.clientFeedback,
+          }),
+        )
+        .digest("hex");
 
       // Tự động tạo lịch dẫn xem thực tế vào hệ thống (ctv_bookings / user_bookings)
-      // để CTV, Admin và Giám đốc đều thấy đầy đủ trong mục Lịch dẫn khách!
+      // dùng transaction + idempotency guard để không ghi đè booking đã confirmed khi retry
       const createdBookingIds: string[] = [];
-      try {
-        const origin = getPublicOriginFromRequest(request);
-        const advisorUid = String(existing.advisorUid || "");
-        const advisorName = String(existing.advisorName || "Cộng tác viên");
-        const advisorPhone = String(existing.advisorPhone || "N/A");
-        const advisorRole = String(existing.advisorRole || "").toLowerCase();
-        const isAdvisorAdmin =
-          advisorRole === "admin" || advisorRole === "director";
+      let newlyCreatedCount = 0;
+      const pickedApartmentsRaw: TelegramApartmentRawInfo[] = [];
+      const advisorName = String(existing.advisorName || "Cộng tác viên");
 
-        const pickedSnaps = await adminDb.getAll(
-          ...validSelection.map((aptId) => adminDb.doc(`apartments/${aptId}`)),
-        );
-        const hydratedPicked = await hydrateApartmentsWithPrivateServer(pickedSnaps);
+      const origin = getPublicOriginFromRequest(request);
+      const advisorUid = String(existing.advisorUid || "");
+      const advisorPhone = String(existing.advisorPhone || "N/A");
+      const advisorRole = String(existing.advisorRole || "").toLowerCase();
+      const isAdvisorAdmin =
+        advisorRole === "admin" || advisorRole === "director";
 
-        const pickedCodes: string[] = [];
-        const pickedApartmentsRaw: TelegramApartmentRawInfo[] = [];
-        const batch = adminDb.batch();
+      const targetBookingCollection = isAdvisorAdmin
+        ? "user_bookings"
+        : "ctv_bookings";
+      const existingBookingSnaps = await adminDb.getAll(
+        ...validSelection.map((aptId) =>
+          adminDb.doc(`${targetBookingCollection}/proposal_${id}_${aptId}`),
+        ),
+      );
+      const allBookingsAlreadyExist =
+        existingBookingSnaps.length > 0 &&
+        existingBookingSnaps.every((s) => s.exists);
 
-        for (const apt of hydratedPicked) {
-          pickedApartmentsRaw.push(buildApartmentRawInfo(apt.id, apt));
-          const publicCode = getPublicListingCode(apt.id, apt.publicNumber);
-          const readablePublicCode =
-            publicCode && publicCode !== "Chưa cấp mã"
-              ? publicCode
-              : `HR-${apt.id.slice(0, 6).toUpperCase()}`;
-          pickedCodes.push(readablePublicCode);
+      if (
+        allBookingsAlreadyExist &&
+        existing.lastSelectionFingerprint === selectionFingerprint
+      ) {
+        return NextResponse.json({
+          ok: true,
+          clientSelectedIds: validSelection,
+          createdBookingIds: validSelection.map(
+            (aptId) => `proposal_${id}_${aptId}`,
+          ),
+          created: false,
+          clientRespondedAt: String(existing.clientRespondedAt || nowIso),
+        });
+      }
 
-          const bookingDocId = `proposal_${id}_${apt.id}`;
-          const noteLines = [
-            `[Xác nhận từ giỏ đề xuất ${id}]`,
-            parsed.clientFeedback ? parsed.clientFeedback : "",
-          ].filter(Boolean);
+      if (!isStaff) {
+        const clientIp = extractClientIp(request);
+        const turnstile = await verifyTurnstileToken({
+          token: parsed.turnstileToken,
+          remoteIp: clientIp,
+        });
+        if (!turnstile.ok) {
+          return NextResponse.json(
+            { error: "Xác minh bảo mật chưa hoàn tất. Vui lòng thử lại." },
+            { status: 400 },
+          );
+        }
 
-          const ownerAdminId = isAdvisorAdmin
-            ? advisorUid
-            : String(apt.ownerAdminId || "");
-
-          const commonFields = {
-            apartmentId: apt.id,
-            ...(ownerAdminId ? { ownerAdminId } : {}),
-            apartmentCode: String(apt.sourceCode || apt.id),
-            apartmentPublicNumber: apt.publicNumber || null,
-            apartmentLink: `${origin}/apartments/${apt.id}`,
-            dateTime: effectiveDateTime,
-            viewingPreferences: {
-              mode: parsed.viewingMode,
-              slots: [{ date: effectiveDate, time: effectiveTime }],
-              contactChannel: "zalo",
-              contactEmail: "",
-              moveInDate: "",
-            },
-            notes: noteLines.join(" — "),
-            budget: "",
-            status: "pending",
-            proposalId: id,
-            updatedAt: FieldValue.serverTimestamp(),
-          };
-
-          if (isAdvisorAdmin) {
-            const bookingRef = adminDb.doc(`user_bookings/${bookingDocId}`);
-            batch.set(
-              bookingRef,
-              {
-                ...commonFields,
-                isExternal: true,
-                createdByAdminId: advisorUid,
-                name: effectiveCustomerName,
-                phone: parsed.clientPhone,
-                consultationPrice: "",
-                createdAt: FieldValue.serverTimestamp(),
-              },
-              { merge: true },
-            );
-          } else {
-            const bookingRef = adminDb.doc(`ctv_bookings/${bookingDocId}`);
-            batch.set(
-              bookingRef,
-              {
-                ...commonFields,
-                ctvId: advisorUid || "manual_entry",
-                ctvName: advisorName,
-                ctvPhone: advisorPhone,
-                address: String(apt.title || ""),
-                clientName: effectiveCustomerName,
-                clientPhone: parsed.clientPhone,
-                consultationPrice: "",
-                commissionSnapshot: apt.commission || "",
-                createdAt: FieldValue.serverTimestamp(),
-              },
-              { merge: true },
+        if (clientIp !== "unknown") {
+          const ipLimit = await consumeRateLimit({
+            db: adminDb,
+            scope: "proposal_select_ip",
+            identifier: `${clientIp}:${id}`,
+            maxRequests: 10,
+            windowMs: 10 * 60 * 1000,
+          });
+          if (!ipLimit.allowed) {
+            return NextResponse.json(
+              { error: "Bạn vừa thao tác quá nhanh. Vui lòng thử lại sau ít phút." },
+              { status: 429 },
             );
           }
-          createdBookingIds.push(bookingDocId);
         }
 
-        // Gửi thông báo vào chuông cho CTV (trỏ Lịch dẫn) + Admin & Giám đốc (trỏ Quản lý lịch hẹn)
-        const adminSnap = await adminDb
+        const phoneTargetLimit = await consumeRateLimit({
+          db: adminDb,
+          scope: "proposal_select_phone",
+          identifier: `${normalizePhoneKey(parsed.clientPhone)}:${id}`,
+          maxRequests: 1,
+          windowMs: 5 * 60 * 1000,
+        });
+        if (!phoneTargetLimit.allowed) {
+          return NextResponse.json(
+            { error: "Bạn vừa gửi xác nhận xem bộ đề xuất này rồi. Vui lòng đợi ít phút trước khi gửi lại." },
+            { status: 429 },
+          );
+        }
+      }
+
+      const [pickedSnaps, adminSnap] = await Promise.all([
+        adminDb.getAll(
+          ...validSelection.map((aptId) => adminDb.doc(`apartments/${aptId}`)),
+        ),
+        adminDb
           .collection("users")
           .where("role", "in", ["admin", "director"])
-          .get();
+          .get(),
+      ]);
+      const hydratedPicked = await hydrateApartmentsWithPrivateServer(pickedSnaps);
 
-        const recipientEntries = new Map<string, { isAdmin: boolean }>();
-        adminSnap.docs.forEach((u) => {
-          recipientEntries.set(u.id, { isAdmin: true });
-        });
-        if (advisorUid && !recipientEntries.has(advisorUid)) {
-          recipientEntries.set(advisorUid, { isAdmin: false });
+      const pickedCodes: string[] = [];
+      const bookingEntries: Array<{
+        docId: string;
+        ref: ReturnType<typeof adminDb.doc>;
+        payload: Record<string, unknown>;
+      }> = [];
+
+      for (const apt of hydratedPicked) {
+        pickedApartmentsRaw.push(buildApartmentRawInfo(apt.id, { ...apt }));
+        const publicCode = getPublicListingCode(apt.id, apt.publicNumber);
+        const readablePublicCode =
+          publicCode && publicCode !== "Chưa cấp mã"
+            ? publicCode
+            : `HR-${apt.id.slice(0, 6).toUpperCase()}`;
+        pickedCodes.push(readablePublicCode);
+
+        const bookingDocId = `proposal_${id}_${apt.id}`;
+        const noteLines = [
+          `[Xác nhận từ giỏ đề xuất ${id}]`,
+          parsed.clientFeedback ? parsed.clientFeedback : "",
+        ].filter(Boolean);
+
+        const ownerAdminId = isAdvisorAdmin
+          ? advisorUid
+          : String(apt.ownerAdminId || "");
+
+        const commonFields = {
+          apartmentId: apt.id,
+          ...(ownerAdminId ? { ownerAdminId } : {}),
+          apartmentCode: String(apt.sourceCode || apt.id),
+          apartmentPublicNumber: apt.publicNumber || null,
+          apartmentLink: `${origin}/apartments/${apt.id}`,
+          dateTime: effectiveDateTime,
+          viewingPreferences: {
+            mode: parsed.viewingMode,
+            slots: [{ date: effectiveDate, time: effectiveTime }],
+            contactChannel: "zalo",
+            contactEmail: "",
+            moveInDate: "",
+          },
+          notes: noteLines.join(" — "),
+          budget: "",
+          ...(parsed.attribution ? { attribution: parsed.attribution } : {}),
+          status: "pending",
+          proposalId: id,
+          createdAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        };
+
+        const bookingRef = adminDb.doc(
+          `${isAdvisorAdmin ? "user_bookings" : "ctv_bookings"}/${bookingDocId}`,
+        );
+        const payload: Record<string, unknown> = isAdvisorAdmin
+          ? {
+              ...commonFields,
+              isExternal: true,
+              createdByAdminId: advisorUid,
+              name: effectiveCustomerName,
+              phone: parsed.clientPhone,
+              consultationPrice: "",
+            }
+          : {
+              ...commonFields,
+              ctvId: advisorUid || "manual_entry",
+              ctvName: advisorName,
+              ctvPhone: advisorPhone,
+              address: String(apt.title || ""),
+              clientName: effectiveCustomerName,
+              clientPhone: parsed.clientPhone,
+              consultationPrice: "",
+              commissionSnapshot: apt.commission || "",
+            };
+
+        bookingEntries.push({ docId: bookingDocId, ref: bookingRef, payload });
+        createdBookingIds.push(bookingDocId);
+      }
+
+      const recipientEntries = new Map<string, { isAdmin: boolean }>();
+      adminSnap.docs.forEach((u) => {
+        recipientEntries.set(u.id, { isAdmin: true });
+      });
+      if (advisorUid && !recipientEntries.has(advisorUid)) {
+        recipientEntries.set(advisorUid, { isAdmin: false });
+      }
+
+      const phonePreview = formatViewingPhone(parsed.clientPhone);
+      const timeLabel = effectiveTime
+        ? `${effectiveTime} ngày ${effectiveDate}`
+        : `ngày ${effectiveDate}`;
+
+      const notifEntries = Array.from(recipientEntries.entries()).map(
+        ([recipientId, meta]) => {
+          const isOwner = recipientId === advisorUid;
+          return {
+            ref: adminDb.doc(`notifications/proposal_select_${id}_${recipientId}`),
+            data: {
+              recipientId,
+              title: isOwner
+                ? `Khách ${effectiveCustomerName} đã đặt lịch xem ${pickedCodes.length} căn!`
+                : `Lịch dẫn mới từ giỏ đề xuất (${advisorName})`,
+              message: `Khách ${effectiveCustomerName} (${phonePreview}) muốn xem ${pickedCodes.join(", ")} vào ${timeLabel}${parsed.clientFeedback ? ` · "${parsed.clientFeedback.slice(0, 120)}"` : ""}.`,
+              type: "new_booking",
+              isRead: false,
+              link: meta.isAdmin ? `/${ADMIN_PATH}/bookings` : "/profile/bookings",
+              createdAt: FieldValue.serverTimestamp(),
+            },
+          };
+        },
+      );
+
+      const txResult = await adminDb.runTransaction(async (tx) => {
+        const [proposalSnap, bookingSnaps, notifSnaps] = await Promise.all([
+          tx.get(docRef),
+          Promise.all(bookingEntries.map((entry) => tx.get(entry.ref))),
+          Promise.all(notifEntries.map((entry) => tx.get(entry.ref))),
+        ]);
+
+        if (!proposalSnap.exists) {
+          return { archived: false, missing: true, createdCount: 0 };
+        }
+        const latestProposal = proposalSnap.data() || {};
+        if (latestProposal.status === "archived") {
+          return { archived: true, missing: false, createdCount: 0 };
         }
 
-        const phonePreview = formatViewingPhone(parsed.clientPhone);
-        const timeLabel = effectiveTime
-          ? `${effectiveTime} ngày ${effectiveDate}`
-          : `ngày ${effectiveDate}`;
-
-        recipientEntries.forEach((meta, recipientId) => {
-          const notifRef = adminDb.collection("notifications").doc();
-          const isOwner = recipientId === advisorUid;
-          batch.set(notifRef, {
-            recipientId,
-            title: isOwner
-              ? `Khách ${effectiveCustomerName} đã đặt lịch xem ${pickedCodes.length} căn!`
-              : `Lịch dẫn mới từ giỏ đề xuất (${advisorName})`,
-            message: `Khách ${effectiveCustomerName} (${phonePreview}) muốn xem ${pickedCodes.join(", ")} vào ${timeLabel}${parsed.clientFeedback ? ` · "${parsed.clientFeedback.slice(0, 120)}"` : ""}.`,
-            type: "new_booking",
-            isRead: false,
-            link: meta.isAdmin ? `/${ADMIN_PATH}/bookings` : "/profile/bookings",
-            createdAt: FieldValue.serverTimestamp(),
-          });
+        let createdCount = 0;
+        bookingEntries.forEach((entry, idx) => {
+          if (!bookingSnaps[idx]?.exists) {
+            tx.create(entry.ref, entry.payload);
+            createdCount += 1;
+          }
         });
 
-        await batch.commit();
+        const currentWorkflow = String(latestProposal.workflowStatus || "");
+        const nextWorkflowStatus = ["scheduled", "viewed", "closed"].includes(
+          currentWorkflow,
+        )
+          ? currentWorkflow
+          : "client_confirmed";
+
+        tx.update(docRef, {
+          clientSelectedIds: validSelection,
+          clientFeedback: parsed.clientFeedback,
+          clientPhone: parsed.clientPhone,
+          clientNameConfirmed: effectiveCustomerName,
+          clientViewingDate: effectiveDate,
+          clientViewingTime: effectiveTime,
+          clientViewingMode: parsed.viewingMode,
+          clientRespondedAt: nowIso,
+          lastSelectionFingerprint: selectionFingerprint,
+          ...(parsed.attribution ? { attribution: parsed.attribution } : {}),
+          workflowStatus: nextWorkflowStatus,
+          updatedAt: nowIso,
+        });
+
+        if (createdCount > 0) {
+          notifEntries.forEach((entry, idx) => {
+            if (!notifSnaps[idx]?.exists) {
+              tx.create(entry.ref, entry.data);
+            }
+          });
+        }
+
+        return { archived: false, missing: false, createdCount };
+      });
+
+      if (txResult.missing) {
+        return NextResponse.json(
+          { error: "Không tìm thấy bộ đề xuất." },
+          { status: 404 },
+        );
+      }
+      if (txResult.archived) {
+        return NextResponse.json(
+          { error: "Link đề xuất này đã được lưu trữ, không thể gửi phản hồi." },
+          { status: 400 },
+        );
+      }
+
+      newlyCreatedCount = txResult.createdCount;
+
+      if (newlyCreatedCount > 0) {
         await notifyTelegramSafe(() =>
           notifyTelegramProposalConfirmed({
             proposalId: id,
@@ -469,10 +713,9 @@ export async function PATCH(
             viewingTime: effectiveTime,
             viewingMode: parsed.viewingMode,
             feedback: parsed.clientFeedback,
+            attribution: parsed.attribution,
           }),
         );
-      } catch (bookingErr) {
-        console.error("Proposal auto-booking creation error:", bookingErr);
       }
 
       proposalReadCache.del(id);
@@ -480,13 +723,16 @@ export async function PATCH(
         ok: true,
         clientSelectedIds: validSelection,
         createdBookingIds,
+        created: newlyCreatedCount > 0,
         clientRespondedAt: nowIso,
       });
     }
 
-    const actor = await getOptionalActor(request);
-    if (!actor) {
-      return NextResponse.json({ error: "Vui lòng đăng nhập." }, { status: 401 });
+    if (!actor || !isStaff) {
+      return NextResponse.json(
+        { error: "Không có quyền chỉnh sửa giỏ đề xuất." },
+        { status: 403 },
+      );
     }
     if (existing.advisorUid !== actor.uid) {
       return NextResponse.json(
@@ -496,6 +742,12 @@ export async function PATCH(
     }
 
     const parsed = staffUpdateSchema.parse(rawBody);
+    if (existing.status === "archived" && parsed.action !== "activate") {
+      return NextResponse.json(
+        { error: "Link đề xuất đã được lưu trữ, không thể chỉnh sửa." },
+        { status: 400 },
+      );
+    }
     const updatePayload: Record<string, unknown> = {
       updatedAt: new Date().toISOString(),
     };
@@ -543,6 +795,8 @@ export async function PATCH(
     proposalReadCache.del(id);
     return NextResponse.json({ ok: true });
   } catch (error) {
+    const authErr = authErrorResponse(error);
+    if (authErr) return authErr;
     if (error instanceof z.ZodError) {
       return NextResponse.json(
         { error: error.issues[0]?.message || "Dữ liệu không hợp lệ." },
@@ -562,10 +816,7 @@ export async function DELETE(
   context: { params: Promise<{ id: string }> },
 ) {
   try {
-    const actor = await getOptionalActor(request);
-    if (!actor) {
-      return NextResponse.json({ error: "Vui lòng đăng nhập." }, { status: 401 });
-    }
+    const actor = await requireStaff(request);
 
     const { id } = await context.params;
     const docRef = adminDb.doc(`proposals/${id}`);
@@ -589,6 +840,8 @@ export async function DELETE(
     proposalReadCache.del(id);
     return NextResponse.json({ ok: true });
   } catch (error) {
+    const authErr = authErrorResponse(error);
+    if (authErr) return authErr;
     console.error("DELETE /api/proposals/[id] error:", error);
     return NextResponse.json(
       { error: "Không thể xóa link đề xuất." },

@@ -26,10 +26,22 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
-import { db } from "@/firebase";
+import { auth, db } from "@/firebase";
 import { useAuth } from "@/context/auth-context";
 import { useToast } from "@/hooks/use-toast";
 import { revalidateApartmentCacheAction } from "@/app/actions";
+import { buildApartmentPath } from "@/lib/apartment-url";
+
+async function revalidateCacheWithAuth(apartmentId: string, context: string) {
+  const token = await auth.currentUser?.getIdToken();
+  if (!token) {
+    console.warn(`revalidateApartmentCacheAction (${context}) skipped: missing auth token`);
+    return;
+  }
+  await revalidateApartmentCacheAction(token, apartmentId).catch((err) => {
+    console.warn(`revalidateApartmentCacheAction (${context}):`, err);
+  });
+}
 import {
   notifyPartnerStatusChangeClient,
   pushApartmentClient,
@@ -740,7 +752,7 @@ export default function DuplicateQuickCompareModal({
           compareDetailCache.set(`${matchId}:${suffix}`, { ...cached, ...patch });
         }
       }
-      await revalidateApartmentCacheAction(matchId).catch(() => {});
+      await revalidateCacheWithAuth(matchId, "address");
       setLocalAddresses((prev) => ({
         ...prev,
         [matchId]: { ...prev[matchId], ...patch },
@@ -782,7 +794,7 @@ export default function DuplicateQuickCompareModal({
         status: "available",
         manualUnconfirmed: false,
       });
-      await revalidateApartmentCacheAction(matchId).catch(() => {});
+      await revalidateCacheWithAuth(matchId, "push");
       void notifyPartnerStatusChangeClient({
         apartmentIds: [matchId],
         action: "push",
@@ -869,7 +881,7 @@ export default function DuplicateQuickCompareModal({
           });
         }
       }
-      await revalidateApartmentCacheAction(matchId).catch(() => {});
+      await revalidateCacheWithAuth(matchId, "phone");
       setLocalPhones((prev) => ({ ...prev, [matchId]: normalized }));
       onApartmentPhoneUpdated?.(matchId, normalized);
       if (shouldPush) {
@@ -2275,7 +2287,12 @@ export default function DuplicateQuickCompareModal({
               {!isDeleted ? (
                 <>
                   <Link
-                    href={`/apartments/${matchId}`}
+                    href={buildApartmentPath({
+                      id: matchId,
+                      title: existingTitle,
+                      district: detail?.district || activeMatch.district,
+                      publicNumber: detail?.publicNumber ?? activeMatch.publicNumber,
+                    })}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex h-8 items-center gap-1 rounded-lg border border-stone-200 px-2.5 text-xs font-semibold text-stone-700 hover:bg-stone-50"

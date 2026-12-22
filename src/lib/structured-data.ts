@@ -1,7 +1,9 @@
 import type { Apartment, RoomType } from "@/lib/types";
 import type { DistrictLanding } from "@/lib/districts";
-import { FAQ_ITEMS } from "@/lib/faq";
+import { FAQ_ITEMS, HOME_FAQ_ITEMS } from "@/lib/faq";
 import { SITE, SITE_PATHS, absoluteUrl } from "@/lib/site";
+import { buildApartmentPath } from "@/lib/apartment-url";
+import { districtPath } from "@/lib/districts";
 import { sanitizePublicDetails } from "@/lib/ctv-share-kit";
 import {
   cleanSeoTitle,
@@ -154,6 +156,22 @@ export function buildFaqJsonLd() {
   };
 }
 
+export function buildHomeFaqJsonLd() {
+  return {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    name: `Câu hỏi thường gặp khi thuê căn hộ tại Hà Nội | ${SITE.name}`,
+    mainEntity: HOME_FAQ_ITEMS.map((item) => ({
+      "@type": "Question",
+      name: item.question,
+      acceptedAnswer: {
+        "@type": "Answer",
+        text: item.answer,
+      },
+    })),
+  };
+}
+
 function amenityFeatures(apartment: Apartment) {
   const features: Array<{
     "@type": "LocationFeatureSpecification";
@@ -192,7 +210,7 @@ function amenityFeatures(apartment: Apartment) {
 }
 
 export function buildApartmentJsonLd(apartment: Apartment) {
-  const pageUrl = absoluteUrl(`/apartments/${apartment.id}`);
+  const pageUrl = absoluteUrl(buildApartmentPath(apartment));
   const priceVnd =
     typeof apartment.price === "number"
       ? apartment.price * 1_000_000
@@ -285,34 +303,89 @@ export function buildApartmentJsonLd(apartment: Apartment) {
     apartmentNode.amenityFeature = amenities;
   }
 
+  const listingNode: Record<string, unknown> = {
+    "@type": "RealEstateListing",
+    "@id": `${pageUrl}#listing`,
+    name: publicName,
+    url: pageUrl,
+    description,
+    inLanguage: SITE.language,
+    publisher: { "@id": organizationId() },
+    provider: { "@id": organizationId() },
+    mainEntity: { "@id": `${pageUrl}#apartment` },
+    offers: apartmentNode.offers,
+  };
+  if (images.length > 0) {
+    listingNode.image = images[0];
+  }
+
+  const breadcrumbItems: Array<Record<string, unknown>> = [
+    {
+      "@type": "ListItem",
+      position: 1,
+      name: "Trang chủ",
+      item: SITE.url,
+    },
+    {
+      "@type": "ListItem",
+      position: 2,
+      name: "Căn hộ Hà Nội",
+      item: absoluteUrl(SITE_PATHS.search),
+    },
+  ];
+  if (apartment.district?.trim()) {
+    breadcrumbItems.push({
+      "@type": "ListItem",
+      position: 3,
+      name: `Quận ${apartment.district.trim()}`,
+      item: absoluteUrl(districtPath(apartment.district.trim())),
+    });
+  }
+  breadcrumbItems.push({
+    "@type": "ListItem",
+    position: breadcrumbItems.length + 1,
+    name: publicTitle,
+    item: pageUrl,
+  });
+
+  const graph: Array<Record<string, unknown>> = [
+    listingNode,
+    apartmentNode,
+    {
+      "@type": "BreadcrumbList",
+      "@id": `${pageUrl}#breadcrumb`,
+      itemListElement: breadcrumbItems,
+    },
+    {
+      "@type": "FAQPage",
+      "@id": `${pageUrl}#faq`,
+      mainEntity: HOME_FAQ_ITEMS.slice(0, 3).map((item) => ({
+        "@type": "Question",
+        name: item.question,
+        acceptedAnswer: {
+          "@type": "Answer",
+          text: item.answer,
+        },
+      })),
+    },
+  ];
+
+  const videoUrl = apartment.videoUrl?.trim();
+  if (videoUrl && /^https?:\/\//i.test(videoUrl)) {
+    graph.push({
+      "@type": "VideoObject",
+      "@id": `${pageUrl}#video`,
+      name: `Video thực tế ${publicTitle}`,
+      description,
+      contentUrl: videoUrl,
+      thumbnailUrl: images[0] || absoluteUrl(SITE.ogImage),
+      publisher: { "@id": organizationId() },
+    });
+  }
+
   return {
     "@context": "https://schema.org",
-    "@graph": [
-      apartmentNode,
-      {
-        "@type": "BreadcrumbList",
-        itemListElement: [
-          {
-            "@type": "ListItem",
-            position: 1,
-            name: "Trang chủ",
-            item: SITE.url,
-          },
-          {
-            "@type": "ListItem",
-            position: 2,
-            name: "Tìm kiếm căn hộ",
-            item: absoluteUrl(SITE_PATHS.search),
-          },
-          {
-            "@type": "ListItem",
-            position: 3,
-            name: publicTitle,
-            item: pageUrl,
-          },
-        ],
-      },
-    ],
+    "@graph": graph,
   };
 }
 
@@ -344,7 +417,7 @@ export function buildDistrictSearchJsonLd({
         itemListElement: apartments.map((apartment, index) => ({
           "@type": "ListItem",
           position: startPosition + index + 1,
-          url: absoluteUrl(`/apartments/${apartment.id}`),
+          url: absoluteUrl(buildApartmentPath(apartment)),
           name:
             cleanSeoTitle(
               maskPublicAddressInText(

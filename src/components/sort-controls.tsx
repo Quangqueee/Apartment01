@@ -2,6 +2,7 @@
 
 import { useState, useEffect, Suspense } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { ArrowUpDown } from "lucide-react";
 import {
   Select,
   SelectContent,
@@ -10,14 +11,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { SORT_OPTIONS } from "@/lib/constants";
-import { Label } from "./ui/label";
 
 function SortControlsFallback() {
   return (
-    <div className="flex items-center gap-2">
-      <Label className="hidden text-sm text-gray-500 sm:inline">Sắp xếp:</Label>
-      <div className="h-10 w-[180px] animate-pulse rounded-md bg-gray-100"></div>
-    </div>
+    <div className="h-10 w-[210px] animate-pulse rounded-full bg-stone-100" />
   );
 }
 
@@ -26,10 +23,8 @@ function SortControlsInner() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
 
-  // 1. Thêm state kiểm tra trạng thái mount
   const [isMounted, setIsMounted] = useState(false);
 
-  // 2. Chuyển sang true sau khi render trên client
   useEffect(() => {
     setIsMounted(true);
   }, []);
@@ -54,34 +49,39 @@ function SortControlsInner() {
     router.push(query ? `${targetPath}?${query}` : targetPath, { scroll: false });
   };
 
-  // 3. Nếu chưa mount xong, hiển thị khung giữ chỗ (Skeleton) để tránh lỗi Hydration
   if (!isMounted) {
-    return (
-      <div className="flex items-center gap-2">
-        <Label className="hidden text-sm text-gray-500 sm:inline">Sắp xếp:</Label>
-        <div className="h-10 w-[180px] animate-pulse rounded-md bg-gray-100"></div>
-      </div>
-    );
+    return <SortControlsFallback />;
   }
 
   return (
-    <div className="flex items-center gap-2">
-      <Label htmlFor="sort-by" className="hidden text-sm sm:inline">
-        Sắp xếp:
-      </Label>
-      <Select value={currentSort} onValueChange={handleSortChange}>
-        <SelectTrigger id="sort-by" className="h-10 w-[180px]">
-          <SelectValue placeholder="Sắp xếp theo" />
-        </SelectTrigger>
-        <SelectContent className="z-[100] border-stone-200 bg-white shadow-lg">
-          {SORT_OPTIONS.map((opt) => (
-            <SelectItem key={opt.value} value={opt.value}>
-              {opt.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
+    <Select value={currentSort} onValueChange={handleSortChange}>
+      <SelectTrigger
+        id="sort-by"
+        aria-label="Sắp xếp kết quả"
+        className="h-10 w-auto min-w-[205px] gap-2 rounded-full border-stone-200/90 bg-white px-4 text-sm text-stone-800 shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-colors hover:border-stone-300 hover:bg-stone-50/70 focus:ring-[#1B3A2F]/20"
+      >
+        <div className="flex items-center gap-1.5 truncate">
+          <ArrowUpDown
+            aria-hidden="true"
+            className="h-3.5 w-3.5 shrink-0 text-stone-500"
+          />
+          <span className="text-stone-500">Sắp xếp:</span>
+          <span className="truncate font-semibold text-stone-900">
+            <SelectValue placeholder="Mới nhất" />
+          </span>
+        </div>
+      </SelectTrigger>
+      <SelectContent
+        align="end"
+        className="z-[100] border-stone-200 bg-white shadow-lg"
+      >
+        {SORT_OPTIONS.map((opt) => (
+          <SelectItem key={opt.value} value={opt.value}>
+            {opt.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }
 

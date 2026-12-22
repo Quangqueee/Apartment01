@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse, after } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { z } from "zod";
-import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { adminDb } from "@/firebase/admin-init";
 import { todayVietnamIso } from "@/lib/apartment-availability";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
 import { patchCachedTelesaleApartments } from "@/lib/telesale-server";
 import type { PartnerStatusReminderItem } from "@/lib/partner-sync";
+import { authErrorResponse, requireAdmin } from "@/lib/server-auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,46 +16,13 @@ const bulkResolveSchema = z.object({
   decision: z.enum(["apply_auto", "apply_push", "dismiss"]),
 });
 
-async function requireAdmin(request: NextRequest) {
-  const bearer = request.headers.get("authorization");
-  if (!bearer?.startsWith("Bearer ")) {
-    return {
-      error: NextResponse.json({ error: "Vui lòng đăng nhập." }, { status: 401 }),
-    };
-  }
-  let uid: string;
-  try {
-    uid = (await adminAuth.verifyIdToken(bearer.slice(7), true)).uid;
-  } catch {
-    return {
-      error: NextResponse.json(
-        { error: "Phiên đăng nhập không hợp lệ." },
-        { status: 401 },
-      ),
-    };
-  }
-  const snap = await adminDb.doc(`users/${uid}`).get();
-  const data = snap.data() || {};
-  const role = String(data.role || "").toLowerCase();
-  if (role !== "admin" && role !== "director") {
-    return {
-      error: NextResponse.json(
-        { error: "Chỉ Admin hoặc Giám đốc mới có quyền xử lý nhắc nhở." },
-        { status: 403 },
-      ),
-    };
-  }
-  return {
-    uid,
-    role,
-    displayName: String(data.displayName || data.email || "Admin"),
-  };
-}
-
 export async function POST(request: NextRequest) {
   try {
-    const auth = await requireAdmin(request);
-    if ("error" in auth && auth.error) return auth.error;
+    const auth = await requireAdmin(
+      request,
+      "Chỉ Admin hoặc Giám đốc mới có quyền xử lý nhắc nhở.",
+    );
+    const actorName = auth.displayName || "Admin";
 
     const parsed = bulkResolveSchema.parse(await request.json());
     const uniqueIds = Array.from(new Set(parsed.ids));
@@ -95,7 +63,7 @@ export async function POST(request: NextRequest) {
             reminderStatus: "dismissed",
             resolvedAt: nowIso,
             resolvedByUid: auth.uid,
-            resolvedByName: auth.displayName,
+            resolvedByName: actorName,
             updatedAt: nowIso,
           });
           appliedCount += 1;
@@ -188,7 +156,7 @@ export async function POST(request: NextRequest) {
           reminderStatus: "applied",
           resolvedAt: nowIso,
           resolvedByUid: auth.uid,
-          resolvedByName: auth.displayName,
+          resolvedByName: actorName,
           updatedAt: nowIso,
         });
         patchCachedTelesaleApartments([targetId], (apt) => {
@@ -226,7 +194,9 @@ export async function POST(request: NextRequest) {
       after(async () => {
         await revalidateApartmentListings(
           touchedApartmentIds.length <= 50 ? touchedApartmentIds : undefined,
-        ).catch(() => {});
+        ).catch((err) => {
+          console.warn("partner-sync bulk-resolve revalidate failed:", err);
+        });
       });
     }
 
@@ -236,6 +206,8 @@ export async function POST(request: NextRequest) {
       skippedCount,
     });
   } catch (error) {
+    const authErr = authErrorResponse(error);
+    if (authErr) return authErr;
     if (error instanceof z.ZodError) {
       return NextResponse.json(
         { error: error.issues[0]?.message || "Dữ liệu không hợp lệ." },

@@ -18,19 +18,23 @@ import {
   Loader2,
   MapPin,
   Maximize2,
-  MessageCircle,
   Phone,
   ShieldCheck,
   Video,
 } from "lucide-react";
+import { ZaloSvgIcon } from "@/components/icons/zalo-icon";
 import Header from "@/components/header";
 import Footer from "@/components/footer";
+import TurnstileWidget from "@/components/turnstile-widget";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { ROOM_TYPES, getApartmentCategoryMeta } from "@/lib/constants";
 import { getApartmentAvailabilityStatus } from "@/lib/apartment-availability";
+import { buildApartmentPath } from "@/lib/apartment-url";
 import { localViewingNow, validViewingPhone } from "@/lib/viewing-booking";
 import { cn } from "@/lib/utils";
+import { trackEvent } from "@/lib/analytics";
+import { getAttributionPayload } from "@/lib/attribution";
 
 interface PublicProposalApartment {
   id: string;
@@ -91,7 +95,17 @@ function ProposalApartmentCard({
   const [imgIdx, setImgIdx] = useState(0);
   const touchStartXRef = useRef<number | null>(null);
   const images = apt.imageUrls?.length ? apt.imageUrls : [];
-  const availability = getApartmentAvailabilityStatus(apt as any);
+  const availability = getApartmentAvailabilityStatus({
+    status:
+      apt.status === "available" || apt.status === "rented"
+        ? apt.status
+        : undefined,
+    availabilityCheckedAt: apt.availabilityCheckedAt,
+    expectedAvailableDate: undefined,
+    manualUnconfirmed: undefined,
+    updatedAt: { seconds: 0, nanoseconds: 0 },
+    createdAt: { seconds: 0, nanoseconds: 0 },
+  });
   const categoryMeta = getApartmentCategoryMeta(apt.category);
   const roomTypeLabel =
     ROOM_TYPES.find((r) => r.value === apt.roomType)?.label || apt.roomType;
@@ -289,7 +303,7 @@ function ProposalApartmentCard({
           </button>
 
           <Link
-            href={`/apartments/${apt.id}`}
+            href={buildApartmentPath(apt)}
             className="inline-flex h-10 shrink-0 items-center gap-1 rounded-xl border border-stone-200 px-3 text-xs font-semibold text-stone-700 hover:border-stone-300 hover:bg-stone-50"
           >
             Chi tiết <ExternalLink className="h-3.5 w-3.5" />
@@ -326,6 +340,8 @@ export default function ProposalViewClient({
   const [feedback, setFeedback] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState("");
+  const [turnstileResetSignal, setTurnstileResetSignal] = useState(0);
 
   useEffect(() => {
     const today = localViewingNow().slice(0, 10);
@@ -396,6 +412,7 @@ export default function ProposalViewClient({
 
     setIsSaving(true);
     try {
+      const attribution = getAttributionPayload();
       const res = await fetch(
         `/api/proposals/${encodeURIComponent(proposal.id)}`,
         {
@@ -410,11 +427,20 @@ export default function ProposalViewClient({
             viewingTime,
             viewingMode,
             clientFeedback: feedback.trim(),
+            ...(attribution ? { attribution } : {}),
+            ...(turnstileToken ? { turnstileToken } : {}),
           }),
         },
       );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Không thể gửi yêu cầu xem nhà.");
+
+      if (data?.created !== false) {
+        trackEvent("generate_lead", {
+          lead_type: "proposal_select",
+          cart_size: selectedIds.length,
+        });
+      }
 
       setSavedSuccess(true);
       toast({
@@ -430,6 +456,8 @@ export default function ProposalViewClient({
       });
     } finally {
       setIsSaving(false);
+      setTurnstileToken("");
+      setTurnstileResetSignal((prev) => prev + 1);
     }
   };
 
@@ -511,6 +539,9 @@ export default function ProposalViewClient({
                   <div className="grid grid-cols-2 gap-2">
                     <a
                       href={`tel:${phoneDigits}`}
+                      onClick={() =>
+                        trackEvent("click_call", { placement: "proposal_header" })
+                      }
                       className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-[#cda533] px-3 text-xs font-bold text-stone-950 hover:bg-[#dfb94b] transition-colors"
                     >
                       <Phone className="h-3.5 w-3.5" /> Gọi ngay
@@ -519,9 +550,12 @@ export default function ProposalViewClient({
                       href={`https://zalo.me/${zaloDigits}`}
                       target="_blank"
                       rel="noopener noreferrer"
+                      onClick={() =>
+                        trackEvent("click_zalo", { placement: "proposal_header" })
+                      }
                       className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3 text-xs font-bold text-white hover:bg-white/20 transition-colors"
                     >
-                      <MessageCircle className="h-3.5 w-3.5" /> Nhắn Zalo
+                      <ZaloSvgIcon size={16} className="shrink-0" /> Nhắn Zalo
                     </a>
                   </div>
                 </div>
@@ -701,6 +735,12 @@ export default function ProposalViewClient({
                   />
                 </div>
 
+                <TurnstileWidget
+                  onToken={setTurnstileToken}
+                  onExpire={() => setTurnstileToken("")}
+                  resetSignal={turnstileResetSignal}
+                />
+
                 <div className="flex flex-wrap items-center gap-3 pt-1">
                   <Button
                     type="submit"
@@ -719,9 +759,12 @@ export default function ProposalViewClient({
                     href={`https://zalo.me/${zaloDigits}`}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={() =>
+                      trackEvent("click_zalo", { placement: "proposal_form" })
+                    }
                     className="inline-flex h-11 items-center gap-2 rounded-xl border border-stone-300 bg-white px-5 text-sm font-semibold text-stone-800 hover:bg-stone-50"
                   >
-                    <MessageCircle className="h-4 w-4 text-blue-600" />
+                    <ZaloSvgIcon size={16} className="shrink-0" />
                     Nhắn trực tiếp qua Zalo
                   </a>
                 </div>

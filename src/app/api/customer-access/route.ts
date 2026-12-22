@@ -4,7 +4,6 @@ import { z } from 'zod';
 import { adminAuth, adminDb } from '@/firebase/admin-init';
 import { hydrateApartmentsWithPrivateServer } from '@/lib/apartment-pii-server';
 import { customerReadable } from '@/lib/customer-access-policy';
-import { grantId } from '@/lib/sharing-policy';
 import type { UserRole } from '@/lib/rbac';
 import { directoryText, mergeAccountDirectory } from '@/lib/director-account-directory';
 import { assignmentVersion } from '@/lib/booking-workflow';
@@ -48,14 +47,21 @@ const profileKeys = ['email', 'displayName', 'phoneNumber', 'photoURL', 'dob', '
   'preferredDistrict', 'preferredBudget', 'preferredMoveInDate', 'preferenceNotes',
   'ctvIntroduction', 'role', 'requestStatus', 'createdAt', 'lastActiveAt'];
 const profileArrayKeys = ['preferredDistricts', 'preferredCategories', 'preferredRoomTypes', 'preferredAmenities'];
-function profileView(id: string, data: Record<string, any>, director: boolean, staff: boolean) {
-  const isStaffTarget = ['admin', 'director'].includes(data.role);
+function profileView(id: string, data: Record<string, unknown>, director: boolean, staff: boolean) {
+  const isStaffTarget = ['admin', 'director'].includes(String(data.role || ''));
   const canOperate = director || (staff && !isStaffTarget);
   const row: Record<string, unknown> = { uid: id, canManage: canOperate, canExport: canOperate };
   for (const key of profileKeys) {
-    if (data[key] === undefined) continue;
-    row[key] = ['createdAt', 'lastActiveAt'].includes(key) ? (typeof data[key]?.toMillis === 'function'
-      ? { seconds: data[key].seconds, nanoseconds: data[key].nanoseconds } : data[key]) : directoryText(data[key]);
+    const val = data[key];
+    if (val === undefined) continue;
+    if (['createdAt', 'lastActiveAt'].includes(key)) {
+      const ts = val && typeof val === 'object' ? (val as { toMillis?: () => number; seconds?: number; nanoseconds?: number }) : null;
+      row[key] = ts && typeof ts.toMillis === 'function'
+        ? { seconds: ts.seconds, nanoseconds: ts.nanoseconds }
+        : val;
+    } else {
+      row[key] = directoryText(val);
+    }
   }
   for (const key of profileArrayKeys) {
     if (Array.isArray(data[key])) {
@@ -74,7 +80,9 @@ export async function POST(request: NextRequest) {
     catch { throw new AccessError(401, 'Phiên đăng nhập không hợp lệ.'); }
     const input = schema.parse(await request.json());
     const actorRef = adminDb.doc(`users/${actorUid}`);
-    const role = (await actorRef.get()).data()?.role as UserRole;
+    const actorData = (await actorRef.get()).data();
+    if (actorData?.disabled === true) deny();
+    const role = actorData?.role as UserRole;
     if (input.action === 'register') {
       if (role !== 'user') deny();
       const registeredProfile = await adminDb.runTransaction(async tx => {

@@ -24,13 +24,23 @@ import {
   cleanSeoTitle,
   dedupeApartmentHighlights,
   maskPublicAddressInText,
+  sanitizeDisplayAddressFromExact,
   stripSensitiveSeoText,
 } from "@/lib/seo-content-cleaner";
 import { generateSearchKeywords } from "@/lib/utils";
 import { notifyAdmins } from "@/lib/notifications";
 import { ADMIN_PATH } from "@/lib/constants";
 import { todayVietnamIso } from "@/lib/apartment-availability";
-import type { AiContent, ApartmentCategory, ApartmentStatus, FeatureTag, RoomType } from "@/lib/types";
+import type {
+  AiContent,
+  ApartmentCategory,
+  ApartmentGeo,
+  ApartmentPricingBreakdown,
+  ApartmentStatus,
+  FeatureTag,
+  PricingSource,
+  RoomType,
+} from "@/lib/types";
 
 export type AdminApartmentWriteInput = {
   title: string;
@@ -52,11 +62,15 @@ export type AdminApartmentWriteInput = {
   electricityFee?: string;
   waterFee?: string;
   internetFee?: string;
+  pricingSource?: PricingSource;
+  needsReview?: boolean;
+  pricingBreakdown?: ApartmentPricingBreakdown | null;
   deposit?: string;
   minimumLease?: string;
   availabilityCheckedAt?: string;
   expectedAvailableDate?: string;
   actualLandlordPhone?: string;
+  geo?: ApartmentGeo | null;
 };
 
 export type LandlordApartmentWriteInput = {
@@ -157,10 +171,18 @@ export async function saveAdminApartmentClient(
           electricityFee: input.electricityFee || "",
           waterFee: input.waterFee || "",
           internetFee: input.internetFee || "",
+          ...(input.pricingSource ? { pricingSource: input.pricingSource } : {}),
+          ...(typeof input.needsReview === "boolean"
+            ? { needsReview: input.needsReview }
+            : {}),
+          ...(input.pricingBreakdown !== undefined
+            ? { pricingBreakdown: input.pricingBreakdown }
+            : {}),
           deposit: input.deposit || "",
           minimumLease: input.minimumLease || "",
           availabilityCheckedAt: input.availabilityCheckedAt || "",
           expectedAvailableDate: input.expectedAvailableDate || "",
+          ...(input.geo !== undefined ? { geo: input.geo } : {}),
           manualUnconfirmed: false,
         },
         {
@@ -281,8 +303,12 @@ export async function deleteApartmentClient(
   try {
     await tryDeleteImages(imageUrls);
     await Promise.all([
-      deleteDoc(doc(db, "apartments", apartmentId, "private", "contact")).catch(() => {}),
-      deleteDoc(doc(db, "apartments", apartmentId, "private", "staff")).catch(() => {}),
+      deleteDoc(doc(db, "apartments", apartmentId, "private", "contact")).catch((err) => {
+        console.warn("Không xóa được private/contact:", err);
+      }),
+      deleteDoc(doc(db, "apartments", apartmentId, "private", "staff")).catch((err) => {
+        console.warn("Không xóa được private/staff:", err);
+      }),
     ]);
     await deleteDoc(doc(db, "apartments", apartmentId));
   } catch (error) {
@@ -468,6 +494,23 @@ export async function notifyPartnerStatusChangeClient(params: {
   }
 }
 
+/** Admin bật/tắt trạng thái "Nổi bật trên trang chủ" cho 1 căn hộ. */
+export async function updateAdminApartmentFeaturedClient(
+  apartmentId: string,
+  isFeatured: boolean,
+) {
+  try {
+    await updateDoc(doc(db, "apartments", apartmentId), {
+      isFeatured,
+      updatedAt: Timestamp.now(),
+    });
+    return { success: true as const, isFeatured };
+  } catch (error) {
+    console.error("updateAdminApartmentFeaturedClient:", error);
+    return { error: "Không thể cập nhật trạng thái nổi bật." };
+  }
+}
+
 /** Admin gán nhanh hạng mục (CHDV / Chung cư / Nhà nguyên căn / Sàn văn phòng) cho 1 căn. */
 export async function updateAdminApartmentCategoryClient(
   apartmentId: string,
@@ -597,6 +640,7 @@ export async function syncDuplicateApartmentQuickClient(
       rootPayload.searchKeywords = generateSearchKeywords(
         [
           publicTitle,
+          sanitizeDisplayAddressFromExact(nextRawAddress),
           district,
           String(rootData.roomType || ""),
           String(rootData.category || ""),
@@ -785,24 +829,14 @@ export async function updateLandlordApartmentStatusClient(
       link: `/${ADMIN_PATH}/apartments`,
     });
     return { success: true as const };
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("updateLandlordApartmentStatusClient:", error);
-    return { error: error.message || "Không thể cập nhật trạng thái phòng." };
-  }
-}
-
-export async function backfillSubmissionStatusClient() {
-  try {
-    const snapshot = await getDocs(collection(db, "apartments"));
-    const missing = snapshot.docs.filter((d) => !d.data().submissionStatus);
-    await commitChunkedUpdates(
-      missing.map((d) => d.id),
-      () => ({ submissionStatus: "published" }),
-    );
-    return { success: true as const, updatedCount: missing.length };
-  } catch (error) {
-    console.error("backfillSubmissionStatusClient:", error);
-    return { error: "Không thể backfill trạng thái tin đăng." };
+    return {
+      error:
+        error instanceof Error && error.message
+          ? error.message
+          : "Không thể cập nhật trạng thái phòng.",
+    };
   }
 }
 

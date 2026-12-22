@@ -132,13 +132,17 @@ function SignupContent() {
 
       router.push(redirectUrl);
       router.refresh();
-    } catch (err: any) {
+    } catch (err: unknown) {
       let errorMessage = "Đã có lỗi xảy ra trong quá trình đăng ký.";
-      if (err.code === "auth/email-already-in-use") {
+      const code =
+        typeof err === "object" && err !== null && "code" in err
+          ? (err as { code?: string }).code
+          : undefined;
+      if (code === "auth/email-already-in-use") {
         errorMessage = "Email này đã được đăng ký tài khoản.";
-      } else if (err.code === "auth/weak-password") {
+      } else if (code === "auth/weak-password") {
         errorMessage = "Mật khẩu không đủ mạnh theo yêu cầu của hệ thống.";
-      } else if (err.message) {
+      } else if (err instanceof Error && err.message) {
         errorMessage = err.message;
       }
       setFormError(errorMessage);

@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { z } from "zod";
-import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { adminDb } from "@/firebase/admin-init";
+import { authErrorResponse, requireAdmin } from "@/lib/server-auth";
 import { todayVietnamIso } from "@/lib/apartment-availability";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
 import { splitApartmentWritePayload } from "@/lib/apartment-pii";
@@ -32,45 +33,16 @@ const reviewSchema = z.discriminatedUnion("decision", [
   }),
 ]);
 
-async function requireAdmin(request: NextRequest) {
-  const bearer = request.headers.get("authorization");
-  if (!bearer?.startsWith("Bearer ")) {
-    return {
-      error: NextResponse.json({ error: "Vui lòng đăng nhập." }, { status: 401 }),
-    };
-  }
-  let uid: string;
-  try {
-    uid = (await adminAuth.verifyIdToken(bearer.slice(7), true)).uid;
-  } catch {
-    return {
-      error: NextResponse.json(
-        { error: "Phiên đăng nhập không hợp lệ." },
-        { status: 401 },
-      ),
-    };
-  }
-  const snap = await adminDb.doc(`users/${uid}`).get();
-  const data = snap.data() || {};
-  const role = String(data.role || "").toLowerCase();
-  if (role !== "admin" && role !== "director") {
-    return {
-      error: NextResponse.json(
-        { error: "Chỉ Admin hoặc Giám đốc mới có quyền duyệt căn hộ đối tác." },
-        { status: 403 },
-      ),
-    };
-  }
-  return { uid, role, displayName: String(data.displayName || "Admin") };
-}
-
 export async function POST(
   request: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
   try {
-    const auth = await requireAdmin(request);
-    if ("error" in auth && auth.error) return auth.error;
+    const auth = await requireAdmin(
+      request,
+      "Chỉ Admin hoặc Giám đốc mới có quyền duyệt căn hộ đối tác.",
+    );
+    const actorName = auth.displayName || "Admin";
 
     const { id } = await context.params;
     const inboxRef = adminDb.doc(`partner_apartment_inbox/${id}`);
@@ -102,7 +74,7 @@ export async function POST(
         reviewStatus: "rejected",
         reviewNotes: parsed.reviewNotes || "",
         reviewedByUid: auth.uid,
-        reviewedByName: auth.displayName,
+        reviewedByName: actorName,
         reviewedAt: nowIso,
         updatedAt: nowIso,
       });
@@ -259,7 +231,7 @@ export async function POST(
         mirroredImageCount: mirrored.mirroredUrls.length,
         failedImageCount: mirrored.failedCount,
         reviewedByUid: auth.uid,
-        reviewedByName: auth.displayName,
+        reviewedByName: actorName,
         reviewedAt: nowIso,
         updatedAt: nowIso,
       });
@@ -274,8 +246,8 @@ export async function POST(
     // Làm mới cache danh sách căn hộ để tin xuất hiện ngay
     try {
       await revalidateApartmentListings(txResult.importedApartmentId);
-    } catch {
-      /* best effort */
+    } catch (revalErr) {
+      console.warn("partner-sync review revalidate failed:", revalErr);
     }
 
     return NextResponse.json({
@@ -286,6 +258,8 @@ export async function POST(
       failedImageCount: mirrored.failedCount,
     });
   } catch (error) {
+    const authErr = authErrorResponse(error);
+    if (authErr) return authErr;
     if (error instanceof z.ZodError) {
       return NextResponse.json(
         { error: error.issues[0]?.message || "Dữ liệu duyệt không hợp lệ." },

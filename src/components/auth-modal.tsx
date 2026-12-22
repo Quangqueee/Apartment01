@@ -1,7 +1,15 @@
 "use client";
 import { LogIn, X } from "lucide-react";
 
-export default function AuthModal({ isOpen, onClose, onConfirm }: any) {
+export default function AuthModal({
+  isOpen,
+  onClose,
+  onConfirm,
+}: {
+  isOpen: boolean;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
   if (!isOpen) return null;
 
   return (

@@ -1,15 +1,7 @@
 import { MetadataRoute } from "next";
-import {
-  collection,
-  getDocs,
-  limit,
-  query,
-  startAfter,
-  where,
-  type DocumentData,
-  type QueryDocumentSnapshot,
-} from "firebase/firestore";
-import { firestore } from "@/firebase/server-init";
+import type { QueryDocumentSnapshot } from "firebase-admin/firestore";
+import { adminDb } from "@/firebase/admin-init";
+import { buildApartmentPath } from "@/lib/apartment-url";
 import { DISTRICT_LANDINGS } from "@/lib/districts";
 import { SITE, SITE_PATHS, absoluteUrl } from "@/lib/site";
 
@@ -126,12 +118,6 @@ function staticEntries(): MetadataRoute.Sitemap {
       priority: 0.6,
     },
     {
-      url: absoluteUrl("/huong-dan-cong-viec"),
-      lastModified: now,
-      changeFrequency: "monthly",
-      priority: 0.5,
-    },
-    {
       url: absoluteUrl(SITE_PATHS.llms),
       lastModified: now,
       changeFrequency: "monthly",
@@ -154,25 +140,23 @@ function staticEntries(): MetadataRoute.Sitemap {
 
 async function getPublishedApartmentEntries(): Promise<MetadataRoute.Sitemap> {
   const entries: MetadataRoute.Sitemap = [];
-  const apartmentsRef = collection(firestore, "apartments");
-  let lastDoc: QueryDocumentSnapshot<DocumentData> | undefined;
+  const apartmentsRef = adminDb.collection("apartments");
+  let lastDoc: QueryDocumentSnapshot | undefined;
 
   for (let page = 0; page < MAX_PAGES; page += 1) {
-    const pageQuery = lastDoc
-      ? query(
-          apartmentsRef,
-          where("submissionStatus", "==", "published"),
-          startAfter(lastDoc),
-          limit(PAGE_SIZE),
-        )
-      : query(
-          apartmentsRef,
-          where("submissionStatus", "==", "published"),
-          limit(PAGE_SIZE),
-        );
+    let pageQuery = apartmentsRef
+      .where("submissionStatus", "==", "published")
+      .limit(PAGE_SIZE);
+
+    if (lastDoc) {
+      pageQuery = apartmentsRef
+        .where("submissionStatus", "==", "published")
+        .startAfter(lastDoc)
+        .limit(PAGE_SIZE);
+    }
 
     const snapshot = await withTimeout(
-      getDocs(pageQuery),
+      pageQuery.get(),
       FIRESTORE_TIMEOUT_MS,
     );
     if (snapshot.empty) break;
@@ -180,7 +164,16 @@ async function getPublishedApartmentEntries(): Promise<MetadataRoute.Sitemap> {
     for (const docSnap of snapshot.docs) {
       const data = docSnap.data();
       entries.push({
-        url: absoluteUrl(`/apartments/${docSnap.id}`),
+        url: absoluteUrl(
+          buildApartmentPath({
+            id: docSnap.id,
+            title: typeof data.title === "string" ? data.title : "",
+            district: typeof data.district === "string" ? data.district : "",
+            address: typeof data.address === "string" ? data.address : "",
+            publicNumber:
+              typeof data.publicNumber === "number" ? data.publicNumber : null,
+          }),
+        ),
         lastModified: toLastModified(data.updatedAt ?? data.createdAt),
         changeFrequency: "weekly",
         priority: 0.9,

@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/dialog";
 import { HANOI_DISTRICTS } from "@/lib/constants";
 import {
+  DEAL_LEAD_SOURCES,
   DEAL_STAGES,
   RENEWAL_STATUSES,
   addMonthsIso,
@@ -32,6 +33,7 @@ import {
   roundCleanVnd,
   todayIsoVietnam,
   type CommissionInstallment,
+  type DealLeadSource,
   type DealRecord,
   type DealStage,
   type RenewalStatus,
@@ -59,6 +61,7 @@ interface DealFormDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   editingDeal?: DealRecord | null;
+  initialDraft?: Partial<DealRecord> | null;
   onSaved: () => void;
 }
 
@@ -133,6 +136,7 @@ export default function DealFormDialog({
   open,
   onOpenChange,
   editingDeal = null,
+  initialDraft = null,
   onSaved,
 }: DealFormDialogProps) {
   const { user } = useAuth();
@@ -184,6 +188,12 @@ export default function DealFormDialog({
   const [installments, setInstallments] = useState<CommissionInstallment[]>([]);
   const [renewalStatus, setRenewalStatus] = useState<RenewalStatus>("none");
   const [renewalNote, setRenewalNote] = useState("");
+  const [leadSource, setLeadSource] = useState<DealLeadSource>("organic");
+  const [utmCampaign, setUtmCampaign] = useState("");
+  const [utmSource, setUtmSource] = useState("");
+  const [utmMedium, setUtmMedium] = useState("");
+  const [sourceBookingId, setSourceBookingId] = useState("");
+  const [sourceBookingCollection, setSourceBookingCollection] = useState("");
   const [notes, setNotes] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -207,7 +217,9 @@ export default function DealFormDialog({
           })),
         );
       })
-      .catch(() => {});
+      .catch((err) => {
+        console.warn("DealFormDialog: failed to load CTV list:", err);
+      });
   }, [open, ctvList.length]);
 
   // Hydrate form when opened
@@ -274,7 +286,77 @@ export default function DealFormDialog({
       );
       setRenewalStatus(editingDeal.renewalStatus || "none");
       setRenewalNote(editingDeal.renewalNote || "");
+      setLeadSource(
+        editingDeal.leadSource || (dealHasCtv ? "ctv" : "organic"),
+      );
+      setUtmCampaign(editingDeal.utmCampaign || "");
+      setUtmSource(editingDeal.utmSource || "");
+      setUtmMedium(editingDeal.utmMedium || "");
+      setSourceBookingId(editingDeal.sourceBookingId || "");
+      setSourceBookingCollection(editingDeal.sourceBookingCollection || "");
       setNotes(editingDeal.notes || "");
+    } else if (initialDraft) {
+      const today = todayIsoVietnam();
+      const draftHasCtv = Boolean(initialDraft.ctvId || initialDraft.ctvName);
+      const rentNum =
+        Number(initialDraft.monthlyRent) > 0
+          ? Number(initialDraft.monthlyRent)
+          : 10_000_000;
+      const defaultSplit = draftHasCtv ? 50 : 0;
+      setStage(initialDraft.stage || "signed");
+      setApartmentId(initialDraft.apartmentId || "");
+      setApartmentCode(initialDraft.apartmentCode || "");
+      setApartmentTitle(initialDraft.apartmentTitle || "");
+      setDistrict(initialDraft.district || "");
+      setLandlordName(initialDraft.landlordName || "");
+      setLandlordPhone(initialDraft.landlordPhone || "");
+      setClientName(initialDraft.clientName || "");
+      setClientPhone(initialDraft.clientPhone || "");
+      setHasCtv(draftHasCtv);
+      setCtvId(initialDraft.ctvId || "");
+      setCtvName(initialDraft.ctvName || "");
+      setCtvPhone(initialDraft.ctvPhone || "");
+      setCtvBankName(initialDraft.ctvBankName || "");
+      setCtvBankAccountName(initialDraft.ctvBankAccountName || "");
+      setCtvBankAccountNumber(initialDraft.ctvBankAccountNumber || "");
+      setMonthlyRent(rentNum);
+      setLeaseStartDate(initialDraft.leaseStartDate || today);
+      setLeaseMonths(Number(initialDraft.leaseMonths) || 12);
+      setLeaseEndDate(
+        initialDraft.leaseEndDate ||
+          addMonthsIso(
+            initialDraft.leaseStartDate || today,
+            Number(initialDraft.leaseMonths) || 12,
+          ),
+      );
+      setPaymentCycleMonths(Number(initialDraft.paymentCycleMonths) || 3);
+      setCommissionCalcMode("percent");
+      setLandlordCommissionPercent(100);
+      setTotalLandlordCommission(rentNum);
+      setCtvSplitPercent(defaultSplit);
+      setQuickInstallmentCount(1);
+      setQuickIntervalMonths(3);
+      setInstallments(
+        generateCommissionInstallments({
+          totalLandlordCommission: rentNum,
+          ctvSplitPercent: defaultSplit,
+          hasCtv: draftHasCtv,
+          installmentCount: 1,
+          startDate: initialDraft.leaseStartDate || today,
+          intervalMonths: 3,
+        }),
+      );
+      setRenewalStatus("none");
+      setRenewalNote("");
+      setLeadSource(
+        initialDraft.leadSource || (draftHasCtv ? "ctv" : "organic"),
+      );
+      setUtmCampaign(initialDraft.utmCampaign || "");
+      setUtmSource(initialDraft.utmSource || "");
+      setUtmMedium(initialDraft.utmMedium || "");
+      setSourceBookingId(initialDraft.sourceBookingId || "");
+      setSourceBookingCollection(initialDraft.sourceBookingCollection || "");
+      setNotes(initialDraft.notes || "");
     } else {
       const today = todayIsoVietnam();
       setStage("signed");
@@ -316,9 +398,15 @@ export default function DealFormDialog({
       );
       setRenewalStatus("none");
       setRenewalNote("");
+      setLeadSource("ctv");
+      setUtmCampaign("");
+      setUtmSource("");
+      setUtmMedium("");
+      setSourceBookingId("");
+      setSourceBookingCollection("");
       setNotes("");
     }
-  }, [open, editingDeal]);
+  }, [open, editingDeal, initialDraft]);
 
   // Search apartments in inventory
   const searchInventory = useCallback(async () => {
@@ -510,6 +598,12 @@ export default function DealFormDialog({
         })),
         renewalStatus,
         renewalNote: renewalNote.trim(),
+        leadSource,
+        utmCampaign: utmCampaign.trim(),
+        utmSource: utmSource.trim(),
+        utmMedium: utmMedium.trim(),
+        sourceBookingId: sourceBookingId.trim(),
+        sourceBookingCollection: sourceBookingCollection.trim(),
         notes: notes.trim(),
       };
 
@@ -755,6 +849,49 @@ export default function DealFormDialog({
                   value={clientPhone}
                   onChange={(e) => setClientPhone(e.target.value)}
                   placeholder="09xx xxx xxx"
+                  className={inputClass}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-stone-700">
+                  Nguồn Lead (ROI)
+                </label>
+                <select
+                  value={leadSource}
+                  onChange={(e) => setLeadSource(e.target.value as DealLeadSource)}
+                  className={inputClass}
+                >
+                  {DEAL_LEAD_SOURCES.map((src) => (
+                    <option key={src.value} value={src.value}>
+                      {src.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-stone-700">
+                  Chiến dịch (UTM Campaign)
+                </label>
+                <input
+                  type="text"
+                  value={utmCampaign}
+                  onChange={(e) => setUtmCampaign(e.target.value)}
+                  placeholder="VD: tayho-studio-t12"
+                  className={inputClass}
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-stone-700">
+                  UTM Source
+                </label>
+                <input
+                  type="text"
+                  value={utmSource}
+                  onChange={(e) => setUtmSource(e.target.value)}
+                  placeholder="VD: facebook, google, tiktok"
                   className={inputClass}
                 />
               </div>

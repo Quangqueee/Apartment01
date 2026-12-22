@@ -40,7 +40,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
-import { formatViewingPhone, validateViewingSlots, viewingPreferencesLabel } from "@/lib/viewing-booking";
+import {
+  formatViewingPhone,
+  validateViewingSlots,
+  viewingPreferencesLabel,
+  type ViewingPreferences,
+} from "@/lib/viewing-booking";
 import { getPublicListingCode, getReadableListingCode } from "@/lib/source-code";
 import { resolveBookingApartmentHref } from "@/lib/site";
 import { ListingReference } from "@/components/listing-reference";
@@ -49,7 +54,10 @@ import { triggerTelegramEvent } from "@/lib/telegram-client";
 interface Booking {
   id: string;
   _collection?: string;
+  apartmentId: string;
   apartmentCode?: string;
+  apartmentInternalCode?: string;
+  apartmentPublicNumber?: number;
   apartmentLink?: string;
   clientName?: string;
   clientPhone?: string;
@@ -58,12 +66,18 @@ interface Booking {
   phone?: string;
   budget?: string;
   dateTime?: string;
+  confirmedDateTime?: string;
+  confirmedMode?: string;
+  assignedAdminId?: string;
+  assignedAdminName?: string;
+  confirmedByName?: string;
+  commissionSnapshot?: string;
+  viewingPreferences?: ViewingPreferences;
   notes?: string;
   adminNotes?: string;
   status: string;
   createdAt?: Timestamp;
-  updatedAt?: any;
-  [key: string]: any;
+  updatedAt?: Timestamp;
 }
 
 export default function BookingsManagementPage() {
@@ -275,11 +289,23 @@ export default function BookingsManagementPage() {
         ? `${editForm.bookingDate}T${editForm.bookingTime}`
         : editForm.bookingDate;
 
-      let payload: any = {
+      let payload: {
+        dateTime: string;
+        notes: string;
+        budget: string;
+        updatedAt: Timestamp;
+        viewingPreferences?: ViewingPreferences;
+        clientName?: string;
+        clientPhone?: string;
+        name?: string;
+        phone?: string;
+        consultationPrice: string;
+      } = {
         dateTime: finalDateTime,
         notes: editForm.notes,
         budget: editForm.budget,
         updatedAt: Timestamp.now(),
+        consultationPrice: editForm.consultationPrice,
         ...(selectedBooking.viewingPreferences ? { viewingPreferences: { ...selectedBooking.viewingPreferences, slots } } : {}),
       };
 
@@ -288,14 +314,12 @@ export default function BookingsManagementPage() {
           ...payload,
           clientName: editForm.clientName,
           clientPhone: editForm.clientPhone,
-          consultationPrice: editForm.consultationPrice,
         };
       } else {
         payload = {
           ...payload,
           name: editForm.name,
           phone: editForm.phone,
-          consultationPrice: editForm.consultationPrice,
         };
       }
 
@@ -447,7 +471,7 @@ export default function BookingsManagementPage() {
               <CalendarDays className="h-6 w-6 text-[#cda533] md:hidden" />
               {isCollaborator
                 ? "Quản lý lịch dẫn khách"
-                : "Quản lý lịch xem phòng"}
+                : "Quản lý lịch xem nhà"}
             </h1>
             <p className="text-gray-500 font-medium mt-1 text-sm md:text-base">
               Theo dõi trạng thái, lịch trình và phản hồi từ ban quản trị.
@@ -467,7 +491,7 @@ export default function BookingsManagementPage() {
                   : "text-gray-500 hover:text-gray-700",
               )}
             >
-              {isCollaborator ? "Lịch dẫn khách" : "Lịch xem phòng"}
+              {isCollaborator ? "Lịch dẫn khách" : "Lịch xem nhà"}
             </button>
             <button
               type="button"

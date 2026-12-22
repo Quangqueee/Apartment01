@@ -262,23 +262,31 @@ export async function POST(request: NextRequest) {
 
     const nowIso = new Date().toISOString();
 
-    // Loop Guard #2B: Chống trùng lặp eventId (idempotency ledger)
+    // Loop Guard #2B: Chống trùng lặp eventId nguyên tử bằng create()
     if (payload.eventId) {
       const safeEvtId = payload.eventId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 128);
       const evtRef = adminDb.doc(`partner_sync_events/evt_${safeEvtId}`);
-      const evtSnap = await evtRef.get();
-      if (evtSnap.exists) {
-        return NextResponse.json({
-          ok: true,
-          deduplicated: true,
-          receivedCount: 0,
+      try {
+        await evtRef.create({
+          originSiteId: payload.originSiteId,
+          processedAt: nowIso,
+          itemCount: payload.items.length,
         });
+      } catch (err: unknown) {
+        const code =
+          typeof err === "object" && err !== null && "code" in err
+            ? (err as { code?: unknown }).code
+            : undefined;
+        const msg = err instanceof Error ? err.message : "";
+        if (code === 6 || code === "already-exists" || msg.includes("ALREADY_EXISTS")) {
+          return NextResponse.json({
+            ok: true,
+            deduplicated: true,
+            receivedCount: 0,
+          });
+        }
+        throw err;
       }
-      await evtRef.set({
-        originSiteId: payload.originSiteId,
-        processedAt: nowIso,
-        itemCount: payload.items.length,
-      });
     }
 
     const matchedResults = await Promise.all(

@@ -34,6 +34,68 @@ type ApartmentListProps = {
 
 const PAGE_SIZE = 12;
 const MOBILE_SKELETON_COUNT = 4;
+const STATE_STORAGE_TTL_MS = 30 * 60 * 1000;
+
+type SavedListSnapshot = {
+  savedAt: number;
+  firstId: string;
+  loadedThrough: number;
+  currentPage: number;
+  scrollY: number;
+  extraPages: Record<number, Apartment[]>;
+};
+
+function getListStorageKey(): string {
+  if (typeof window === "undefined") return "";
+  return `hr_apt_list_v1:${window.location.pathname}${window.location.search}`;
+}
+
+function writeListSnapshot(
+  firstId: string,
+  loadedThrough: number,
+  currentPage: number,
+  pageItems: Record<number, Apartment[]>,
+  scrollY: number,
+) {
+  if (typeof window === "undefined" || !firstId) return;
+  if (loadedThrough <= 1 && currentPage <= 1 && scrollY < 100) return;
+  try {
+    const extraPages: Record<number, Apartment[]> = {};
+    for (let p = 2; p <= loadedThrough; p += 1) {
+      if (pageItems[p]?.length) extraPages[p] = pageItems[p];
+    }
+    const payload: SavedListSnapshot = {
+      savedAt: Date.now(),
+      firstId,
+      loadedThrough,
+      currentPage,
+      scrollY: Math.max(0, Math.round(scrollY)),
+      extraPages,
+    };
+    window.sessionStorage.setItem(getListStorageKey(), JSON.stringify(payload));
+  } catch {
+    // Ignore quota errors in private browsing
+  }
+}
+
+function readListSnapshot(firstId: string): SavedListSnapshot | null {
+  if (typeof window === "undefined" || !firstId) return null;
+  try {
+    const raw = window.sessionStorage.getItem(getListStorageKey());
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SavedListSnapshot;
+    if (
+      !parsed ||
+      parsed.firstId !== firstId ||
+      Date.now() - Number(parsed.savedAt || 0) > STATE_STORAGE_TTL_MS
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
 
 function subscribeMd(onChange: () => void) {
   const media = window.matchMedia("(min-width: 768px)");
@@ -101,7 +163,12 @@ export default function ApartmentList({
   const loadMoreTriggerRef = useRef<HTMLDivElement>(null);
   const gridMinHeightRef = useRef(0);
   const shouldSnapRef = useRef(false);
+  const pendingRestoreScrollRef = useRef<number | null>(null);
+  const loadedThroughRef = useRef(loadedThrough);
+  const currentPageRef = useRef(currentPage);
   pageItemsRef.current = pageItems;
+  loadedThroughRef.current = loadedThrough;
+  currentPageRef.current = currentPage;
 
   const totalPages = Math.max(1, Math.ceil(totalInitialResults / PAGE_SIZE));
 
@@ -115,6 +182,24 @@ export default function ApartmentList({
   useEffect(() => {
     generationRef.current += 1;
     inFlightRef.current.clear();
+    const firstId = initialApartments[0]?.id ?? "";
+    const restored = readListSnapshot(firstId);
+    if (restored && (restored.loadedThrough > 1 || restored.scrollY > 120)) {
+      const mergedMap: Record<number, Apartment[]> = {
+        1: initialApartments,
+        ...(restored.extraPages || {}),
+      };
+      pageItemsRef.current = mergedMap;
+      setPageItems(mergedMap);
+      setFavoriteOverrides({});
+      setLoadedThrough(Math.max(1, restored.loadedThrough));
+      setCurrentPage(Math.max(1, restored.currentPage));
+      setIsLoading(false);
+      if (restored.scrollY > 0) {
+        pendingRestoreScrollRef.current = restored.scrollY;
+      }
+      return;
+    }
     const initialMap: Record<number, Apartment[]> = { 1: initialApartments };
     pageItemsRef.current = initialMap;
     setPageItems(initialMap);
@@ -123,6 +208,40 @@ export default function ApartmentList({
     setLoadedThrough(1);
     setIsLoading(false);
   }, [initialApartments, totalInitialResults]);
+
+  // Lưu trạng thái "Xem thêm" + vị trí cuộn để khi bấm/vuốt Back trên mobile quay về đúng vị trí cũ
+  useEffect(() => {
+    const firstId = initialApartments[0]?.id ?? "";
+    if (!firstId) return;
+    if (loadedThrough > 1 || currentPage > 1) {
+      writeListSnapshot(
+        firstId,
+        loadedThrough,
+        currentPage,
+        pageItemsRef.current,
+        window.scrollY,
+      );
+    }
+  }, [initialApartments, loadedThrough, currentPage, pageItems]);
+
+  useEffect(() => {
+    const firstId = initialApartments[0]?.id ?? "";
+    if (!firstId) return;
+    const persistNow = () => {
+      writeListSnapshot(
+        firstId,
+        loadedThroughRef.current,
+        currentPageRef.current,
+        pageItemsRef.current,
+        window.scrollY,
+      );
+    };
+    window.addEventListener("pagehide", persistNow);
+    return () => {
+      persistNow();
+      window.removeEventListener("pagehide", persistNow);
+    };
+  }, [initialApartments]);
 
   const handleFavoriteToggle = useCallback(
     (apartmentId: string, isFavorited: boolean) => {
@@ -331,6 +450,21 @@ export default function ApartmentList({
   const latestBatchStartIndex = Math.max(0, (loadedThrough - 1) * PAGE_SIZE);
 
   useLayoutEffect(() => {
+    const targetY = pendingRestoreScrollRef.current;
+    if (targetY === null) return;
+    pendingRestoreScrollRef.current = null;
+    const rafId = window.requestAnimationFrame(() => {
+      window.scrollTo({ top: targetY, behavior: "auto" });
+      window.setTimeout(() => {
+        if (Math.abs(window.scrollY - targetY) > 80) {
+          window.scrollTo({ top: targetY, behavior: "auto" });
+        }
+      }, 120);
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [apartments]);
+
+  useLayoutEffect(() => {
     const grid = gridRef.current;
     if (!isDesktop || !grid) return;
     const height = grid.getBoundingClientRect().height;
@@ -350,6 +484,18 @@ export default function ApartmentList({
         <>
           <div
             ref={gridRef}
+            onClickCapture={() => {
+              const firstId = initialApartments[0]?.id ?? "";
+              if (firstId) {
+                writeListSnapshot(
+                  firstId,
+                  loadedThroughRef.current,
+                  currentPageRef.current,
+                  pageItemsRef.current,
+                  window.scrollY,
+                );
+              }
+            }}
             className="grid grid-cols-1 gap-6 overflow-x-hidden sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 xl:gap-8"
           >
             {apartments.map((apartment, index) => {
@@ -409,24 +555,28 @@ export default function ApartmentList({
           {totalPages > 1 ? (
             <nav
               aria-label="Phân trang danh sách căn hộ"
-              className="mt-12 hidden flex-wrap items-center justify-center gap-2 overflow-x-hidden md:flex"
+              className="mt-10 hidden flex-wrap items-center justify-center gap-2 overflow-x-hidden md:flex"
             >
               <button
                 type="button"
                 disabled={currentPage <= 1 || isLoading}
                 onClick={() => goToPage(currentPage - 1)}
+                aria-label="Trang trước"
                 className={cn(
-                  "inline-flex h-9 items-center gap-1 rounded-xl border px-3 text-sm font-semibold transition-colors",
+                  "inline-flex h-9 w-9 items-center justify-center rounded-full border text-sm font-semibold transition-all active:scale-95",
                   currentPage <= 1 || isLoading
-                    ? "cursor-not-allowed border-gray-100 text-gray-300"
-                    : "border-gray-200 text-gray-700 hover:border-[#cda533] hover:text-[#cda533]",
+                    ? "cursor-not-allowed border-stone-200/70 bg-stone-100 text-stone-300"
+                    : "border-stone-200 bg-white text-stone-700 shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:border-stone-400 hover:bg-stone-50",
                 )}
               >
-                <ChevronLeft className="h-4 w-4" /> Trước
+                <ChevronLeft className="h-4 w-4" />
               </button>
 
-              <span className="min-w-[7.5rem] px-2 text-center text-sm font-semibold text-gray-600">
-                Trang {currentPage} / {totalPages}
+              <span className="inline-flex h-9 min-w-[2.25rem] items-center justify-center rounded-full border border-[#1B3A2F] bg-[#1B3A2F] px-3 text-sm font-bold text-white shadow-[0_3px_10px_rgba(27,58,47,0.28)] tabular-nums">
+                {currentPage}
+              </span>
+              <span className="px-1 text-xs font-semibold text-stone-500 tabular-nums">
+                / {totalPages}
               </span>
 
               <button
@@ -438,19 +588,18 @@ export default function ApartmentList({
                     void fetchPage(currentPage + 1, { silent: true });
                   }
                 }}
+                aria-label="Trang sau"
                 className={cn(
-                  "inline-flex h-9 items-center gap-1 rounded-xl border px-3 text-sm font-semibold transition-colors",
+                  "inline-flex h-9 w-9 items-center justify-center rounded-full border text-sm font-semibold transition-all active:scale-95",
                   currentPage >= totalPages || isLoading
-                    ? "cursor-not-allowed border-gray-100 text-gray-300"
-                    : "border-gray-200 text-gray-700 hover:border-[#cda533] hover:text-[#cda533]",
+                    ? "cursor-not-allowed border-stone-200/70 bg-stone-100 text-stone-300"
+                    : "border-stone-200 bg-white text-stone-700 shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:border-stone-400 hover:bg-stone-50",
                 )}
               >
                 {isLoading ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
-                  <>
-                    Sau <ChevronRight className="h-4 w-4" />
-                  </>
+                  <ChevronRight className="h-4 w-4" />
                 )}
               </button>
             </nav>

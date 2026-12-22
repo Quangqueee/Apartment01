@@ -12,6 +12,7 @@ import { FirebaseApp } from "firebase/app";
 import { Firestore } from "firebase/firestore";
 import { Auth, User, onAuthStateChanged } from "firebase/auth";
 import { FirebaseErrorListener } from "@/components/FirebaseErrorListener";
+import { GA_MEASUREMENT_ID } from "@/lib/constants";
 
 import { firebaseApp, auth, db as firestore } from "./app";
 
@@ -50,8 +51,18 @@ export interface UserHookResult {
   userError: Error | null;
 }
 
-export const FirebaseContext = createContext<FirebaseContextState | undefined>(
-  undefined,
+const DEFAULT_FIREBASE_CONTEXT: FirebaseContextState = {
+  areServicesAvailable: !!(firebaseApp && firestore && auth),
+  firebaseApp: firebaseApp ?? null,
+  firestore: firestore ?? null,
+  auth: auth ?? null,
+  user: null,
+  isUserLoading: true,
+  userError: null,
+};
+
+export const FirebaseContext = createContext<FirebaseContextState>(
+  DEFAULT_FIREBASE_CONTEXT,
 );
 
 export const FirebaseProvider: React.FC<FirebaseProviderProps> = ({
@@ -98,7 +109,8 @@ export const FirebaseProvider: React.FC<FirebaseProviderProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!firebaseApp || typeof window === "undefined") return;
+    // Skip Firebase Analytics when @next/third-parties GoogleAnalytics already loads GA4 in RootLayout.
+    if (!firebaseApp || typeof window === "undefined" || GA_MEASUREMENT_ID) return;
     let cancelled = false;
     void import("firebase/analytics")
       .then(async ({ isSupported, getAnalytics }) => {
@@ -107,7 +119,9 @@ export const FirebaseProvider: React.FC<FirebaseProviderProps> = ({
           getAnalytics(firebaseApp);
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        console.warn("FirebaseProvider: Analytics initialization skipped:", err);
+      });
     return () => {
       cancelled = true;
     };
@@ -137,10 +151,6 @@ export const FirebaseProvider: React.FC<FirebaseProviderProps> = ({
 
 export const useFirebase = (): FirebaseServicesAndUser => {
   const context = useContext(FirebaseContext);
-
-  if (context === undefined) {
-    throw new Error("useFirebase must be used within a FirebaseProvider.");
-  }
 
   if (
     !context.areServicesAvailable ||

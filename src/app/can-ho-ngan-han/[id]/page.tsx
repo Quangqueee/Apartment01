@@ -16,8 +16,12 @@ type PageProps = {
   params: Promise<{ id: string }>;
 };
 
-// Luôn render động: lịch trống thay đổi liên tục theo booking.
-export const dynamic = "force-dynamic";
+// ISR 120s; lịch trống realtime tự cập nhật ở client trong ShortTermDetailClient.
+export const revalidate = 120;
+
+export function generateStaticParams() {
+  return [];
+}
 
 export async function generateMetadata({
   params,

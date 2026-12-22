@@ -1,5 +1,8 @@
 import type { Metadata, Viewport } from "next";
+import { Plus_Jakarta_Sans, Playfair_Display } from "next/font/google";
+import Script from "next/script";
 import { GoogleAnalytics, GoogleTagManager } from "@next/third-parties/google";
+import AttributionTracker from "@/components/attribution-tracker";
 import { ClientToaster } from "@/components/client-toaster";
 import { FirebaseClientProvider } from "@/firebase/client-provider";
 import "./globals.css";
@@ -12,7 +15,7 @@ import { JsonLd } from "@/components/json-ld";
 import { PwaHead } from "@/components/pwa-head";
 import { PwaOrientationLock } from "@/components/pwa-orientation-lock";
 import { cn } from "@/lib/utils";
-import { GA_MEASUREMENT_ID, GTM_ID } from "@/lib/constants";
+import { GA_MEASUREMENT_ID, GTM_ID, META_PIXEL_ID } from "@/lib/constants";
 import { SITE, SITE_PATHS, absoluteUrl } from "@/lib/site";
 import { buildOrganizationJsonLd } from "@/lib/structured-data";
 import {
@@ -133,11 +136,30 @@ export const viewport: Viewport = {
   colorScheme: "light",
 };
 
+const plusJakartaSans = Plus_Jakarta_Sans({
+  subsets: ["latin", "vietnamese"],
+  weight: ["400", "500", "600", "700", "800"],
+  variable: "--font-body",
+  display: "swap",
+});
+
+const playfairDisplay = Playfair_Display({
+  subsets: ["latin", "vietnamese"],
+  weight: ["600", "700"],
+  variable: "--font-headline",
+  display: "swap",
+});
+
 export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="vi" data-scroll-behavior="smooth" suppressHydrationWarning>
+    <html
+      lang="vi"
+      data-scroll-behavior="smooth"
+      suppressHydrationWarning
+      className={cn(plusJakartaSans.variable, playfairDisplay.variable)}
+    >
       <PwaHead />
       {GTM_ID ? <GoogleTagManager gtmId={GTM_ID} /> : null}
       <body
@@ -162,11 +184,17 @@ export default function RootLayout({
               <MobileNav />
               <PwaOrientationLock />
               <ClientToaster />
+              <AttributionTracker />
             </NavigationProgressProvider>
           </CompareProvider>
         </FirebaseClientProvider>
       </body>
       {GA_MEASUREMENT_ID ? <GoogleAnalytics gaId={GA_MEASUREMENT_ID} /> : null}
+      {META_PIXEL_ID ? (
+        <Script id="meta-pixel" strategy="afterInteractive">
+          {`!function(f,b,e,v,n,t,s){if(f.fbq)return;n=f.fbq=function(){n.callMethod?n.callMethod.apply(n,arguments):n.queue.push(arguments)};if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version='2.0';n.queue=[];t=b.createElement(e);t.async=!0;t.src=v;s=b.getElementsByTagName(e)[0];s.parentNode.insertBefore(t,s)}(window,document,'script','https://connect.facebook.net/en_US/fbevents.js');fbq('init',${JSON.stringify(META_PIXEL_ID)});fbq('track','PageView');`}
+        </Script>
+      ) : null}
     </html>
   );
 }

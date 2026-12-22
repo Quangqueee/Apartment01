@@ -15,25 +15,31 @@ import {
   writeBatch,
 } from "firebase/firestore";
 import { customerAccessApi, accessApi } from "@/lib/access-client";
-import { db } from "@/firebase";
+import { auth, db } from "@/firebase";
 import { toApartment } from "@/lib/apartment-mapper";
 import {
   mergeApartmentPrivateDocs,
   splitApartmentWritePayload,
 } from "@/lib/apartment-pii";
 import { createNotification, notifyAdmins } from "@/lib/notifications";
+import { revalidateApartmentCacheAction } from "@/app/actions";
 import { triggerTelegramEvent } from "@/lib/telegram-client";
 import { todayVietnamIso } from "@/lib/apartment-availability";
+import { buildApartmentPath } from "@/lib/apartment-url";
 import { ADMIN_PATH } from "@/lib/constants";
-import type { Apartment, SubmissionStatus } from "@/lib/types";
+import type { Apartment, SubmissionStatus, UserProfile } from "@/lib/types";
 
-function stampOf(value: any) {
-  if (!value) return null;
-  if (typeof value.seconds === "number") {
-    return { seconds: value.seconds, nanoseconds: value.nanoseconds || 0 };
+function stampOf(value: unknown): { seconds: number; nanoseconds: number } | null {
+  if (!value || typeof value !== "object") return null;
+  const candidate = value as { seconds?: unknown; nanoseconds?: unknown; toMillis?: () => number };
+  if (typeof candidate.seconds === "number") {
+    return {
+      seconds: candidate.seconds,
+      nanoseconds: typeof candidate.nanoseconds === "number" ? candidate.nanoseconds : 0,
+    };
   }
-  if (typeof value.toMillis === "function") {
-    const ms = value.toMillis() as number;
+  if (typeof candidate.toMillis === "function") {
+    const ms = candidate.toMillis();
     return {
       seconds: Math.floor(ms / 1000),
       nanoseconds: (ms % 1000) * 1e6,
@@ -178,6 +184,14 @@ export async function reviewApartmentSubmissionClient(
     batch.set(contactRef, contactDoc, { merge: true });
     batch.set(staffRef, staffDoc, { merge: true });
     await batch.commit();
+    const token = await auth.currentUser?.getIdToken();
+    if (token) {
+      await revalidateApartmentCacheAction(token, apartmentId).catch((err) => {
+        console.warn("revalidateApartmentCacheAction:", err);
+      });
+    } else {
+      console.warn("revalidateApartmentCacheAction skipped: missing auth token");
+    }
 
     if (apartment.landlordId) {
       await createNotification({
@@ -194,7 +208,12 @@ export async function reviewApartmentSubmissionClient(
         type: "submission_reviewed",
         link:
           decision === "published"
-            ? `/apartments/${apartmentId}`
+            ? buildApartmentPath({
+                id: apartmentId,
+                title: apartment.title,
+                district: apartment.district,
+                publicNumber: apartment.publicNumber,
+              })
             : "/submit-apartment",
       });
     }
@@ -240,7 +259,10 @@ export async function fetchPendingSubmissionsClient() {
 
 export async function fetchPartnersClient() {
   try { return await customerAccessApi('partners'); }
-  catch { return { error: 'Không thể tải danh sách đối tác.', partners: [] as any[] }; }
+  catch (err) {
+    console.warn("fetchPartnersClient:", err);
+    return { error: 'Không thể tải danh sách đối tác.', partners: [] as UserProfile[] };
+  }
 }
 
 export async function fetchLandlordApartmentStatsClient(landlordId: string) {
@@ -268,7 +290,10 @@ export async function fetchLandlordApartmentStatsClient(landlordId: string) {
 
 export async function fetchPartnerByIdClient(partnerId: string) {
   try { const result = await customerAccessApi('partners', { id: partnerId }); return { partner: result.partners[0] || null }; }
-  catch { return { error: 'Lỗi tải thông tin đối tác.', partner: null }; }
+  catch (err) {
+    console.warn("fetchPartnerByIdClient:", err);
+    return { error: 'Lỗi tải thông tin đối tác.', partner: null };
+  }
 }
 
 export async function fetchLandlordApartmentsClient(landlordId: string) {
@@ -309,7 +334,7 @@ export async function fetchLandlordApartmentsClient(landlordId: string) {
     return { apartments };
   } catch (error) {
     console.error("fetchLandlordApartmentsClient:", error);
-    return { error: "Không thể tải danh sách căn hộ.", apartments: [] as any[] };
+    return { error: "Không thể tải danh sách căn hộ.", apartments: [] as Apartment[] };
   }
 }
 
@@ -323,20 +348,29 @@ export async function terminatePartnershipClient(targetUid: string) {
     await Promise.all(
       snapshot.docs.map(async (apt) => {
         await Promise.all([
-          deleteDoc(doc(db, "apartments", apt.id, "private", "contact")).catch(() => {}),
-          deleteDoc(doc(db, "apartments", apt.id, "private", "staff")).catch(() => {}),
+          deleteDoc(doc(db, "apartments", apt.id, "private", "contact")).catch((err) => {
+            console.warn("terminatePartnershipClient private/contact:", err);
+          }),
+          deleteDoc(doc(db, "apartments", apt.id, "private", "staff")).catch((err) => {
+            console.warn("terminatePartnershipClient private/staff:", err);
+          }),
         ]);
         await deleteDoc(doc(db, "apartments", apt.id));
       }),
     );
-    await updateDoc(doc(db, "users", targetUid), {
+    await accessApi("role", {
+      uid: targetUid,
       role: "user",
-      landlordApprovalStatus: "rejected",
-      landlordRejectionReason:
-        "Hợp tác đã bị chấm dứt và thu hồi bởi Quản trị viên.",
-      landlordRequestData: deleteField(),
-      landlordRequestSubmittedAt: deleteField(),
+      approveLandlord: false,
     });
+    const token = await auth.currentUser?.getIdToken();
+    if (token) {
+      await revalidateApartmentCacheAction(token).catch((err) => {
+        console.warn("revalidateApartmentCacheAction:", err);
+      });
+    } else {
+      console.warn("revalidateApartmentCacheAction skipped: missing auth token");
+    }
     await createNotification({
       recipientId: targetUid,
       title: "Hợp tác đã bị chấm dứt",

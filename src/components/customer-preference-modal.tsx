@@ -22,7 +22,6 @@ import {
   ExternalLink,
   MapPin,
   Phone,
-  MessageCircle,
   SlidersHorizontal,
   User,
   Wallet,
@@ -32,6 +31,7 @@ import {
   FileText,
   Building2,
 } from "lucide-react";
+import { ZaloSvgIcon } from "@/components/icons/zalo-icon";
 
 export type CustomerPreferenceDetailTarget = {
   displayName: string;
@@ -170,7 +170,7 @@ export function CustomerPreferenceModal({
                           rel="noopener noreferrer"
                           className="inline-flex h-7 items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 text-xs font-semibold text-blue-700 hover:bg-blue-100"
                         >
-                          <MessageCircle className="h-3 w-3" />
+                          <ZaloSvgIcon size={14} className="shrink-0" />
                           Zalo
                         </a>
                       )}

@@ -364,11 +364,12 @@ test('GET /api/download-image blocks SSRF protocols, credentials, non-443 ports,
   }
 });
 
-test('buildSearchHref emits available=1 and tags independently of sort', () => {
+test('buildSearchHref emits available=now (normalizing 1/true) and tags independently of sort', () => {
   const { buildSearchHref } = load('src/lib/districts.ts');
 
   const href1 = buildSearchHref({ available: true });
-  assert.equal(href1, '/tim-kiem?available=1');
+  assert.equal(href1, '/tim-kiem?available=now');
+  assert.equal(buildSearchHref({ available: '1' }), '/tim-kiem?available=now');
 
   const href2 = buildSearchHref({ tags: 'pet_friendly' });
   assert.equal(href2, '/tim-kiem?tags=pet_friendly');
@@ -380,10 +381,10 @@ test('buildSearchHref emits available=1 and tags independently of sort', () => {
     sort: 'price-asc',
   });
   const params = new URL(href3, 'https://example.com').searchParams;
-  assert.equal(params.get('available'), '1');
+  assert.equal(params.get('available'), 'now');
   assert.equal(params.get('tags'), 'pet_friendly');
   assert.equal(params.get('sort'), 'price-asc');
-  assert.equal(params.get('district'), 'Tây Hồ');
+  assert.equal(params.get('district'), 'tay-ho');
 
   assert.equal(buildSearchHref({ available: false, tags: '' }), '/tim-kiem');
 });
@@ -420,6 +421,7 @@ test('PwaHead omits zoom-disabling viewport attributes; Header separates dropdow
   assert.match(headerHtml, /Sàn văn phòng<\/(?:div|p)><(?:div|p)\b[^>]*>Mặt bằng/);
 
   const forwardedCalls = [];
+  const iconStub = (props) => React.createElement('svg', props);
   const SearchResults = load('src/components/search-results.tsx', {
     '@/lib/data': {
       getCachedHomeApartments: async () => ({
@@ -452,7 +454,12 @@ test('PwaHead omits zoom-disabling viewport attributes; Header separates dropdow
     '@/components/sort-controls': { __esModule: true, default: stub },
     '@/components/search-sidebar': { __esModule: true, default: stub },
     '@/components/search-mobile-bar': { __esModule: true, default: stub },
+    '@/components/search-top-bar': { __esModule: true, default: stub },
+    '@/components/search-filter-tags': { __esModule: true, default: stub },
     '@/components/search-pagination': { __esModule: true, default: stub },
+    '@/components/custom-request-form': { __esModule: true, default: () => null },
+    '@/components/desktop-scroll-top': { __esModule: true, default: () => null },
+    'lucide-react': { BadgeCheck: iconStub },
     '@/components/apartment-card': {
       __esModule: true,
       default: ({ apartment }) => React.createElement('article', null, apartment.title),
@@ -469,28 +476,34 @@ test('PwaHead omits zoom-disabling viewport attributes; Header separates dropdow
   });
   assert.equal(forwardedCalls.length, 1, 'Filtered search must route through getCachedPublishedApartments');
   assert.equal(forwardedCalls[0][6], 'price-asc');
-  assert.equal(forwardedCalls[0][10], 'available');
+  assert.equal(forwardedCalls[0][10], 'now');
   assert.equal(forwardedCalls[0][11], 'pet_friendly');
 });
 
 test('Home page.tsx catches data fetch failures with safe fallback', async () => {
+  const iconStub = (props) => React.createElement('svg', props);
   const Home = load('src/app/page.tsx', {
     'next/link': { __esModule: true, default: ({ children, ...p }) => React.createElement('a', p, children) },
+    'lucide-react': { ArrowRight: iconStub, MoonStar: iconStub },
     '@/lib/data': {
-      getCachedHomeApartments: async () => {
+      getCachedFeaturedHomeApartments: async () => {
         throw new Error('Firestore quota exceeded');
       },
       getCachedFeaturedDistrictStats: async () => {
         throw new Error('Firestore quota exceeded');
       },
     },
+    '@/lib/seasonal-theme-server': {
+      getSeasonalThemeConfigServer: async () => null,
+    },
+    '@/lib/seasonal-theme': {
+      resolveActiveSeasonalTemplate: () => null,
+    },
     '@/components/header': { __esModule: true, default: () => React.createElement('header', null) },
     '@/components/footer': { __esModule: true, default: () => React.createElement('footer', null) },
-    '@/components/sort-controls': { __esModule: true, default: () => null },
-    '@/components/apartment-list': {
+    '@/components/apartment-card': {
       __esModule: true,
-      default: ({ initialApartments, totalInitialResults }) =>
-        React.createElement('div', { 'data-count': String(initialApartments.length), 'data-total': String(totalInitialResults) }),
+      default: ({ apartment }) => React.createElement('article', null, apartment.title),
     },
     '@/components/hero': {
       __esModule: true,
@@ -500,12 +513,19 @@ test('Home page.tsx catches data fetch failures with safe fallback', async () =>
       __esModule: true,
       default: ({ stats }) => React.createElement('div', { 'data-districts': stats.map((s) => s.name).join(',') }),
     },
+    '@/components/seasonal-theme-overlay': {
+      __esModule: true,
+      default: () => null,
+      SeasonalTopBanner: () => null,
+    },
+    '@/components/desktop-scroll-top': { __esModule: true, default: () => null },
     '@/app/about/page': { __esModule: true, default: () => null },
   }).default;
 
   const homeNode = await Home();
   const homeHtml = renderToStaticMarkup(homeNode);
-  assert.match(homeHtml, /Tìm thấy 0 căn hộ/);
+  assert.match(homeHtml, /Hiện chưa có căn hộ nổi bật/);
+  assert.match(homeHtml, /data-hero-total="0"/);
   assert.match(homeHtml, /Tây Hồ,Ba Đình,Đống Đa,Cầu Giấy/);
 });
 

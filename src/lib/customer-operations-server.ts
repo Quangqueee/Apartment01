@@ -1,28 +1,30 @@
 import { adminDb } from '@/firebase/admin-init';
 import { createHash } from 'node:crypto';
 import type { Transaction } from 'firebase-admin/firestore';
+import type { WorkBooking } from './booking-workflow';
 import { CUSTOMER_SOURCES, customerKey, extractPreferenceProfile, safeText, isoTime, stringIds, summarizePreferenceProfile, type OperationCustomer } from './customer-operations';
 
-type Source = { id: string; collection: string; data: Record<string, any>; createTime?: any };
+type Source = { id: string; collection: string; data: Record<string, unknown>; createTime?: unknown };
 // Freeze search membership without retaining names/phone/email search text in jobs.
 export function customerSearchVersion(row: OperationCustomer) {
   return createHash('sha256').update(JSON.stringify([row.displayName, row.email, row.phoneNumber, row.referralName])).digest('hex');
 }
-export function operationCustomer(source: Source, work: Record<string, any> = {}, permission: Record<string, any> = {}, cutoff: string | null = null): OperationCustomer {
+export function operationCustomer(source: Source, work: Record<string, unknown> = {}, permission: Record<string, unknown> = {}, cutoff: string | null = null): OperationCustomer {
   const d = source.data, profile = source.collection === 'users';
   // createTime is Firestore metadata, never the client-controlled createdAt field.
   const createdAt = isoTime(source.createTime), legacy = permission.legacy === true;
   const preferenceProfile = profile ? extractPreferenceProfile(d) : null;
   const rawNeeds = safeText(profile ? d.interests : source.collection === 'customerLeads' ? d.interests : d.budget);
+  const workStatus = safeText(work.status);
   return { key: customerKey(source.collection, source.id), collection: source.collection, id: source.id,
     displayName: safeText(profile || source.collection === 'customerLeads' ? d.displayName : d.clientName || d.name),
     email: profile ? safeText(d.email) : '', phoneNumber: safeText(profile || source.collection === 'customerLeads' ? d.phoneNumber : d.clientPhone || d.phone),
     ownerAdminId: safeText(d.ownerAdminId), createdByAdminId: safeText(d.createdByAdminId),
     referralCtvId: source.collection === 'ctv_bookings' && d.ctvId !== 'manual_entry' ? safeText(d.ctvId) : safeText(d.referralCtvId),
     referralName: safeText(d.ctvName), source: profile ? 'account' : source.collection === 'ctv_bookings' ? 'ctv' : source.collection === 'guest_consultations' ? 'guest' : 'manual',
-    assignedAdminId: safeText(work.assignedAdminId) || null, status: ['new', 'in_progress', 'contacted', 'completed', 'cancelled'].includes(work.status) ? work.status : 'untracked',
+    assignedAdminId: safeText(work.assignedAdminId) || null, status: ['new', 'in_progress', 'contacted', 'completed', 'cancelled'].includes(workStatus) ? workStatus : 'untracked',
     careNotes: safeText(work.careNotes),
-    revision: Number.isSafeInteger(work.revision) && work.revision >= 0 ? work.revision : 0,
+    revision: typeof work.revision === 'number' && Number.isSafeInteger(work.revision) && work.revision >= 0 ? work.revision : 0,
     age: legacy ? 'legacy' : cutoff && createdAt && createdAt > cutoff ? 'new' : 'unknown',
     legacy, adminReaders: stringIds(permission.adminReaders), createdAt, updatedAt: isoTime(work.updatedAt || d.updatedAt), bookingKeys: [],
     needs: profile ? summarizePreferenceProfile(preferenceProfile, rawNeeds) : rawNeeds,
@@ -70,7 +72,20 @@ export async function loadOperationCustomers(tx: Transaction) {
     rows.push(row);
   }
   for (const row of rows) if (row.collection === 'users') row.bookingKeys = linked.get(row.id) || [];
-  return { rows, profiles, bookings: sources.slice(1, 4).flatMap((s, i) => s.docs.map(d => ({ id: d.id, collection: CUSTOMER_SOURCES[i + 1], ...d.data() }))),
+  const bookings: Array<WorkBooking & { reminderCount?: number }> = sources
+    .slice(1, 4)
+    .flatMap((s, i) =>
+      s.docs.map((d) => {
+        const data = d.data() || {};
+        return {
+          ...data,
+          id: d.id,
+          collection: CUSTOMER_SOURCES[i + 1],
+          status: safeText(data.status),
+        } as WorkBooking & { reminderCount?: number };
+      }),
+    );
+  return { rows, profiles, bookings,
     baselineReady: baseline.data()?.status === 'complete' };
 }
 export function visibleCustomer(row: OperationCustomer, staff: boolean, uid: string) {

@@ -29,7 +29,7 @@ export function parseCustomerKey(key: string) {
 }
 export function safeText(value: unknown) { return typeof value === 'string' ? value : ''; }
 export function stringIds(value: unknown): string[] { return Array.isArray(value) ? [...new Set(value.filter((v): v is string => typeof v === 'string'))] : []; }
-export function extractPreferenceProfile(data: Record<string, any> | null | undefined): CustomerPreferenceProfile | null {
+export function extractPreferenceProfile(data: Record<string, unknown> | null | undefined): CustomerPreferenceProfile | null {
   if (!data || typeof data !== 'object') return null;
   const legacyDistricts = safeText(data.preferredDistrict)
     .split(',')
@@ -70,8 +70,18 @@ export function summarizePreferenceProfile(profile?: CustomerPreferenceProfile |
   if (extra && !parts.includes(extra)) parts.push(extra);
   return parts.join(' · ');
 }
-export function isoTime(value: any): string | null {
-  const millis = typeof value?.toMillis === 'function' ? value.toMillis() : typeof value?.seconds === 'number' ? value.seconds * 1000 : typeof value === 'string' ? Date.parse(value) : NaN;
+export function isoTime(value: unknown): string | null {
+  let millis = NaN;
+  if (typeof value === 'string') {
+    millis = Date.parse(value);
+  } else if (value && typeof value === 'object') {
+    const ts = value as { toMillis?: () => number; seconds?: number };
+    if (typeof ts.toMillis === 'function') {
+      millis = ts.toMillis();
+    } else if (typeof ts.seconds === 'number') {
+      millis = ts.seconds * 1000;
+    }
+  }
   return Number.isFinite(millis) && Number.isFinite(new Date(millis).getTime()) ? new Date(millis).toISOString() : null;
 }
 export function customerMatches(c: OperationCustomer, f: CustomerFilters) {

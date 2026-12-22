@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { adminDb } from "@/firebase/admin-init";
+import { authErrorResponse, requireAdmin } from "@/lib/server-auth";
 import { fetchApartmentPrivateMapsServer } from "@/lib/apartment-pii-server";
 import { getApartmentAvailabilityStatus } from "@/lib/apartment-availability";
 import { normalizeApartmentCategory } from "@/lib/constants";
@@ -10,22 +11,14 @@ import {
 import type { RoomType } from "@/lib/types";
 
 const CACHE_TTL_MS = 180_000;
-const ACTOR_CACHE_TTL_MS = 5 * 60_000;
 
 type TelesaleAptCacheEntry = {
   expiresAt: number;
   items: TelesaleApartmentItem[];
 };
 
-type CachedActorEntry = {
-  expiresAt: number;
-  role: string;
-  displayName: string;
-};
-
 const globalStore = globalThis as typeof globalThis & {
   __hrTelesaleAptCache?: TelesaleAptCacheEntry;
-  __hrTelesaleActorCache?: Map<string, CachedActorEntry>;
 };
 
 export interface TelesaleActor {
@@ -37,74 +30,22 @@ export interface TelesaleActor {
 export async function requireTelesaleAdmin(
   request: NextRequest,
 ): Promise<TelesaleActor | { error: NextResponse }> {
-  const bearer = request.headers.get("authorization");
-  if (!bearer?.startsWith("Bearer ")) {
-    return {
-      error: NextResponse.json({ error: "Vui lòng đăng nhập." }, { status: 401 }),
-    };
-  }
-
-  let uid: string;
   try {
-    // Check signature locally (<1ms) instead of calling Google Auth revocation endpoint on every click
-    uid = (await adminAuth.verifyIdToken(bearer.slice(7), false)).uid;
-  } catch {
+    const actor = await requireAdmin(
+      request,
+      "Chỉ Admin hoặc Giám đốc mới có quyền truy cập Telesale.",
+    );
     return {
-      error: NextResponse.json(
-        { error: "Phiên đăng nhập không hợp lệ." },
-        { status: 401 },
-      ),
+      uid: actor.uid,
+      role: actor.role,
+      displayName:
+        actor.displayName || (actor.role === "director" ? "Giám đốc" : "Admin"),
     };
+  } catch (error) {
+    const authErr = authErrorResponse(error);
+    if (authErr) return { error: authErr };
+    throw error;
   }
-
-  const nowMs = Date.now();
-  const actorMap =
-    globalStore.__hrTelesaleActorCache ||
-    (globalStore.__hrTelesaleActorCache = new Map());
-  const cachedActor = actorMap.get(uid);
-  if (cachedActor && cachedActor.expiresAt > nowMs) {
-    if (cachedActor.role !== "admin" && cachedActor.role !== "director") {
-      return {
-        error: NextResponse.json(
-          { error: "Chỉ Admin hoặc Giám đốc mới có quyền truy cập Telesale." },
-          { status: 403 },
-        ),
-      };
-    }
-    return {
-      uid,
-      role: cachedActor.role,
-      displayName: cachedActor.displayName,
-    };
-  }
-
-  const userSnap = await adminDb.doc(`users/${uid}`).get();
-  const userData = userSnap.data() || {};
-  const role = String(userData.role || "").toLowerCase();
-  const displayName = String(
-    userData.displayName || userData.email || (role === "director" ? "Giám đốc" : "Admin"),
-  );
-
-  actorMap.set(uid, {
-    expiresAt: nowMs + ACTOR_CACHE_TTL_MS,
-    role,
-    displayName,
-  });
-
-  if (role !== "admin" && role !== "director") {
-    return {
-      error: NextResponse.json(
-        { error: "Chỉ Admin hoặc Giám đốc mới có quyền truy cập Telesale." },
-        { status: 403 },
-      ),
-    };
-  }
-
-  return {
-    uid,
-    role,
-    displayName,
-  };
 }
 
 function toMillis(value: unknown): number | null {

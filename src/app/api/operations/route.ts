@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { FieldValue } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { adminAuth, adminDb } from '@/firebase/admin-init';
-import { customerCanRead, customerCanProcess, customerMatches, parseCustomerKey, safeText, stringIds, CUSTOMER_STATUSES, CUSTOMER_STATUS_LABELS, type OperationCustomer } from '@/lib/customer-operations';
+import { customerCanRead, customerCanProcess, customerMatches, parseCustomerKey, safeText, stringIds, CUSTOMER_STATUSES, CUSTOMER_STATUS_LABELS } from '@/lib/customer-operations';
 import { loadOperationCustomers, readOperationCustomer, visibleCustomer, visibilityPath, customerSearchVersion } from '@/lib/customer-operations-server';
 import { bookingSlot, closedBooking, workDate, workLoad } from '@/lib/booking-workflow';
 import { ADMIN_PATH } from '@/lib/constants';
@@ -46,7 +46,10 @@ export async function POST(request: NextRequest) {
     try { actorUid = (await adminAuth.verifyIdToken(authorization.slice(7), true)).uid; }
     catch { throw new AccessError(401, 'Phiên đăng nhập không hợp lệ.'); }
     const input = bodySchema.parse(await request.json()), actorRef = adminDb.doc(`users/${actorUid}`);
-    const role = (await actorRef.get()).data()?.role;
+    const actorSnap = await actorRef.get();
+    const actorData = actorSnap.data();
+    if (actorData?.disabled === true) deny();
+    const role = actorData?.role;
     if (!['admin', 'director', 'agent'].includes(role)) deny();
     const isAgent = role === 'agent';
     const staff = role === 'admin' || role === 'director';
@@ -67,10 +70,15 @@ export async function POST(request: NextRequest) {
     }
     if (input.action === 'work-update') {
       await adminDb.runTransaction(async tx => {
-        const [actor, customer, allUsers] = await Promise.all([
+        const [actor, customer, managerSnaps] = await Promise.all([
           tx.get(actorRef),
           readOperationCustomer(tx, input.key),
-          isAgent ? tx.get(adminDb.collection('users')) : Promise.resolve(null),
+          isAgent
+            ? Promise.all([
+                tx.get(adminDb.collection('users').where('role', '==', 'admin')),
+                tx.get(adminDb.collection('users').where('role', '==', 'director')),
+              ])
+            : Promise.resolve(null),
         ]);
         if (actor.data()?.role !== role || !customer || !customerCanProcess(customer.row, role, actorUid)) deny();
         if (customer.row.revision !== input.revision) throw new AccessError(409, 'Tiến độ hoặc phân công đã đổi. Tải lại khách hàng.');
@@ -83,11 +91,17 @@ export async function POST(request: NextRequest) {
           revision: input.revision + 1,
           updatedAt: FieldValue.serverTimestamp(),
         });
-        if (isAgent && allUsers) {
+        if (isAgent && managerSnaps) {
           const actorName = safeText(actor.data()?.displayName) || safeText(actor.data()?.email) || 'CTV dẫn khách';
           const statusLabel = CUSTOMER_STATUS_LABELS[input.status] || input.status;
           const statusChanged = customer.row.status !== input.status;
-          const managers = allUsers.docs.filter(u => ['admin', 'director'].includes(u.data().role) && u.id !== actorUid);
+          const combinedManagers = [...managerSnaps[0].docs, ...managerSnaps[1].docs];
+          const managers = combinedManagers.filter(
+            (u, idx) =>
+              u.id !== actorUid &&
+              ['admin', 'director'].includes(String(u.data()?.role || '')) &&
+              combinedManagers.findIndex((other) => other.id === u.id) === idx,
+          );
           for (const mgr of managers) {
             tx.set(adminDb.collection('notifications').doc(), {
               recipientId: mgr.id,
@@ -142,7 +156,7 @@ export async function POST(request: NextRequest) {
         const validTargetRoles = job!.operation === 'assign' ? ['admin', 'director', 'agent'] : ['admin', 'director'];
         if (job!.operation !== 'revoke' && admins.some(s => !validTargetRoles.includes(s.data()?.role))) throw new AccessError(400, job!.operation === 'assign' ? 'Chỉ giao việc cho Admin hoặc Nhân viên dẫn khách đang hoạt động.' : 'Chỉ chọn Admin nội bộ đang hoạt động.');
         const changes: { key: string; before: unknown; after: unknown }[] = [];
-        const writes: { path: string; data: Record<string, any> }[] = [];
+        const writes: { path: string; data: Record<string, unknown> }[] = [];
         for (let i = 0; i < customers.length; i++) {
           const item = customers[i], entry = entries[i];
           if (!item || job!.filters && !customerMatches(item.row, job!.filters)) throw new AccessError(409, 'Có khách không còn phù hợp phạm vi đã xác nhận. Tải lại trước khi tiếp tục.');
@@ -218,7 +232,7 @@ export async function POST(request: NextRequest) {
       const ctvNames = new Map(state.profiles.filter(s => ['collaborator', 'agent'].includes(s.data().role)).map(s => [s.id, safeText(s.data().displayName) || s.id]));
       for (const c of state.rows) if (c.referralCtvId) c.referralName = ctvNames.get(c.referralCtvId) || c.referralName;
       if (input.action === 'dashboard') {
-        const bookings = state.bookings as any[], today = workDate();
+        const bookings = state.bookings, today = workDate();
         if (isAgent) {
           const myCustomers = state.rows.filter(c => c.assignedAdminId === actorUid);
           const myBookings = bookings.filter(b => b.assignedAdminId === actorUid);

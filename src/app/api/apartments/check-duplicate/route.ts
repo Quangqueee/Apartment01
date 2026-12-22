@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { adminAuth, adminDb } from "@/firebase/admin-init";
+import { adminDb } from "@/firebase/admin-init";
+import { ServerAuthError, requireActor } from "@/lib/server-auth";
 import { maskPublicAddressInText } from "@/lib/seo-content-cleaner";
 import {
   findDuplicateApartments,
@@ -33,19 +34,7 @@ const checkSchema = z.object({
 
 export async function POST(request: NextRequest) {
   try {
-    const bearer = request.headers.get("authorization");
-    if (!bearer?.startsWith("Bearer ")) {
-      return NextResponse.json({ error: "Vui lòng đăng nhập." }, { status: 401 });
-    }
-    let uid: string;
-    try {
-      uid = (await adminAuth.verifyIdToken(bearer.slice(7), true)).uid;
-    } catch {
-      return NextResponse.json(
-        { error: "Phiên đăng nhập không hợp lệ." },
-        { status: 401 },
-      );
-    }
+    const actor = await requireActor(request);
 
     const body = checkSchema.parse(await request.json());
     const numericPrice = Number(body.price);
@@ -63,9 +52,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ matches: [] });
     }
 
-    const userSnap = await adminDb.doc(`users/${uid}`).get();
-    const role = String(userSnap.data()?.role || "").toLowerCase();
-    const canSeeInternal = role === "admin" || role === "director";
+    const canSeeInternal = actor.role === "admin" || actor.role === "director";
 
     const candidateMap = new Map<string, ExistingApartmentLite>();
 
@@ -98,14 +85,13 @@ export async function POST(request: NextRequest) {
                 if (!apt) continue;
                 candidateMap.set(
                   apt.id,
-                  toDuplicateLiteCandidate(
-                    apt.id,
-                    apt as unknown as Record<string, unknown>,
-                  ),
+                  toDuplicateLiteCandidate(apt.id, { ...apt }),
                 );
               }
             })
-            .catch(() => {}),
+            .catch((err) => {
+              console.warn("check-duplicate sourceCode query failed:", err);
+            }),
         );
       }
     }
@@ -121,7 +107,9 @@ export async function POST(request: NextRequest) {
               }
             });
           })
-          .catch(() => {}),
+          .catch((err) => {
+            console.warn("check-duplicate district query failed:", err);
+          }),
       );
     }
 
@@ -172,6 +160,12 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ matches: safeMatches });
   } catch (error) {
+    if (error instanceof ServerAuthError) {
+      return NextResponse.json(
+        { error: error.message, matches: [] },
+        { status: error.status },
+      );
+    }
     if (error instanceof z.ZodError) {
       return NextResponse.json({ matches: [] });
     }

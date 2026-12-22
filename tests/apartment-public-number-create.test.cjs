@@ -3,8 +3,10 @@ const assert = require('node:assert/strict');
 const load = require('./load-typescript.cjs');
 
 const records = new Map();
+const revalidatedIds = [];
 beforeEach(() => {
   records.clear();
+  revalidatedIds.length = 0;
   records.set('listingCounters/apartments', { last: 1303 });
   records.set('users/admin', { role: 'admin' });
   records.set('users/landlord', { role: 'landlord' });
@@ -29,9 +31,11 @@ const db = {
 };
 const { POST } = load('src/app/api/apartments/create/route.ts', {
   'next/server': { NextResponse: { json: (body, options = {}) => ({ status: options.status || 200, json: async () => body }) } },
+  'next/cache': { revalidateTag: () => {}, revalidatePath: () => {} },
   'firebase-admin/firestore': { FieldValue: { serverTimestamp: () => 'timestamp' } },
   '@/firebase/admin-init': { adminDb: db, adminAuth: { verifyIdToken: async token => ({ uid: token }) } },
   '@/lib/utils': { generateSearchKeywords: value => [value] },
+  '@/lib/apartment-cache': { revalidateApartmentListings: async (apartmentId) => { revalidatedIds.push(apartmentId); } },
 });
 const id = '704a969a-bd89-45c5-af15-6e7c601e650e';
 const common = { title: 'Căn A', roomType: 'studio', district: 'Tây Hồ', area: 35, price: 8,
@@ -51,9 +55,11 @@ test('admin creation allocates the next public number and retry does not increme
   assert.equal(records.get(`apartments/${id}/private/contact`).landlordPhoneNumber, '0812442111');
   assert.equal(records.get(`apartments/${id}`).publicNumber, 1304);
   assert.equal(records.get('listingCounters/apartments').last, 1304);
+  assert.deepEqual(revalidatedIds, [id]);
   const retry = await call(adminInput);
   assert.equal((await retry.json()).created, false);
   assert.equal(records.get('listingCounters/apartments').last, 1304);
+  assert.deepEqual(revalidatedIds, [id]);
 });
 
 test('landlord creation keeps source code private and uses the same sequence', async () => {

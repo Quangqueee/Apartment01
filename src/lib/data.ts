@@ -15,28 +15,46 @@ import {
   endBefore,
   limitToLast,
   Query,
+  QueryConstraint,
   DocumentData,
   Timestamp,
   getCountFromServer,
   arrayUnion,
   arrayRemove,
 } from "firebase/firestore";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { unstable_cache } from "next/cache";
 import { firestore } from "@/firebase/server-init";
 import { adminDb } from "@/firebase/admin-init";
-import { Apartment, ApartmentCategory, Favorite, FeatureTag, UserProfile } from "./types";
+import { Apartment, ApartmentCategory, Favorite, FeatureTag, MapApartmentPin, MapPinStatusTone, UserProfile } from "./types";
+import { buildApartmentSlug } from "./apartment-url";
+import { isPreciseInternalGeo } from "./hanoi-geo";
+import { getPublicListingCode } from "./source-code";
 import {
   planApartmentTextSearch,
-  matchesAllSearchTokens,
   scoreApartmentSearchMatch,
 } from "./utils";
 import { isPriceInRange, parsePriceRange } from "./price-range";
-import { APARTMENTS_CACHE_TAG } from "./apartment-cache-tag";
+import { APARTMENTS_CACHE_TAG, MAP_PINS_CACHE_TAG } from "./apartment-cache-tag";
 import { LISTING_REVALIDATE } from "./cache-policy";
 import { mergeFavoriteIds, normalizeFavoriteIds } from "./favorites";
-import { toApartment, toApartmentCardPayload } from "./apartment-mapper";
-import { getApartmentAvailabilityStatus } from "./apartment-availability";
+import {
+  toApartment,
+  toApartmentCardPayload,
+  toPublicApartment,
+} from "./apartment-mapper";
+import {
+  fetchApartmentPrivateMapsServer,
+} from "./apartment-pii-server";
+import {
+  getApartmentAvailabilityStatus,
+  getAvailabilitySortRank,
+  matchesAvailabilityFilter,
+  normalizeAvailabilityFilter,
+} from "./apartment-availability";
 import { APARTMENT_CATEGORIES, normalizeApartmentCategory } from "./constants";
+import { computeDistrictRoomMedians, type DistrictRoomMedianStat } from "./district-median";
+import { parseDistrictParam } from "./districts";
 
 export { toApartment } from "./apartment-mapper";
 
@@ -48,13 +66,49 @@ function getApartmentRecencySeconds(
   return Math.max(created, updated);
 }
 
+function compareApartmentsBySort(
+  a: Apartment,
+  b: Apartment,
+  sortBy: string,
+  nowMs: number = Date.now(),
+): number {
+  if (sortBy === "price-asc") {
+    return (
+      (a.price || 0) - (b.price || 0) ||
+      getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a)
+    );
+  }
+  if (sortBy === "price-desc") {
+    return (
+      (b.price || 0) - (a.price || 0) ||
+      getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a)
+    );
+  }
+  if (sortBy === "available") {
+    const rankA = getAvailabilitySortRank(a, nowMs);
+    const rankB = getAvailabilitySortRank(b, nowMs);
+    if (rankA.tier !== rankB.tier) return rankA.tier - rankB.tier;
+    if (rankA.dateMs !== rankB.dateMs) return rankA.dateMs - rankB.dateMs;
+  }
+  return getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a);
+}
+
 function getSearchRelevanceTier(score: number): number {
   if (score >= 180) return 3; // khớp chính xác mã nguồn / HR / ID / SĐT
   if (score >= 40) return 2; // khớp chính trên tiêu đề / địa chỉ / quận / loại phòng / hạng mục
   return 1; // khớp phụ trong mô tả
 }
 
-const FEATURED_DISTRICTS = ["Tây Hồ", "Ba Đình", "Đống Đa", "Cầu Giấy"] as const;
+export const HOME_INNER_DISTRICTS = [
+  "Đống Đa",
+  "Thanh Xuân",
+  "Ba Đình",
+  "Cầu Giấy",
+  "Hai Bà Trưng",
+  "Tây Hồ",
+  "Hoàn Kiếm",
+  "Nam Từ Liêm",
+] as const;
 
 const apartmentsCollection = collection(firestore, "apartments");
 const usersCollection = collection(firestore, "users");
@@ -64,10 +118,84 @@ export const toFavorite = (docSnap: DocumentData): Favorite => {
   return { id: docSnap.id, addedAt: data.addedAt }
 }
 
+type PublicSearchPoolEntry = {
+  apt: Apartment;
+  rawTitle: string;
+  address: string;
+  sourceCode: string;
+  commission?: number | string;
+};
+
+const PUBLIC_SEARCH_POOL_TTL_MS = 5 * 60 * 1000;
+const globalSearchPoolStore = globalThis as typeof globalThis & {
+  __hrPublicSearchPool?: { fetchedAt: number; items: PublicSearchPoolEntry[] } | null;
+  __hrPublicSearchPoolInflight?: Promise<PublicSearchPoolEntry[]> | null;
+};
+
+// Cache danh sách tìm kiếm trên RAM server (5 phút, xóa ngay khi revalidateApartmentListings):
+// đối chiếu ngầm với rawTitle + address thật giống Admin (hỗ trợ địa chỉ "/" như 285/53/19 Đội Cấn)
+// nhưng chỉ trả về bản publicDoc sạch (không lộ PII, không cho tìm theo SĐT/mã nguồn nội bộ).
+async function getCachedPublicSearchPool(): Promise<PublicSearchPoolEntry[]> {
+  const now = Date.now();
+  const cached = globalSearchPoolStore.__hrPublicSearchPool;
+  if (cached && now - cached.fetchedAt < PUBLIC_SEARCH_POOL_TTL_MS) {
+    return cached.items;
+  }
+  if (globalSearchPoolStore.__hrPublicSearchPoolInflight) {
+    return globalSearchPoolStore.__hrPublicSearchPoolInflight;
+  }
+
+  const inflight = (async () => {
+    const [aptSnap, { contactMap, staffMap }] = await Promise.all([
+      adminDb
+        .collection("apartments")
+        .where("submissionStatus", "==", "published")
+        .get(),
+      fetchApartmentPrivateMapsServer("apartments"),
+    ]);
+
+    const items: PublicSearchPoolEntry[] = aptSnap.docs.map((docSnap) => {
+      const apt = toApartment(docSnap as unknown as Record<string, unknown>);
+      const contact = contactMap.get(docSnap.id);
+      const staff = staffMap.get(docSnap.id);
+      const address =
+        typeof contact?.address === "string" ? contact.address.trim() : "";
+      const rawTitle =
+        typeof staff?.rawTitle === "string" ? staff.rawTitle.trim() : "";
+      const sourceCode =
+        typeof staff?.sourceCode === "string"
+          ? staff.sourceCode.trim()
+          : apt.sourceCode || "";
+      const commission =
+        staff?.commission !== undefined && staff?.commission !== null
+          ? (staff.commission as number | string)
+          : apt.commission;
+      return { apt, rawTitle, address, sourceCode, commission };
+    });
+
+    globalSearchPoolStore.__hrPublicSearchPool = {
+      fetchedAt: Date.now(),
+      items,
+    };
+    return items;
+  })();
+
+  globalSearchPoolStore.__hrPublicSearchPoolInflight = inflight;
+  try {
+    return await inflight;
+  } finally {
+    if (globalSearchPoolStore.__hrPublicSearchPoolInflight === inflight) {
+      globalSearchPoolStore.__hrPublicSearchPoolInflight = null;
+    }
+  }
+}
+
 export async function getApartments(
   options: {
     query?: string;
+    /** @deprecated Dùng `districts`. Giữ tương thích ngược. */
     district?: string;
+    districts?: string[];
     category?: string;
     priceRange?: string;
     roomType?: string;
@@ -86,6 +214,7 @@ export async function getApartments(
   const {
     query: searchQuery,
     district,
+    districts,
     category,
     priceRange,
     roomType,
@@ -100,7 +229,7 @@ export async function getApartments(
     totalHint,
   } = options;
 
-  let whereClauses: any[] = [];
+  const whereClauses: QueryConstraint[] = [];
 
   // Chỉ hiển thị công khai các tin đã published. Yêu cầu chạy
   // backfillSubmissionStatusAction() một lần trước khi filter này lên production,
@@ -108,13 +237,12 @@ export async function getApartments(
   // dùng toán tử so sánh (==) trên field đó.
   whereClauses.push(where("submissionStatus", "==", "published"));
 
-  // Multi-select filter: "district"/"roomType" trên URL có thể là chuỗi nhiều giá trị
-  // phân tách bằng dấu phẩy (vd: "Ba Đình,Tây Hồ") -> parse thành mảng, trim khoảng
-  // trắng thừa và loại bỏ phần tử rỗng trước khi đưa vào query.
-  const districtArray =
-    district && district !== "all"
-      ? district.split(",").map((d) => d.trim()).filter(Boolean)
-      : [];
+  // Multi-select filter: chuẩn hóa cả mảng `districts` và chuỗi `district` cũ (slug/tên, dấu phẩy).
+  const districtArray = parseDistrictParam([
+    ...(districts ?? []),
+    ...(district ? [district] : []),
+  ]);
+  const districtSet = districtArray.length > 0 ? new Set(districtArray) : null;
   const roomTypeArray =
     roomType && roomType !== "all"
       ? roomType.split(",").map((r) => r.trim()).filter(Boolean)
@@ -126,7 +254,15 @@ export async function getApartments(
   const matchesCategory = (apt: Apartment) =>
     categoryArray.length === 0 ||
     categoryArray.includes(normalizeApartmentCategory(apt.category));
-  const onlyAvailable = availability === "available" || sortBy === "available";
+  const nowMs = Date.now();
+  const availabilityFilter = normalizeAvailabilityFilter(availability);
+  const isFilteringAvailability = availabilityFilter !== "any";
+  const sortByAvailabilityDate =
+    sortBy === "available" ||
+    (isFilteringAvailability &&
+      sortBy !== "price-asc" &&
+      sortBy !== "price-desc");
+  const effectiveSort = sortByAvailabilityDate ? "available" : sortBy;
   const tagsArray = (
     Array.isArray(tags)
       ? tags
@@ -137,52 +273,82 @@ export async function getApartments(
     .map((t) => t.trim())
     .filter((t) => t && t !== "all");
   const matchesAvailability = (apt: Apartment) =>
-    !onlyAvailable || getApartmentAvailabilityStatus(apt).state === "available";
+    matchesAvailabilityFilter(apt, availabilityFilter, nowMs);
   const matchesTags = (apt: Apartment) =>
     tagsArray.length === 0 ||
     tagsArray.every(
       (tag) => Array.isArray(apt.tags) && apt.tags.includes(tag as FeatureTag),
     );
 
-  // Firestore giới hạn toán tử 'in' tối đa 30 giá trị/query — chặn sớm thay vì
-  // tự ý chia nhỏ thành nhiều query (cần bàn thêm nếu gặp trường hợp này).
-  if (districtArray.length > 30 || roomTypeArray.length > 30) {
-    throw new Error(
-      "Số lượng giá trị lọc (district/roomType) vượt quá giới hạn 30 của toán tử Firestore 'in'. Cần thiết kế lại truy vấn (ví dụ chia nhỏ thành nhiều query) trước khi tiếp tục.",
+  // Firestore giới hạn tổng tích disjunctions của các toán tử 'in' tối đa 30/query.
+  // Đẩy tối đa các bộ lọc vừa ngưỡng xuống Firestore; phần vượt ngưỡng lọc in-memory để không lỗi.
+  let disjunctionBudget = 1;
+  const tryReserveDisjunction = (count: number) => {
+    if (count <= 0) return false;
+    if (count === 1) return true;
+    if (disjunctionBudget * count <= 30) {
+      disjunctionBudget *= count;
+      return true;
+    }
+    return false;
+  };
+
+  const pushDistrictToFirestore = tryReserveDisjunction(districtArray.length);
+  const pushRoomTypeToFirestore = tryReserveDisjunction(roomTypeArray.length);
+  const pushCategoryToFirestore = tryReserveDisjunction(categoryArray.length);
+
+  if (pushDistrictToFirestore) {
+    whereClauses.push(
+      districtArray.length === 1
+        ? where("district", "==", districtArray[0])
+        : where("district", "in", districtArray),
+    );
+  }
+  if (pushRoomTypeToFirestore) {
+    whereClauses.push(
+      roomTypeArray.length === 1
+        ? where("roomType", "==", roomTypeArray[0])
+        : where("roomType", "in", roomTypeArray),
+    );
+  }
+  if (pushCategoryToFirestore) {
+    whereClauses.push(
+      categoryArray.length === 1
+        ? where("category", "==", categoryArray[0])
+        : where("category", "in", categoryArray),
     );
   }
 
-  // Đổi so khớp tuyệt đối (==) sang "nằm trong mảng" (in) để hỗ trợ multi-select.
-  // Mảng rỗng (không lọc) -> không thêm whereClause, giữ nguyên hành vi lấy tất cả.
-  if (districtArray.length > 0) {
-    whereClauses.push(where("district", "in", districtArray));
-  }
+  const hasInMemoryOnlyFilter =
+    (districtArray.length > 0 && !pushDistrictToFirestore) ||
+    (roomTypeArray.length > 0 && !pushRoomTypeToFirestore) ||
+    (categoryArray.length > 0 && !pushCategoryToFirestore);
 
-  if (roomTypeArray.length > 0) {
-    whereClauses.push(where("roomType", "in", roomTypeArray));
-  }
+  const parsedPriceRange =
+    priceRange && priceRange !== "all" ? parsePriceRange(priceRange) : null;
 
-  // Dùng composite index Firestore trực tiếp cho `category` để chỉ đọc đúng `pageSize` doc/trang
-  // kể cả khi dữ liệu tăng lên hàng chục nghìn căn. Nếu tổ hợp disjunction vượt giới hạn 30 của
-  // Firestore (nhiều quận × nhiều loại phòng × nhiều hạng mục), tự động chuyển sang lọc trên ứng dụng.
-  const disjunctionCount =
-    Math.max(1, districtArray.length) *
-    Math.max(1, roomTypeArray.length) *
-    (categoryArray.length > 1 ? categoryArray.length : 1);
-  const pushCategoryToFirestore =
-    categoryArray.length === 1 ||
-    (categoryArray.length > 1 && disjunctionCount <= 30);
-
-  if (pushCategoryToFirestore) {
-    if (categoryArray.length === 1) {
-      whereClauses.push(where("category", "==", categoryArray[0]));
-    } else {
-      whereClauses.push(where("category", "in", categoryArray));
+  const matchesAllFiltersInMemory = (apt: Apartment) => {
+    if (districtSet && !districtSet.has(apt.district)) {
+      return false;
     }
-  }
+    if (roomTypeArray.length > 0 && !roomTypeArray.includes(apt.roomType)) {
+      return false;
+    }
+    if (!matchesCategory(apt)) {
+      return false;
+    }
+    if (parsedPriceRange && !isPriceInRange(apt.price, parsedPriceRange)) {
+      return false;
+    }
+    if (!matchesAvailability(apt) || !matchesTags(apt)) {
+      return false;
+    }
+    return true;
+  };
 
-  const numericCode = /^(?:HR[- ]?|#)?0*(\d{1,12})$/i.exec(searchQuery?.trim() || "")?.[1];
-  const isExplicitPublicCode = /^(?:HR[- ]?|#)\d{1,12}$/i.test(searchQuery?.trim() || "");
+  const trimmedQuery = searchQuery?.trim() || "";
+  const numericCode = /^(?:HR[- ]?|#)?0*(\d{1,12})$/i.exec(trimmedQuery)?.[1];
+  const isExplicitPublicCode = /^(?:HR[- ]?|#)\d{1,12}$/i.test(trimmedQuery);
   if (numericCode && isExplicitPublicCode) {
     try {
       const matches = await adminDb.collection("apartments").where("publicNumber", "==", Number(numericCode)).limit(2).get();
@@ -190,13 +356,7 @@ export async function getApartments(
         const found = await getDoc(doc(firestore, "apartments", matches.docs[0].id));
         if (found.exists()) {
           const apartment = toApartment(found);
-          const price = priceRange && priceRange !== "all" ? parsePriceRange(priceRange) : null;
-          const match = (!districtArray.length || districtArray.includes(apartment.district))
-            && (!roomTypeArray.length || roomTypeArray.includes(apartment.roomType))
-            && matchesCategory(apartment)
-            && (!price || isPriceInRange(apartment.price, price))
-            && matchesAvailability(apartment)
-            && matchesTags(apartment);
+          const match = matchesAllFiltersInMemory(apartment);
           return { apartments: match && page <= 1 ? [apartment] : [], totalResults: match ? 1 : 0, nextCursor: null };
         }
       }
@@ -204,19 +364,13 @@ export async function getApartments(
     return { apartments: [], totalResults: 0, nextCursor: null };
   }
 
-  const publicCodeId = /^HR-([A-Za-z0-9_-]{1,128})$/i.exec(searchQuery?.trim() || "")?.[1];
+  const publicCodeId = /^HR-([A-Za-z0-9_-]{1,128})$/i.exec(trimmedQuery)?.[1];
   if (publicCodeId) {
     try {
       const found = await getDoc(doc(firestore, "apartments", publicCodeId));
       if (found.exists() && found.data().submissionStatus === "published") {
         const apartment = toApartment(found);
-        const price = priceRange && priceRange !== "all" ? parsePriceRange(priceRange) : null;
-        const matches = (!districtArray.length || districtArray.includes(apartment.district))
-          && (!roomTypeArray.length || roomTypeArray.includes(apartment.roomType))
-          && matchesCategory(apartment)
-          && (!price || isPriceInRange(apartment.price, price))
-          && matchesAvailability(apartment)
-          && matchesTags(apartment);
+        const matches = matchesAllFiltersInMemory(apartment);
         return { apartments: matches && page <= 1 ? [apartment] : [], totalResults: matches ? 1 : 0, nextCursor: null };
       }
     } catch (error) { console.error("Public listing code lookup failed:", error); }
@@ -301,28 +455,6 @@ export async function getApartments(
     };
   };
 
-  const parsedPriceRange =
-    priceRange && priceRange !== "all" ? parsePriceRange(priceRange) : null;
-
-  const matchesAllFiltersInMemory = (apt: Apartment) => {
-    if (districtArray.length > 0 && !districtArray.includes(apt.district)) {
-      return false;
-    }
-    if (roomTypeArray.length > 0 && !roomTypeArray.includes(apt.roomType)) {
-      return false;
-    }
-    if (!matchesCategory(apt)) {
-      return false;
-    }
-    if (parsedPriceRange && !isPriceInRange(apt.price, parsedPriceRange)) {
-      return false;
-    }
-    if (!matchesAvailability(apt) || !matchesTags(apt)) {
-      return false;
-    }
-    return true;
-  };
-
   const fallbackQueryAndFilter = async (): Promise<{
     apartments: Apartment[];
     totalResults: number;
@@ -362,84 +494,48 @@ export async function getApartments(
         const tierDiff =
           getSearchRelevanceTier(b.score) - getSearchRelevanceTier(a.score);
         if (tierDiff !== 0) return tierDiff;
+        if (sortByAvailabilityDate) {
+          const availDiff = compareApartmentsBySort(a.apt, b.apt, "available", nowMs);
+          if (availDiff !== 0) return availDiff;
+        }
         const recencyDiff =
           getApartmentRecencySeconds(b.apt) - getApartmentRecencySeconds(a.apt);
         if (recencyDiff !== 0) return recencyDiff;
         return b.score - a.score;
       });
       matched = scored.map((entry) => entry.apt);
-    } else if (sortBy === "price-asc") {
-      matched.sort(
-        (a, b) =>
-          (a.price || 0) - (b.price || 0) ||
-          getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
-      );
-    } else if (sortBy === "price-desc") {
-      matched.sort(
-        (a, b) =>
-          (b.price || 0) - (a.price || 0) ||
-          getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
-      );
     } else {
-      matched.sort(
-        (a, b) => getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
-      );
+      matched.sort((a, b) => compareApartmentsBySort(a, b, effectiveSort, nowMs));
     }
     return paginateSlice(matched, matched.length);
   };
 
-  // Tìm kiếm từ khóa thông minh:
-  // 1) Dùng anchor token để truy vấn nhanh trên searchKeywords.
-  // 2) Nếu ít kết quả (do gõ prefix, tìm theo hạng mục/loại phòng/tiện ích/mô tả), quét fallback
-  //    có giới hạn và xếp hạng theo độ liên quan (relevance score).
+  // Tìm kiếm từ khóa chính xác giống Admin trên RAM cache server:
+  // đối chiếu rawTitle + address thật (không bỏ sót địa chỉ "/" như 285/53/19 Đội Cấn dù publicTitle đã che),
+  // không cho tìm bằng SĐT chủ nhà hoặc mã nguồn nội bộ, và luôn trả về bản publicDoc sạch.
   if (searchPlan) {
-    const SEARCH_CANDIDATE_CAP = 500;
-    const BROAD_FALLBACK_CAP = 1000;
     try {
-      const anchorSnapshots = await Promise.all(
-        searchPlan.firestoreValues.map((value) =>
-          getDocs(query(buildSortedQuery(value), limit(SEARCH_CANDIDATE_CAP))),
-        ),
-      );
-      const byId = new Map<string, Apartment>();
-      for (const snapshot of anchorSnapshots) {
-        for (const docSnap of snapshot.docs) {
-          if (!byId.has(docSnap.id)) {
-            byId.set(docSnap.id, toApartment(docSnap));
-          }
-        }
-      }
+      const pool = await getCachedPublicSearchPool();
+      const scored: Array<{ apt: Apartment; score: number }> = [];
 
-      const rankCandidates = (pool: Apartment[]) =>
-        pool
-          .filter(matchesCategory)
-          .filter(matchesAvailability)
-          .filter(matchesTags)
-          .map((apt) => ({
-            apt,
-            score: scoreApartmentSearchMatch(
-              apt,
-              searchPlan.meaningfulTokens,
-              [],
-              searchPlan.normalizedPhrase,
-              searchPlan.rawQuery,
-            ),
-          }))
-          .filter((entry) => entry.score > 0);
-
-      let scored = rankCandidates([...byId.values()]);
-
-      // Fallback thông minh khi từ khóa là prefix, tiện ích (pet/view hồ), hạng mục hoặc nằm trong mô tả
-      if (scored.length < 3) {
-        const broadSnap = await getDocs(
-          query(buildSortedQuery(undefined), limit(BROAD_FALLBACK_CAP)),
+      for (const entry of pool) {
+        if (!matchesAllFiltersInMemory(entry.apt)) continue;
+        const score = scoreApartmentSearchMatch(
+          {
+            ...entry.apt,
+            title: entry.rawTitle || entry.apt.title,
+            address: entry.address,
+            sourceCode: undefined,
+            landlordPhoneNumber: undefined,
+          },
+          searchPlan.meaningfulTokens,
+          entry.rawTitle && entry.rawTitle !== entry.apt.title
+            ? [entry.apt.title]
+            : [],
+          searchPlan.normalizedPhrase,
+          searchPlan.rawQuery,
         );
-        for (const docSnap of broadSnap.docs) {
-          if (!byId.has(docSnap.id)) {
-            byId.set(docSnap.id, toApartment(docSnap));
-          }
-        }
-        scored = rankCandidates([...byId.values()]);
+        if (score > 0) scored.push({ apt: entry.apt, score });
       }
 
       scored.sort((a, b) => {
@@ -458,6 +554,10 @@ export async function getApartments(
         const tierDiff =
           getSearchRelevanceTier(b.score) - getSearchRelevanceTier(a.score);
         if (tierDiff !== 0) return tierDiff;
+        if (sortByAvailabilityDate) {
+          const availDiff = compareApartmentsBySort(a.apt, b.apt, "available", nowMs);
+          if (availDiff !== 0) return availDiff;
+        }
         const recencyDiff =
           getApartmentRecencySeconds(b.apt) - getApartmentRecencySeconds(a.apt);
         if (recencyDiff !== 0) return recencyDiff;
@@ -477,8 +577,39 @@ export async function getApartments(
     }
   }
 
-  // Fallback lọc hạng mục trên ứng dụng chỉ khi chọn nhiều hạng mục kết hợp quá giới hạn 30 disjunction của Firestore
-  if (categoryArray.length > 0 && !pushCategoryToFirestore) {
+  // Fallback lọc trên ứng dụng khi tổ hợp district × roomType × category vượt giới hạn 30 disjunction của Firestore
+  if (hasInMemoryOnlyFilter) {
+    try {
+      const snapshot = await getDocs(buildSortedQuery());
+      const matched = snapshot.docs
+        .map(toApartment)
+        .filter(matchesAllFiltersInMemory);
+      if (
+        sortBy === "price-asc" ||
+        sortBy === "price-desc" ||
+        isFilteringAvailability ||
+        sortBy === "available" ||
+        tagsArray.length > 0 ||
+        isFilteringPrice
+      ) {
+        matched.sort((a, b) =>
+          compareApartmentsBySort(a, b, effectiveSort, nowMs),
+        );
+      }
+      return paginateSlice(matched, matched.length);
+    } catch (error) {
+      console.error("In-memory filtered apartment query failed, using fallback:", error);
+      try {
+        return await fallbackQueryAndFilter();
+      } catch (fallbackErr) {
+        console.warn("In-memory filtered apartment fallback query failed:", fallbackErr);
+        return { apartments: [], totalResults: 0, nextCursor: null };
+      }
+    }
+  }
+
+  // Lọc theo mốc ngày trống (now / 1m / 2m / 3m), sắp xếp theo ngày trống sớm nhất, hoặc theo tag tiện ích
+  if (isFilteringAvailability || sortBy === "available" || tagsArray.length > 0) {
     try {
       const snapshot = await getDocs(buildSortedQuery());
       const matched = snapshot.docs
@@ -488,66 +619,8 @@ export async function getApartments(
             matchesCategory(apt) &&
             matchesAvailability(apt) &&
             matchesTags(apt),
-        );
-      if (sortBy === "price-asc") {
-        matched.sort(
-          (a, b) =>
-            (a.price || 0) - (b.price || 0) ||
-            getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
-        );
-      } else if (sortBy === "price-desc") {
-        matched.sort(
-          (a, b) =>
-            (b.price || 0) - (a.price || 0) ||
-            getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
-        );
-      } else if (
-        onlyAvailable ||
-        tagsArray.length > 0 ||
-        (isFilteringPrice && sortBy !== "price-asc" && sortBy !== "price-desc")
-      ) {
-        matched.sort(
-          (a, b) => getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
-        );
-      }
-      return paginateSlice(matched, matched.length);
-    } catch (error) {
-      console.error("Category-filtered apartment query failed, using fallback:", error);
-      try {
-        return await fallbackQueryAndFilter();
-      } catch {
-        return { apartments: [], totalResults: 0, nextCursor: null };
-      }
-    }
-  }
-
-  // Lọc các căn "Đang trống" hoặc theo tag tiện ích (pet_friendly, lake_view) độc lập với sortBy
-  if (onlyAvailable || tagsArray.length > 0) {
-    try {
-      const snapshot = await getDocs(query(buildSortedQuery(), limit(2000)));
-      const matched = snapshot.docs
-        .map(toApartment)
-        .filter(
-          (apt) =>
-            matchesCategory(apt) &&
-            matchesAvailability(apt) &&
-            matchesTags(apt),
         )
-        .sort((a, b) => {
-          if (sortBy === "price-asc") {
-            return (
-              (a.price || 0) - (b.price || 0) ||
-              getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a)
-            );
-          }
-          if (sortBy === "price-desc") {
-            return (
-              (b.price || 0) - (a.price || 0) ||
-              getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a)
-            );
-          }
-          return getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a);
-        });
+        .sort((a, b) => compareApartmentsBySort(a, b, effectiveSort, nowMs));
       return paginateSlice(matched, matched.length);
     } catch (error) {
       console.error("Availability/tag-filtered apartment query failed, using fallback:", error);
@@ -558,7 +631,7 @@ export async function getApartments(
   // Khi lọc theo khoảng giá nhưng giữ sắp xếp "Mới nhất", ưu tiên căn có ngày cập nhật mới hơn lên trước
   if (isFilteringPrice && sortBy !== "price-asc" && sortBy !== "price-desc") {
     try {
-      const snapshot = await getDocs(query(buildSortedQuery(), limit(1500)));
+      const snapshot = await getDocs(buildSortedQuery());
       const matched = snapshot.docs
         .map(toApartment)
         .filter(matchesCategory)
@@ -747,6 +820,61 @@ export const getCachedHomeApartments = unstable_cache(
   { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
 );
 
+/**
+ * 12 căn hộ nổi bật trên Trang chủ:
+ * ưu tiên các căn được Admin gắn `isFeatured = true` (mới nhất lên đầu),
+ * nếu chưa đủ 12 căn thì tự bù thêm căn mới nhất từ `getCachedHomeApartments`.
+ */
+export const getCachedFeaturedHomeApartments = unstable_cache(
+  async () => {
+    const [home, featuredSnap] = await Promise.all([
+      getCachedHomeApartments(),
+      adminDb
+        .collection("apartments")
+        .where("isFeatured", "==", true)
+        .limit(40)
+        .get()
+        .catch((err) => {
+          console.warn("getCachedFeaturedHomeApartments:", err);
+          return null;
+        }),
+    ]);
+
+    const featured = (featuredSnap?.docs ?? [])
+      .map((d) => toApartment(d as unknown as Record<string, unknown>))
+      .filter((apt) => apt.submissionStatus === "published")
+      .sort((a, b) => getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a))
+      .map(toApartmentCardPayload);
+
+    const nowMs = Date.now();
+    const seen = new Set<string>();
+    const deduped: Apartment[] = [];
+    for (const apt of [...featured, ...home.apartments]) {
+      if (seen.has(apt.id)) continue;
+      seen.add(apt.id);
+      deduped.push(apt);
+    }
+
+    // Ưu tiên căn đang trống (available) mới nhất lên đầu lưới Trang chủ
+    const combined = deduped
+      .sort((a, b) => {
+        const aAvail = getApartmentAvailabilityStatus(a, nowMs).state === "available" ? 0 : 1;
+        const bAvail = getApartmentAvailabilityStatus(b, nowMs).state === "available" ? 0 : 1;
+        if (aAvail !== bAvail) return aAvail - bAvail;
+        return getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a);
+      })
+      .slice(0, 12);
+
+    return cloneListingPage({
+      apartments: combined,
+      totalResults: home.totalResults,
+      nextCursor: null,
+    });
+  },
+  ["home-featured-apartments-v2"],
+  { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
+);
+
 /** Cache từng trang chủ (lọc mặc định). Count lấy từ getCachedHomeApartments — không đưa vào cache key. */
 export const getCachedHomeApartmentsPage = unstable_cache(
   async (page: number, pageSize: number) => {
@@ -803,7 +931,7 @@ export const getCachedPublishedApartments = unstable_cache(
       apartments: result.apartments.map(toApartmentCardPayload),
     });
   },
-  ["published-apartments-v5"],
+  ["published-apartments-v7"],
   { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
 );
 
@@ -847,21 +975,60 @@ export const getCachedLoadMoreApartments = unstable_cache(
       nextCursor: result.nextCursor,
     });
   },
-  ["apartments-load-more-v3"],
+  ["apartments-load-more-v4"],
   { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
 );
 
 export const getCachedFeaturedDistrictStats = unstable_cache(
   async () => {
     const stats = await Promise.all(
-      FEATURED_DISTRICTS.map(async (name) => ({
-        name,
-        count: await getPublishedCountByDistrict(name),
-      })),
+      HOME_INNER_DISTRICTS.map(async (name) => {
+        try {
+          const snap = await adminDb
+            .collection("apartments")
+            .where("submissionStatus", "==", "published")
+            .where("district", "==", name)
+            .count()
+            .get();
+          return { name, count: snap.data().count };
+        } catch (err) {
+          console.warn(`getCachedFeaturedDistrictStats admin fallback (${name}):`, err);
+          return { name, count: await getPublishedCountByDistrict(name) };
+        }
+      }),
     );
     return stats;
   },
-  ["featured-district-stats-v3"],
+  ["featured-district-stats-v4"],
+  { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
+);
+
+/** Tính giá thuê trung vị theo loại căn (Studio, 1N1K, 2N1K) cho từng quận — chỉ trả số khi >= 5 căn đang mở. */
+export const getCachedDistrictPricingStats = unstable_cache(
+  async (district: string): Promise<DistrictRoomMedianStat[]> => {
+    try {
+      const snap = await adminDb
+        .collection("apartments")
+        .where("submissionStatus", "==", "published")
+        .where("district", "==", district)
+        .select("roomType", "price", "status", "submissionStatus")
+        .get();
+      const rows = snap.docs.map((docSnap) => {
+        const d = docSnap.data() as Record<string, unknown>;
+        return {
+          roomType: typeof d.roomType === "string" ? d.roomType : "",
+          price: typeof d.price === "number" ? d.price : 0,
+          status: d.status === "rented" ? ("rented" as const) : ("available" as const),
+          submissionStatus: "published" as const,
+        };
+      });
+      return computeDistrictRoomMedians(rows);
+    } catch (err) {
+      console.warn(`getCachedDistrictPricingStats (${district}):`, err);
+      return computeDistrictRoomMedians([]);
+    }
+  },
+  ["district-pricing-medians-v1"],
   { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
 );
 
@@ -903,6 +1070,51 @@ export async function getApartmentById(id: string): Promise<Apartment | null> {
   } catch (error) {
     console.error("Error fetching apartment by ID:", error);
   }
+  return null;
+}
+
+/**
+ * Đọc căn hộ công khai qua Admin SDK (SSR/ISR):
+ * - Chỉ trả về tin có `submissionStatus === 'published'`.
+ * - Luôn lọc qua `toPublicApartment` để không lộ PII.
+ * - KHÔNG nuốt lỗi hạ tầng (quota/timeout/kết nối) để Next.js ra error.tsx (HTTP 500) thay vì cache 404.
+ */
+export async function getPublicApartmentById(id: string): Promise<Apartment | null> {
+  if (typeof id !== "string") return null;
+  const trimmedId = id.trim();
+  if (!trimmedId) return null;
+
+  const docSnap = await adminDb.collection("apartments").doc(trimmedId).get();
+  if (!docSnap.exists) return null;
+
+  const apt = toApartment(docSnap);
+  if (apt.submissionStatus !== "published") return null;
+
+  return toPublicApartment(apt);
+}
+
+/**
+ * Tra cứu căn hộ công khai theo `publicNumber` qua Admin SDK (single-field index mặc định).
+ * Chỉ trả về tin `published` và đã lọc PII; lỗi hạ tầng throw ra error.tsx (HTTP 500).
+ */
+export async function getPublicApartmentByPublicNumber(
+  publicNumber: number,
+): Promise<Apartment | null> {
+  if (!Number.isSafeInteger(publicNumber) || publicNumber <= 0) return null;
+
+  const snap = await adminDb
+    .collection("apartments")
+    .where("publicNumber", "==", publicNumber)
+    .limit(5)
+    .get();
+
+  for (const docSnap of snap.docs) {
+    const apt = toApartment(docSnap);
+    if (apt.submissionStatus === "published") {
+      return toPublicApartment(apt);
+    }
+  }
+
   return null;
 }
 
@@ -1020,16 +1232,13 @@ export async function getRelatedApartments(currentApartment: Apartment): Promise
   if (!currentApartment || !currentApartment.district) return [];
 
   try {
-    // Query public phải ràng buộc submissionStatus == published.
-    // Nếu không, rules list từ chối cả query (trong quận còn tin pending).
-    const q = query(
-      apartmentsCollection,
-      where("submissionStatus", "==", "published"),
-      where("district", "==", currentApartment.district),
-      limit(24),
-    );
-
-    const snapshot = await getDocs(q);
+    // Đọc bằng Admin SDK để tránh lỗi rules trên SSR; vẫn bắt buộc lọc submissionStatus == published.
+    const snapshot = await adminDb
+      .collection("apartments")
+      .where("submissionStatus", "==", "published")
+      .where("district", "==", currentApartment.district)
+      .limit(24)
+      .get();
     const fetched: Apartment[] = [];
 
     snapshot.forEach((docSnap) => {
@@ -1039,36 +1248,55 @@ export async function getRelatedApartments(currentApartment: Apartment): Promise
       fetched.push(apt);
     });
 
-    const currentPrice = currentApartment.price;
-    const priceLimit = Math.max(currentPrice * 0.3, 3);
-
-    let filtered = fetched.filter((apt) => {
-      const priceDiff = Math.abs(apt.price - currentPrice);
-      return priceDiff <= priceLimit;
-    });
-
-    if (filtered.length < 4) {
-      const relaxedLimit = priceLimit * 1.5;
-      filtered = fetched.filter((apt) => {
-        const priceDiff = Math.abs(apt.price - currentPrice);
-        return priceDiff <= relaxedLimit;
-      });
-    }
-
     const isRented = (apt: Apartment) =>
       apt.status === "rented" ||
       getApartmentAvailabilityStatus(apt).state === "rented";
 
-    const nonRented = filtered.filter((apt) => !isRented(apt));
-    const candidatePool = nonRented.length >= 4 ? nonRented : filtered;
+    const currentPrice = Number(currentApartment.price) || 0;
+    const nonRentedAll = fetched.filter((apt) => !isRented(apt));
+
+    const filterWithinRatio = (
+      pool: Apartment[],
+      ratio: number,
+    ): Apartment[] => {
+      if (currentPrice <= 0) return pool;
+      const tolerance = currentPrice * ratio;
+      return pool.filter(
+        (apt) => Math.abs(apt.price - currentPrice) <= tolerance,
+      );
+    };
+
+    const strict15Pool = filterWithinRatio(nonRentedAll, 0.15);
+    let candidatePool = strict15Pool;
+
+    if (candidatePool.length < 4) {
+      candidatePool = filterWithinRatio(nonRentedAll, 0.3);
+    }
+    if (candidatePool.length < 4) {
+      candidatePool = filterWithinRatio(nonRentedAll, 0.45);
+    }
+    if (candidatePool.length < 4) {
+      candidatePool = nonRentedAll;
+    }
+    if (candidatePool.length < 2) {
+      candidatePool = fetched;
+    }
+
+    const strictPriceLimit =
+      currentPrice > 0 ? Math.max(currentPrice * 0.15, 1) : 3;
+    const scoreLimit = currentPrice > 0 ? Math.max(currentPrice * 0.45, 3) : 3;
 
     const scored = candidatePool.map((apt) => {
       let score = 0;
 
+      const priceDiff = Math.abs(apt.price - currentPrice);
+      if (currentPrice <= 0 || priceDiff <= strictPriceLimit) {
+        score += 4;
+      }
+
       if (apt.roomType === currentApartment.roomType) score += 5;
 
-      const priceDiff = Math.abs(apt.price - currentPrice);
-      const priceScore = Math.max(0, 3 - (priceDiff / priceLimit) * 3);
+      const priceScore = Math.max(0, 3 - (priceDiff / scoreLimit) * 3);
       score += priceScore;
 
       return { ...apt, score, rented: isRented(apt) };
@@ -1078,7 +1306,7 @@ export async function getRelatedApartments(currentApartment: Apartment): Promise
       (a, b) => Number(a.rented) - Number(b.rented) || b.score - a.score,
     );
 
-    const result = scored.slice(0, 8).map((apt) => {
+    const result = scored.slice(0, 6).map((apt) => {
       const { score: _score, rented: _rented, ...rest } = apt;
       return rest as Apartment;
     });
@@ -1089,4 +1317,339 @@ export async function getRelatedApartments(currentApartment: Apartment): Promise
     console.error("Lỗi khi tìm căn hộ gợi ý:", error);
     return [];
   }
+}
+
+export interface InternalMapPinsOptions {
+  query?: string;
+  /** @deprecated Dùng `districts`. Giữ tương thích ngược. */
+  district?: string;
+  districts?: string[];
+  category?: string;
+  priceRange?: string;
+  roomType?: string;
+  availability?: string;
+  tags?: string | string[];
+}
+
+export async function getInternalMapPins(
+  options: InternalMapPinsOptions = {},
+): Promise<{ pins: MapApartmentPin[]; totalWithCoords: number }> {
+  const {
+    query: searchQuery,
+    district,
+    districts,
+    category,
+    priceRange,
+    roomType,
+    availability,
+    tags,
+  } = options;
+
+  const pool = await getCachedPublicSearchPool();
+  const nowMs = Date.now();
+
+  const districtArray = parseDistrictParam([
+    ...(districts ?? []),
+    ...(district ? [district] : []),
+  ]);
+  const districtSet = districtArray.length > 0 ? new Set(districtArray) : null;
+  const roomTypeArray =
+    roomType && roomType !== "all"
+      ? roomType.split(",").map((r) => r.trim()).filter(Boolean)
+      : [];
+  const categoryArray =
+    category && category !== "all"
+      ? category.split(",").map((c) => c.trim()).filter(Boolean)
+      : [];
+  const parsedPriceRange =
+    priceRange && priceRange !== "all" ? parsePriceRange(priceRange) : null;
+  const availabilityFilter = normalizeAvailabilityFilter(availability);
+  const tagsArray = (
+    Array.isArray(tags)
+      ? tags
+      : typeof tags === "string"
+        ? tags.split(",")
+        : []
+  )
+    .map((t) => t.trim())
+    .filter((t) => t && t !== "all");
+
+  const trimmedQuery = searchQuery?.trim() || "";
+  const numericCode = /^(?:HR[- ]?|#)0*(\d{1,12})$/i.exec(trimmedQuery)?.[1];
+  const publicCodeId = /^HR-([A-Za-z0-9_-]{1,128})$/i.exec(trimmedQuery)?.[1];
+  const searchPlan =
+    trimmedQuery && !numericCode && !publicCodeId
+      ? planApartmentTextSearch(trimmedQuery)
+      : null;
+
+  const pins: MapApartmentPin[] = [];
+
+  for (const entry of pool) {
+    const { apt } = entry;
+    if (!isPreciseInternalGeo(apt.geo, apt.district)) continue;
+
+    if (districtSet && !districtSet.has(apt.district)) {
+      continue;
+    }
+    if (roomTypeArray.length > 0 && !roomTypeArray.includes(apt.roomType)) {
+      continue;
+    }
+    if (
+      categoryArray.length > 0 &&
+      !categoryArray.includes(normalizeApartmentCategory(apt.category))
+    ) {
+      continue;
+    }
+    if (parsedPriceRange && !isPriceInRange(apt.price, parsedPriceRange)) {
+      continue;
+    }
+    if (!matchesAvailabilityFilter(apt, availabilityFilter, nowMs)) {
+      continue;
+    }
+    if (
+      tagsArray.length > 0 &&
+      !tagsArray.every(
+        (tag) => Array.isArray(apt.tags) && apt.tags.includes(tag as FeatureTag),
+      )
+    ) {
+      continue;
+    }
+
+    if (numericCode) {
+      if (apt.publicNumber !== Number(numericCode)) continue;
+    } else if (publicCodeId) {
+      if (apt.id !== publicCodeId) continue;
+    } else if (searchPlan) {
+      const score = scoreApartmentSearchMatch(
+        {
+          ...apt,
+          title: entry.rawTitle || apt.title,
+          address: entry.address,
+          sourceCode: entry.sourceCode || undefined,
+          landlordPhoneNumber: undefined,
+        },
+        searchPlan.meaningfulTokens,
+        entry.rawTitle && entry.rawTitle !== apt.title ? [apt.title] : [],
+        searchPlan.normalizedPhrase,
+        searchPlan.rawQuery,
+      );
+      if (score <= 0) continue;
+    }
+
+    const avail = getApartmentAvailabilityStatus(apt, nowMs);
+    let statusTone: MapPinStatusTone;
+    let statusLabel: string;
+    if (avail.state === "rented") {
+      if (avail.isFutureExpected) {
+        statusTone = "upcoming";
+        statusLabel = avail.shortLabel || "Sắp trống";
+      } else {
+        statusTone = "rented";
+        statusLabel = "Đã cho thuê";
+      }
+    } else if (avail.state === "available") {
+      statusTone = "available";
+      statusLabel = avail.shortLabel || "Đang trống";
+    } else {
+      statusTone = "unconfirmed";
+      statusLabel = avail.shortLabel || "Cần xác nhận";
+    }
+
+    pins.push({
+      id: apt.id,
+      slug: buildApartmentSlug(apt),
+      lat: apt.geo!.lat,
+      lng: apt.geo!.lng,
+      price: apt.price || 0,
+      district: apt.district || "",
+      address: entry.address || entry.rawTitle || apt.title || "Căn hộ cho thuê",
+      sourceCode: entry.sourceCode || "",
+      commission: entry.commission ?? null,
+      area: Number.isFinite(apt.area) ? apt.area : 0,
+      roomType: apt.roomType || "",
+      category: apt.category || "serviced_apartment",
+      status: apt.status || "available",
+      statusLabel,
+      statusTone,
+      publicCode: getPublicListingCode(apt.id, apt.publicNumber),
+      thumbnail: apt.imageUrls?.[0] || "",
+      updatedAt: getApartmentRecencySeconds(apt) * 1000,
+    });
+  }
+
+  return { pins, totalWithCoords: pins.length };
+}
+
+const INTERNAL_MAP_PINS_REVALIDATE = 600; // 10 phút
+const INTERNAL_MAP_PINS_RAM_TTL_MS = INTERNAL_MAP_PINS_REVALIDATE * 1000;
+const UNSTABLE_CACHE_SAFE_MAX_BYTES = 1_800_000; // dưới ngưỡng 2MB của Next.js Data Cache
+
+export interface InternalMapPinsSnapshot {
+  version: string;
+  total: number;
+  generatedAt: number;
+  pins: MapApartmentPin[];
+}
+
+interface CachedGzippedMapPinsEntry {
+  version: string;
+  total: number;
+  generatedAt: number;
+  gzipBase64: string;
+  oversized: boolean;
+}
+
+const globalInternalMapPinsStore = globalThis as typeof globalThis & {
+  __hrInternalMapPinsRamFallback?:
+    | (InternalMapPinsSnapshot & { fetchedAt: number })
+    | null;
+  __hrInternalMapPinsDecoded?: InternalMapPinsSnapshot | null;
+};
+
+async function buildInternalMapPinsSnapshot(): Promise<InternalMapPinsSnapshot> {
+  const [aptSnap, { contactMap, staffMap }] = await Promise.all([
+    adminDb
+      .collection("apartments")
+      .where("submissionStatus", "==", "published")
+      .get(),
+    fetchApartmentPrivateMapsServer("apartments"),
+  ]);
+
+  const pins: MapApartmentPin[] = [];
+  let maxUpdatedAt = 0;
+
+  for (const docSnap of aptSnap.docs) {
+    const apt = toApartment(docSnap as unknown as Record<string, unknown>);
+    if (!isPreciseInternalGeo(apt.geo, apt.district)) continue;
+
+    const contact = contactMap.get(docSnap.id);
+    const staff = staffMap.get(docSnap.id);
+    const contactAddress =
+      typeof contact?.address === "string" ? contact.address.trim() : "";
+    const rawTitle =
+      typeof staff?.rawTitle === "string" ? staff.rawTitle.trim() : "";
+    const sourceCode =
+      typeof staff?.sourceCode === "string"
+        ? staff.sourceCode.trim()
+        : apt.sourceCode || "";
+    const commission =
+      staff?.commission !== undefined && staff?.commission !== null
+        ? (staff.commission as number | string)
+        : (apt.commission ?? null);
+    const updatedAt = getApartmentRecencySeconds(apt) * 1000;
+    if (updatedAt > maxUpdatedAt) maxUpdatedAt = updatedAt;
+
+    pins.push({
+      id: apt.id,
+      slug: buildApartmentSlug(apt),
+      lat: apt.geo!.lat,
+      lng: apt.geo!.lng,
+      price: apt.price || 0,
+      district: apt.district || "",
+      roomType: apt.roomType || "",
+      category: normalizeApartmentCategory(apt.category),
+      status: apt.status || "available",
+      area: Number.isFinite(apt.area) ? apt.area : 0,
+      address: contactAddress || rawTitle || apt.title || "Căn hộ cho thuê",
+      sourceCode,
+      commission,
+      publicCode: getPublicListingCode(apt.id, apt.publicNumber),
+      thumbnail: apt.imageUrls?.[0] || "",
+      updatedAt,
+    });
+  }
+
+  const generatedAt = Date.now();
+  const version = `${generatedAt}-${pins.length}-${maxUpdatedAt}`;
+  return { version, total: pins.length, generatedAt, pins };
+}
+
+const getCachedInternalMapPinsGzipped = unstable_cache(
+  async (): Promise<CachedGzippedMapPinsEntry> => {
+    const snapshot = await buildInternalMapPinsSnapshot();
+    const gzipBase64 = gzipSync(JSON.stringify(snapshot.pins)).toString(
+      "base64",
+    );
+
+    if (Buffer.byteLength(gzipBase64, "utf8") > UNSTABLE_CACHE_SAFE_MAX_BYTES) {
+      globalInternalMapPinsStore.__hrInternalMapPinsRamFallback = {
+        ...snapshot,
+        fetchedAt: Date.now(),
+      };
+      return {
+        version: snapshot.version,
+        total: snapshot.total,
+        generatedAt: snapshot.generatedAt,
+        gzipBase64: "",
+        oversized: true,
+      };
+    }
+
+    return {
+      version: snapshot.version,
+      total: snapshot.total,
+      generatedAt: snapshot.generatedAt,
+      gzipBase64,
+      oversized: false,
+    };
+  },
+  ["internal-map-pins-v2"],
+  {
+    revalidate: INTERNAL_MAP_PINS_REVALIDATE,
+    tags: [APARTMENTS_CACHE_TAG, MAP_PINS_CACHE_TAG],
+  },
+);
+
+export async function getCachedInternalMapPinsPayload(): Promise<InternalMapPinsSnapshot> {
+  const ramFallback = globalInternalMapPinsStore.__hrInternalMapPinsRamFallback;
+  if (
+    ramFallback &&
+    Date.now() - ramFallback.fetchedAt < INTERNAL_MAP_PINS_RAM_TTL_MS
+  ) {
+    return {
+      version: ramFallback.version,
+      total: ramFallback.total,
+      generatedAt: ramFallback.generatedAt,
+      pins: ramFallback.pins,
+    };
+  }
+
+  const cached = await getCachedInternalMapPinsGzipped();
+  if (cached.oversized) {
+    const freshRam = globalInternalMapPinsStore.__hrInternalMapPinsRamFallback;
+    if (
+      freshRam &&
+      Date.now() - freshRam.fetchedAt < INTERNAL_MAP_PINS_RAM_TTL_MS
+    ) {
+      return {
+        version: freshRam.version,
+        total: freshRam.total,
+        generatedAt: freshRam.generatedAt,
+        pins: freshRam.pins,
+      };
+    }
+    const rebuilt = await buildInternalMapPinsSnapshot();
+    globalInternalMapPinsStore.__hrInternalMapPinsRamFallback = {
+      ...rebuilt,
+      fetchedAt: Date.now(),
+    };
+    return rebuilt;
+  }
+
+  const decoded = globalInternalMapPinsStore.__hrInternalMapPinsDecoded;
+  if (decoded && decoded.version === cached.version) {
+    return decoded;
+  }
+
+  const pins = JSON.parse(
+    gunzipSync(Buffer.from(cached.gzipBase64, "base64")).toString("utf8"),
+  ) as MapApartmentPin[];
+  const snapshot: InternalMapPinsSnapshot = {
+    version: cached.version,
+    total: cached.total,
+    generatedAt: cached.generatedAt,
+    pins,
+  };
+  globalInternalMapPinsStore.__hrInternalMapPinsDecoded = snapshot;
+  return snapshot;
 }

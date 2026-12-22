@@ -1,6 +1,5 @@
 import { clsx, type ClassValue } from "clsx"
 import { twMerge } from "tailwind-merge"
-import { format as formatInTimeZone, toDate } from "date-fns-tz";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
@@ -13,6 +12,17 @@ export function formatPrice(price: number) {
   })
     .format(price * 1000000)
     .replace(" ₫", "  VND/tháng");
+}
+
+export function formatVndRound(priceInMillion: number): string {
+  if (
+    typeof priceInMillion !== "number" ||
+    !Number.isFinite(priceInMillion) ||
+    priceInMillion <= 0
+  ) {
+    return "Liên hệ";
+  }
+  return `${Math.round(priceInMillion * 1_000_000).toLocaleString("vi-VN")}đ`;
 }
 
 export function timestampSeconds(timestamp: {
@@ -55,7 +65,9 @@ export function removeVietnameseTones(str: string) {
   return str;
 }
 
-export function formatRelativeTime(timestamp: { seconds: number } | any) {
+export function formatRelativeTime(
+  timestamp: { seconds?: number; _seconds?: number; nanoseconds?: number } | null | undefined,
+) {
   const seconds = timestampSeconds(timestamp);
   if (seconds === null || seconds === 0) return "N/A";
 
@@ -249,11 +261,21 @@ function stripSearchFillerPhrases(rawQuery: string): string {
   tryReplace(/(?:^|\s)hà\s+nội(?=\s|$)/gi);
   tryReplace(/(?:^|\s)ha\s+noi(?=\s|$)/gi);
 
+  // Cụm "căn hộ / phòng" mở đầu nhưng giữ nguyên "căn hộ dịch vụ", "căn hộ chung cư", "phòng ngủ"
+  tryReplace(
+    /(?:^|\s)(?:tìm\s+|tim\s+)?(?:căn\s+hộ|can\s+ho)(?!\s+(?:dịch\s+vụ|dich\s+vu|chung\s+cư|chung\s+cu)\b)(?=\s)/gi,
+  );
+  tryReplace(
+    /(?:^|\s)(?:tìm\s+|tim\s+)?(?:phòng|phong)(?!\s+(?:ngủ|ngu)\b)(?=\s)/gi,
+  );
+
   // Giới từ / tiền tố hành chính CÓ DẤU chính xác (không ảnh hưởng Dương, Ngô, Quán, Phương, Ô...)
-  tryReplace(/(?:^|\s)(?:tại|ở|khu\s+vực|quận|phường|đường|ngách)(?=\s)/gi);
-  // "ngõ" có dấu hoặc "ngo" đứng ngay trước số nhà (không ảnh hưởng "Ngô Quyền")
+  tryReplace(/(?:^|\s)(?:tại|ở|khu\s+vực|quận|phường|đường|ngách|hẻm|kiệt)(?=\s)/gi);
+  // "ngõ" có dấu hoặc tiền tố số nhà/ngõ/ngách/hẻm/kiệt đứng ngay trước số (không ảnh hưởng "Ngô Quyền")
   tryReplace(/(?:^|\s)ngõ(?=\s)/gi);
-  tryReplace(/(?:^|\s)ngo(?=\s+\d)/gi);
+  tryReplace(
+    /(?:^|\s)(?:số\s+nhà|so\s+nha|số|so|sn|ngo|ngach|hem|kiet)(?=\s+\d)/gi,
+  );
   // "quan" không dấu chỉ bỏ khi đứng ngay trước tên quận Hà Nội (không ảnh hưởng "Quán Thánh")
   tryReplace(
     new RegExp(`(?:^|\\s)quan(?=\\s+(?:${HANOI_DISTRICT_PHRASES.join("|")})(?:\\s|$))`, "gi"),
@@ -676,7 +698,6 @@ export function scoreApartmentSearchMatch(
   const titleNorm = normalizeSearchText(titleRaw);
   const addressNorm = normalizeSearchText(addressRaw);
   const districtNorm = normalizeSearchText(districtRaw);
-  const seoTitleNorm = normalizeSearchText(seoTitleRaw);
   const detailsNorm = normalizeSearchText(detailsRaw);
   const descNorm = normalizeSearchText(descRaw);
 

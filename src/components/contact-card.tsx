@@ -12,11 +12,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 
-const ZaloIcon = (props: React.SVGProps<SVGSVGElement>) => (
-  <svg viewBox="0 0 24 24" fill="currentColor" {...props}>
-    <path d="M16.5 5.5H7.5C4.73858 5.5 2.5 7.73858 2.5 10.5V13.5C2.5 16.2614 4.73858 18.5 7.5 18.5H9.5V15.5H6.5V10.5C6.5 9.39543 7.39543 8.5 8.5 8.5H15.5C16.6046 8.5 17.5 9.39543 17.5 10.5V15.5H14.5V18.5H16.5C19.2614 18.5 21.5 16.2614 21.5 13.5V10.5C21.5 7.73858 19.2614 5.5 16.5 5.5ZM11.5 10.5H8.5V13.5H11.5V10.5ZM12.5 14.5V11.5C12.5 10.9477 12.9477 10.5 13.5 10.5H15.5V14.5H12.5Z" />
-  </svg>
-);
+import { ZaloSvgIcon } from "@/components/icons/zalo-icon";
 
 type ContactCardProps = {
   phoneNumber: string;
@@ -72,7 +68,7 @@ export default function ContactCard({ phoneNumber }: ContactCardProps) {
                   className="rounded-full h-14 w-14 bg-[#0068FF] hover:bg-[#0052CC] text-white"
                 >
                   <Link href={zaloLink} target="_blank">
-                    <ZaloIcon className="h-9 w-9" />
+                    <ZaloSvgIcon size={28} />
                     <span className="sr-only">Zalo</span>
                   </Link>
                 </Button>
@@ -114,7 +110,7 @@ export default function ContactCard({ phoneNumber }: ContactCardProps) {
             className="bg-[#0068FF] hover:bg-[#0052CC] text-white"
           >
             <Link href={zaloLink} target="_blank">
-              <ZaloIcon className="mr-2 h-5 w-5" /> Zalo
+              <ZaloSvgIcon size={20} className="mr-2 shrink-0" /> Zalo
             </Link>
           </Button>
           <Button

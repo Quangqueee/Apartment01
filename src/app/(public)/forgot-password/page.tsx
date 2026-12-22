@@ -22,10 +22,14 @@ export default function ForgotPasswordPage() {
     try {
       await resetPassword(email);
       setSuccess(true);
-    } catch (err: any) {
-      if (err.code === "auth/user-not-found") {
+    } catch (err: unknown) {
+      const code =
+        typeof err === "object" && err !== null && "code" in err
+          ? (err as { code?: string }).code
+          : undefined;
+      if (code === "auth/user-not-found") {
         setErrorMsg("Không tìm thấy tài khoản với email này.");
-      } else if (err.code === "auth/invalid-email") {
+      } else if (code === "auth/invalid-email") {
         setErrorMsg("Định dạng email không hợp lệ.");
       } else {
         setErrorMsg("Đã có lỗi xảy ra. Vui lòng thử lại sau.");

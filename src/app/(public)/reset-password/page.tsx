@@ -69,8 +69,12 @@ function ResetPasswordContent() {
       setTimeout(() => {
         router.push("/login");
       }, 3000);
-    } catch (err: any) {
-      if (err.code === "auth/invalid-action-code") {
+    } catch (err: unknown) {
+      const code =
+        typeof err === "object" && err !== null && "code" in err
+          ? (err as { code?: string }).code
+          : undefined;
+      if (code === "auth/invalid-action-code") {
         setErrorMsg("Đường dẫn đã hết hạn hoặc đã được sử dụng.");
       } else {
         setErrorMsg("Có lỗi xảy ra, vui lòng thử lại sau.");

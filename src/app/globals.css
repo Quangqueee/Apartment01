@@ -3,8 +3,7 @@
 @tailwind utilities;
 
 :root {
-  --font-body: "Be Vietnam Pro";
-  --font-headline: "Playfair Display";
+  /* --font-body (Plus Jakarta Sans) & --font-headline (Playfair Display) được cấp bởi next/font trong layout.tsx */
   /* Defined on :root so transformed overlays (dialog/sheet) still inherit insets */
   --safe-top: 0px;
   --safe-bottom: 0px;
@@ -41,12 +40,19 @@
 html {
   scroll-behavior: smooth;
   scroll-padding-top: var(--site-header-height);
+  scrollbar-gutter: stable;
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   overflow-x: clip;
   overscroll-behavior-x: none;
   /* App-like: no double-tap zoom. Pinch of the page is locked on mobile / PWA below. */
   touch-action: manipulation;
+}
+
+/* Prevent Radix ScrollLock double-compensation when scrollbar-gutter: stable reserves space */
+body[data-scroll-locked] {
+  margin-right: 0 !important;
+  padding-right: 0 !important;
 }
 
 /* Normalize iOS Safari / WebKit native date & time inputs so they never inflate or overflow containers */
@@ -313,10 +319,10 @@ body[data-scroll-locked] {
   }
 }
 
-@media (max-width: 1023px) {
+@media (max-width: 767px) {
   body[data-listing-page="true"] .listing-sticky-cta {
-    bottom: calc(4rem + var(--safe-bottom));
-    padding-bottom: 1rem;
+    bottom: calc(4.75rem + var(--safe-bottom));
+    padding-bottom: 0.625rem;
   }
 }
 
@@ -353,6 +359,18 @@ body[data-scroll-locked] {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto !important;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
   .img-shimmer::after {
     animation: none;
     transform: none;
@@ -366,4 +384,995 @@ body[data-scroll-locked] {
     content-visibility: auto;
     contain-intrinsic-size: 0 385px;
   }
+}
+
+/* Giữ mọi lớp Leaflet nằm gọn trong stacking context cô lập của wrapper bản đồ, không bao giờ đè Header */
+.leaflet-container {
+  z-index: 0;
+}
+
+/* Làm dịu màu nền tile OpenStreetMap miễn phí (không ảnh hưởng ghim giá / popup) */
+.hr-map-osm-muted .leaflet-tile-pane {
+  filter: saturate(0.35) brightness(1.06) contrast(0.92);
+}
+
+/* Nhãn chủ quyền Quần đảo Hoàng Sa & Trường Sa (Việt Nam) */
+.hr-sovereignty-label-wrapper.leaflet-div-icon {
+  background: transparent;
+  border: none;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.hr-sovereignty-label {
+  display: inline-block;
+  transform: translate(-50%, -50%);
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 700;
+  font-style: italic;
+  letter-spacing: 0.04em;
+  color: #1e332a;
+  text-shadow:
+    0 0 3px rgba(255, 255, 255, 0.95),
+    0 0 6px rgba(255, 255, 255, 0.85),
+    0 1px 2px rgba(255, 255, 255, 0.9);
+  pointer-events: none;
+  user-select: none;
+  opacity: 0.92;
+}
+
+/* Leaflet map price pins & compact popup (Hanoi Residences) */
+.hr-price-pin-wrapper.leaflet-div-icon {
+  background: transparent;
+  border: none;
+  overflow: visible;
+}
+
+.hr-price-pin {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 9999px;
+  border: 1.5px solid #ffffff;
+  background: #2d4a3e;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(26, 45, 37, 0.28);
+  cursor: pointer;
+  transform: translate(-50%, -50%) scale(1);
+  transition: transform 0.14s ease, background-color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+.hr-price-pin:hover {
+  background: #1e332a;
+  box-shadow: 0 4px 12px rgba(26, 45, 37, 0.36);
+  transform: translate(-50%, -50%) scale(1.06);
+}
+
+.hr-price-pin--upcoming {
+  background: #3d6253;
+}
+
+.hr-price-pin-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+  background: #fbbf24;
+  box-shadow: 0 0 0 1px rgba(26, 45, 37, 0.25);
+}
+
+.hr-price-pin--active {
+  background: #cda533;
+  color: #1a2d25;
+  border-color: #1a2d25;
+  box-shadow: 0 6px 16px rgba(26, 45, 37, 0.34);
+  transform: translate(-50%, -50%) scale(1.12);
+}
+
+.hr-price-pin--active .hr-price-pin-dot {
+  background: #b45309;
+}
+
+.hr-price-pin--active:hover {
+  background: #b89124;
+  transform: translate(-50%, -50%) scale(1.14);
+}
+
+.hr-cluster-pin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 9999px;
+  border: 2px solid #ffffff;
+  background: #2d4a3e;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 4px 12px rgba(26, 45, 37, 0.34);
+  cursor: pointer;
+  transform: translate(-50%, -50%) scale(1);
+  transition: transform 0.14s ease, background-color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+.hr-cluster-pin:hover {
+  background: #1e332a;
+  box-shadow: 0 6px 16px rgba(26, 45, 37, 0.42);
+  transform: translate(-50%, -50%) scale(1.08);
+}
+
+.hr-cluster-pin--large {
+  width: 44px;
+  height: 44px;
+  background: #cda533;
+  color: #1a2d25;
+  border-color: #ffffff;
+  font-size: 14px;
+}
+
+.hr-cluster-pin--large:hover {
+  background: #b89124;
+  color: #1a2d25;
+}
+
+.hr-cluster-pin--highlight {
+  background: #cda533;
+  color: #1a2d25;
+  border-color: #1a2d25;
+  box-shadow: 0 0 0 4px rgba(205, 165, 51, 0.35),
+    0 6px 16px rgba(26, 45, 37, 0.34);
+  transform: translate(-50%, -50%) scale(1.12);
+}
+
+/* ===== Container Query cho bản đồ nội bộ (hoạt động cả ở Split-View cột hẹp) ===== */
+.hr-map-shell {
+  container-type: inline-size;
+  container-name: hr-map;
+}
+
+.hr-map-count-short {
+  display: none;
+}
+
+.hr-map-count-full {
+  display: inline;
+}
+
+@container hr-map (max-width: 559px) {
+  .hr-map-count-full {
+    display: none;
+  }
+
+  .hr-map-count-short {
+    display: inline;
+  }
+}
+
+.hr-map-area-pill-row {
+  padding-right: 0;
+}
+
+@container hr-map (min-width: 520px) {
+  .hr-map-area-pill-row {
+    padding-right: 2.75rem;
+  }
+}
+
+/* Tăng vùng bấm cảm ứng cho ghim giá trên thiết bị màn hình chạm */
+@media (pointer: coarse) {
+  .hr-price-pin {
+    position: relative;
+  }
+
+  .hr-price-pin::after {
+    content: "";
+    position: absolute;
+    inset: -6px;
+    border-radius: 9999px;
+  }
+}
+
+/* ===== Leaflet popup khung chứa (Single / Spiderfy / Cluster list) ===== */
+.leaflet-container .hr-map-popup .leaflet-popup-content-wrapper {
+  background: transparent;
+  border: none;
+  border-radius: 14px;
+  padding: 0;
+  box-shadow: none;
+  overflow: visible;
+}
+
+.leaflet-container .hr-map-popup .leaflet-popup-content {
+  margin: 0 !important;
+  line-height: normal;
+}
+
+.hr-map-popup .leaflet-popup-tip-container {
+  pointer-events: none;
+}
+
+.hr-map-popup .leaflet-popup-tip {
+  background: #ffffff;
+  box-shadow: 0 6px 14px rgba(15, 23, 42, 0.14);
+}
+
+.leaflet-container .hr-map-popup--single .leaflet-popup-content-wrapper {
+  width: min(420px, calc(100vw - 32px));
+  width: min(420px, calc(100cqi - 32px));
+  min-width: 0;
+  max-width: min(420px, calc(100cqi - 32px));
+  padding: 0;
+  overflow: visible;
+}
+
+.leaflet-container .hr-map-popup--single .leaflet-popup-content {
+  width: 100% !important;
+  max-width: min(420px, calc(100cqi - 32px)) !important;
+}
+
+.hr-map-popup--single .hr-map-card {
+  box-shadow:
+    0 18px 34px -6px rgba(15, 23, 42, 0.2),
+    0 8px 14px -6px rgba(15, 23, 42, 0.12);
+}
+
+/* Nút đóng × nổi hẳn ngoài góc trên phải — specificity cao hơn Leaflet CSS nạp động */
+.leaflet-container .hr-map-popup--single a.leaflet-popup-close-button {
+  position: absolute;
+  top: -11px;
+  right: -11px;
+  width: 26px;
+  height: 26px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  color: #334155 !important;
+  font: 600 16px/1 system-ui, -apple-system, sans-serif;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  z-index: 30;
+  text-decoration: none !important;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.16);
+  transition: background-color 0.14s ease, color 0.14s ease,
+    border-color 0.14s ease, transform 0.14s ease;
+}
+
+.leaflet-container .hr-map-popup--single a.leaflet-popup-close-button:hover {
+  background: #f1f5f9;
+  color: #0f172a !important;
+  border-color: #94a3b8;
+  transform: scale(1.06);
+}
+
+/* Popup cụm lớn (>15 căn): ẩn nút × mặc định của Leaflet, dùng nút trong header sticky */
+.leaflet-container .hr-map-popup--list a.leaflet-popup-close-button {
+  display: none !important;
+}
+
+.leaflet-container .hr-map-popup--list .leaflet-popup-content-wrapper {
+  width: min(444px, calc(100vw - 32px));
+  width: min(444px, calc(100cqi - 32px));
+  min-width: 0;
+  max-width: min(444px, calc(100cqi - 32px));
+  padding: 0;
+  overflow: visible;
+}
+
+.leaflet-container .hr-map-popup--list .leaflet-popup-content {
+  width: 100% !important;
+  max-width: min(444px, calc(100cqi - 32px)) !important;
+}
+
+.hr-map-cluster-popup {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  background: #f4f6f5;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  box-shadow: 0 24px 48px -12px rgba(15, 23, 42, 0.24);
+  overflow: hidden;
+  font-family: inherit;
+}
+
+.hr-map-cluster-header {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px 9px 13px;
+  background: #ffffff;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.hr-map-cluster-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.hr-map-cluster-heading strong {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: #2d4a3e;
+}
+
+.hr-map-cluster-sub {
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: #64748b;
+}
+
+.hr-map-cluster-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 9999px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #334155;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease,
+    border-color 0.14s ease;
+}
+
+.hr-map-cluster-close svg {
+  width: 14px;
+  height: 14px;
+}
+
+.hr-map-cluster-close:hover {
+  background: #e2e8f0;
+  color: #0f172a;
+  border-color: #cbd5e1;
+}
+
+.hr-map-cluster-list {
+  max-height: min(460px, 65vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hr-map-cluster-more {
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(45, 74, 62, 0.25);
+  background: #ffffff;
+  color: #2d4a3e;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.hr-map-cluster-more:hover {
+  background: rgba(45, 74, 62, 0.06);
+  border-color: rgba(45, 74, 62, 0.45);
+}
+
+/* ===== Card ngang chuẩn Admin dùng chung cho mọi popup ===== */
+.hr-map-card {
+  display: flex;
+  flex-direction: column;
+  padding: 10px;
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 14px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  font-family: inherit;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.hr-map-card:hover {
+  border-color: rgba(45, 74, 62, 0.35);
+}
+
+.hr-map-card-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+
+.hr-map-card-media {
+  position: relative;
+  width: 104px;
+  height: 96px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #f1f5f9;
+}
+
+.hr-map-card-media-link {
+  display: block;
+  width: 100%;
+  height: 100%;
+  text-decoration: none;
+}
+
+.hr-map-card-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.25s ease;
+}
+
+.hr-map-card:hover .hr-map-card-img {
+  transform: scale(1.03);
+}
+
+.hr-map-card-img--empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  color: #94a3b8;
+  font-size: 10px;
+  font-weight: 500;
+  text-align: center;
+  padding: 4px;
+}
+
+.hr-map-card-img--empty svg {
+  width: 20px;
+  height: 20px;
+}
+
+.hr-map-card-index {
+  pointer-events: none;
+  position: absolute;
+  bottom: 5px;
+  left: 5px;
+  padding: 1.5px 5px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  backdrop-filter: blur(4px);
+}
+
+.hr-map-card-body {
+  flex: 1 1 0%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+}
+
+/* Dòng 1: Địa chỉ + Giá & ngày cập nhật */
+.hr-map-card-row1 {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.leaflet-container a.hr-map-card-title,
+.hr-map-card-title {
+  flex: 1 1 0%;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: #0f172a;
+  text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.leaflet-container a.hr-map-card-title:hover,
+.hr-map-card-title:hover {
+  color: #2d4a3e;
+  text-decoration: underline;
+}
+
+.hr-map-card-price-col {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  text-align: right;
+  line-height: 1.2;
+}
+
+.hr-map-card-price {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: #047857;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.hr-map-card-time {
+  margin-top: 2px;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: #94a3b8;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Dòng 2: Mã nguồn · Mã HR · Thông số */
+.hr-map-card-row2 {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1;
+  color: #475569;
+  overflow: hidden;
+}
+
+.hr-map-card-source {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: #1e293b;
+  color: #ffffff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.hr-map-card-public {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  color: #64748b;
+  white-space: nowrap;
+}
+
+.hr-map-card-specs {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  line-height: 1;
+  color: #475569;
+  white-space: nowrap;
+}
+
+/* Dòng 3: Trạng thái & Hoa hồng */
+.hr-map-card-row3 {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.hr-map-card-status {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  border: 1px solid transparent;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.hr-map-card-status-dot {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+}
+
+.hr-map-card-status--available {
+  background: #ecfdf5;
+  color: #047857;
+  border-color: #a7f3d0;
+}
+
+.hr-map-card-status--available .hr-map-card-status-dot {
+  background: #10b981;
+}
+
+.hr-map-card-status--upcoming {
+  background: #fffbeb;
+  color: #b45309;
+  border-color: #fde68a;
+}
+
+.hr-map-card-status--upcoming .hr-map-card-status-dot {
+  background: #f59e0b;
+}
+
+.hr-map-card-status--rented {
+  background: #f1f5f9;
+  color: #475569;
+  border-color: #cbd5e1;
+}
+
+.hr-map-card-status--rented .hr-map-card-status-dot {
+  background: #94a3b8;
+}
+
+.hr-map-card-hh {
+  display: block;
+  min-width: 0;
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: #f8fafc;
+  color: #334155;
+  border: 1px solid #e2e8f0;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+/* Dòng 4: Hạng mục + Cụm icon thao tác góc phải */
+.hr-map-card-row4 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.hr-map-card-cat {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(45, 74, 62, 0.24);
+  background: rgba(45, 74, 62, 0.05);
+  color: #2d4a3e;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.hr-map-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.leaflet-container a.hr-map-card-icon-btn,
+.hr-map-card-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  border: none;
+  background: transparent;
+  color: #475569;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.hr-map-card-icon-btn:focus-visible {
+  outline: 2px solid #2d4a3e;
+  outline-offset: 1px;
+}
+
+.hr-map-card-icon-btn svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.leaflet-container a.hr-map-card-icon-btn:hover,
+.hr-map-card-icon-btn:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.hr-map-card-icon-btn--call {
+  background: #ecfdf5;
+  color: #059669;
+}
+
+.hr-map-card-icon-btn--call:hover {
+  background: #d1fae5;
+  color: #047857;
+}
+
+.hr-map-card-icon-btn--call[aria-busy="true"] {
+  opacity: 0.75;
+  cursor: wait;
+}
+
+.hr-map-card-icon-btn--call[aria-expanded="true"] {
+  background: #d1fae5;
+  color: #047857;
+  box-shadow: inset 0 0 0 1px #6ee7b7;
+}
+
+.leaflet-container a.hr-map-card-icon-btn--dir,
+.hr-map-card-icon-btn--dir {
+  color: #2d4a3e;
+}
+
+.leaflet-container a.hr-map-card-icon-btn--dir:hover,
+.hr-map-card-icon-btn--dir:hover {
+  background: #f1f5f9;
+  color: #1e332a;
+}
+
+.hr-map-card-icon-btn--geo:hover {
+  background: #f1f5f9;
+  color: #2d4a3e;
+}
+
+@keyframes hr-map-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.hr-map-spin {
+  animation: hr-map-spin 0.75s linear infinite;
+}
+
+/* Dải bar SĐT chủ nhà (on-demand) ở đáy card */
+.hr-map-card-phone-bar {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.hr-map-card-phone-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #64748b;
+  line-height: 1.2;
+}
+
+.hr-map-card-phone-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.hr-map-card-phone-num {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 700;
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hr-map-card-phone-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.leaflet-container a.hr-map-card-phone-btn,
+.hr-map-card-phone-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease,
+    border-color 0.14s ease;
+}
+
+.hr-map-card-phone-btn svg {
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+}
+
+.leaflet-container a.hr-map-card-phone-btn--call,
+.hr-map-card-phone-btn--call {
+  background: #059669;
+  color: #ffffff;
+  border: 1px solid #059669;
+}
+
+.leaflet-container a.hr-map-card-phone-btn--call:hover,
+.hr-map-card-phone-btn--call:hover {
+  background: #047857;
+  border-color: #047857;
+  color: #ffffff;
+}
+
+.hr-map-card-phone-btn--copy {
+  background: #ffffff;
+  color: #334155;
+  border: 1px solid #cbd5e1;
+}
+
+.hr-map-card-phone-btn--copy:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.hr-map-card-phone-btn--copied {
+  background: #ecfdf5;
+  color: #047857;
+  border-color: #6ee7b7;
+}
+
+.hr-map-card-phone-msg {
+  font-size: 11px;
+  font-weight: 500;
+  color: #64748b;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  line-height: 1.3;
+}
+
+.hr-map-card-phone-msg--error {
+  color: #b91c1c;
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+
+/* Responsive theo bề rộng container bản đồ (hỗ trợ cả Split-View hẹp & mobile) */
+@container hr-map (max-width: 520px) {
+  .hr-map-card {
+    padding: 8px;
+  }
+
+  .hr-map-card-main {
+    gap: 8px;
+  }
+
+  .hr-map-card-media {
+    width: 92px;
+    height: 92px;
+  }
+
+  .hr-map-card-hh {
+    max-width: 140px;
+  }
+
+  .hr-map-card-icon-btn,
+  .leaflet-container a.hr-map-card-icon-btn {
+    width: 28px;
+    height: 28px;
+  }
+}
+
+@container hr-map (max-width: 360px) {
+  .hr-map-card-media {
+    width: 76px;
+    height: 76px;
+  }
+
+  .hr-map-card-hh {
+    max-width: 104px;
+  }
+}
+
+@media (max-width: 520px) {
+  .hr-map-card {
+    padding: 8px;
+  }
+
+  .hr-map-card-main {
+    gap: 8px;
+  }
+
+  .hr-map-card-media {
+    width: 92px;
+    height: 92px;
+  }
+
+  .hr-map-card-hh {
+    max-width: 140px;
+  }
+}
+
+.hr-poi-pin-wrapper.leaflet-div-icon {
+  background: transparent;
+  border: none;
+  overflow: visible;
+}
+
+.hr-poi-pin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  border: 1.5px solid #ffffff;
+  color: #ffffff;
+  font-size: 8.5px;
+  font-weight: 800;
+  line-height: 1;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.28);
+  letter-spacing: -0.02em;
+}
+
+.hr-spider-center {
+  pointer-events: none;
 }

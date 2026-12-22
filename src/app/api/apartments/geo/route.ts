@@ -1,0 +1,76 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { adminDb } from "@/firebase/admin-init";
+import { revalidateApartmentListings } from "@/lib/apartment-cache";
+import { isValidHanoiCoords } from "@/lib/hanoi-geo";
+import { authErrorResponse, requireAdmin } from "@/lib/server-auth";
+import type { ApartmentGeo } from "@/lib/types";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const bodySchema = z.object({
+  apartmentId: z
+    .string()
+    .trim()
+    .regex(/^[a-zA-Z0-9_-]{3,128}$/, "Mã căn hộ không hợp lệ."),
+  lat: z.number().finite("Vĩ độ không hợp lệ."),
+  lng: z.number().finite("Kinh độ không hợp lệ."),
+});
+
+export async function POST(request: NextRequest) {
+  try {
+    await requireAdmin(request, "Chỉ Admin hoặc Giám đốc mới được cập nhật tọa độ.");
+
+    const rawBody = await request.json().catch(() => null);
+    const { apartmentId, lat, lng } = bodySchema.parse(rawBody);
+
+    if (!isValidHanoiCoords(lat, lng)) {
+      return NextResponse.json(
+        { error: "Tọa độ nằm ngoài phạm vi Hà Nội hợp lệ." },
+        { status: 400 },
+      );
+    }
+
+    const aptRef = adminDb.doc(`apartments/${apartmentId}`);
+    const snap = await aptRef.get();
+    if (!snap.exists) {
+      return NextResponse.json(
+        { error: "Không tìm thấy căn hộ." },
+        { status: 404 },
+      );
+    }
+
+    const geo: ApartmentGeo = {
+      lat: Number(lat.toFixed(6)),
+      lng: Number(lng.toFixed(6)),
+      precision: "exact",
+      source: "manual",
+      updatedAt: new Date().toISOString(),
+    };
+
+    await aptRef.update({ geo });
+
+    await revalidateApartmentListings(apartmentId).catch((err) => {
+      console.warn(`POST /api/apartments/geo (${apartmentId}): revalidate failed:`, err);
+    });
+
+    return NextResponse.json({ ok: true, apartmentId, geo });
+  } catch (error) {
+    const authErr = authErrorResponse(error);
+    if (authErr) return authErr;
+
+    if (error instanceof z.ZodError) {
+      const message = error.issues[0]?.message || "Dữ liệu tọa độ không hợp lệ.";
+      return NextResponse.json({ error: message }, { status: 400 });
+    }
+
+    console.error("POST /api/apartments/geo error:", error);
+    return NextResponse.json(
+      { error: "Không thể cập nhật tọa độ căn hộ." },
+      { status: 500 },
+    );
+  }
+}
+
+export const PATCH = POST;

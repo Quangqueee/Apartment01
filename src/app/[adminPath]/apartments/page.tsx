@@ -25,6 +25,11 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { ExpectedDatePill } from "@/components/admin/expected-date-pill";
+import {
+  AdminDataToolsModal,
+  type AdminDataToolTab,
+} from "@/components/admin/admin-data-tools-modal";
 import { Card, CardContent } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -42,6 +47,7 @@ import {
   X,
   RefreshCcw,
   Sparkles,
+  Star,
   Wrench,
   Hash,
   Tags,
@@ -64,13 +70,13 @@ import {
   pushApartmentsBatchClient,
   approveAndResolvePushClient,
   approveAndResolvePushBatchClient,
-  backfillSubmissionStatusClient,
   listUnmigratedAiApartmentsClient,
   applyAiMigrationBatchClient,
   updateAdminApartmentStatusClient,
   updateAdminExpectedAvailableDateClient,
   updateApartmentsStatusBatchClient,
   updateAdminApartmentCategoryClient,
+  updateAdminApartmentFeaturedClient,
   updateApartmentsCategoryBatchClient,
   notifyPartnerStatusChangeClient,
 } from "@/lib/apartments-write-client";
@@ -102,7 +108,7 @@ import {
   useRef,
   useCallback,
 } from "react";
-import { formatDate } from "@/lib/utils";
+import { formatDate, formatRelativeTime, timestampSeconds } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
 import {
   Tooltip,
@@ -117,19 +123,33 @@ import {
   ROOM_TYPES,
 } from "@/lib/constants";
 import { isMissingLeaseTerms } from "@/lib/lease-terms-extractor";
-import type { ApartmentCategory } from "@/lib/types";
+import type { Apartment, ApartmentCategory } from "@/lib/types";
 import { useAuth as useAuthContext } from "@/context/auth-context";
-import { db } from "@/firebase";
+import { auth, db } from "@/firebase";
 import { consumeApartmentDeleteQuota } from "@/lib/apartment-delete-quota";
 
+async function revalidateCacheWithAuth(apartmentIds?: string | string[]) {
+  const token = await auth.currentUser?.getIdToken();
+  if (!token) {
+    console.warn("revalidateApartmentCacheAction skipped: missing auth token");
+    return;
+  }
+  await revalidateApartmentCacheAction(token, apartmentIds).catch((err) => {
+    console.warn("revalidateApartmentCacheAction:", err);
+  });
+}
+
 export default function ApartmentsPage() {
-  const { user: authUser } = useAuthContext();
+  const { user: authUser, userData } = useAuthContext();
+  const isAdminOrDirector = ["admin", "director"].includes(
+    String(userData?.role || "").toLowerCase(),
+  );
   const searchParams = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
   const { toast } = useToast();
 
-  const [apartments, setApartments] = useState<any[]>([]);
+  const [apartments, setApartments] = useState<Apartment[]>([]);
   const [loading, setLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isPending, startTransition] = useTransition();
@@ -163,6 +183,10 @@ export default function ApartmentsPage() {
   const [savingCategoryId, setSavingCategoryId] = useState<string | null>(null);
   const [bulkCategoryRunning, setBulkCategoryRunning] =
     useState<ApartmentCategory | null>(null);
+
+  // Tool chuẩn hóa chi phí SEO AI & Batch Geocode (chỉ admin/director)
+  const [dataToolsOpen, setDataToolsOpen] = useState(false);
+  const [dataToolsTab, setDataToolsTab] = useState<AdminDataToolTab>("fees");
 
   // Tool đồng bộ mã HR-..., gán hạng mục CHDV & tự điền chi phí/điều kiện thuê cho dữ liệu cũ
   const [syncDialogOpen, setSyncDialogOpen] = useState(false);
@@ -199,7 +223,7 @@ export default function ApartmentsPage() {
   const currentApartments = apartments;
 
   const pageIds = useMemo(
-    () => currentApartments.map((apt: any) => apt.id as string),
+    () => currentApartments.map((apt) => apt.id),
     [currentApartments],
   );
   const selectedOnPage = pageIds.filter((id) => selectedIds.has(id)).length;
@@ -437,8 +461,49 @@ export default function ApartmentsPage() {
     }
   };
 
+  const handleToggleFeatured = async (apt: Apartment) => {
+    const nextFeatured = !apt.isFeatured;
+    setApartments((prev) =>
+      prev.map((item) =>
+        item.id === apt.id ? { ...item, isFeatured: nextFeatured } : item,
+      ),
+    );
+    try {
+      const result = await updateAdminApartmentFeaturedClient(
+        apt.id,
+        nextFeatured,
+      );
+      if (result.error) {
+        setApartments((prev) =>
+          prev.map((item) =>
+            item.id === apt.id ? { ...item, isFeatured: !nextFeatured } : item,
+          ),
+        );
+        toast({
+          variant: "destructive",
+          title: "Không cập nhật được nổi bật",
+          description: result.error,
+        });
+        return;
+      }
+      patchAdminBroadCacheItem(apt.id, { isFeatured: nextFeatured });
+      void revalidateCacheWithAuth(apt.id);
+      toast({
+        title: nextFeatured
+          ? "Đã đưa lên Căn hộ nổi bật trang chủ"
+          : "Đã gỡ khỏi Căn hộ nổi bật trang chủ",
+      });
+    } catch {
+      setApartments((prev) =>
+        prev.map((item) =>
+          item.id === apt.id ? { ...item, isFeatured: !nextFeatured } : item,
+        ),
+      );
+    }
+  };
+
   const handleQuickCategory = async (
-    apt: { id: string; category?: string },
+    apt: { id: string; category?: ApartmentCategory },
     nextCategory: ApartmentCategory,
   ) => {
     if (apt.category === nextCategory || savingCategoryId === apt.id) return;
@@ -497,7 +562,7 @@ export default function ApartmentsPage() {
         title: `Đã gán: ${catLabel}`,
         duration: 1800,
       });
-      void revalidateApartmentCacheAction(apt.id);
+      void revalidateCacheWithAuth(apt.id);
     } finally {
       setSavingCategoryId(null);
     }
@@ -529,7 +594,7 @@ export default function ApartmentsPage() {
       });
       clearSelection();
       await Promise.all([
-        revalidateApartmentCacheAction(ids.length <= 50 ? ids : undefined),
+        revalidateCacheWithAuth(ids.length <= 50 ? ids : undefined),
         refetchCurrent(),
         loadLegacySyncStats(true),
       ]);
@@ -563,8 +628,8 @@ export default function ApartmentsPage() {
 
   const orderedSelectedIds = () => {
     const onPage = currentApartments
-      .filter((apt: any) => selectedIds.has(apt.id))
-      .map((apt: any) => apt.id as string);
+      .filter((apt) => selectedIds.has(apt.id))
+      .map((apt) => apt.id);
     const rest = [...selectedIds].filter((id) => !onPage.includes(id));
     return [...onPage, ...rest];
   };
@@ -590,7 +655,7 @@ export default function ApartmentsPage() {
 
         const target = apartments.find((item) => item.id === apartmentToDelete);
         await deleteApartmentClient(apartmentToDelete, target?.imageUrls);
-        await revalidateApartmentCacheAction(apartmentToDelete);
+        await revalidateCacheWithAuth(apartmentToDelete);
         removeAdminBroadCacheItem(apartmentToDelete);
         setApartments((prev) => prev.filter((item) => item.id !== apartmentToDelete));
         setSelectedIds((prev) => {
@@ -647,7 +712,7 @@ export default function ApartmentsPage() {
           }
           return prev.map((item) => (item.id === id ? updated : item));
         });
-        void revalidateApartmentCacheAction(id);
+        void revalidateCacheWithAuth(id);
         void notifyPartnerStatusChangeClient({
           apartmentIds: [id],
           action: "push",
@@ -725,7 +790,7 @@ export default function ApartmentsPage() {
         return;
       }
       patchAdminBroadCacheItem(apt.id, optimisticPatch);
-      void revalidateApartmentCacheAction(apt.id);
+      void revalidateCacheWithAuth(apt.id);
       void notifyPartnerStatusChangeClient({
         apartmentIds: [apt.id],
         action: "status_change",
@@ -797,7 +862,7 @@ export default function ApartmentsPage() {
         return;
       }
       patchAdminBroadCacheItem(apt.id, optimisticPatch);
-      void revalidateApartmentCacheAction(apt.id);
+      void revalidateCacheWithAuth(apt.id);
       toast({
         title: cleaned
           ? `Đã đặt dự kiến trống ${cleaned.split("-").reverse().join("/")}`
@@ -815,7 +880,7 @@ export default function ApartmentsPage() {
     startTransition(async () => {
       const result = await approveAndResolvePushClient(id);
       if (!result.error) {
-        await revalidateApartmentCacheAction(id);
+        await revalidateCacheWithAuth(id);
         await refetchCurrent();
         void notifyPartnerStatusChangeClient({
           apartmentIds: [id],
@@ -849,7 +914,7 @@ export default function ApartmentsPage() {
           if (!authUser) return;
           const result = await approveAndResolvePushBatchClient(ids);
           if (!result.error) {
-            await revalidateApartmentCacheAction(ids);
+            await revalidateCacheWithAuth(ids);
             await refetchCurrent();
             void notifyPartnerStatusChangeClient({
               apartmentIds: ids,
@@ -873,7 +938,7 @@ export default function ApartmentsPage() {
         } else {
           const result = await pushApartmentsBatchClient(ids);
           if (!result.error) {
-            await revalidateApartmentCacheAction(ids);
+            await revalidateCacheWithAuth(ids);
             await refetchCurrent();
             void notifyPartnerStatusChangeClient({
               apartmentIds: ids,
@@ -916,7 +981,7 @@ export default function ApartmentsPage() {
                   }
                 : { status: "rented" as const, manualUnconfirmed: false };
           ids.forEach((id) => patchAdminBroadCacheItem(id, patch));
-          await revalidateApartmentCacheAction(ids.length <= 50 ? ids : undefined);
+          await revalidateCacheWithAuth(ids.length <= 50 ? ids : undefined);
           await refetchCurrent();
           void notifyPartnerStatusChangeClient({
             apartmentIds: ids,
@@ -940,48 +1005,6 @@ export default function ApartmentsPage() {
     });
   };
 
-  const handleMigrate = async () => {
-    const confirm = window.confirm(
-      "Đồng bộ trạng thái Published cho tất cả căn hộ cũ? Quá trình này sẽ giúp các căn hộ cũ hiển thị công khai trên hệ thống.",
-    );
-    if (!confirm) return;
-
-    const { id, update } = toast({
-      title: "Đang kiểm tra căn hộ cũ...",
-      description: "Đang quét các căn hộ thiếu trạng thái hiển thị.",
-      duration: 100000,
-    });
-
-    // Gọi trực tiếp server action backfillSubmissionStatusAction có sẵn trong actions.ts
-    const res = await backfillSubmissionStatusClient();
-    if (!res.error) {
-      await revalidateApartmentCacheAction();
-      await refetchCurrent();
-    }
-
-    if (res?.error) {
-      update({
-        id,
-        variant: "destructive",
-        title: "Lỗi",
-        description: res.error,
-      });
-      return;
-    }
-
-    const updatedCount = res.updatedCount || 0;
-
-    setTimeout(() => {
-      update({
-        id,
-        title: "Đồng bộ trạng thái thành công! 🎉",
-        description: `Đã cập nhật trạng thái Published cho ${updatedCount} căn hộ cũ.`,
-        duration: 4000,
-      });
-      router.refresh();
-    }, 500);
-  };
-
   const loadLegacySyncStats = useCallback(
     async (silent = false) => {
       if (!authUser) return;
@@ -994,12 +1017,13 @@ export default function ApartmentsPage() {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Không thể quét dữ liệu.");
         setSyncStats(data);
-      } catch (error: any) {
+      } catch (error: unknown) {
         if (!silent) {
           toast({
             variant: "destructive",
             title: "Không quét được dữ liệu",
-            description: error?.message || "Vui lòng thử lại.",
+            description:
+              error instanceof Error ? error.message : "Vui lòng thử lại.",
           });
         }
       } finally {
@@ -1064,11 +1088,12 @@ export default function ApartmentsPage() {
         className: "bg-green-50 text-green-900 border-green-200",
       });
       await Promise.all([loadLegacySyncStats(true), refetchCurrent()]);
-    } catch (error: any) {
+    } catch (error: unknown) {
       toast({
         variant: "destructive",
         title: "Đồng bộ thất bại",
-        description: error?.message || "Vui lòng thử lại.",
+        description:
+          error instanceof Error ? error.message : "Vui lòng thử lại.",
       });
     } finally {
       setSyncRunningMode(null);
@@ -1078,7 +1103,11 @@ export default function ApartmentsPage() {
   const handleRefreshPublicCache = () => {
     startTransition(async () => {
       try {
-        await revalidateApartmentCacheAction();
+        const token = await auth.currentUser?.getIdToken();
+        if (!token) {
+          throw new Error("Vui lòng đăng nhập lại.");
+        }
+        await revalidateApartmentCacheAction(token);
         toast({
           title: "Đã làm mới cache website",
           description:
@@ -1167,7 +1196,7 @@ export default function ApartmentsPage() {
     const legacyItems: typeof unmigratedAi = [];
     const aiItems: typeof unmigratedAi = [];
     for (const item of unmigratedAi) {
-      const d = item.aptData as Record<string, any>;
+      const d = item.aptData as Record<string, unknown>;
       if (d.listingSummary || d.seoTitle || d.seoDescription) {
         legacyItems.push(item);
       } else {
@@ -1180,18 +1209,22 @@ export default function ApartmentsPage() {
         const chunk = legacyItems.slice(i, i + 100);
         const writeRes = await applyAiMigrationBatchClient(
           chunk.map((item) => {
-            const d = item.aptData as Record<string, any>;
+            const d = item.aptData as Record<string, unknown>;
             const parsedHighlights: string[] = Array.isArray(d.highlights)
-              ? d.highlights
+              ? d.highlights.filter((h): h is string => typeof h === "string")
               : typeof d.highlights === "string"
-                ? d.highlights.split("\n").filter((h: string) => h.trim())
+                ? d.highlights.split("\n").filter((h) => h.trim())
                 : [];
             return {
               apartmentId: item.id,
               aiContent: {
-                seoTitle: d.seoTitle || d.title || "",
-                seoDescription: d.seoDescription || "",
-                description: d.listingSummary || "",
+                seoTitle:
+                  (typeof d.seoTitle === "string" ? d.seoTitle : "") ||
+                  (typeof d.title === "string" ? d.title : ""),
+                seoDescription:
+                  typeof d.seoDescription === "string" ? d.seoDescription : "",
+                description:
+                  typeof d.listingSummary === "string" ? d.listingSummary : "",
                 highlights: parsedHighlights,
               },
               clearLegacyRoot: true,
@@ -1211,6 +1244,13 @@ export default function ApartmentsPage() {
     // 2. Tạo AI theo lô 6 căn / request + ghi Firestore theo batch
     for (let i = 0; i < aiItems.length; i += BATCH_SIZE_AI) {
       const batch = aiItems.slice(i, i + BATCH_SIZE_AI);
+      const batchToken = await auth.currentUser?.getIdToken();
+      if (!batchToken) {
+        failedAi += batch.length;
+        processedAi += batch.length;
+        updateAiProgressToast(processedAi);
+        continue;
+      }
       const aiRes = await generateSummariesBatchAction(
         batch.map((item) => {
           const d = item.aptData;
@@ -1233,6 +1273,7 @@ export default function ApartmentsPage() {
             minimumLease: d.minimumLease,
           };
         }),
+        batchToken,
       );
 
       const writeEntries: Array<{
@@ -1276,7 +1317,7 @@ export default function ApartmentsPage() {
     }
 
     if (succeededAi > 0) {
-      await revalidateApartmentCacheAction();
+      await revalidateCacheWithAuth();
       await refetchCurrent();
     }
 
@@ -1368,10 +1409,30 @@ export default function ApartmentsPage() {
                 <Sparkles className="mr-2 h-4 w-4" />
                 Tối ưu SEO AI hàng loạt
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={handleMigrate} className="cursor-pointer text-blue-700 font-medium">
-                <CheckCircle className="mr-2 h-4 w-4" />
-                Đồng bộ Trạng thái Published
-              </DropdownMenuItem>
+              {isAdminOrDirector && (
+                <>
+                  <DropdownMenuItem
+                    onClick={() => {
+                      setDataToolsTab("fees");
+                      setDataToolsOpen(true);
+                    }}
+                    className="cursor-pointer font-medium text-[#2D4A3E]"
+                  >
+                    <ReceiptText className="mr-2 h-4 w-4" />
+                    Chuẩn hóa chi phí từ SEO AI
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => {
+                      setDataToolsTab("geocode");
+                      setDataToolsOpen(true);
+                    }}
+                    className="cursor-pointer font-medium text-[#2D4A3E]"
+                  >
+                    <MapPin className="mr-2 h-4 w-4" />
+                    Gắn tọa độ bản đồ (Geocode)
+                  </DropdownMenuItem>
+                </>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
           <Button
@@ -1968,7 +2029,7 @@ export default function ApartmentsPage() {
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-              {currentApartments.map((apt: any, index: number) => {
+              {currentApartments.map((apt, index) => {
                 const isSelected = selectedIds.has(apt.id);
                 const coverUrl =
                   Array.isArray(apt.imageUrls) && apt.imageUrls.length > 0
@@ -1988,11 +2049,13 @@ export default function ApartmentsPage() {
                   ROOM_TYPES.find((r) => r.value === apt.roomType)?.label ||
                   apt.roomType ||
                   "";
-                const updatedLabel = formatDate(
-                  apt.updatedAt && apt.updatedAt.seconds > 0
-                    ? apt.updatedAt
-                    : apt.createdAt,
-                );
+                const updatedSource = timestampSeconds(apt.updatedAt)
+                  ? apt.updatedAt
+                  : apt.createdAt;
+                const updatedExactDate = formatDate(updatedSource);
+                const updatedRelative = formatRelativeTime(updatedSource);
+                const updatedLabel =
+                  updatedRelative !== "N/A" ? updatedRelative : updatedExactDate;
                 const isExplicitCategory = Boolean(
                   apt.category &&
                     APARTMENT_CATEGORIES.some((c) => c.value === apt.category),
@@ -2101,7 +2164,14 @@ export default function ApartmentsPage() {
                               </span>
                             )}
                             {updatedLabel && (
-                              <span className="ml-auto text-stone-400 tabular-nums">
+                              <span
+                                className="ml-auto text-stone-400 tabular-nums"
+                                title={
+                                  updatedExactDate
+                                    ? `Cập nhật: ${updatedExactDate}`
+                                    : undefined
+                                }
+                              >
                                 {updatedLabel}
                               </span>
                             )}
@@ -2191,36 +2261,38 @@ export default function ApartmentsPage() {
                               );
                             })()}
 
-                            <label
-                              title="Dự kiến ngày trống (mốc 20 ngày còn trống sẽ tự tính từ ngày này)"
-                              className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50/70 px-2 py-0.5 text-[11px] font-medium text-sky-900"
+                            <ExpectedDatePill
+                              value={apt.expectedAvailableDate}
+                              disabled={isPending}
+                              onChange={(next) =>
+                                handleChangeExpectedAvailableDate(apt, next)
+                              }
+                            />
+
+                            <button
+                              type="button"
+                              disabled={isPending}
+                              onClick={() => void handleToggleFeatured(apt)}
+                              title={
+                                apt.isFeatured
+                                  ? "Đang hiển thị ở Căn hộ nổi bật trang chủ (bấm để gỡ)"
+                                  : "Đặt làm Căn hộ nổi bật trên trang chủ"
+                              }
+                              className={`inline-flex min-h-[30px] sm:min-h-[26px] items-center gap-1 rounded-full border px-2.5 text-[11px] font-semibold transition-colors ${
+                                apt.isFeatured
+                                  ? "border-amber-300 bg-amber-50 text-amber-800 shadow-[0_1px_2px_rgba(245,158,11,0.12)]"
+                                  : "border-stone-200 bg-white text-stone-500 hover:border-amber-300 hover:bg-amber-50/50 hover:text-amber-700"
+                              }`}
                             >
-                              <span className="text-[10px] font-semibold text-sky-700 whitespace-nowrap">
-                                Dự kiến trống:
-                              </span>
-                              <input
-                                type="date"
-                                value={apt.expectedAvailableDate || ""}
-                                disabled={isPending}
-                                onChange={(e) =>
-                                  void handleChangeExpectedAvailableDate(apt, e.target.value)
-                                }
-                                className="h-4 bg-transparent text-[11px] font-semibold text-sky-950 outline-none cursor-pointer"
+                              <Star
+                                className={`h-3 w-3 ${
+                                  apt.isFeatured
+                                    ? "fill-amber-500 text-amber-500"
+                                    : "text-stone-400"
+                                }`}
                               />
-                              {apt.expectedAvailableDate && (
-                                <button
-                                  type="button"
-                                  disabled={isPending}
-                                  onClick={() =>
-                                    void handleChangeExpectedAvailableDate(apt, "")
-                                  }
-                                  title="Xoá ngày dự kiến trống"
-                                  className="text-sky-600 hover:text-rose-600"
-                                >
-                                  <X className="h-3 w-3" />
-                                </button>
-                              )}
-                            </label>
+                              <span>{apt.isFeatured ? "Nổi bật" : "Đặt nổi bật"}</span>
+                            </button>
 
                             {apt.landlordPhoneNumber && (
                               <button
@@ -2433,6 +2505,13 @@ export default function ApartmentsPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <AdminDataToolsModal
+        open={dataToolsOpen}
+        onOpenChange={setDataToolsOpen}
+        initialTab={dataToolsTab}
+        onDataChanged={refetchCurrent}
+      />
 
       <Dialog open={syncDialogOpen} onOpenChange={setSyncDialogOpen}>
         <DialogContent className="sm:max-w-[540px] bg-white z-[100] shadow-2xl rounded-2xl">

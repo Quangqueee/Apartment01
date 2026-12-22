@@ -10,16 +10,28 @@ beforeEach(() => {
   rows.set('ctv_bookings/booking', { ownerAdminId: 'admin_a', ctvId: 'ctv', apartmentCode: 'HR-apt', status: 'pending' });
 });
 const snap = path => ({ exists: rows.has(path), data: () => rows.get(path) });
+const makeCollectionQuery = (name, filters = [], max = Infinity) => ({
+  path: name,
+  where: (field, op, value) => makeCollectionQuery(name, [...filters, { field, op, value }], max),
+  limit: n => makeCollectionQuery(name, filters, n),
+  get: async () => ({
+    docs: [...rows.entries()]
+      .filter(([p, d]) =>
+        p.startsWith(`${name}/`) &&
+        !p.slice(name.length + 1).includes('/') &&
+        filters.every(({ field, op, value }) =>
+          op === 'in'
+            ? Array.isArray(value) && value.includes(d[field])
+            : d[field] === value,
+        ),
+      )
+      .slice(0, max)
+      .map(([p, d]) => ({ id: p.slice(name.length + 1), data: () => d })),
+  }),
+});
 const db = {
   doc: path => ({ path, get: async () => snap(path) }),
-  collection: name => ({
-    path: name,
-    get: async () => ({
-      docs: [...rows.entries()]
-        .filter(([p]) => p.startsWith(`${name}/`) && !p.slice(name.length + 1).includes('/'))
-        .map(([p, d]) => ({ id: p.slice(name.length + 1), data: () => d })),
-    }),
-  }),
+  collection: name => makeCollectionQuery(name),
   runTransaction: async callback => callback({
     get: async ref => ref.get ? ref.get() : snap(ref.path),
     update: (ref, patch) => rows.set(ref.path, { ...rows.get(ref.path), ...patch }),

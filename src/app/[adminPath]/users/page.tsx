@@ -73,7 +73,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 
-interface UserData {
+type UserData = {
   uid: string;
   email: string;
   displayName?: string;
@@ -96,10 +96,22 @@ interface UserData {
   ctvIntroduction?: string;
   role?: "user" | "collaborator" | "admin" | "landlord" | "director" | "agent";
   requestStatus?: "pending" | string;
-  createdAt?: any;
-  lastActiveAt?: any;
+  createdAt?: { seconds: number; nanoseconds?: number } | string | number | null;
+  lastActiveAt?: { seconds: number; nanoseconds?: number } | null;
   disabled?: boolean;
   hasAuth?: boolean;
+};
+
+function toEpochSeconds(
+  value: { seconds: number; nanoseconds?: number } | string | number | null | undefined,
+): number {
+  if (!value) return 0;
+  if (typeof value === "number") return value;
+  if (typeof value === "string") {
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) ? ms / 1000 : 0;
+  }
+  return typeof value.seconds === "number" ? value.seconds : 0;
 }
 
 type DirectorRoleChoice = "user" | "collaborator" | "landlord" | "agent" | "admin";
@@ -660,7 +672,7 @@ function AgentAssignedCustomersView() {
   );
 }
 
-function renderActiveStatus(lastActiveAt?: any) {
+function renderActiveStatus(lastActiveAt?: { seconds?: number } | null) {
   if (!lastActiveAt || !lastActiveAt.seconds) {
     return (
       <div className="mt-1 flex items-center gap-1 text-[10px] text-gray-400">
@@ -766,7 +778,7 @@ function StaffUsersPage() {
       disabled: authByUid.get(row.uid)?.disabled ?? false,
       hasAuth: authByUid.get(row.uid)?.hasAuth ?? true,
     }));
-    rows.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+    rows.sort((a, b) => toEpochSeconds(b.createdAt) - toEpochSeconds(a.createdAt));
     setUsers(rows);
   }, [user, userData]);
 

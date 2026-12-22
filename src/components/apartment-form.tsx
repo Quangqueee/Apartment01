@@ -44,7 +44,15 @@ import {
   ROOM_TYPES,
   normalizeApartmentCategory,
 } from "@/lib/constants";
-import { Apartment, ApartmentStatus, FeatureTag } from "@/lib/types";
+import { Apartment, ApartmentGeo, ApartmentPricingBreakdown, ApartmentStatus, FeatureTag, FeeFieldKey, PricingSource } from "@/lib/types";
+import { parseGoogleMapsCoords } from "@/lib/parse-google-maps-coords";
+import { ApartmentFeePanel, type FeeValuesState } from "@/components/apartment-fee-panel";
+import {
+  extractFeesFromSeoContent,
+  mergeExtractedFeesIntoForm,
+  normalizeApartmentFeesForSave,
+  type FeeFormDiffItem,
+} from "@/lib/seo-fee-extractor";
 import {
   generateSummaryAction,
   revalidateApartmentCacheAction,
@@ -84,6 +92,8 @@ import {
   CheckCircle2,
   GripVertical,
   ArrowRight,
+  MapPin,
+  ExternalLink,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 
@@ -118,7 +128,7 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
-import { storage } from "@/firebase";
+import { auth, storage } from "@/firebase";
 import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
 
 const MAX_IMAGE_WIDTH = 1920;
@@ -518,6 +528,42 @@ export default function ApartmentForm({
   const [isGeneratingAi, setIsGeneratingAi] = useState(false);
   const [customAiPrompt, setCustomAiPrompt] = useState("");
   const [actualLandlordPhone, setActualLandlordPhone] = useState("");
+  const [geoInput, setGeoInput] = useState<string>(() =>
+    apartment?.geo &&
+    Number.isFinite(apartment.geo.lat) &&
+    Number.isFinite(apartment.geo.lng)
+      ? `${apartment.geo.lat}, ${apartment.geo.lng}`
+      : "",
+  );
+  const [geoDirty, setGeoDirty] = useState(false);
+  const parsedGeo = useMemo(
+    () => (geoInput.trim() ? parseGoogleMapsCoords(geoInput) : null),
+    [geoInput],
+  );
+  const [pricingSource, setPricingSource] = useState<PricingSource | undefined>(
+    apartment?.pricingSource,
+  );
+  const [needsReview, setNeedsReview] = useState<boolean>(
+    Boolean(apartment?.needsReview),
+  );
+  const [pricingBreakdown, setPricingBreakdown] =
+    useState<ApartmentPricingBreakdown | null>(
+      apartment?.pricingBreakdown || null,
+    );
+  const [manualFeeFields, setManualFeeFields] = useState<Set<FeeFieldKey>>(
+    () => new Set(),
+  );
+  const [feeSourceExcerpts, setFeeSourceExcerpts] = useState<string[]>([]);
+  const [pendingNormalizeDiffs, setPendingNormalizeDiffs] = useState<
+    FeeFormDiffItem[] | null
+  >(null);
+  const [undoFeeSnapshot, setUndoFeeSnapshot] = useState<{
+    values: FeeValuesState;
+    pricingBreakdown: ApartmentPricingBreakdown | null;
+    pricingSource?: PricingSource;
+    needsReview: boolean;
+    sourceExcerpts: string[];
+  } | null>(null);
 
   const aiData = apartment?.aiContent || {};
   const hasOldSeo = !!aiData?.description;
@@ -656,6 +702,13 @@ export default function ApartmentForm({
       });
 
       setPreviewItems(createInitialPreviewItems(apartment.imageUrls || []));
+      setPricingSource(apartment.pricingSource);
+      setNeedsReview(Boolean(apartment.needsReview));
+      setPricingBreakdown(apartment.pricingBreakdown || null);
+      setManualFeeFields(new Set());
+      setFeeSourceExcerpts([]);
+      setPendingNormalizeDiffs(null);
+      setUndoFeeSnapshot(null);
     }
   }, [apartment, mode, form]);
 
@@ -849,6 +902,211 @@ export default function ApartmentForm({
     [handleFiles],
   );
 
+  const getCurrentFeeValues = (): FeeValuesState => ({
+    electricityFee: form.getValues("electricityFee") || "",
+    waterFee: form.getValues("waterFee") || "",
+    serviceFees: form.getValues("serviceFees") || "",
+    internetFee: form.getValues("internetFee") || "",
+  });
+
+  const handleFeeFieldChange = (key: FeeFieldKey, nextValue: string) => {
+    const flatKey =
+      key === "electricity"
+        ? "electricityFee"
+        : key === "water"
+          ? "waterFee"
+          : key === "serviceFee"
+            ? "serviceFees"
+            : "internetFee";
+    form.setValue(flatKey, nextValue, { shouldDirty: true, shouldValidate: true });
+    setManualFeeFields((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+    setPendingNormalizeDiffs(null);
+    setPricingBreakdown((prev) => {
+      if (!prev) return null;
+      const next: ApartmentPricingBreakdown = { ...prev };
+      if (key === "serviceFee" && next.serviceFee) {
+        next.serviceFee = {
+          ...next.serviceFee,
+          source: "manual",
+          display: nextValue,
+          needsReview: false,
+        };
+      } else if (key !== "serviceFee" && next[key]) {
+        next[key] = { ...next[key]!, source: "manual", display: nextValue };
+      }
+      return next;
+    });
+    if (key === "serviceFee") setNeedsReview(false);
+    setPricingSource((prev) => (prev === "auto_seo" ? "mixed" : prev || "manual"));
+  };
+
+  const runSeoFeeExtraction = () =>
+    extractFeesFromSeoContent({
+      aiContent: {
+        description:
+          form.getValues("listingSummary") || apartment?.aiContent?.description,
+        highlights:
+          form.getValues("highlights") || apartment?.aiContent?.highlights,
+        seoDescription:
+          form.getValues("seoDescription") || apartment?.aiContent?.seoDescription,
+      },
+      details: form.getValues("details") || apartment?.details,
+    });
+
+  const applyFeeMergeResult = (
+    current: FeeValuesState,
+    merged: ReturnType<typeof mergeExtractedFeesIntoForm>,
+    sourceExcerpts: string[],
+  ) => {
+    setUndoFeeSnapshot({
+      values: current,
+      pricingBreakdown,
+      pricingSource,
+      needsReview,
+      sourceExcerpts: feeSourceExcerpts,
+    });
+    form.setValue("electricityFee", merged.values.electricityFee, {
+      shouldDirty: true,
+      shouldValidate: true,
+    });
+    form.setValue("waterFee", merged.values.waterFee, {
+      shouldDirty: true,
+      shouldValidate: true,
+    });
+    form.setValue("serviceFees", merged.values.serviceFees, {
+      shouldDirty: true,
+      shouldValidate: true,
+    });
+    form.setValue("internetFee", merged.values.internetFee, {
+      shouldDirty: true,
+      shouldValidate: true,
+    });
+    setPricingBreakdown(merged.pricingBreakdown);
+    setPricingSource(merged.pricingSource);
+    setNeedsReview(merged.needsReview);
+    setFeeSourceExcerpts(sourceExcerpts);
+    setPendingNormalizeDiffs(null);
+  };
+
+  const handleAutoFillFeesFromSeo = () => {
+    const extracted = runSeoFeeExtraction();
+    if (extracted.foundCount === 0) {
+      toast({
+        title: "Không tìm thấy chi phí trong SEO/tin gốc",
+        description:
+          "Vui lòng nhập nội dung chi phí vào bài viết SEO hoặc tin gốc trước khi tự điền.",
+      });
+      return;
+    }
+    const current = getCurrentFeeValues();
+    const merged = mergeExtractedFeesIntoForm({
+      current,
+      currentBreakdown: pricingBreakdown,
+      manualFields: manualFeeFields,
+      extracted,
+      mode: "fill_empty",
+    });
+    if (merged.filledFields.length === 0) {
+      toast({
+        title: "Không có ô nào được thay đổi",
+        description:
+          merged.skippedManualFields.length > 0
+            ? "Các ô đã được sửa tay hoặc đã có dữ liệu nên được giữ nguyên."
+            : "Các ô có chi phí đều đã được điền sẵn. Dùng 'Chuẩn hoá lại tất cả từ SEO' nếu muốn cập nhật lại.",
+      });
+      return;
+    }
+    applyFeeMergeResult(current, merged, extracted.sourceExcerpts);
+    toast({
+      title: `Đã tự điền ${merged.filledFields.length} khoản chi phí`,
+      description: merged.needsReview
+        ? "Có cụm chi phí gộp mơ hồ cần kiểm tra lại (nhãn 'Cần kiểm tra')."
+        : "Đã giữ nguyên các ô đã sửa tay. Bạn có thể bấm Hoàn tác nếu cần.",
+      className: "bg-[#F3F7F5] text-[#1F352C] border-[#D4E2DC]",
+    });
+  };
+
+  const handlePreviewNormalizeAllFees = () => {
+    const extracted = runSeoFeeExtraction();
+    if (extracted.foundCount === 0) {
+      toast({
+        title: "Không tìm thấy chi phí để chuẩn hoá",
+        description:
+          "Nội dung SEO và tin gốc chưa có mức phí rõ ràng để chuẩn hoá lại.",
+      });
+      return;
+    }
+    const current = getCurrentFeeValues();
+    const merged = mergeExtractedFeesIntoForm({
+      current,
+      currentBreakdown: pricingBreakdown,
+      manualFields: manualFeeFields,
+      extracted,
+      mode: "normalize_all",
+    });
+    const hasDiff = merged.diffs.some((d) => d.changed || d.skippedManual);
+    if (!hasDiff) {
+      setPendingNormalizeDiffs(null);
+      toast({
+        title: "Dữ liệu đã chuẩn hoá",
+        description: "4 ô chi phí hiện tại đã khớp với nội dung SEO.",
+      });
+      return;
+    }
+    setFeeSourceExcerpts(extracted.sourceExcerpts);
+    setPendingNormalizeDiffs(merged.diffs);
+  };
+
+  const handleConfirmNormalizeAllFees = () => {
+    const extracted = runSeoFeeExtraction();
+    const current = getCurrentFeeValues();
+    const merged = mergeExtractedFeesIntoForm({
+      current,
+      currentBreakdown: pricingBreakdown,
+      manualFields: manualFeeFields,
+      extracted,
+      mode: "normalize_all",
+    });
+    applyFeeMergeResult(current, merged, extracted.sourceExcerpts);
+    toast({
+      title: `Đã chuẩn hoá ${merged.filledFields.length} khoản chi phí`,
+      description: merged.needsReview
+        ? "Vui lòng kiểm tra lại khoản có nhãn 'Cần kiểm tra' trước khi lưu."
+        : "Đã cập nhật định dạng chuẩn. Bạn có thể bấm Hoàn tác bất kỳ lúc nào.",
+      className: "bg-[#F3F7F5] text-[#1F352C] border-[#D4E2DC]",
+    });
+  };
+
+  const handleUndoFeeAutoFill = () => {
+    if (!undoFeeSnapshot) return;
+    form.setValue("electricityFee", undoFeeSnapshot.values.electricityFee, {
+      shouldDirty: true,
+      shouldValidate: true,
+    });
+    form.setValue("waterFee", undoFeeSnapshot.values.waterFee, {
+      shouldDirty: true,
+      shouldValidate: true,
+    });
+    form.setValue("serviceFees", undoFeeSnapshot.values.serviceFees, {
+      shouldDirty: true,
+      shouldValidate: true,
+    });
+    form.setValue("internetFee", undoFeeSnapshot.values.internetFee, {
+      shouldDirty: true,
+      shouldValidate: true,
+    });
+    setPricingBreakdown(undoFeeSnapshot.pricingBreakdown);
+    setPricingSource(undoFeeSnapshot.pricingSource);
+    setNeedsReview(undoFeeSnapshot.needsReview);
+    setFeeSourceExcerpts(undoFeeSnapshot.sourceExcerpts);
+    setUndoFeeSnapshot(null);
+    setPendingNormalizeDiffs(null);
+  };
+
   const fillFeesFromDescription = (
     aiDescription?: string,
     applyDefaults = false,
@@ -995,20 +1253,27 @@ export default function ApartmentForm({
     setIsSeoEnabled(true);
     setIsGeneratingAi(true);
     try {
-      const res = await generateSummaryAction({
-        title: title || "Căn hộ cho thuê",
-        roomType: roomType || "studio",
-        district: district || "Hà Nội",
-        address: title ? "" : address || "",
-        area: Number(area) || 0,
-        price: Number(price) || 0,
-        detailedInformation: details,
-        customPrompt: customAiPrompt.trim() || undefined,
-        category: form.getValues("category") || undefined,
-        tags: form.getValues("tags") || [],
-        deposit: form.getValues("deposit") || undefined,
-        minimumLease: form.getValues("minimumLease") || undefined,
-      });
+      const idToken = await auth.currentUser?.getIdToken();
+      if (!idToken) {
+        throw new Error("Vui lòng đăng nhập lại để sử dụng AI.");
+      }
+      const res = await generateSummaryAction(
+        {
+          title: title || "Căn hộ cho thuê",
+          roomType: roomType || "studio",
+          district: district || "Hà Nội",
+          address: title ? "" : address || "",
+          area: Number(area) || 0,
+          price: Number(price) || 0,
+          detailedInformation: details,
+          customPrompt: customAiPrompt.trim() || undefined,
+          category: form.getValues("category") || undefined,
+          tags: form.getValues("tags") || [],
+          deposit: form.getValues("deposit") || undefined,
+          minimumLease: form.getValues("minimumLease") || undefined,
+        },
+        idToken,
+      );
 
       if (res.error) {
         throw new Error(res.error);
@@ -1046,11 +1311,14 @@ export default function ApartmentForm({
           : "AI đã tạo tiêu đề, mô tả và điểm nổi bật chuẩn SEO.",
         className: "bg-purple-50 text-purple-900 border-purple-200",
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
       toast({
         variant: "destructive",
         title: "Lỗi AI",
-        description: error.message || "Không thể tạo nội dung từ AI.",
+        description:
+          error instanceof Error && error.message
+            ? error.message
+            : "Không thể tạo nội dung từ AI.",
       });
     } finally {
       setIsGeneratingAi(false);
@@ -1133,6 +1401,16 @@ export default function ApartmentForm({
             : normalizeHighlights(currentAiContent.highlights),
       };
 
+      const normalizedFees = normalizeApartmentFeesForSave({
+        serviceFees: values.serviceFees,
+        electricityFee: values.electricityFee,
+        waterFee: values.waterFee,
+        internetFee: values.internetFee,
+        pricingSource,
+        needsReview,
+        pricingBreakdown,
+      });
+
       const adminPayload = {
         title: values.title,
         sourceCode: values.sourceCode || "",
@@ -1143,10 +1421,17 @@ export default function ApartmentForm({
         price: values.price,
         commission: values.commission,
         details: values.details,
-        serviceFees: values.serviceFees,
-        electricityFee: values.electricityFee,
-        waterFee: values.waterFee,
-        internetFee: values.internetFee,
+        serviceFees: normalizedFees.serviceFees,
+        electricityFee: normalizedFees.electricityFee,
+        waterFee: normalizedFees.waterFee,
+        internetFee: normalizedFees.internetFee,
+        ...(normalizedFees.pricingSource
+          ? { pricingSource: normalizedFees.pricingSource }
+          : {}),
+        needsReview: normalizedFees.needsReview,
+        ...(normalizedFees.pricingBreakdown !== null
+          ? { pricingBreakdown: normalizedFees.pricingBreakdown }
+          : {}),
         deposit: values.deposit,
         minimumLease: values.minimumLease,
         availabilityCheckedAt: values.availabilityCheckedAt,
@@ -1226,11 +1511,27 @@ export default function ApartmentForm({
           normalizedActualPhone = checkedActual.normalized;
         }
         const { imageUrlsJson: _imageUrlsJson, ...adminFields } = adminPayload;
+        let manualGeo: ApartmentGeo | undefined;
+        if ((geoDirty || !apartment?.id) && geoInput.trim()) {
+          if (parsedGeo && !parsedGeo.ok) {
+            throw new Error(parsedGeo.error);
+          }
+          if (parsedGeo?.ok) {
+            manualGeo = {
+              lat: parsedGeo.lat,
+              lng: parsedGeo.lng,
+              precision: "exact",
+              source: "manual",
+              updatedAt: new Date().toISOString(),
+            };
+          }
+        }
         if (!apartment?.id) createRequestIdRef.current ||= crypto.randomUUID();
         createdAdminResult = await saveAdminApartmentClient(
           {
             ...adminFields,
             imageUrls: uploadedUrls,
+            ...(manualGeo ? { geo: manualGeo } : {}),
             ...(!apartment?.id && isDirector && normalizedActualPhone
               ? { actualLandlordPhone: normalizedActualPhone }
               : {}),
@@ -1252,7 +1553,16 @@ export default function ApartmentForm({
       }
       createRequestIdRef.current = null;
 
-      await revalidateApartmentCacheAction(apartment?.id);
+      const cacheToken = await auth.currentUser?.getIdToken();
+      if (cacheToken) {
+        await revalidateApartmentCacheAction(cacheToken, apartment?.id).catch(
+          (err) => {
+            console.warn("revalidateApartmentCacheAction:", err);
+          },
+        );
+      } else {
+        console.warn("revalidateApartmentCacheAction skipped: missing auth token");
+      }
 
       const shouldOpenNext = publishAndNextRef.current;
       publishAndNextRef.current = false;
@@ -1316,7 +1626,7 @@ export default function ApartmentForm({
       setTimeout(() => {
         router.push(targetPath);
       }, 120);
-    } catch (error: any) {
+    } catch (error: unknown) {
       publishAndNextRef.current = false;
       console.error("Lỗi khi cập nhật căn hộ:", error);
       setDuplicateDialogOpen(false);
@@ -1324,7 +1634,9 @@ export default function ApartmentForm({
         variant: "destructive",
         title: "Lỗi Hệ thống",
         description:
-          error.message || "Không thể lưu thông tin. Vui lòng kiểm tra lại.",
+          error instanceof Error && error.message
+            ? error.message
+            : "Không thể lưu thông tin. Vui lòng kiểm tra lại.",
       });
     } finally {
       setIsSubmitting(false);
@@ -1674,10 +1986,34 @@ export default function ApartmentForm({
                     />
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    Các khoản điện, nước, mạng &amp; dịch vụ giữ trực tiếp trong ô Thông tin căn hộ (AI sẽ tự tóm tắt khi tạo nội dung SEO). Nút “Điền nhanh” chỉ gợi ý vào các ô đang trống.
+                    Dùng bảng 4 khoản chi phí ngay bên dưới để trích xuất và chuẩn hoá điện, nước, dịch vụ, wifi từ nội dung SEO AI hoặc tin gốc.
                   </p>
                 </CardContent>
               </Card>
+            )}
+
+            {mode === "admin" && (
+              <ApartmentFeePanel
+                values={{
+                  electricityFee: form.watch("electricityFee") || "",
+                  waterFee: form.watch("waterFee") || "",
+                  serviceFees: form.watch("serviceFees") || "",
+                  internetFee: form.watch("internetFee") || "",
+                }}
+                pricingBreakdown={pricingBreakdown}
+                pricingSource={pricingSource}
+                needsReview={needsReview}
+                manualFields={manualFeeFields}
+                sourceExcerpts={feeSourceExcerpts}
+                canUndo={Boolean(undoFeeSnapshot)}
+                pendingNormalizeDiffs={pendingNormalizeDiffs}
+                onFieldChange={handleFeeFieldChange}
+                onAutoFillEmpty={handleAutoFillFeesFromSeo}
+                onPreviewNormalizeAll={handlePreviewNormalizeAllFees}
+                onConfirmNormalizeAll={handleConfirmNormalizeAllFees}
+                onCancelNormalizeAll={() => setPendingNormalizeDiffs(null)}
+                onUndo={handleUndoFeeAutoFill}
+              />
             )}
 
             {mode === "admin" && (
@@ -2124,6 +2460,46 @@ export default function ApartmentForm({
                       </FormItem>
                     )}
                   />
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="apartment-manual-geo"
+                      className="flex items-center gap-1.5 text-sm font-medium leading-none text-gray-900"
+                    >
+                      <MapPin className="h-3.5 w-3.5 text-[#2D4A3E]" />
+                      Tọa độ bản đồ (Google Maps)
+                    </label>
+                    <Input
+                      id="apartment-manual-geo"
+                      value={geoInput}
+                      onChange={(e) => {
+                        setGeoInput(e.target.value);
+                        setGeoDirty(true);
+                      }}
+                      placeholder="Dán tọa độ hoặc link Google Maps (tùy chọn, không tốn API)"
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      Chuột phải lên vị trí trên Google Maps → bấm vào số tọa độ để copy rồi dán vào đây.
+                    </p>
+                    {parsedGeo?.ok && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs text-emerald-800">
+                        <span className="font-medium tabular-nums">
+                          Lat: {parsedGeo.lat} · Lng: {parsedGeo.lng}
+                        </span>
+                        <a
+                          href={`https://www.google.com/maps?q=${parsedGeo.lat},${parsedGeo.lng}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-semibold text-emerald-900 underline-offset-2 hover:underline"
+                        >
+                          Kiểm tra trên Google Maps
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      </div>
+                    )}
+                    {parsedGeo && !parsedGeo.ok && geoInput.trim() && (
+                      <p className="text-xs font-medium text-red-600">{parsedGeo.error}</p>
+                    )}
+                  </div>
                   <FormField
                     control={form.control}
                     name="landlordPhoneNumber"

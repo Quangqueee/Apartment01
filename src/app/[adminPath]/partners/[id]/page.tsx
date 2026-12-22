@@ -11,6 +11,21 @@ import {
   fetchLandlordApartmentsClient,
 } from "@/lib/landlord-admin-client";
 import { formatDate } from "@/lib/utils";
+import type { Apartment, FirestoreTimestampLike } from "@/lib/types";
+
+interface PartnerDetailRecord {
+  id: string;
+  displayName?: string;
+  email?: string;
+  phoneNumber?: string;
+  district?: string;
+  status?: "pending" | "approved" | "rejected" | string;
+}
+
+type LandlordApartmentItem = Omit<Apartment, "createdAt" | "updatedAt"> & {
+  createdAt: FirestoreTimestampLike | null;
+  updatedAt: FirestoreTimestampLike | null;
+};
 
 import { Button } from "@/components/ui/button";
 import {
@@ -41,8 +56,8 @@ export default function PartnerDetailPage() {
   const router = useRouter();
   const { toast } = useToast();
 
-  const [partner, setPartner] = useState<any>(null);
-  const [apartments, setApartments] = useState<any[]>([]);
+  const [partner, setPartner] = useState<PartnerDetailRecord | null>(null);
+  const [apartments, setApartments] = useState<LandlordApartmentItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
   const fetchData = useCallback(async () => {
@@ -222,7 +237,7 @@ export default function PartnerDetailPage() {
                     )}
                   </TableCell>
                   <TableCell className="text-sm text-gray-500">
-                    {formatDate(apt.createdAt)}
+                    {apt.createdAt ? formatDate(apt.createdAt) : "N/A"}
                   </TableCell>
                   <TableCell className="text-right">
                     <Button

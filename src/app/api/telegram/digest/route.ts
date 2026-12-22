@@ -4,6 +4,7 @@ import { adminAuth, adminDb } from "@/firebase/admin-init";
 import {
   buildAndSendTelegramDailyDigest,
   getTelegramConfig,
+  runTelegramSlaCheck,
 } from "@/lib/telegram-bot";
 
 export const runtime = "nodejs";
@@ -37,7 +38,7 @@ async function authorizeDigestRequest(request: NextRequest): Promise<{
       const uid = (await adminAuth.verifyIdToken(bearer.slice(7), true)).uid;
       const userData = (await adminDb.doc(`users/${uid}`).get()).data() || {};
       const role = String(userData.role || "").toLowerCase();
-      if (role === "admin" || role === "director") {
+      if (userData.disabled !== true && (role === "admin" || role === "director")) {
         return {
           ok: true,
           triggerLabel: `Gửi bởi ${String(userData.displayName || "Admin")}`,
@@ -51,6 +52,28 @@ async function authorizeDigestRequest(request: NextRequest): Promise<{
   return { ok: false };
 }
 
+async function resolveDigestMode(request: NextRequest): Promise<string> {
+  const queryMode = (new URL(request.url).searchParams.get("mode") || "")
+    .trim()
+    .toLowerCase();
+  if (queryMode) return queryMode;
+
+  if (request.method === "POST") {
+    const contentType = request.headers.get("content-type") || "";
+    if (contentType.includes("application/json")) {
+      try {
+        const body = (await request.json()) as { mode?: unknown };
+        if (typeof body?.mode === "string") {
+          return body.mode.trim().toLowerCase();
+        }
+      } catch {
+        // Ignore empty or malformed optional body
+      }
+    }
+  }
+  return "digest";
+}
+
 async function handleDigest(request: NextRequest) {
   const auth = await authorizeDigestRequest(request);
   if (!auth.ok) {
@@ -58,6 +81,34 @@ async function handleDigest(request: NextRequest) {
       { ok: false, error: "Không có quyền gọi bản tin tổng hợp Telegram." },
       { status: 401 },
     );
+  }
+
+  const mode = await resolveDigestMode(request);
+  if (mode === "sla_check") {
+    const slaResult = await runTelegramSlaCheck(adminDb);
+    if (!slaResult.ok) {
+      return NextResponse.json(
+        {
+          ok: false,
+          mode: "sla_check",
+          error: slaResult.error || "Không thể gửi cảnh báo SLA Telegram.",
+          checkedCount: slaResult.checkedCount,
+          overdueCount: slaResult.overdueCount,
+          alertedCount: slaResult.alertedCount,
+        },
+        { status: slaResult.skipped ? 400 : 502 },
+      );
+    }
+
+    return NextResponse.json({
+      ok: true,
+      mode: "sla_check",
+      messageId: slaResult.messageId,
+      checkedCount: slaResult.checkedCount,
+      overdueCount: slaResult.overdueCount,
+      alertedCount: slaResult.alertedCount,
+      items: slaResult.items,
+    });
   }
 
   const result = await buildAndSendTelegramDailyDigest(adminDb, {

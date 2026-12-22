@@ -10,6 +10,35 @@ export type DealStage =
 export type InstallmentLandlordStatus = "pending" | "received" | "cancelled";
 export type InstallmentCtvStatus = "unpaid" | "paid" | "na" | "cancelled";
 export type RenewalStatus = "none" | "contacted" | "renewed" | "ended";
+export type DealLeadSource =
+  | "facebook_ads"
+  | "google_ads"
+  | "tiktok_ads"
+  | "organic"
+  | "ctv"
+  | "zalo"
+  | "other";
+
+export interface DealAttributionTouchLike {
+  utmSource?: string;
+  utmMedium?: string;
+  utmCampaign?: string;
+  utmContent?: string;
+  utmTerm?: string;
+  fbclid?: string;
+  gclid?: string;
+  ttclid?: string;
+  landingPath?: string;
+  referrer?: string;
+  utm_source?: string;
+  utm_medium?: string;
+  utm_campaign?: string;
+}
+
+export interface DealAttributionLike {
+  firstTouch?: DealAttributionTouchLike | null;
+  lastTouch?: DealAttributionTouchLike | null;
+}
 
 export interface CommissionInstallment {
   id: string;
@@ -55,6 +84,12 @@ export interface DealRecord {
   renewalNote?: string;
   terminatedAt?: string;
   terminationReason?: string;
+  leadSource?: DealLeadSource;
+  utmCampaign?: string;
+  utmSource?: string;
+  utmMedium?: string;
+  sourceBookingId?: string;
+  sourceBookingCollection?: string;
   notes?: string;
   ownerAdminId: string;
   ownerAdminName?: string;
@@ -130,6 +165,110 @@ export const RENEWAL_STATUSES: {
     badgeClass: "border-purple-200 bg-purple-50 text-purple-700",
   },
 ];
+
+export const DEAL_LEAD_SOURCES: {
+  value: DealLeadSource;
+  label: string;
+  badgeClass: string;
+}[] = [
+  {
+    value: "facebook_ads",
+    label: "Facebook Ads",
+    badgeClass: "border-blue-200 bg-blue-50 text-blue-700",
+  },
+  {
+    value: "google_ads",
+    label: "Google Ads",
+    badgeClass: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  },
+  {
+    value: "tiktok_ads",
+    label: "TikTok Ads",
+    badgeClass: "border-zinc-300 bg-zinc-100 text-zinc-800",
+  },
+  {
+    value: "zalo",
+    label: "Zalo",
+    badgeClass: "border-sky-200 bg-sky-50 text-sky-700",
+  },
+  {
+    value: "ctv",
+    label: "CTV / Sale",
+    badgeClass: "border-amber-200 bg-amber-50 text-amber-800",
+  },
+  {
+    value: "organic",
+    label: "Organic / SEO",
+    badgeClass: "border-teal-200 bg-teal-50 text-teal-800",
+  },
+  {
+    value: "other",
+    label: "Nguồn khác",
+    badgeClass: "border-stone-200 bg-stone-100 text-stone-700",
+  },
+];
+
+export function getDealLeadSourceMeta(source?: DealLeadSource) {
+  return (
+    DEAL_LEAD_SOURCES.find((item) => item.value === source) ||
+    DEAL_LEAD_SOURCES[DEAL_LEAD_SOURCES.length - 1]
+  );
+}
+
+export function inferDealLeadSource(
+  attribution?: DealAttributionLike | null,
+  isCtv = false,
+): DealLeadSource {
+  if (isCtv) return "ctv";
+  const touch = attribution?.lastTouch || attribution?.firstTouch;
+  if (!touch) return "organic";
+
+  const src = String(touch.utmSource || touch.utm_source || "")
+    .trim()
+    .toLowerCase();
+  const med = String(touch.utmMedium || touch.utm_medium || "")
+    .trim()
+    .toLowerCase();
+
+  if (
+    touch.fbclid ||
+    src.includes("facebook") ||
+    src === "fb" ||
+    src.includes("instagram") ||
+    src === "ig" ||
+    src.includes("meta")
+  ) {
+    return "facebook_ads";
+  }
+  if (touch.ttclid || src.includes("tiktok")) {
+    return "tiktok_ads";
+  }
+  if (
+    touch.gclid ||
+    (src.includes("google") &&
+      (!med ||
+        med.includes("cpc") ||
+        med.includes("ppc") ||
+        med.includes("ads") ||
+        med.includes("paid")))
+  ) {
+    return "google_ads";
+  }
+  if (src.includes("zalo")) {
+    return "zalo";
+  }
+  if (
+    src.includes("ctv") ||
+    src.includes("referral") ||
+    src.includes("affiliate")
+  ) {
+    return "ctv";
+  }
+  if (!src || src === "direct" || src === "organic" || src === "google") {
+    return "organic";
+  }
+  return "other";
+}
 
 export function getDealStageMeta(stage: DealStage) {
   return DEAL_STAGES.find((s) => s.value === stage) || DEAL_STAGES[0];
@@ -335,6 +474,28 @@ export interface MonthlyRevenuePoint {
   netReceived: number;
 }
 
+export interface DealLeadSourceBreakdownItem {
+  leadSource: DealLeadSource;
+  label: string;
+  dealCount: number;
+  signedDealCount: number;
+  totalCommission: number;
+  totalCtvCommission: number;
+  netCommission: number;
+}
+
+export interface DealCampaignBreakdownItem {
+  utmCampaign: string;
+  leadSource: DealLeadSource;
+  dealCount: number;
+  totalCommission: number;
+}
+
+export interface DealsLeadSourceSummary {
+  byLeadSource: DealLeadSourceBreakdownItem[];
+  byCampaign: DealCampaignBreakdownItem[];
+}
+
 export interface DealsRevenueSummary {
   totalDeals: number;
   activeDeals: number;
@@ -352,6 +513,91 @@ export interface DealsRevenueSummary {
   dueSoonInstallmentCount: number;
   expiringLeaseCount: number;
   monthlySeries: MonthlyRevenuePoint[];
+  byLeadSource: DealLeadSourceBreakdownItem[];
+  byCampaign: DealCampaignBreakdownItem[];
+}
+
+export function summarizeDealsByLeadSource(
+  deals: DealRecord[],
+  options: { monthFilter?: string } = {},
+): DealsLeadSourceSummary {
+  const monthFilter = (options.monthFilter || "").trim();
+  const sourceMap = new Map<DealLeadSource, DealLeadSourceBreakdownItem>();
+  const campaignMap = new Map<string, DealCampaignBreakdownItem>();
+
+  for (const deal of deals) {
+    if (deal.stage === "cancelled") continue;
+
+    if (monthFilter) {
+      const installments = Array.isArray(deal.installments) ? deal.installments : [];
+      const matchesInstallment = installments.some((inst) => {
+        const dueMonth = (inst.dueDate || "").slice(0, 7);
+        const paidMonth = (inst.landlordPaidAt || inst.dueDate || "").slice(0, 7);
+        return (
+          dueMonth === monthFilter ||
+          (inst.landlordStatus === "received" && paidMonth === monthFilter)
+        );
+      });
+      const dealMonth = (deal.leaseStartDate || deal.createdAt || "").slice(0, 7);
+      if (!matchesInstallment && dealMonth !== monthFilter) continue;
+    }
+
+    const leadSource: DealLeadSource =
+      deal.leadSource ||
+      (deal.ctvId || deal.ctvName ? "ctv" : "organic");
+    const isSignedOrBetter = ["signed", "collecting", "completed"].includes(
+      deal.stage,
+    );
+    const totalCommission = Math.max(
+      0,
+      Number(deal.totalLandlordCommission) || 0,
+    );
+    const totalCtvCommission = Math.max(0, Number(deal.totalCtvCommission) || 0);
+
+    const existing = sourceMap.get(leadSource) || {
+      leadSource,
+      label: getDealLeadSourceMeta(leadSource).label,
+      dealCount: 0,
+      signedDealCount: 0,
+      totalCommission: 0,
+      totalCtvCommission: 0,
+      netCommission: 0,
+    };
+    existing.dealCount += 1;
+    if (isSignedOrBetter) existing.signedDealCount += 1;
+    existing.totalCommission += totalCommission;
+    existing.totalCtvCommission += totalCtvCommission;
+    existing.netCommission =
+      existing.totalCommission - existing.totalCtvCommission;
+    sourceMap.set(leadSource, existing);
+
+    const campaign = (deal.utmCampaign || "").trim();
+    if (campaign) {
+      const key = `${leadSource}:${campaign}`;
+      const campEntry = campaignMap.get(key) || {
+        utmCampaign: campaign,
+        leadSource,
+        dealCount: 0,
+        totalCommission: 0,
+      };
+      campEntry.dealCount += 1;
+      campEntry.totalCommission += totalCommission;
+      campaignMap.set(key, campEntry);
+    }
+  }
+
+  const byLeadSource = Array.from(sourceMap.values()).sort(
+    (a, b) =>
+      b.totalCommission - a.totalCommission || b.dealCount - a.dealCount,
+  );
+  const byCampaign = Array.from(campaignMap.values())
+    .sort(
+      (a, b) =>
+        b.totalCommission - a.totalCommission || b.dealCount - a.dealCount,
+    )
+    .slice(0, 10);
+
+  return { byLeadSource, byCampaign };
 }
 
 export function summarizeDealsRevenue(
@@ -483,6 +729,8 @@ export function summarizeDealsRevenue(
       netReceived: p.grossReceived - p.ctvPaid,
     }));
 
+  const leadSourceSummary = summarizeDealsByLeadSource(deals, { monthFilter });
+
   return {
     totalDeals,
     activeDeals,
@@ -500,5 +748,7 @@ export function summarizeDealsRevenue(
     dueSoonInstallmentCount,
     expiringLeaseCount,
     monthlySeries,
+    byLeadSource: leadSourceSummary.byLeadSource,
+    byCampaign: leadSourceSummary.byCampaign,
   };
 }

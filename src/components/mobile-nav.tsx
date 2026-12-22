@@ -15,9 +15,10 @@ import { cn } from "@/lib/utils";
 import { useAuth } from "@/context/auth-context";
 import { useNavProgress } from "@/components/navigation-progress";
 import { ADMIN_PATH } from "@/lib/constants";
+import { isAdmin, isAgent, isCollaborator } from "@/lib/rbac";
 import { SITE_PATHS } from "@/lib/site";
 import { districtFromPathname } from "@/lib/districts";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 type NavId = "home" | "schedule" | "search" | "favorites" | "account";
 
@@ -36,7 +37,7 @@ const navItems: NavItem[] = [
     id: "schedule",
     href: "/profile/bookings",
     guestHref: "/login?redirect=/profile/bookings",
-    label: "Lịch dẫn",
+    label: "Lịch xem nhà",
     icon: CalendarDays,
   },
   { id: "search", href: SITE_PATHS.search, label: "Tìm kiếm", icon: Search },
@@ -50,9 +51,6 @@ const navItems: NavItem[] = [
   },
 ];
 
-const MOBILE_NAV_CLASS =
-  "fixed bottom-0 left-0 right-0 z-[65] overflow-x-hidden border-t border-gray-100 bg-white/95 backdrop-blur supports-[backdrop-filter]:bg-white/80 md:hidden pb-[var(--safe-bottom)]";
-
 function isNavActive(id: NavId, pathname: string): boolean {
   switch (id) {
     case "home":
@@ -65,6 +63,7 @@ function isNavActive(id: NavId, pathname: string): boolean {
         pathname.startsWith(`${SITE_PATHS.search}/`) ||
         pathname === "/apartments" ||
         pathname.startsWith("/apartments/") ||
+        pathname.startsWith("/can-ho/") ||
         pathname.startsWith("/can-ho-ngan-han") ||
         Boolean(districtFromPathname(pathname))
       );
@@ -83,13 +82,29 @@ function isNavActive(id: NavId, pathname: string): boolean {
 export default function MobileNav() {
   const pathname = usePathname();
   const router = useRouter();
-  const { user, loading: authLoading } = useAuth();
+  const { user, userData, loading: authLoading } = useAuth();
   const { pendingPath } = useNavProgress();
   const [mounted, setMounted] = useState(false);
+  const [optimisticNavId, setOptimisticNavId] = useState<NavId | null>(null);
+  const [isStretching, setIsStretching] = useState(false);
+  const stretchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const isStaffRole =
+    isAdmin(userData?.role) ||
+    isCollaborator(userData?.role) ||
+    isAgent(userData?.role);
 
   useEffect(() => {
     setMounted(true);
+    return () => {
+      if (stretchTimerRef.current) clearTimeout(stretchTimerRef.current);
+    };
   }, []);
+
+  // Đồng bộ lại trạng thái active ngay khi route thật hoàn tất điều hướng
+  useEffect(() => {
+    setOptimisticNavId(null);
+  }, [pathname]);
 
   const authReady = mounted && !authLoading;
 
@@ -110,7 +125,7 @@ export default function MobileNav() {
     });
   }, [router]);
 
-  const isApartmentDetails = /^\/(apartments|can-ho-ngan-han)\/[^/]+/.test(
+  const isApartmentDetails = /^\/(apartments|can-ho|can-ho-ngan-han)\/[^/]+/.test(
     pathname,
   );
 
@@ -131,9 +146,76 @@ export default function MobileNav() {
 
   if (pathname.startsWith(`/${ADMIN_PATH}`)) return null;
 
+  const targetPath = pendingPath || pathname;
+  const activeNavId: NavId | null =
+    optimisticNavId ??
+    navItems.find((item) => isNavActive(item.id, targetPath))?.id ??
+    null;
+
+  const activeNavIndex = activeNavId
+    ? navItems.findIndex((item) => item.id === activeNavId)
+    : -1;
+
+  const triggerLiquidTransition = (id: NavId) => {
+    if (id !== activeNavId) {
+      setIsStretching(true);
+      if (stretchTimerRef.current) clearTimeout(stretchTimerRef.current);
+      stretchTimerRef.current = setTimeout(() => {
+        setIsStretching(false);
+      }, 260);
+    }
+    setOptimisticNavId(id);
+  };
+
   return (
-    <nav className={MOBILE_NAV_CLASS}>
-      <div className="mx-auto flex h-16 w-full max-w-lg items-stretch px-1">
+    <nav
+      aria-label="Điều hướng nhanh trên di động"
+      className={cn(
+        "pointer-events-none fixed inset-x-0 z-[65] flex justify-center px-4 md:hidden",
+        isApartmentDetails
+          ? "bottom-[calc(0.625rem+var(--safe-bottom))]"
+          : "bottom-[calc(1rem+var(--safe-bottom))]",
+      )}
+    >
+      <div className="pointer-events-auto relative flex h-[58px] w-full max-w-[332px] items-center rounded-full border border-white/10 bg-[#1A2E26]/95 p-1.5 shadow-[0_14px_34px_rgba(12,24,19,0.42)] backdrop-blur-md">
+        {/* Gooey / liquid sliding golden orb indicator (GPU-accelerated) */}
+        {activeNavIndex >= 0 && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-1.5"
+          >
+            {/* Trailing liquid stretch layer */}
+            <div
+              className="absolute inset-y-0 left-0 w-1/5 transition-transform duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform motion-reduce:transition-none"
+              style={{
+                transform: `translate3d(${activeNavIndex * 100}%, 0, 0)`,
+              }}
+            >
+              <div
+                className={cn(
+                  "mx-auto h-full w-[46px] rounded-full bg-[#CDA533]/40 blur-[5px] transition-transform duration-200 ease-out motion-reduce:transition-none",
+                  isStretching ? "scale-x-[1.45] scale-y-[0.78]" : "scale-100",
+                )}
+              />
+            </div>
+
+            {/* Primary glowing gold orb */}
+            <div
+              className="relative h-full w-1/5 transition-transform duration-[280ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform motion-reduce:transition-none"
+              style={{
+                transform: `translate3d(${activeNavIndex * 100}%, 0, 0)`,
+              }}
+            >
+              <div
+                className={cn(
+                  "mx-auto h-full w-[46px] rounded-full bg-gradient-to-br from-[#E5C158] via-[#CDA533] to-[#B08A22] shadow-[0_0_16px_rgba(205,165,51,0.55)] transition-transform duration-200 ease-out motion-reduce:transition-none",
+                  isStretching ? "scale-x-[1.24] scale-y-[0.86]" : "scale-100",
+                )}
+              />
+            </div>
+          </div>
+        )}
+
         {navItems.map((item) => {
           const targetHref = !authReady
             ? item.href
@@ -149,11 +231,17 @@ export default function MobileNav() {
               ? user
                 ? "Tài khoản"
                 : "Đăng nhập"
-              : item.label;
+              : item.id === "schedule"
+                ? user && isStaffRole
+                  ? "Lịch dẫn khách"
+                  : "Lịch xem nhà"
+                : item.label;
 
-          const isActive = isNavActive(item.id, pathname);
+          const isHighlighted = activeNavId === item.id;
           const isPending = Boolean(
-            pendingPath && isNavActive(item.id, pendingPath),
+            pendingPath &&
+              isNavActive(item.id, pendingPath) &&
+              !isNavActive(item.id, pathname),
           );
 
           return (
@@ -162,28 +250,45 @@ export default function MobileNav() {
               href={targetHref}
               prefetch
               suppressHydrationWarning
-              aria-current={isActive ? "page" : undefined}
+              aria-current={isNavActive(item.id, pathname) ? "page" : undefined}
               aria-busy={isPending || undefined}
               aria-label={label}
+              title={label}
+              onPointerDown={() => triggerLiquidTransition(item.id)}
+              onClick={() => triggerLiquidTransition(item.id)}
               className={cn(
-                "flex min-w-0 flex-1 flex-col items-center justify-center gap-1 px-0.5",
-                "text-[10px] font-semibold leading-none tracking-tight",
-                "transition-colors duration-200",
-                isActive || isPending ? "text-[#cda533]" : "text-gray-400",
+                "relative z-10 flex h-full min-h-[44px] min-w-[44px] flex-1 items-center justify-center rounded-full",
+                "transition-colors duration-200 motion-reduce:transition-none",
+                isHighlighted
+                  ? "text-[#1A2E26]"
+                  : "text-white/65 hover:text-white/95 active:text-white",
               )}
             >
-              {isPending ? (
-                <Loader2 className="h-[22px] w-[22px] animate-spin" aria-hidden />
-              ) : (
-                <item.icon
-                  className="h-[22px] w-[22px]"
-                  strokeWidth={isActive ? 2.25 : 1.85}
-                  fill={
-                    item.id === "favorites" && isActive ? "currentColor" : "none"
-                  }
-                />
-              )}
-              <span suppressHydrationWarning className="max-w-full truncate">
+              <span
+                className={cn(
+                  "flex items-center justify-center transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:transform-none",
+                  isHighlighted ? "scale-[1.06]" : "scale-100",
+                )}
+              >
+                {isPending ? (
+                  <Loader2
+                    className="h-[21px] w-[21px] animate-spin"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <item.icon
+                    className="h-[21px] w-[21px]"
+                    strokeWidth={isHighlighted ? 2.4 : 1.9}
+                    fill={
+                      isHighlighted && item.id === "favorites"
+                        ? "currentColor"
+                        : "none"
+                    }
+                    aria-hidden="true"
+                  />
+                )}
+              </span>
+              <span suppressHydrationWarning className="sr-only">
                 {label}
               </span>
             </Link>

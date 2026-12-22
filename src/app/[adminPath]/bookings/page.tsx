@@ -8,11 +8,18 @@ import { db } from "@/firebase";
 import {
   doc,
   deleteDoc,
+  getDoc,
 } from "firebase/firestore";
 import { useToast } from "@/hooks/use-toast";
 import { formatViewingPhone, localViewingNow, validateViewingSlots, viewingPreferencesLabel, type ViewingPreferences } from "@/lib/viewing-booking";
 import { resolveBookingApartmentHref } from "@/lib/site";
+import {
+  inferDealLeadSource,
+  type DealAttributionLike,
+  type DealRecord,
+} from "@/lib/deals";
 import { ListingReference } from "@/components/listing-reference";
+import DealFormDialog from "@/components/admin/deal-form-dialog";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   AlertTriangle,
@@ -33,6 +40,7 @@ import {
   Filter,
   Trash2,
   UserCheck,
+  Wallet,
   X,
 } from "lucide-react";
 
@@ -104,11 +112,12 @@ interface AdminBooking {
   confirmedByName?: string;
   isAssignedToMe?: boolean;
   reminderCount?: number;
-  lastRemindedAt?: any;
+  lastRemindedAt?: { toDate?: () => Date; seconds?: number } | string | number | null;
   lastRemindedByName?: string;
   lastReminderNote?: string;
-  createdAt?: any;
-  updatedAt?: any;
+  createdAt?: { toDate?: () => Date; seconds?: number } | string | number | null;
+  updatedAt?: { toDate?: () => Date; seconds?: number } | string | number | null;
+  attribution?: DealAttributionLike;
 }
 
 const REMINDER_PRESETS = [
@@ -116,6 +125,25 @@ const REMINDER_PRESETS = [
   "Lịch hẹn đã đến/quá giờ, vui lòng cập nhật kết quả dẫn khách.",
   "Khách đang chờ phản hồi gấp, vui lòng gọi lại và báo tiến độ.",
 ];
+
+function toEpochSeconds(
+  value:
+    | { toDate?: () => Date; seconds?: number }
+    | string
+    | number
+    | null
+    | undefined,
+): number {
+  if (!value) return 0;
+  if (typeof value === "number") return value;
+  if (typeof value === "string") {
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) ? ms / 1000 : 0;
+  }
+  if (typeof value.seconds === "number") return value.seconds;
+  if (typeof value.toDate === "function") return value.toDate().getTime() / 1000;
+  return 0;
+}
 
 export default function AdminBookingsPage() {
   const { user, userData, loading: authLoading } = useAuth();
@@ -168,6 +196,10 @@ export default function AdminBookingsPage() {
   const [remindMessage, setRemindMessage] = useState("");
   const [remindUrgent, setRemindUrgent] = useState(false);
   const [isReminding, setIsReminding] = useState(false);
+  const [dealDialogOpen, setDealDialogOpen] = useState(false);
+  const [dealInitialDraft, setDealInitialDraft] =
+    useState<Partial<DealRecord> | null>(null);
+  const [preparingDealKey, setPreparingDealKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -300,11 +332,7 @@ export default function AdminBookingsPage() {
 
   const searchFilteredBookings = useMemo(() => {
     const combined = [...allBookings].sort(
-      (a, b) => {
-        return (
-          (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0)
-        );
-      },
+      (a, b) => toEpochSeconds(b.createdAt) - toEpochSeconds(a.createdAt),
     );
 
     return combined.filter((b) => {
@@ -546,6 +574,86 @@ export default function AdminBookingsPage() {
     );
   };
 
+  const openCreateDealFromBooking = async (booking: AdminBooking) => {
+    const col = booking.collection || getCollectionNameByType(booking.type);
+    const key = `${col}/${booking.id}`;
+    setPreparingDealKey(key);
+    try {
+      let attribution = booking.attribution;
+      if (!attribution) {
+        try {
+          const bookingSnap = await getDoc(doc(db, col, booking.id));
+          if (bookingSnap.exists()) {
+            const rawAttr = bookingSnap.data()?.attribution as
+              | DealAttributionLike
+              | undefined;
+            if (rawAttr) attribution = rawAttr;
+          }
+        } catch (err) {
+          console.warn("Failed to read booking attribution:", err);
+        }
+      }
+
+      let apartmentTitle = booking.apartmentCode || booking.apartmentId || "";
+      let apartmentCode = booking.apartmentCode || "";
+      let district = "";
+      let monthlyRent = 0;
+
+      if (booking.apartmentId) {
+        try {
+          const aptSnap = await getDoc(doc(db, "apartments", booking.apartmentId));
+          if (aptSnap.exists()) {
+            const apt = aptSnap.data() || {};
+            if (typeof apt.title === "string" && apt.title.trim()) {
+              apartmentTitle = apt.title.trim();
+            }
+            if (typeof apt.district === "string" && apt.district.trim()) {
+              district = apt.district.trim();
+            }
+            if (typeof apt.sourceCode === "string" && apt.sourceCode.trim()) {
+              apartmentCode = apt.sourceCode.trim();
+            }
+            const priceMillion = Number(apt.price) || 0;
+            if (priceMillion > 0) {
+              monthlyRent = Math.round(priceMillion * 1_000_000);
+            }
+          }
+        } catch (err) {
+          console.warn("Failed to lookup apartment for deal draft:", err);
+        }
+      }
+
+      const touch = attribution?.lastTouch || attribution?.firstTouch;
+      const isCtv = booking.type === "ctv";
+      const leadSource = inferDealLeadSource(attribution, isCtv);
+
+      setDealInitialDraft({
+        stage: "signed",
+        apartmentId: booking.apartmentId || "",
+        apartmentCode,
+        apartmentTitle: apartmentTitle || "Căn hộ cho thuê",
+        district,
+        clientName:
+          (isCtv ? booking.clientName : booking.name) || "Khách hàng",
+        clientPhone: (isCtv ? booking.clientPhone : booking.phone) || "",
+        ctvId: isCtv ? booking.ctvId || "" : "",
+        ctvName: isCtv ? booking.ctvName || "" : "",
+        ctvPhone: isCtv ? booking.ctvPhone || "" : "",
+        monthlyRent,
+        leadSource,
+        utmCampaign: String(touch?.utmCampaign || touch?.utm_campaign || ""),
+        utmSource: String(touch?.utmSource || touch?.utm_source || ""),
+        utmMedium: String(touch?.utmMedium || touch?.utm_medium || ""),
+        sourceBookingId: booking.id,
+        sourceBookingCollection: col,
+        notes: booking.notes || "",
+      });
+      setDealDialogOpen(true);
+    } finally {
+      setPreparingDealKey(null);
+    }
+  };
+
   const submitReminder = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!remindBooking || !canAssignBookings || isReminding) return;
@@ -739,9 +847,21 @@ export default function AdminBookingsPage() {
     }
   };
 
-  const formatCreationDate = (timestamp: any) => {
+  const formatCreationDate = (
+    timestamp:
+      | { toDate?: () => Date; seconds?: number }
+      | string
+      | number
+      | null
+      | undefined,
+  ) => {
     if (!timestamp) return "N/A";
-    const date = timestamp.toDate ? timestamp.toDate() : new Date(typeof timestamp.seconds === 'number' ? timestamp.seconds * 1000 : timestamp);
+    const date =
+      typeof timestamp === "object" && typeof timestamp.toDate === "function"
+        ? timestamp.toDate()
+        : typeof timestamp === "object" && typeof timestamp.seconds === "number"
+          ? new Date(timestamp.seconds * 1000)
+          : new Date(timestamp as string | number);
     return `${date.toLocaleDateString("vi-VN", { timeZone: "Asia/Bangkok", day: "2-digit", month: "2-digit", year: "numeric" })} · ${date.toLocaleTimeString("vi-VN", { timeZone: "Asia/Bangkok", hour: "2-digit", minute: "2-digit", hour12: false })}`;
   };
 
@@ -1048,7 +1168,17 @@ export default function AdminBookingsPage() {
           <div className="relative w-full md:w-auto">
             <select
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as any)}
+              onChange={(e) =>
+                setStatusFilter(
+                  e.target.value as
+                    | "all"
+                    | "pending"
+                    | "approved"
+                    | "confirmed"
+                    | "contacted"
+                    | "failed",
+                )
+              }
               className="w-full md:w-auto h-[38px] pl-4 pr-9 rounded-xl text-xs font-bold border border-gray-200 bg-white text-gray-600 shadow-sm outline-none cursor-pointer appearance-none hover:bg-gray-50 focus:border-[#cda533] focus:ring-1 focus:ring-[#cda533] transition-all"
             >
               <option value="all">Tất cả trạng thái</option>
@@ -1069,16 +1199,18 @@ export default function AdminBookingsPage() {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
-            {[
-              { id: "all", label: "Tất cả" },
-              { id: "today", label: "Hôm nay" },
-              { id: "week", label: "Tuần này" },
-              { id: "month", label: "Tháng này" },
-              { id: "custom", label: "Tùy chọn..." },
-            ].map((btn) => (
-              <button
-                key={btn.id}
-                onClick={() => setDateFilterType(btn.id as any)}
+              {(
+                [
+                  { id: "all", label: "Tất cả" },
+                  { id: "today", label: "Hôm nay" },
+                  { id: "week", label: "Tuần này" },
+                  { id: "month", label: "Tháng này" },
+                  { id: "custom", label: "Tùy chọn..." },
+                ] as const
+              ).map((btn) => (
+                <button
+                  key={btn.id}
+                  onClick={() => setDateFilterType(btn.id)}
                 className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${dateFilterType === btn.id ? "bg-gray-900 text-white shadow-md" : "bg-white text-gray-600 border border-gray-200 hover:bg-gray-50 hover:text-gray-900"}`}
               >
                 {btn.label}
@@ -1393,6 +1525,22 @@ export default function AdminBookingsPage() {
                             </>
                           )}
                         </button>
+                        {canAssignBookings && booking.status !== "failed" && (
+                          <button
+                            type="button"
+                            disabled={preparingDealKey === bookingRowKey(booking)}
+                            onClick={() => void openCreateDealFromBooking(booking)}
+                            className="inline-flex items-center justify-center gap-1 h-8 px-2.5 text-[11px] font-bold rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition-colors whitespace-nowrap disabled:opacity-50"
+                            title="Tạo Deal / Hợp đồng hoa hồng từ lịch này"
+                          >
+                            {preparingDealKey === bookingRowKey(booking) ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Wallet className="h-3.5 w-3.5" />
+                            )}
+                            Tạo Deal
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -1607,6 +1755,21 @@ export default function AdminBookingsPage() {
                     {booking.adminNotes ? "Sửa Note" : "Viết Note"}
                   </button>
                 </div>
+                {canAssignBookings && booking.status !== "failed" && (
+                  <button
+                    type="button"
+                    disabled={preparingDealKey === bookingRowKey(booking)}
+                    onClick={() => void openCreateDealFromBooking(booking)}
+                    className="w-full h-9 px-3 text-xs font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl hover:bg-emerald-100 transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50"
+                  >
+                    {preparingDealKey === bookingRowKey(booking) ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Wallet className="h-3.5 w-3.5" />
+                    )}
+                    Tạo Deal &amp; Hoa hồng từ lịch này
+                  </button>
+                )}
               </div>
             ))
           )}
@@ -1810,6 +1973,16 @@ export default function AdminBookingsPage() {
         onSave={handleSaveNote}
         isSaving={isSavingNote}
         canEdit={selectedBooking?.canManage === true}
+      />
+
+      <DealFormDialog
+        open={dealDialogOpen}
+        onOpenChange={(nextOpen) => {
+          setDealDialogOpen(nextOpen);
+          if (!nextOpen) setDealInitialDraft(null);
+        }}
+        initialDraft={dealInitialDraft}
+        onSaved={() => setRefreshTick((previous) => previous + 1)}
       />
     </div>
   );

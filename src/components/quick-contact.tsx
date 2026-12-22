@@ -14,7 +14,7 @@ export default function QuickContact() {
               <span className="text-primary">Tư vấn viên</span>
             </h2>
             <p className="mt-8 text-gray-500 font-medium italic border-l-4 border-primary pl-8 max-w-md leading-relaxed">
-              "Chúng tôi không chỉ cung cấp căn hộ, chúng tôi định nghĩa lại chuẩn mực sống giữa lòng thủ đô."
+              &quot;Chúng tôi không chỉ cung cấp căn hộ, chúng tôi định nghĩa lại chuẩn mực sống giữa lòng thủ đô.&quot;
             </p>
           </div>
 

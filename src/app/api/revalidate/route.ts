@@ -1,22 +1,44 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
+import { authErrorResponse, requireAdmin } from "@/lib/server-auth";
 
 export const dynamic = "force-dynamic";
 
-export async function POST(request: Request) {
-  const secret = process.env.REVALIDATE_SECRET;
-  if (!secret) {
-    return NextResponse.json(
-      { error: "REVALIDATE_SECRET is not configured." },
-      { status: 503 },
-    );
-  }
+function safeSecretEqual(
+  candidate: string | null | undefined,
+  expected: string | undefined,
+): boolean {
+  if (!candidate || !expected) return false;
+  const a = createHash("sha256").update(candidate).digest();
+  const b = createHash("sha256").update(expected).digest();
+  return timingSafeEqual(a, b);
+}
 
-  const auth = request.headers.get("authorization");
-  const headerSecret = request.headers.get("x-revalidate-secret");
-  const token = auth?.startsWith("Bearer ") ? auth.slice(7) : headerSecret;
-  if (token !== secret) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+export async function POST(request: Request) {
+  const secret = process.env.REVALIDATE_SECRET?.trim();
+  const authHeader = request.headers.get("authorization");
+  const bearerToken = authHeader?.startsWith("Bearer ")
+    ? authHeader.slice(7).trim()
+    : null;
+  const headerSecret = request.headers.get("x-revalidate-secret")?.trim() || null;
+
+  const hasValidSecret =
+    safeSecretEqual(headerSecret, secret) ||
+    safeSecretEqual(bearerToken, secret);
+
+  if (!hasValidSecret) {
+    if (bearerToken) {
+      try {
+        await requireAdmin(request);
+      } catch (error) {
+        const authErr = authErrorResponse(error);
+        if (authErr) return authErr;
+        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      }
+    } else {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
   }
 
   let apartmentIds: string[] = [];
@@ -26,7 +48,9 @@ export async function POST(request: Request) {
       apartmentIds?: string[] | null;
     };
     if (Array.isArray(body.apartmentIds)) {
-      apartmentIds = body.apartmentIds.filter((id): id is string => typeof id === "string" && id.length > 0);
+      apartmentIds = body.apartmentIds.filter(
+        (id): id is string => typeof id === "string" && id.length > 0,
+      );
     } else if (body.apartmentId) {
       apartmentIds = [body.apartmentId];
     }

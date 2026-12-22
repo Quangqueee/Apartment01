@@ -21,16 +21,69 @@ export type FeatureTag = "pet_friendly" | "lake_view";
 // (which tracks room occupancy) — this tracks admin review of the listing itself.
 export type SubmissionStatus = "pending" | "published" | "rejected";
 
+export interface FirestoreTimestampLike {
+  seconds: number;
+  nanoseconds: number;
+}
+
 // Interface chuẩn hóa đóng gói toàn bộ dữ liệu AI & SEO
 export interface AiContent {
   seoTitle?: string;
   seoDescription?: string;
   description?: string; // Đổi từ b2cDescription sang description cho đồng bộ Data Flow
   highlights?: string[];
-  updatedAt?: {
-    seconds: number;
-    nanoseconds: number;
-  } | any;
+  updatedAt?: FirestoreTimestampLike | string | number | null;
+}
+
+export type PricingSource = "manual" | "auto_seo" | "mixed";
+export type FeeFieldKey = "electricity" | "water" | "serviceFee" | "wifi";
+
+export interface ServiceFeeBreakdownItem {
+  label: string;
+  amount: number | null; // VND; null for non-numeric ("Miễn phí", "Giá dân", etc.)
+  unit: string; // Normalized: "/người", "/phòng", "/tháng", "/xe", "/thẻ", "/lần", "/con", ""
+  display: string; // e.g. "150.000đ/người", "Miễn phí"
+  rawText: string; // Original snippet from SEO/details
+  ambiguous?: boolean; // true when bundled across core categories (e.g. "nước + dịch vụ 200k/ng")
+  sameUnitAsPrimary?: boolean;
+}
+
+export interface FeeFieldMeta {
+  amount: number | null;
+  unit: string; // Normalized: "/kWh", "/m³", "/người", "/phòng", "/tháng", ""
+  display: string; // Normalized display string, e.g. "4.000đ/kWh", "Miễn phí", "Giá dân"
+  source: "manual" | "auto_seo";
+  needsReview?: boolean;
+  rawText?: string;
+}
+
+export interface ApartmentPricingBreakdown {
+  electricity?: FeeFieldMeta;
+  water?: FeeFieldMeta;
+  serviceFee?: FeeFieldMeta & {
+    breakdown: ServiceFeeBreakdownItem[];
+    otherUnitCount: number;
+  };
+  wifi?: FeeFieldMeta;
+  reviewReasons?: string[];
+}
+
+export type ApartmentGeoPrecision =
+  | "exact"
+  | "sub_alley"
+  | "alley"
+  | "street"
+  | "district";
+
+export interface ApartmentGeo {
+  lat: number;
+  lng: number;
+  precision: ApartmentGeoPrecision;
+  source?: "manual" | "geoapify" | string;
+  updatedAt?: string;
+  queryUsed?: string;
+  geocodedAt?: string;
+  publicOffsetApplied?: boolean;
 }
 
 export interface ApartmentSyncMeta {
@@ -59,10 +112,14 @@ export interface Apartment {
   commission?: number | string;
   isFavorited?: boolean;
   imageUrls: string[];
+  videoUrl?: string; // URL video tour (tùy chọn)
+  floorPlanUrl?: string; // URL ảnh mặt bằng (tùy chọn)
   searchKeywords?: string[]; // Dùng để Firebase tìm kiếm
 
   status?: ApartmentStatus;
   tags?: FeatureTag[];
+  isFeatured?: boolean;
+  isPushRequested?: boolean;
 
   // Landlord submission workflow fields
   submissionStatus?: SubmissionStatus;
@@ -74,6 +131,9 @@ export interface Apartment {
   electricityFee?: string;
   waterFee?: string;
   internetFee?: string; // Chi phí mạng / Wifi
+  pricingSource?: PricingSource;
+  needsReview?: boolean;
+  pricingBreakdown?: ApartmentPricingBreakdown | null;
   deposit?: string;
   minimumLease?: string;
   availabilityCheckedAt?: string; // yyyy-MM-dd, confirmed by staff
@@ -84,6 +144,7 @@ export interface Apartment {
   // SỬA: Ép kiểu chặt chẽ toàn bộ nội dung SEO/AI vào object này
   aiContent?: AiContent | null;
   syncMeta?: ApartmentSyncMeta | null;
+  geo?: ApartmentGeo | null;
 
   createdAt: {
     seconds: number;
@@ -116,7 +177,7 @@ export interface UserProfile {
     district: string;
     message?: string;
   };
-  landlordRequestSubmittedAt?: any;
+  landlordRequestSubmittedAt?: FirestoreTimestampLike | string | number | null;
 
   createdAt: {
     seconds: number;
@@ -252,4 +313,27 @@ export interface LandlordApartmentInput {
 
   // ĐỒNG BỘ LUỒNG DỮ LIỆU: Bắt buộc khai báo để TS không ném lỗi
   aiContent?: AiContent | null;
+}
+
+export type MapPinStatusTone = "available" | "upcoming" | "rented" | "unconfirmed";
+
+export interface MapApartmentPin {
+  id: string;
+  slug: string | null;
+  lat: number;
+  lng: number;
+  price: number;
+  district: string;
+  roomType: string;
+  category: string;
+  status: string;
+  area: number;
+  address: string;
+  sourceCode: string;
+  commission?: number | string | null;
+  publicCode: string;
+  thumbnail: string;
+  updatedAt: number;
+  statusLabel?: string;
+  statusTone?: MapPinStatusTone;
 }

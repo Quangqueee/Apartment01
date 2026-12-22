@@ -5,6 +5,7 @@ import { z } from "zod";
 import { adminAuth, adminDb } from "@/firebase/admin-init";
 import { splitApartmentWritePayload } from "@/lib/apartment-pii";
 import { todayVietnamIso } from "@/lib/apartment-availability";
+import { isValidHanoiCoords } from "@/lib/hanoi-geo";
 import { getPartnerSyncConfig } from "@/lib/partner-sync";
 import { dispatchApartmentToPartner } from "@/lib/partner-sync-server";
 import {
@@ -48,11 +49,23 @@ const schema = z.discriminatedUnion("kind", [
     electricityFee: z.string().max(200).optional(),
     waterFee: z.string().max(200).optional(),
     internetFee: z.string().max(200).optional(),
+    pricingSource: z.enum(["manual", "auto_seo", "mixed"]).optional(),
+    needsReview: z.boolean().optional(),
+    pricingBreakdown: z.record(z.unknown()).nullable().optional(),
     deposit: z.string().max(200).optional(),
     minimumLease: z.string().max(200).optional(),
     availabilityCheckedAt: z.string().max(20).optional(),
     expectedAvailableDate: z.string().max(20).optional(),
     actualLandlordPhone: z.string().trim().max(MAX_PHONE_LIST_LENGTH).optional(),
+    geo: z
+      .object({
+        lat: z.number().finite(),
+        lng: z.number().finite(),
+        precision: z.enum(["exact", "sub_alley", "alley", "street", "district"]),
+        source: z.string().max(40).optional(),
+        updatedAt: z.string().max(50).optional(),
+      })
+      .optional(),
   }).strict() }).strict(),
   z.object({ kind: z.literal("landlord"), requestId: z.string().uuid(), data: z.object({
     ...common,
@@ -73,6 +86,9 @@ export async function POST(request: NextRequest) {
     catch { throw new CreateError(401, "Phiên đăng nhập không hợp lệ."); }
     const input = schema.parse(await request.json());
     const actor = (await adminDb.doc(`users/${uid}`).get()).data();
+    if (actor?.disabled === true) {
+      throw new CreateError(403, "Tài khoản đã bị khóa.");
+    }
     if (input.kind === "admin" && (!actor || !["admin", "director"].includes(actor.role))) {
       throw new CreateError(403, "Tài khoản không có quyền tạo căn hộ quản trị.");
     }
@@ -82,7 +98,20 @@ export async function POST(request: NextRequest) {
     let payload: Record<string, unknown>;
     let actualLandlordPhone = "";
     if (input.kind === "admin") {
-      const { actualLandlordPhone: rawActualPhone, ...data } = input.data;
+      const { actualLandlordPhone: rawActualPhone, geo: rawGeo, ...data } = input.data;
+      let normalizedGeo: Record<string, unknown> | undefined;
+      if (rawGeo) {
+        if (!isValidHanoiCoords(rawGeo.lat, rawGeo.lng)) {
+          throw new CreateError(400, "Tọa độ bản đồ nằm ngoài phạm vi Hà Nội hợp lệ.");
+        }
+        normalizedGeo = {
+          lat: Number(rawGeo.lat.toFixed(6)),
+          lng: Number(rawGeo.lng.toFixed(6)),
+          precision: "exact",
+          source: "manual",
+          updatedAt: rawGeo.updatedAt || new Date().toISOString(),
+        };
+      }
       actualLandlordPhone = (rawActualPhone || "").trim();
       if (actualLandlordPhone && actor?.role !== "director") {
         throw new CreateError(403, "Chỉ Giám đốc mới được lưu số chủ nhà thật.");
@@ -114,6 +143,12 @@ export async function POST(request: NextRequest) {
         electricityFee: data.electricityFee || "",
         waterFee: data.waterFee || "",
         internetFee: data.internetFee || "",
+        ...(data.pricingSource ? { pricingSource: data.pricingSource } : {}),
+        ...(typeof data.needsReview === "boolean" ? { needsReview: data.needsReview } : {}),
+        ...(data.pricingBreakdown !== undefined
+          ? { pricingBreakdown: data.pricingBreakdown }
+          : {}),
+        ...(normalizedGeo ? { geo: normalizedGeo } : {}),
         deposit: data.deposit || "",
         minimumLease: data.minimumLease || "",
         availabilityCheckedAt:
@@ -225,6 +260,12 @@ export async function POST(request: NextRequest) {
     // (không gửi tin từ /submit-apartment và không làm lỗi giao dịch tạo căn nội bộ).
     let partnerSync: Awaited<ReturnType<typeof dispatchApartmentToPartner>> | null = null;
     if (input.kind === "admin" && result.created) {
+      try {
+        const { revalidateApartmentListings } = await import("@/lib/apartment-cache");
+        await revalidateApartmentListings(result.id);
+      } catch (revalError) {
+        console.warn("revalidateApartmentListings failed:", revalError);
+      }
       try {
         partnerSync = await dispatchApartmentToPartner({
           apartmentId: result.id,

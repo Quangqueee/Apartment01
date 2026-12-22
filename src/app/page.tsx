@@ -1,113 +1,166 @@
-import { Suspense } from "react";
 import Link from "next/link";
-import { ArrowRight, MoonStar } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import {
   getCachedFeaturedDistrictStats,
-  getCachedHomeApartments,
+  getCachedFeaturedHomeApartments,
+  HOME_INNER_DISTRICTS,
 } from "@/lib/data";
+import { getSeasonalThemeConfigServer } from "@/lib/seasonal-theme-server";
+import { resolveActiveSeasonalTemplate } from "@/lib/seasonal-theme";
 import Header from "@/components/header";
 import Footer from "@/components/footer";
-import SortControls from "@/components/sort-controls";
-import ApartmentList from "@/components/apartment-list";
 import Hero from "@/components/hero";
+import HomeVerificationSection from "@/components/home-verification-section";
+import ApartmentCard from "@/components/apartment-card";
 import FeaturedDistricts from "@/components/featured-districts";
-import AboutSection from "@/app/about/page";
-import { SHORT_TERM_PUBLIC_ACCESS } from "@/lib/constants";
+import HomeProcessReviewsSection from "@/components/home-process-reviews-section";
+import HomeFaqSection from "@/components/home-faq-section";
+import HomeZaloBanner from "@/components/home-zalo-banner";
+import SeasonalThemeOverlay, {
+  SeasonalTopBanner,
+} from "@/components/seasonal-theme-overlay";
+import DesktopScrollTop from "@/components/desktop-scroll-top";
+import { JsonLd } from "@/components/json-ld";
+import { buildHomeFaqJsonLd } from "@/lib/structured-data";
 
-/** Không nướng HTML lúc build. Data listing nằm trong unstable_cache (tag apartments). */
-export const dynamic = "force-dynamic";
+/** ISR 120s — literal bắt buộc cho Next.js segment config. Write paths bust cache tức thì qua tag apartments. */
+export const revalidate = 120;
 
-const FALLBACK_DISTRICTS = ["Tây Hồ", "Ba Đình", "Đống Đa", "Cầu Giấy"].map(
-  (name) => ({ name, count: 0 }),
-);
+const FALLBACK_DISTRICTS = HOME_INNER_DISTRICTS.map((name) => ({
+  name,
+  count: 0,
+}));
 
 export default async function Home() {
-  let apartments: Awaited<ReturnType<typeof getCachedHomeApartments>>["apartments"] = [];
+  let apartments: Awaited<ReturnType<typeof getCachedFeaturedHomeApartments>>["apartments"] = [];
   let totalResults = 0;
   let districtStats = FALLBACK_DISTRICTS;
+  let activeTheme = null as ReturnType<typeof resolveActiveSeasonalTemplate>;
 
   try {
-    const [homeResult, statsResult] = await Promise.all([
-      getCachedHomeApartments(),
+    const [homeResult, statsResult, themeConfig] = await Promise.all([
+      getCachedFeaturedHomeApartments(),
       getCachedFeaturedDistrictStats(),
+      getSeasonalThemeConfigServer(),
     ]);
-    apartments = homeResult.apartments;
+    apartments = homeResult.apartments.slice(0, 8);
     totalResults = homeResult.totalResults;
     districtStats = statsResult;
+    activeTheme = resolveActiveSeasonalTemplate(themeConfig);
   } catch (error) {
     console.error("Lỗi khi tải dữ liệu trang chủ:", error);
   }
 
   return (
     <>
-      <Header />
-      <Hero totalListings={totalResults} />
-      <main className="bg-white">
-        <div className="container mx-auto px-4 py-10 lg:py-12">
-          <FeaturedDistricts stats={districtStats} />
+      <JsonLd id="schema-home-faq" data={buildHomeFaqJsonLd()} />
 
-          {SHORT_TERM_PUBLIC_ACCESS ? (
-            <Link
-              href="/can-ho-ngan-han"
-              className="group mt-10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 rounded-3xl bg-gradient-to-r from-[#1a1a1a] to-[#33301f] p-6 md:p-8 shadow-lg overflow-hidden"
-            >
-              <div className="flex items-start gap-4">
-                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#cda533]/20 text-[#cda533]">
-                  <MoonStar className="h-6 w-6" />
-                </div>
-                <div>
-                  <h2 className="text-xl md:text-2xl font-black text-white tracking-tight">
-                    Căn hộ ngắn hạn theo đêm
-                  </h2>
-                  <p className="text-sm text-gray-300 mt-1 max-w-xl">
-                    Lưu trú linh hoạt vài đêm tại Hà Nội — chọn ngày, gửi yêu
-                    cầu, đội ngũ xác nhận trong ngày.
-                  </p>
-                </div>
+      {/* (1) Header tinh gọn */}
+      <Header
+        topBanner={
+          activeTheme ? <SeasonalTopBanner template={activeTheme} /> : undefined
+        }
+      />
+      <SeasonalThemeOverlay template={activeTheme} />
+
+      <div className="bg-white">
+        {/* (2) Hero ảnh thật + Heading + khung tìm kiếm có tab loại hình + 3 chỉ số */}
+        <Hero
+          totalListings={totalResults}
+          districtCount={
+            districtStats.filter((d) => d.count > 0).length ||
+            districtStats.length
+          }
+        />
+
+        {/* (3) Lưới Căn hộ nổi bật (tối đa 8 thẻ chuẩn 5 lớp) */}
+        <section
+          id="apartments-list"
+          aria-labelledby="latest-apartments-heading"
+          className="bg-white py-12 scroll-mt-24 lg:py-16"
+        >
+          <div className="container mx-auto px-4 md:px-6">
+            <div className="mb-8 flex flex-col items-center justify-between gap-4 border-b border-stone-200/80 pb-5 md:flex-row md:items-end">
+              <div className="text-center md:text-left">
+                <h2
+                  id="latest-apartments-heading"
+                  className="font-headline text-2xl font-bold tracking-tight text-[#1E332A] md:text-3xl"
+                >
+                  Căn hộ nổi bật
+                </h2>
               </div>
-              <span className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-[#cda533] px-5 py-3 text-sm font-bold text-white transition-all group-hover:gap-3 group-hover:bg-[#b88e22]">
-                Khám phá ngay <ArrowRight className="h-4 w-4" />
-              </span>
-            </Link>
-          ) : null}
 
-          <div
-            id="apartments-list"
-            className="mt-12 mb-8 flex flex-col md:flex-row justify-between items-center md:items-end border-b border-gray-100 pb-6 gap-4 scroll-mt-32"
-          >
-            <div className="flex flex-col gap-2 text-center md:text-left w-full md:w-auto">
-              <h2 className="text-3xl md:text-4xl font-headline font-black uppercase tracking-tighter text-gray-900 leading-tight">
-                CĂN HỘ NỔI BẬT
-              </h2>
-              <p className="text-sm font-bold text-amber-700 uppercase tracking-[0.2em] italic">
-                Tìm thấy {totalResults} căn hộ
-              </p>
+              {/* <Link
+                href="/tim-kiem"
+                className="inline-flex shrink-0 items-center gap-2 rounded-full border border-[#2D4A3E] bg-white px-5 py-2.5 text-sm font-bold text-[#2D4A3E] transition-colors hover:bg-[#2D4A3E] hover:text-white"
+              >
+                <span>Xem tất cả</span>
+                <ArrowRight className="h-4 w-4" />
+              </Link> */}
             </div>
-            <Suspense
-              fallback={
-                <div className="flex items-center gap-2">
-                  <div className="h-10 w-[160px] animate-pulse rounded-md bg-gray-100" />
+
+            {apartments.length > 0 ? (
+              <>
+                <div className="grid grid-cols-1 gap-5 overflow-x-hidden sm:grid-cols-2 lg:grid-cols-4 lg:gap-6">
+                  {apartments.map((apartment, index) => (
+                    <div key={apartment.id} className="apartment-card-cv">
+                      <ApartmentCard
+                        apartment={apartment}
+                        imagePriority={index < 2}
+                      />
+                    </div>
+                  ))}
                 </div>
-              }
-            >
-              <SortControls />
-            </Suspense>
+
+                <div className="mt-10 flex justify-center">
+                  <Link
+                    href="/tim-kiem"
+                    className="inline-flex items-center gap-2.5 rounded-full bg-[#2D4A3E] px-8 py-3.5 text-sm font-bold text-white shadow-[0_10px_28px_rgba(45,74,62,0.22)] transition-all hover:-translate-y-0.5 hover:bg-[#233B31] active:scale-95"
+                  >
+                    <span>Xem tất cả căn hộ</span>
+                    <ArrowRight className="h-4 w-4 text-[#CDA533]" />
+                  </Link>
+                </div>
+              </>
+            ) : (
+              <div className="flex h-52 flex-col items-center justify-center rounded-2xl border border-dashed border-stone-300 bg-[#F7F8F5] text-center">
+                <p className="text-base font-bold text-[#1E332A]">
+                  Hiện đang cập nhật danh sách căn hộ nổi bật
+                </p>
+                <Link
+                  href="/tim-kiem"
+                  className="mt-3 text-sm font-semibold text-[#2D4A3E] underline hover:text-[#B89124]"
+                >
+                  Tìm toàn bộ căn hộ tại Hà Nội
+                </Link>
+              </div>
+            )}
           </div>
+        </section>
 
-          <ApartmentList
-            initialApartments={apartments}
-            searchParams={{}}
-            totalInitialResults={totalResults}
-          />
-
-          <div
-            id="about"
-            className="scroll-mt-28 mt-20 border-t border-gray-100 pt-12"
-          >
-            <AboutSection />
+        {/* (4) Lưới 8 Quận nội đô + 4 thẻ nhu cầu nhanh + banner mở bản đồ */}
+        <div className="bg-white pb-12 lg:pb-16">
+          <div className="container mx-auto px-4 md:px-6">
+            <FeaturedDistricts stats={districtStats} />
           </div>
         </div>
-      </main>
+
+        {/* (5) Cam kết Kiểm duyệt 4 bước & PCCC */}
+        <HomeVerificationSection />
+
+        {/* (6) Quy trình thuê 4 bước & CTA đánh giá Google Maps */}
+        <HomeProcessReviewsSection />
+
+        {/* (7) Hỏi đáp người thuê Hà Nội (5 câu Accordion + FAQPage Schema) */}
+        <HomeFaqSection />
+
+        {/* (8) Banner Zalo tư vấn tìm căn nhanh trong 15 phút */}
+        <HomeZaloBanner />
+      </div>
+
+      <DesktopScrollTop />
+
+      {/* (9) Footer 3 cột SEO & Pháp lý */}
       <Footer />
     </>
   );

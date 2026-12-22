@@ -2,26 +2,42 @@
 
 import { useState } from "react";
 import ReactMarkdown from "react-markdown";
+import dynamic from "next/dynamic";
 import {
   BadgeCheck,
   CalendarClock,
   Check,
+  ChevronDown,
   Clock,
   Copy,
+  Droplets,
   Eye,
   FileText,
   Hash,
+  Home,
   LayoutGrid,
   MapPin,
   Maximize,
   Phone,
+  ReceiptText,
   ShieldCheck,
   Sparkles,
+  Wifi,
+  X,
+  Zap,
 } from "lucide-react";
+import { extractAmenityChecklist } from "@/lib/apartment-amenities";
+import { getApartmentCategoryMeta, ROOM_TYPES } from "@/lib/constants";
+
+const PdpLocationMap = dynamic(() => import("@/components/pdp-location-map"), {
+  ssr: false,
+  loading: () => (
+    <div className="h-[260px] w-full rounded-2xl border border-stone-200 bg-[#F7F8F5]" />
+  ),
+});
 import { LandlordContact } from "@/components/landlord-contact";
 import { ListingReference } from "@/components/listing-reference";
 import type { ApartmentAvailabilityInfo } from "@/lib/apartment-availability";
-import { ROOM_TYPES } from "@/lib/constants";
 import { parsePhoneList } from "@/lib/phone-list";
 import {
   dedupeApartmentHighlights,
@@ -47,6 +63,8 @@ interface ApartmentInformationProps {
 const knownValue = (value?: string | null) => value?.trim() || "Chưa cập nhật";
 // Tạm ẩn khối Khu vực / Vị trí căn hộ cho đến khi tích hợp bản đồ (Map View)
 const SHOW_LOCATION_SECTION = false;
+// Tạm ẩn mục Tiện nghi căn hộ (2 cột Có ghi nhận / Chưa ghi nhận) chờ hoàn thiện dữ liệu
+const SHOW_AMENITIES_SECTION = false;
 
 export default function ApartmentInformation({
   apartment,
@@ -63,6 +81,7 @@ export default function ApartmentInformation({
   onCopyField,
 }: ApartmentInformationProps) {
   const [adminNotesTab, setAdminNotesTab] = useState<"raw" | "seo">("raw");
+  const [feeBreakdownOpen, setFeeBreakdownOpen] = useState(false);
   const roomType =
     ROOM_TYPES.find((item) => item.value === apartment.roomType)?.label ||
     apartment.roomType ||
@@ -86,18 +105,25 @@ export default function ApartmentInformation({
     },
   );
 
+  const categoryMeta = getApartmentCategoryMeta(apartment.category);
+  const amenityChecklist = extractAmenityChecklist(apartment);
+
   const facts = [
     { label: "Diện tích", value: area, icon: Maximize, isCode: false },
-    { label: "Loại căn", value: roomType, icon: LayoutGrid, isCode: false },
+    { label: "Loại phòng", value: roomType, icon: LayoutGrid, isCode: false },
+    { label: "Hạng mục", value: categoryMeta.shortLabel, icon: Home, isCode: false },
     { label: "Khu vực", value: district || "Hà Nội", icon: MapPin, isCode: false },
+    {
+      label: "Đặt cọc",
+      value: apartment.deposit?.trim() || "Thỏa thuận",
+      icon: ShieldCheck,
+      isCode: false,
+    },
     isAdmin
       ? {
-          label: apartment.deposit?.trim() ? "Đặt cọc" : "Hợp đồng",
-          value:
-            apartment.deposit?.trim() ||
-            apartment.minimumLease?.trim() ||
-            "Thỏa thuận",
-          icon: ShieldCheck,
+          label: "Hợp đồng",
+          value: apartment.minimumLease?.trim() || "Thỏa thuận",
+          icon: CalendarClock,
           isCode: false,
         }
       : {
@@ -459,6 +485,72 @@ export default function ApartmentInformation({
     </section>
   );
 
+  const hasUtilityFees = Boolean(
+    apartment.electricityFee?.trim() ||
+      apartment.waterFee?.trim() ||
+      apartment.serviceFees?.trim() ||
+      apartment.internetFee?.trim() ||
+      apartment.pricingBreakdown,
+  );
+
+  const serviceBreakdownItems =
+    apartment.pricingBreakdown?.serviceFee?.breakdown || [];
+  const legacyServiceLines =
+    serviceBreakdownItems.length === 0 && apartment.serviceFees?.includes("\n")
+      ? apartment.serviceFees
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .slice(1)
+      : [];
+  const serviceDetailCount =
+    serviceBreakdownItems.length > 0
+      ? serviceBreakdownItems.length
+      : legacyServiceLines.length;
+  const serviceOtherUnitCount =
+    apartment.pricingBreakdown?.serviceFee?.otherUnitCount ||
+    legacyServiceLines.length;
+  const servicePrimaryDisplay =
+    apartment.pricingBreakdown?.serviceFee?.display ||
+    apartment.serviceFees?.split(/\r?\n/)[0]?.trim() ||
+    "";
+
+  const utilityRows = [
+    {
+      key: "electricity",
+      label: "Giá điện",
+      value:
+        apartment.pricingBreakdown?.electricity?.display ||
+        apartment.electricityFee?.trim() ||
+        "",
+      icon: Zap,
+    },
+    {
+      key: "water",
+      label: "Giá nước",
+      value:
+        apartment.pricingBreakdown?.water?.display ||
+        apartment.waterFee?.trim() ||
+        "",
+      icon: Droplets,
+    },
+    {
+      key: "serviceFee",
+      label: "Phí dịch vụ / Phụ phí",
+      value: servicePrimaryDisplay,
+      icon: ReceiptText,
+    },
+    {
+      key: "wifi",
+      label: "Wifi / Internet",
+      value:
+        apartment.pricingBreakdown?.wifi?.display ||
+        apartment.internetFee?.trim() ||
+        "",
+      icon: Wifi,
+    },
+  ];
+
   const pricingSection = !isCollaborator && (
     <section
       id="chi-phi"
@@ -537,6 +629,83 @@ export default function ApartmentInformation({
             </dd>
           </div>
         </dl>
+
+        {hasUtilityFees && (
+          <div className="border-t border-stone-200 px-5 py-4 md:px-6">
+            <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-[#2D4A3E]">
+              Chi phí sinh hoạt thực tế
+            </p>
+            <div className="divide-y divide-stone-100">
+              {utilityRows.map(({ key, label, value, icon: Icon }) => (
+                <div key={key} className="py-2.5 text-sm">
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="flex min-w-0 items-center gap-2 text-stone-600">
+                      <Icon
+                        aria-hidden="true"
+                        className="h-4 w-4 shrink-0 text-[#2D4A3E]"
+                      />
+                      <span className="truncate">{label}</span>
+                      {key === "serviceFee" && serviceOtherUnitCount > 0 && (
+                        <span className="hidden shrink-0 rounded-full border border-[#CDA533]/50 bg-[#FAF7F0] px-2 py-0 text-[11px] font-semibold text-[#8A6D1B] sm:inline-flex">
+                          + {serviceOtherUnitCount} phụ phí khác
+                        </span>
+                      )}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-2 text-right">
+                      <span className="font-semibold tabular-nums text-stone-900">
+                        {value || "Theo thỏa thuận"}
+                      </span>
+                      {key === "serviceFee" && serviceDetailCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setFeeBreakdownOpen((prev) => !prev)}
+                          className="inline-flex items-center gap-0.5 text-xs font-semibold text-[#2D4A3E] hover:underline"
+                        >
+                          Chi tiết ({serviceDetailCount})
+                          <ChevronDown
+                            className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                              feeBreakdownOpen ? "rotate-180" : ""
+                            }`}
+                          />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {key === "serviceFee" && serviceOtherUnitCount > 0 && (
+                    <div className="mt-1 sm:hidden">
+                      <span className="inline-flex rounded-full border border-[#CDA533]/50 bg-[#FAF7F0] px-2 py-0 text-[11px] font-semibold text-[#8A6D1B]">
+                        + {serviceOtherUnitCount} phụ phí khác
+                      </span>
+                    </div>
+                  )}
+
+                  {key === "serviceFee" &&
+                    feeBreakdownOpen &&
+                    serviceDetailCount > 0 && (
+                      <ul className="mt-2.5 space-y-1.5 rounded-xl border border-[#D4E2DC]/80 bg-[#F9FBFA] px-3.5 py-2.5 text-xs text-stone-700">
+                        {serviceBreakdownItems.length > 0
+                          ? serviceBreakdownItems.map((item, idx) => (
+                              <li
+                                key={`${item.label}-${idx}`}
+                                className="flex items-center justify-between gap-3"
+                              >
+                                <span className="truncate">{item.label}</span>
+                                <span className="shrink-0 font-semibold tabular-nums text-stone-900">
+                                  {item.display}
+                                </span>
+                              </li>
+                            ))
+                          : legacyServiceLines.map((line, idx) => (
+                              <li key={`${line}-${idx}`}>{line}</li>
+                            ))}
+                      </ul>
+                    )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </section>
   );
@@ -549,13 +718,13 @@ export default function ApartmentInformation({
           aria-label="Thông tin nhanh về căn hộ"
           className="overflow-hidden rounded-2xl border border-stone-200/90 bg-white shadow-[0_2px_14px_rgba(28,25,23,0.04)]"
         >
-          <div className="grid grid-cols-2 divide-stone-100 md:grid-cols-4 md:divide-x">
+          <div className="grid grid-cols-2 divide-stone-100 sm:grid-cols-3 md:divide-x">
             {facts.map(({ label, value, icon: Icon, isCode }, index) => (
               <div
                 key={label}
                 className={`flex min-w-0 items-center gap-2.5 px-3 py-3 md:px-3.5 md:py-3.5 ${
-                  index >= 2 ? "border-t border-stone-100 md:border-t-0" : ""
-                } ${index % 2 === 1 ? "border-l border-stone-100 md:border-l-0" : ""}`}
+                  index >= 2 ? "border-t border-stone-100" : ""
+                } ${index >= 3 ? "sm:border-t" : "sm:border-t-0"} ${index % 2 === 1 ? "border-l border-stone-100 sm:border-l-0" : ""}`}
               >
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#faf7f0] text-[#9b8052] border border-[#cda533]/20">
                   <Icon aria-hidden="true" className="h-4 w-4" />
@@ -611,8 +780,96 @@ export default function ApartmentInformation({
       ) : (
         <>
           {pricingSection}
+
+          {/* Bảng tiện nghi 2 cột: Có / Chưa ghi nhận (tạm ẩn qua SHOW_AMENITIES_SECTION) */}
+          {SHOW_AMENITIES_SECTION && (
+            <section
+              id="tien-nghi"
+              aria-labelledby="tien-nghi-title"
+              className="scroll-mt-28 border-b border-stone-200 pb-8 md:pb-10"
+            >
+              <p className="mb-1.5 text-xs font-bold uppercase tracking-wider text-[#B89124]">
+                Trang bị theo tin đăng
+              </p>
+              <h2
+                id="tien-nghi-title"
+                className="mb-4 font-headline text-2xl font-bold tracking-tight text-[#1E332A]"
+              >
+                Tiện nghi căn hộ
+              </h2>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div className="rounded-2xl border border-[#2D4A3E]/20 bg-[#F3F6F4] p-4">
+                  <p className="mb-3 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#2D4A3E]">
+                    <Check className="h-4 w-4 text-[#2D4A3E]" />
+                    Có ghi nhận ({amenityChecklist.available.length})
+                  </p>
+                  {amenityChecklist.available.length > 0 ? (
+                    <ul className="space-y-2 text-sm text-stone-800">
+                      {amenityChecklist.available.map((item) => (
+                        <li key={item} className="flex items-center gap-2">
+                          <Check className="h-4 w-4 shrink-0 text-[#2D4A3E]" />
+                          <span>{item}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-sm text-stone-500">
+                      Đang cập nhật chi tiết tiện nghi — vui lòng hỏi chuyên viên
+                      khi xem nhà.
+                    </p>
+                  )}
+                </div>
+
+                <div className="rounded-2xl border border-stone-200 bg-[#FAFBF9] p-4">
+                  <p className="mb-3 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-stone-500">
+                    <X className="h-4 w-4 text-stone-400" />
+                    Chưa ghi nhận / Cần xác nhận ({amenityChecklist.unconfirmed.length})
+                  </p>
+                  <ul className="space-y-2 text-sm text-stone-500">
+                    {amenityChecklist.unconfirmed.map((item) => (
+                      <li key={item} className="flex items-center gap-2">
+                        <X className="h-4 w-4 shrink-0 text-stone-400" />
+                        <span>{item}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            </section>
+          )}
+
           {highlightsSection}
           {overviewSection}
+
+          {/* Bản đồ ước lượng bán kính 200m (ẩn số nhà) + POI thực */}
+          <PdpLocationMap apartment={apartment} />
+
+          {/* Thẻ quy trình thuê 4 bước gọn gàng */}
+          <section className="rounded-2xl border border-[#CDA533]/35 bg-[#F7F8F5] p-5">
+            <h2 className="font-headline text-lg font-bold text-[#1E332A]">
+              Quy trình xem nhà &amp; ký hợp đồng 4 bước
+            </h2>
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-4">
+              {[
+                { n: "01", t: "Chốt lịch xem miễn phí" },
+                { n: "02", t: "Khảo sát thực tế & PCCC cơ bản" },
+                { n: "03", t: "Đối chiếu bảng chi phí VND" },
+                { n: "04", t: "Ký trực tiếp & hỗ trợ tạm trú" },
+              ].map((step) => (
+                <div
+                  key={step.n}
+                  className="rounded-xl border border-stone-200/80 bg-white px-3.5 py-3"
+                >
+                  <span className="text-xs font-bold text-[#B89124] tabular-nums">
+                    Bước {step.n}
+                  </span>
+                  <p className="mt-1 text-sm font-semibold text-[#1E332A]">
+                    {step.t}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </section>
         </>
       )}
 
