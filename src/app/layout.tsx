@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import { Plus_Jakarta_Sans, Playfair_Display } from "next/font/google";
+import localFont from "next/font/local";
 import Script from "next/script";
 import { GoogleAnalytics, GoogleTagManager } from "@next/third-parties/google";
 import AttributionTracker from "@/components/attribution-tracker";
@@ -136,18 +136,69 @@ export const viewport: Viewport = {
   colorScheme: "light",
 };
 
-const plusJakartaSans = Plus_Jakarta_Sans({
-  subsets: ["latin", "vietnamese"],
-  weight: ["400", "500", "600", "700", "800"],
-  variable: "--font-body",
+// Disable adjustFontFallback on the Vietnamese subsets so Latin chars skip straight to the Latin font face.
+const plusJakartaSansVi = localFont({
+  src: "./fonts/plus-jakarta-sans-vietnamese.woff2",
+  weight: "400 800",
+  style: "normal",
   display: "swap",
+  variable: "--font-body-vi",
+  adjustFontFallback: false,
+  declarations: [
+    {
+      prop: "unicode-range",
+      value:
+        "U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB",
+    },
+  ],
 });
 
-const playfairDisplay = Playfair_Display({
-  subsets: ["latin", "vietnamese"],
-  weight: ["600", "700"],
-  variable: "--font-headline",
+const plusJakartaSansLatin = localFont({
+  src: "./fonts/plus-jakarta-sans-latin.woff2",
+  weight: "400 800",
+  style: "normal",
   display: "swap",
+  variable: "--font-body-latin",
+  adjustFontFallback: "Arial",
+  declarations: [
+    {
+      prop: "unicode-range",
+      value:
+        "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD",
+    },
+  ],
+});
+
+const playfairDisplayVi = localFont({
+  src: "./fonts/playfair-display-vietnamese.woff2",
+  weight: "600 700",
+  style: "normal",
+  display: "swap",
+  variable: "--font-headline-vi",
+  adjustFontFallback: false,
+  declarations: [
+    {
+      prop: "unicode-range",
+      value:
+        "U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB",
+    },
+  ],
+});
+
+const playfairDisplayLatin = localFont({
+  src: "./fonts/playfair-display-latin.woff2",
+  weight: "600 700",
+  style: "normal",
+  display: "swap",
+  variable: "--font-headline-latin",
+  adjustFontFallback: "Times New Roman",
+  declarations: [
+    {
+      prop: "unicode-range",
+      value:
+        "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD",
+    },
+  ],
 });
 
 export default function RootLayout({
@@ -158,7 +209,12 @@ export default function RootLayout({
       lang="vi"
       data-scroll-behavior="smooth"
       suppressHydrationWarning
-      className={cn(plusJakartaSans.variable, playfairDisplay.variable)}
+      className={cn(
+        plusJakartaSansVi.variable,
+        plusJakartaSansLatin.variable,
+        playfairDisplayVi.variable,
+        playfairDisplayLatin.variable,
+      )}
     >
       <PwaHead />
       {GTM_ID ? <GoogleTagManager gtmId={GTM_ID} /> : null}

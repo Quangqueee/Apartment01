@@ -3,7 +3,9 @@
 @tailwind utilities;
 
 :root {
-  /* --font-body (Plus Jakarta Sans) & --font-headline (Playfair Display) được cấp bởi next/font trong layout.tsx */
+  /* --font-body (Plus Jakarta Sans) & --font-headline (Playfair Display) được cấp bởi next/font/local trong layout.tsx */
+  --font-body: var(--font-body-vi), var(--font-body-latin);
+  --font-headline: var(--font-headline-vi), var(--font-headline-latin);
   /* Defined on :root so transformed overlays (dialog/sheet) still inherit insets */
   --safe-top: 0px;
   --safe-bottom: 0px;
