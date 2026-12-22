@@ -4,6 +4,7 @@ import { z } from "zod";
 import { adminDb } from "@/firebase/admin-init";
 import { authErrorResponse, requireAdmin } from "@/lib/server-auth";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
+import { loadApartmentBaseSnapshotSingleflight } from "@/lib/apartment-snapshot";
 import { fetchApartmentPrivateMapsByIdsServer } from "@/lib/apartment-pii-server";
 import {
   geocodeAddressWithFallback,
@@ -49,20 +50,20 @@ export async function GET(request: NextRequest) {
   try {
     await requireAdmin(request, "Chỉ Admin hoặc Giám đốc mới được dùng công cụ này.");
     const dateKey = getVietnamDateKey();
-    const [apartmentsSnap, quota] = await Promise.all([
-      adminDb.collection("apartments").select("geo").get(),
+    const [baseSnapshot, quota] = await Promise.all([
+      loadApartmentBaseSnapshotSingleflight({ reason: "admin_geocode_get" }),
       getQuotaState(dateKey),
     ]);
 
     let geocodedCount = 0;
-    for (const docSnap of apartmentsSnap.docs) {
-      const geo = docSnap.data()?.geo;
+    for (const record of baseSnapshot.items) {
+      const geo = record.apt.geo;
       if (isProtectedManualGeo(geo) || hasValidApartmentGeo(geo)) {
         geocodedCount += 1;
       }
     }
 
-    const totalApartments = apartmentsSnap.size;
+    const totalApartments = baseSnapshot.items.length;
     return NextResponse.json({
       totalApartments,
       geocodedCount,
@@ -278,7 +279,10 @@ export async function POST(request: NextRequest) {
     }
 
     if (updatedIds.length > 0) {
-      await revalidateApartmentListings(updatedIds.length <= 50 ? updatedIds : undefined);
+      await revalidateApartmentListings(
+        updatedIds.length <= 50 ? updatedIds : undefined,
+        { scope: "map_pins" },
+      );
     }
 
     const nextGeocodedCount = geocodedCount + updatedCount;

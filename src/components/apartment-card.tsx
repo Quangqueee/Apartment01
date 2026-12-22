@@ -43,6 +43,7 @@ const staffApartmentCache = new Map<
   string,
   Apartment | null | Promise<Apartment | null>
 >();
+const preloadedSlideUrls = new Set<string>();
 
 export default memo(function ApartmentCard({
   apartment,
@@ -168,13 +169,15 @@ export default memo(function ApartmentCard({
     : ({ target: "_blank", rel: "noopener noreferrer" } as const);
 
   const [currentImageIndex, setCurrentImageIndex] = useState(0);
-  const [loadAllImages, setLoadAllImages] = useState(false);
-  // Chỉ mount ảnh đại diện (index 0) lúc đầu để giảm 50% request ảnh trên mobile;
-  // ảnh kế tiếp tự mở khi người dùng chạm/di chuột/vuốt slider.
+  // Chỉ mount ảnh đại diện (index 0) lúc đầu để bảo vệ LCP & giảm băng thông;
+  // khi tương tác với card mới âm thầm mount & preload ảnh kế tiếp (+1) và liền trước (-1).
   const [mountedImageIndexes, setMountedImageIndexes] = useState<Set<number>>(
     () => new Set([0]),
   );
   const [readyImageIndexes, setReadyImageIndexes] = useState<Set<number>>(
+    () => new Set(),
+  );
+  const [failedImageIndexes, setFailedImageIndexes] = useState<Set<number>>(
     () => new Set(),
   );
   const [hasLoadedAnyImage, setHasLoadedAnyImage] = useState(false);
@@ -189,6 +192,15 @@ export default memo(function ApartmentCard({
       next.add(idx);
       return next;
     });
+  };
+  const markImageError = (idx: number) => {
+    setFailedImageIndexes((prev) => {
+      if (prev.has(idx)) return prev;
+      const next = new Set(prev);
+      next.add(idx);
+      return next;
+    });
+    markImageReady(idx);
   };
   const [hasDragged, setHasDragged] = useState(false);
   const hasDraggedRef = useRef(false);
@@ -206,19 +218,41 @@ export default memo(function ApartmentCard({
     setHasDragged(next);
   };
 
-  const unlockAllImages = () => {
-    if (imageUrls.length <= 1 || loadAllImages) return;
-    setLoadAllImages(true);
-    setMountedImageIndexes(new Set(imageUrls.map((_, index) => index)));
+  const keepImageMounted = (indexes: number | number[]) => {
+    const list = Array.isArray(indexes) ? indexes : [indexes];
+    setMountedImageIndexes((prev) => {
+      let changed = false;
+      let next = prev;
+      for (const idx of list) {
+        if (idx < 0 || idx >= imageUrls.length || prev.has(idx)) continue;
+        if (!changed) {
+          next = new Set(prev);
+          changed = true;
+        }
+        next.add(idx);
+      }
+      return changed ? next : prev;
+    });
   };
 
-  const keepImageMounted = (index: number) => {
-    setMountedImageIndexes((prev) => {
-      if (prev.has(index)) return prev;
-      const next = new Set(prev);
-      next.add(index);
-      return next;
-    });
+  const preloadNeighborSlides = (activeIndex: number) => {
+    const total = imageUrls.length;
+    if (total <= 1) return;
+    const nextIdx = (activeIndex + 1) % total;
+    const prevIdx = (activeIndex - 1 + total) % total;
+    const targets = prevIdx === nextIdx ? [nextIdx] : [nextIdx, prevIdx];
+
+    if (preloadedSlideUrls.size > 1000) {
+      preloadedSlideUrls.clear();
+    }
+    for (const idx of targets) {
+      const url = imageUrls[idx];
+      if (url && !preloadedSlideUrls.has(url)) {
+        preloadedSlideUrls.add(url);
+      }
+    }
+    // Mount ±1 neighbors with loading="eager" so <Image> fetches the exact optimized URL into browser cache.
+    keepImageMounted([activeIndex, ...targets]);
   };
 
   const getSlideWidth = () => scrollerRef.current?.clientWidth ?? 0;
@@ -233,8 +267,7 @@ export default memo(function ApartmentCard({
     if (!scroller || !width) return;
     const last = Math.max(0, imageUrls.length - 1);
     const nextIndex = Math.max(0, Math.min(last, index));
-    if (nextIndex !== currentImageIndex) unlockAllImages();
-    keepImageMounted(nextIndex);
+    preloadNeighborSlides(nextIndex);
     setCurrentImageIndex(nextIndex);
     scroller.scrollTo({
       left: nextIndex * width,
@@ -246,15 +279,16 @@ export default memo(function ApartmentCard({
     const scroller = scrollerRef.current;
     const width = scroller?.clientWidth ?? 0;
     if (!scroller || !width) return;
-    const nextIndex = Math.round(scroller.scrollLeft / width);
+    const last = Math.max(0, imageUrls.length - 1);
+    const nextIndex = Math.max(0, Math.min(last, Math.round(scroller.scrollLeft / width)));
     if (nextIndex !== currentImageIndex) {
-      keepImageMounted(nextIndex);
+      preloadNeighborSlides(nextIndex);
       setCurrentImageIndex(nextIndex);
     }
     if (
       Math.abs(scroller.scrollLeft - gestureRef.current.scrollLeft) > 10
     ) {
-      unlockAllImages();
+      preloadNeighborSlides(nextIndex);
       markDragged(true);
     }
   };
@@ -344,9 +378,7 @@ export default memo(function ApartmentCard({
   };
 
   const rememberGestureStart = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (imageUrls.length > 1) {
-      keepImageMounted(Math.min(imageUrls.length - 1, currentImageIndex + 1));
-    }
+    preloadNeighborSlides(currentImageIndex);
     markDragged(false);
     gestureRef.current = {
       x: event.clientX,
@@ -388,9 +420,9 @@ export default memo(function ApartmentCard({
 
   useEffect(() => {
     setCurrentImageIndex(0);
-    setLoadAllImages(false);
     setMountedImageIndexes(new Set([0]));
     setReadyImageIndexes(new Set());
+    setFailedImageIndexes(new Set());
     const alreadyCached = Boolean(
       firstImgRef.current &&
         firstImgRef.current.complete &&
@@ -495,6 +527,9 @@ export default memo(function ApartmentCard({
   return (
     <>
       <div
+        onPointerEnter={() => preloadNeighborSlides(currentImageIndex)}
+        onTouchStart={() => preloadNeighborSlides(currentImageIndex)}
+        onFocus={() => preloadNeighborSlides(currentImageIndex)}
         className={cn(
           "group/slider relative flex h-full flex-col overflow-hidden border border-gray-200 bg-white transition-shadow duration-300 ease-out",
           isCompact
@@ -621,9 +656,6 @@ export default memo(function ApartmentCard({
             <div
               ref={scrollerRef}
               onScroll={handleSliderScroll}
-              onMouseEnter={() => {
-                if (imageUrls.length > 1) keepImageMounted(1);
-              }}
               onPointerDown={rememberGestureStart}
               onPointerMove={rememberGestureMove}
               onPointerUp={endGesture}
@@ -634,16 +666,29 @@ export default memo(function ApartmentCard({
               {imageUrls.map((url, idx) => {
                 const shouldLoadImage =
                   idx === 0 ||
-                  loadAllImages ||
                   mountedImageIndexes.has(idx) ||
                   (currentImageIndex > 0 && Math.abs(idx - currentImageIndex) <= 1);
                 const imageReady = readyImageIndexes.has(idx);
+                const isFailed = failedImageIndexes.has(idx);
                 return (
                   <div
                     key={idx}
-                    className="relative h-full w-full shrink-0 grow-0 basis-full snap-center snap-always bg-gray-200"
+                    className="relative h-full w-full shrink-0 grow-0 basis-full snap-center snap-always bg-stone-100"
                   >
-                    {shouldLoadImage ? (
+                    {shouldLoadImage && !imageReady && !isFailed && (
+                      <div
+                        aria-hidden="true"
+                        className="img-shimmer pointer-events-none absolute inset-0 z-[1]"
+                      />
+                    )}
+                    {isFailed ? (
+                      <div
+                        aria-hidden="true"
+                        className="flex h-full w-full items-center justify-center bg-stone-100 text-stone-300"
+                      >
+                        <Home className="h-8 w-8" />
+                      </div>
+                    ) : shouldLoadImage ? (
                       <Image
                         ref={idx === 0 ? firstImgRef : undefined}
                         src={url}
@@ -656,19 +701,21 @@ export default memo(function ApartmentCard({
                         }
                         quality={50}
                         priority={imagePriority && idx === 0}
+                        fetchPriority={imagePriority && idx === 0 ? "high" : undefined}
                         loading={
-                          (idx === 0 && (imagePriority || eagerImage)) ||
-                          loadAllImages
-                            ? "eager"
-                            : "lazy"
+                          idx === 0
+                            ? imagePriority || eagerImage
+                              ? "eager"
+                              : "lazy"
+                            : "eager"
                         }
                         decoding="async"
                         draggable={false}
                         onLoad={() => markImageReady(idx)}
-                        onError={() => markImageReady(idx)}
+                        onError={() => markImageError(idx)}
                         className={cn(
                           "object-cover pointer-events-none select-none [-webkit-touch-callout:none] transition-opacity duration-200",
-                          imageReady || hasLoadedAnyImage && idx === 0
+                          imageReady || (hasLoadedAnyImage && idx === 0)
                             ? "opacity-100"
                             : "opacity-0",
                         )}

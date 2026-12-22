@@ -245,7 +245,9 @@ export async function POST(
 
     // Làm mới cache danh sách căn hộ để tin xuất hiện ngay
     try {
-      await revalidateApartmentListings(txResult.importedApartmentId);
+      await revalidateApartmentListings(txResult.importedApartmentId, {
+        scope: "public_listing",
+      });
     } catch (revalErr) {
       console.warn("partner-sync review revalidate failed:", revalErr);
     }

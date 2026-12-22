@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronRight,
   Eye,
   Loader2,
   MapPin,
@@ -58,21 +59,58 @@ async function fetchJsonWithTimeout(
 
 export type AdminDataToolTab = "fees" | "geocode";
 
+type FeeDiffOrigin = "seo_ai" | "condo_default" | "unchanged" | "manual";
+
 interface FeeDiffItem {
   field: string;
   label: string;
   before: string;
   after: string;
+  origin?: FeeDiffOrigin;
 }
 
 interface FeePreviewRow {
   id: string;
   publicNumber: number | null;
   district: string;
+  category?: string;
   needsReview: boolean;
   reviewReasons: string[];
+  primaryOrigin?: "seo_ai" | "condo_default" | "mixed" | "unchanged";
   diffs: FeeDiffItem[];
 }
+
+interface FeeBatchStats {
+  totalApartments: number;
+  scannedCount: number;
+  updatedFromSeoCount: number;
+  filledCondoDefaultCount: number;
+  skippedCount: number;
+  needsReviewCount: number;
+  errorCount: number;
+}
+
+const FEE_ORIGIN_BADGE: Record<
+  FeeDiffOrigin,
+  { label: string; className: string }
+> = {
+  seo_ai: {
+    label: "SEO AI",
+    className: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  },
+  condo_default: {
+    label: "Mặc định Chung cư",
+    className: "border-sky-200 bg-sky-50 text-sky-700",
+  },
+  unchanged: {
+    label: "Giữ nguyên",
+    className: "border-stone-200 bg-stone-50 text-stone-500",
+  },
+  manual: {
+    label: "Sửa tay",
+    className: "border-stone-200 bg-stone-50 text-stone-500",
+  },
+};
 
 interface GeocodeStats {
   totalApartments: number;
@@ -136,11 +174,10 @@ export function AdminDataToolsModal({
   const [feeLoading, setFeeLoading] = useState(false);
   const [feeApplying, setFeeApplying] = useState(false);
   const [feeError, setFeeError] = useState<string | null>(null);
-  const [feeSummary, setFeeSummary] = useState<{
-    totalApartments: number;
-    normalizableTotal: number;
-    needsReviewTotal: number;
-  } | null>(null);
+  const [feeStats, setFeeStats] = useState<FeeBatchStats | null>(null);
+  const [feeNextCursor, setFeeNextCursor] = useState<string | null>(null);
+  const [feeHasMore, setFeeHasMore] = useState(false);
+  const [feeLastAppliedNote, setFeeLastAppliedNote] = useState<string | null>(null);
   const [feePreviewItems, setFeePreviewItems] = useState<FeePreviewRow[]>([]);
 
   // Geocode state
@@ -205,28 +242,45 @@ export function AdminDataToolsModal({
     }
   }, [open, activeTab, authLoading, loadGeoStats]);
 
-  const handleFeePreview = async () => {
+  const handleFeePreview = async (cursor?: string | null) => {
     setFeeLoading(true);
     setFeeError(null);
+    if (!cursor) {
+      setFeeLastAppliedNote(null);
+    }
     try {
       const token = await getToken();
-      const { ok, data } = await fetchJsonWithTimeout(
-        `/api/apartments/normalize-fees?limit=${feeBatchSize}&includeNeedsReview=${includeNeedsReview ? "true" : "false"}`,
+      const params = new URLSearchParams({
+        limit: String(feeBatchSize),
+        includeNeedsReview: includeNeedsReview ? "true" : "false",
+        overwriteAll: "true",
+      });
+      if (cursor) {
+        params.set("cursor", cursor);
+      }
+      const { ok, status, data } = await fetchJsonWithTimeout(
+        `/api/apartments/normalize-fees?${params.toString()}`,
         { headers: { Authorization: `Bearer ${token}` } },
-        30_000,
+        45_000,
       );
       if (!ok) {
         throw new Error(
           typeof data.error === "string"
             ? data.error
-            : "Không thể xem trước chuẩn hóa chi phí.",
+            : `Không thể xem trước chuẩn hóa chi phí (HTTP ${status}).`,
         );
       }
-      setFeeSummary({
+      setFeeStats({
         totalApartments: Number(data.totalApartments ?? 0),
-        normalizableTotal: Number(data.normalizableTotal ?? 0),
-        needsReviewTotal: Number(data.needsReviewTotal ?? 0),
+        scannedCount: Number(data.scannedCount ?? 0),
+        updatedFromSeoCount: Number(data.updatedFromSeoCount ?? 0),
+        filledCondoDefaultCount: Number(data.filledCondoDefaultCount ?? 0),
+        skippedCount: Number(data.skippedCount ?? 0),
+        needsReviewCount: Number(data.needsReviewCount ?? 0),
+        errorCount: Number(data.errorCount ?? 0),
       });
+      setFeeNextCursor(typeof data.nextCursor === "string" ? data.nextCursor : null);
+      setFeeHasMore(Boolean(data.hasMore));
       setFeePreviewItems(Array.isArray(data.items) ? (data.items as FeePreviewRow[]) : []);
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Thử lại sau.";
@@ -247,7 +301,7 @@ export function AdminDataToolsModal({
     setFeeError(null);
     try {
       const token = await getToken();
-      const { ok, data } = await fetchJsonWithTimeout(
+      const { ok, status, data } = await fetchJsonWithTimeout(
         "/api/apartments/normalize-fees",
         {
           method: "POST",
@@ -259,6 +313,7 @@ export function AdminDataToolsModal({
             dryRun: false,
             limit: feeBatchSize,
             includeNeedsReview,
+            overwriteAll: true,
             ids: feePreviewItems.map((item) => item.id),
           }),
         },
@@ -268,16 +323,21 @@ export function AdminDataToolsModal({
         throw new Error(
           typeof data.error === "string"
             ? data.error
-            : "Không thể áp dụng chuẩn hóa chi phí.",
+            : `Không thể áp dụng chuẩn hóa chi phí (HTTP ${status}).`,
         );
       }
+      const updatedCount = Number(data.updatedCount ?? 0);
+      const fromSeo = Number(data.updatedFromSeoCount ?? 0);
+      const fromCondo = Number(data.filledCondoDefaultCount ?? 0);
+      const note = `Đã cập nhật ${updatedCount} căn (${fromSeo} từ SEO AI, ${fromCondo} điền mặc định Chung cư).`;
+      setFeeLastAppliedNote(note);
       toast({
-        title: `Đã chuẩn hóa chi phí cho ${Number(data.updatedCount ?? 0)} căn`,
+        title: `Đã chuẩn hóa chi phí cho ${updatedCount} căn`,
+        description: `${fromSeo} căn từ SEO AI · ${fromCondo} căn mặc định Chung cư.`,
         className: "bg-emerald-50 text-emerald-900 border-emerald-200",
       });
       setFeePreviewItems([]);
       await onDataChanged?.();
-      await handleFeePreview();
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Thử lại sau.";
       setFeeError(msg);
@@ -431,13 +491,13 @@ export function AdminDataToolsModal({
                 </label>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
                   disabled={feeLoading || feeApplying}
-                  onClick={handleFeePreview}
+                  onClick={() => void handleFeePreview(null)}
                   className="border-[#2D4A3E]/30 text-[#2D4A3E]"
                 >
                   {feeLoading ? (
@@ -453,7 +513,7 @@ export function AdminDataToolsModal({
                   disabled={
                     feeLoading || feeApplying || feePreviewItems.length === 0
                   }
-                  onClick={handleFeeApply}
+                  onClick={() => void handleFeeApply()}
                   className="bg-[#2D4A3E] text-white hover:bg-[#233B31]"
                 >
                   {feeApplying ? (
@@ -463,6 +523,19 @@ export function AdminDataToolsModal({
                   )}
                   Áp dụng lô ({feePreviewItems.length})
                 </Button>
+                {feeHasMore && feeNextCursor && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={feeLoading || feeApplying}
+                    onClick={() => void handleFeePreview(feeNextCursor)}
+                    className="border-[#CDA533]/60 bg-[#FAF7F0] text-[#7A5E14] hover:bg-[#F5EEDB]"
+                  >
+                    Lô tiếp theo
+                    <ChevronRight className="ml-1 h-3.5 w-3.5" />
+                  </Button>
+                )}
               </div>
             </div>
 
@@ -477,7 +550,7 @@ export function AdminDataToolsModal({
                   size="sm"
                   variant="outline"
                   disabled={feeLoading || feeApplying}
-                  onClick={handleFeePreview}
+                  onClick={() => void handleFeePreview(feeNextCursor)}
                   className="h-7 shrink-0 border-rose-300 bg-white px-2.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
                 >
                   Thử lại
@@ -485,28 +558,57 @@ export function AdminDataToolsModal({
               </div>
             )}
 
-            {feeSummary && (
-              <div className="grid grid-cols-3 gap-2.5 text-center">
-                <div className="rounded-xl border border-stone-200 bg-white p-2.5">
-                  <p className="text-[11px] font-medium text-stone-500">Tổng kho</p>
-                  <p className="text-lg font-bold tabular-nums text-stone-900">
-                    {feeSummary.totalApartments.toLocaleString("vi-VN")}
+            {feeLastAppliedNote && (
+              <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs font-medium text-emerald-900">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span>
+                  {feeLastAppliedNote}{" "}
+                  {feeHasMore && feeNextCursor
+                    ? "Bấm 'Lô tiếp theo' để xử lý tiếp."
+                    : ""}
+                </span>
+              </div>
+            )}
+
+            {feeStats && (
+              <div className="grid grid-cols-3 gap-2 text-center sm:grid-cols-6">
+                <div className="rounded-xl border border-stone-200 bg-white p-2">
+                  <p className="text-[10px] font-medium text-stone-500">Đã quét</p>
+                  <p className="text-base font-bold tabular-nums text-stone-900">
+                    {feeStats.scannedCount.toLocaleString("vi-VN")}
+                  </p>
+                  <p className="text-[9px] text-stone-400">
+                    / {feeStats.totalApartments.toLocaleString("vi-VN")}
                   </p>
                 </div>
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5">
-                  <p className="text-[11px] font-medium text-emerald-700">
-                    Có thể chuẩn hóa
-                  </p>
-                  <p className="text-lg font-bold tabular-nums text-emerald-900">
-                    {feeSummary.normalizableTotal.toLocaleString("vi-VN")}
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-2">
+                  <p className="text-[10px] font-medium text-emerald-700">Từ SEO AI</p>
+                  <p className="text-base font-bold tabular-nums text-emerald-900">
+                    {feeStats.updatedFromSeoCount.toLocaleString("vi-VN")}
                   </p>
                 </div>
-                <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-2.5">
-                  <p className="text-[11px] font-medium text-amber-700">
-                    Cần rà soát
+                <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-2">
+                  <p className="text-[10px] font-medium text-sky-700">Mặc định CC</p>
+                  <p className="text-base font-bold tabular-nums text-sky-900">
+                    {feeStats.filledCondoDefaultCount.toLocaleString("vi-VN")}
                   </p>
-                  <p className="text-lg font-bold tabular-nums text-amber-900">
-                    {feeSummary.needsReviewTotal.toLocaleString("vi-VN")}
+                </div>
+                <div className="rounded-xl border border-stone-200 bg-stone-50 p-2">
+                  <p className="text-[10px] font-medium text-stone-500">Bỏ qua</p>
+                  <p className="text-base font-bold tabular-nums text-stone-700">
+                    {feeStats.skippedCount.toLocaleString("vi-VN")}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-2">
+                  <p className="text-[10px] font-medium text-amber-700">Cần rà soát</p>
+                  <p className="text-base font-bold tabular-nums text-amber-900">
+                    {feeStats.needsReviewCount.toLocaleString("vi-VN")}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-2">
+                  <p className="text-[10px] font-medium text-rose-700">Lỗi</p>
+                  <p className="text-base font-bold tabular-nums text-rose-900">
+                    {feeStats.errorCount.toLocaleString("vi-VN")}
                   </p>
                 </div>
               </div>
@@ -519,10 +621,15 @@ export function AdminDataToolsModal({
                     key={item.id}
                     className="rounded-lg border border-stone-200 bg-white p-2.5 text-xs"
                   >
-                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                       <span className="font-bold text-[#1E332A]">
                         {formatHrCode(item.publicNumber, item.id)}
                         {item.district ? ` · ${item.district}` : ""}
+                        {item.category === "condo" ? (
+                          <span className="ml-1.5 rounded-full border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700">
+                            Chung cư
+                          </span>
+                        ) : null}
                       </span>
                       {item.needsReview && (
                         <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
@@ -532,31 +639,48 @@ export function AdminDataToolsModal({
                       )}
                     </div>
                     <div className="space-y-1">
-                      {item.diffs.map((d) => (
-                        <div
-                          key={d.field}
-                          className="flex flex-wrap items-baseline gap-x-1.5 text-[11px]"
-                        >
-                          <span className="font-semibold text-stone-600">
-                            {d.label}:
-                          </span>
-                          <span className="line-through text-rose-600/80">
-                            {d.before || "(trống)"}
-                          </span>
-                          <span className="text-stone-400">→</span>
-                          <span className="font-semibold text-emerald-700">
-                            {d.after || "(trống)"}
-                          </span>
-                        </div>
-                      ))}
+                      {item.diffs.map((d) => {
+                        const badge = d.origin ? FEE_ORIGIN_BADGE[d.origin] : null;
+                        return (
+                          <div
+                            key={d.field}
+                            className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px]"
+                          >
+                            <span className="font-semibold text-stone-600">
+                              {d.label}:
+                            </span>
+                            <span className="line-through text-rose-600/80">
+                              {d.before || "(trống)"}
+                            </span>
+                            <span className="text-stone-400">→</span>
+                            <span className="font-semibold text-emerald-700">
+                              {d.after || "(trống)"}
+                            </span>
+                            {badge && (
+                              <span
+                                className={cn(
+                                  "rounded-full border px-1.5 py-0 text-[9px] font-semibold",
+                                  badge.className,
+                                )}
+                              >
+                                {badge.label}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 ))}
               </div>
-            ) : feeSummary ? (
+            ) : feeStats ? (
               <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 text-xs font-medium text-emerald-900">
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
-                <span>Không có căn nào cần cập nhật trong bộ lọc hiện tại.</span>
+                <span>
+                  {feeHasMore
+                    ? "Chưa có căn nào cần cập nhật trong phần vừa quét. Bấm 'Lô tiếp theo' để quét tiếp."
+                    : "Không có căn nào cần cập nhật trong bộ lọc hiện tại."}
+                </span>
               </div>
             ) : (
               <p className="rounded-xl border border-dashed border-stone-200 p-4 text-center text-xs text-stone-500">

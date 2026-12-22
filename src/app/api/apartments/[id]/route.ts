@@ -13,6 +13,7 @@ import {
   requireDraftAdmin,
 } from "@/lib/draft-inbox-server";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
+import { patchApartmentRuntimeOverlay } from "@/lib/apartment-snapshot";
 import { removeDuplicateCandidateFromCache } from "@/lib/duplicate-candidates-cache";
 
 export const runtime = "nodejs";
@@ -130,7 +131,16 @@ export async function DELETE(
     const imgCleanup = await deleteDraftStorageObjects(imagePaths, [], true);
 
     removeDuplicateCandidateFromCache(id);
-    await revalidateApartmentListings(id).catch((err) => {
+    patchApartmentRuntimeOverlay(id, null);
+    const deletedDistrict =
+      typeof aptData.district === "string" && aptData.district.trim()
+        ? [aptData.district.trim()]
+        : undefined;
+    await revalidateApartmentListings(id, {
+      scope: "public_listing",
+      districts: deletedDistrict,
+      ramPatched: true,
+    }).catch((err) => {
       console.warn(`DELETE /api/apartments/${id}: revalidateApartmentListings failed:`, err);
     });
 

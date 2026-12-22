@@ -4,6 +4,7 @@ import { z } from "zod";
 import { adminDb } from "@/firebase/admin-init";
 import { todayVietnamIso } from "@/lib/apartment-availability";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
+import { patchApartmentRuntimeOverlay } from "@/lib/apartment-snapshot";
 import { patchCachedTelesaleApartments } from "@/lib/telesale-server";
 import type { PartnerStatusReminderItem } from "@/lib/partner-sync";
 import { authErrorResponse, requireAdmin } from "@/lib/server-auth";
@@ -191,9 +192,18 @@ export async function POST(request: NextRequest) {
     }
 
     if (touchedApartmentIds.length > 0) {
+      const canPatchInPlace = touchedApartmentIds.length <= 200;
+      if (canPatchInPlace) {
+        for (const id of touchedApartmentIds) {
+          patchApartmentRuntimeOverlay(id, {
+            aptPatch: { updatedAt: { seconds: Math.floor(Date.now() / 1000), nanoseconds: 0 } },
+          });
+        }
+      }
       after(async () => {
         await revalidateApartmentListings(
           touchedApartmentIds.length <= 50 ? touchedApartmentIds : undefined,
+          { scope: "public_listing", ramPatched: canPatchInPlace },
         ).catch((err) => {
           console.warn("partner-sync bulk-resolve revalidate failed:", err);
         });

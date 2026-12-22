@@ -243,6 +243,16 @@ export function ApartmentFeePanel({
                         <span className="max-w-[240px] truncate font-semibold text-[#2D4A3E]">
                           {diff.after.replace(/\n/g, " · ")}
                         </span>
+                        {diff.origin === "condo_default" && (
+                          <span className="rounded-full border border-sky-200 bg-sky-50 px-1.5 py-0 text-[10px] font-semibold text-sky-700">
+                            Mặc định Chung cư
+                          </span>
+                        )}
+                        {diff.origin === "seo_ai" && (
+                          <span className="rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0 text-[10px] font-semibold text-emerald-700">
+                            SEO AI
+                          </span>
+                        )}
                       </div>
                     )}
                   </div>
@@ -315,8 +325,17 @@ export function ApartmentFeePanel({
                         </span>
                       )}
                       {isAuto && !isNeedsReview && (
-                        <span className="inline-flex items-center rounded border border-[#D4E2DC] bg-[#F3F7F5] px-1.5 py-0 text-[9px] font-semibold leading-4 text-[#2D4A3E]">
-                          Tự điền
+                        <span
+                          className={cn(
+                            "inline-flex items-center rounded border px-1.5 py-0 text-[9px] font-semibold leading-4",
+                            meta?.origin === "condo_default"
+                              ? "border-sky-200 bg-sky-50 text-sky-700"
+                              : "border-[#D4E2DC] bg-[#F3F7F5] text-[#2D4A3E]",
+                          )}
+                        >
+                          {meta?.origin === "condo_default"
+                            ? "Mặc định Chung cư"
+                            : "Tự điền"}
                         </span>
                       )}
                     </div>

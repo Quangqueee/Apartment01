@@ -35,7 +35,21 @@ import {
   scoreApartmentSearchMatch,
 } from "./utils";
 import { isPriceInRange, parsePriceRange } from "./price-range";
-import { APARTMENTS_CACHE_TAG, MAP_PINS_CACHE_TAG } from "./apartment-cache-tag";
+import {
+  APARTMENTS_CACHE_TAG,
+  DISTRICT_STATS_CACHE_TAG,
+  MAP_PINS_CACHE_TAG,
+} from "./apartment-cache-tag";
+import {
+  applyOverlayToMapPins,
+  applyOverlayToRecord,
+  BASE_SNAPSHOT_TTL_MS,
+  getApartmentSnapshotGeneration,
+  getOverlayVersion,
+  getRuntimeOverlaySnapshot,
+  loadApartmentBaseSnapshotSingleflight,
+  sanitizePublicApartmentFromRecord,
+} from "./apartment-snapshot";
 import { LISTING_REVALIDATE } from "./cache-policy";
 import { mergeFavoriteIds, normalizeFavoriteIds } from "./favorites";
 import {
@@ -126,68 +140,60 @@ type PublicSearchPoolEntry = {
   commission?: number | string;
 };
 
-const PUBLIC_SEARCH_POOL_TTL_MS = 5 * 60 * 1000;
+const PUBLIC_SEARCH_POOL_TTL_MS = BASE_SNAPSHOT_TTL_MS; // 30 phút
+// SINGLE-INSTANCE ONLY (maxInstances: 1)
 const globalSearchPoolStore = globalThis as typeof globalThis & {
-  __hrPublicSearchPool?: { fetchedAt: number; items: PublicSearchPoolEntry[] } | null;
-  __hrPublicSearchPoolInflight?: Promise<PublicSearchPoolEntry[]> | null;
+  __hrPublicSearchPool?: {
+    fetchedAt: number;
+    snapshotFetchedAt: number;
+    overlayVersion: number;
+    items: PublicSearchPoolEntry[];
+  } | null;
 };
 
-// Cache danh sách tìm kiếm trên RAM server (5 phút, xóa ngay khi revalidateApartmentListings):
+// Cache danh sách tìm kiếm trên RAM server (30 phút, dùng chung Base Snapshot + Overlay an toàn):
 // đối chiếu ngầm với rawTitle + address thật giống Admin (hỗ trợ địa chỉ "/" như 285/53/19 Đội Cấn)
-// nhưng chỉ trả về bản publicDoc sạch (không lộ PII, không cho tìm theo SĐT/mã nguồn nội bộ).
+// nhưng `entry.apt` chỉ chứa bản public sạch (không lộ PII/SĐT chủ nhà).
 async function getCachedPublicSearchPool(): Promise<PublicSearchPoolEntry[]> {
-  const now = Date.now();
+  const snapshot = await loadApartmentBaseSnapshotSingleflight({
+    reason: "public_search_pool",
+  });
+  const overlayVersion = getOverlayVersion();
   const cached = globalSearchPoolStore.__hrPublicSearchPool;
-  if (cached && now - cached.fetchedAt < PUBLIC_SEARCH_POOL_TTL_MS) {
+  if (
+    cached &&
+    cached.snapshotFetchedAt === snapshot.fetchedAt &&
+    cached.overlayVersion === overlayVersion &&
+    Date.now() - cached.fetchedAt < PUBLIC_SEARCH_POOL_TTL_MS
+  ) {
     return cached.items;
   }
-  if (globalSearchPoolStore.__hrPublicSearchPoolInflight) {
-    return globalSearchPoolStore.__hrPublicSearchPoolInflight;
+
+  const overlayMap = getRuntimeOverlaySnapshot();
+  const items: PublicSearchPoolEntry[] = [];
+  for (const record of snapshot.items) {
+    const resolved = applyOverlayToRecord(record, overlayMap.get(record.id), {
+      forPublic: true,
+    });
+    if (!resolved) continue;
+    items.push({
+      apt: sanitizePublicApartmentFromRecord(resolved.apt),
+      rawTitle: resolved.rawTitle,
+      address: resolved.address,
+      sourceCode: resolved.sourceCode,
+      commission: resolved.commission,
+    });
   }
 
-  const inflight = (async () => {
-    const [aptSnap, { contactMap, staffMap }] = await Promise.all([
-      adminDb
-        .collection("apartments")
-        .where("submissionStatus", "==", "published")
-        .get(),
-      fetchApartmentPrivateMapsServer("apartments"),
-    ]);
-
-    const items: PublicSearchPoolEntry[] = aptSnap.docs.map((docSnap) => {
-      const apt = toApartment(docSnap as unknown as Record<string, unknown>);
-      const contact = contactMap.get(docSnap.id);
-      const staff = staffMap.get(docSnap.id);
-      const address =
-        typeof contact?.address === "string" ? contact.address.trim() : "";
-      const rawTitle =
-        typeof staff?.rawTitle === "string" ? staff.rawTitle.trim() : "";
-      const sourceCode =
-        typeof staff?.sourceCode === "string"
-          ? staff.sourceCode.trim()
-          : apt.sourceCode || "";
-      const commission =
-        staff?.commission !== undefined && staff?.commission !== null
-          ? (staff.commission as number | string)
-          : apt.commission;
-      return { apt, rawTitle, address, sourceCode, commission };
-    });
-
+  if (snapshot.generation === getApartmentSnapshotGeneration()) {
     globalSearchPoolStore.__hrPublicSearchPool = {
       fetchedAt: Date.now(),
+      snapshotFetchedAt: snapshot.fetchedAt,
+      overlayVersion,
       items,
     };
-    return items;
-  })();
-
-  globalSearchPoolStore.__hrPublicSearchPoolInflight = inflight;
-  try {
-    return await inflight;
-  } finally {
-    if (globalSearchPoolStore.__hrPublicSearchPoolInflight === inflight) {
-      globalSearchPoolStore.__hrPublicSearchPoolInflight = null;
-    }
   }
+  return items;
 }
 
 export async function getApartments(
@@ -460,8 +466,14 @@ export async function getApartments(
     totalResults: number;
     nextCursor: string | null;
   }> => {
-    const simpleBase = applySort(
-      query(apartmentsCollection, where("submissionStatus", "==", "published")),
+    console.warn(
+      "[getApartments] Pool failed, running bounded Firestore fallback (limit 300)",
+    );
+    const simpleBase = query(
+      applySort(
+        query(apartmentsCollection, where("submissionStatus", "==", "published")),
+      ),
+      limit(300),
     );
     const snap = await getDocs(simpleBase);
     let matched = snap.docs.map(toApartment).filter(matchesAllFiltersInMemory);
@@ -577,12 +589,12 @@ export async function getApartments(
     }
   }
 
-  // Fallback lọc trên ứng dụng khi tổ hợp district × roomType × category vượt giới hạn 30 disjunction của Firestore
+  // Fallback lọc trên RAM pool khi tổ hợp district × roomType × category vượt giới hạn 30 disjunction của Firestore
   if (hasInMemoryOnlyFilter) {
     try {
-      const snapshot = await getDocs(buildSortedQuery());
-      const matched = snapshot.docs
-        .map(toApartment)
+      const pool = await getCachedPublicSearchPool();
+      const matched = pool
+        .map((entry) => entry.apt)
         .filter(matchesAllFiltersInMemory);
       if (
         sortBy === "price-asc" ||
@@ -592,6 +604,10 @@ export async function getApartments(
         tagsArray.length > 0 ||
         isFilteringPrice
       ) {
+        matched.sort((a, b) =>
+          compareApartmentsBySort(a, b, effectiveSort, nowMs),
+        );
+      } else {
         matched.sort((a, b) =>
           compareApartmentsBySort(a, b, effectiveSort, nowMs),
         );
@@ -608,18 +624,13 @@ export async function getApartments(
     }
   }
 
-  // Lọc theo mốc ngày trống (now / 1m / 2m / 3m), sắp xếp theo ngày trống sớm nhất, hoặc theo tag tiện ích
+  // Lọc theo mốc ngày trống (now / 1m / 2m / 3m), sắp xếp theo ngày trống sớm nhất, hoặc theo tag tiện ích trên RAM pool
   if (isFilteringAvailability || sortBy === "available" || tagsArray.length > 0) {
     try {
-      const snapshot = await getDocs(buildSortedQuery());
-      const matched = snapshot.docs
-        .map(toApartment)
-        .filter(
-          (apt) =>
-            matchesCategory(apt) &&
-            matchesAvailability(apt) &&
-            matchesTags(apt),
-        )
+      const pool = await getCachedPublicSearchPool();
+      const matched = pool
+        .map((entry) => entry.apt)
+        .filter(matchesAllFiltersInMemory)
         .sort((a, b) => compareApartmentsBySort(a, b, effectiveSort, nowMs));
       return paginateSlice(matched, matched.length);
     } catch (error) {
@@ -628,13 +639,13 @@ export async function getApartments(
     }
   }
 
-  // Khi lọc theo khoảng giá nhưng giữ sắp xếp "Mới nhất", ưu tiên căn có ngày cập nhật mới hơn lên trước
+  // Khi lọc theo khoảng giá nhưng giữ sắp xếp "Mới nhất", ưu tiên căn có ngày cập nhật mới hơn trên RAM pool
   if (isFilteringPrice && sortBy !== "price-asc" && sortBy !== "price-desc") {
     try {
-      const snapshot = await getDocs(buildSortedQuery());
-      const matched = snapshot.docs
-        .map(toApartment)
-        .filter(matchesCategory)
+      const pool = await getCachedPublicSearchPool();
+      const matched = pool
+        .map((entry) => entry.apt)
+        .filter(matchesAllFiltersInMemory)
         .sort(
           (a, b) => getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
         );
@@ -1003,33 +1014,30 @@ export const getCachedFeaturedDistrictStats = unstable_cache(
   { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
 );
 
-/** Tính giá thuê trung vị theo loại căn (Studio, 1N1K, 2N1K) cho từng quận — chỉ trả số khi >= 5 căn đang mở. */
+/** Tính giá thuê trung vị theo loại căn (Studio, 1N1K, 2N1K) cho từng quận từ shared RAM pool (0 reads phụ). */
 export const getCachedDistrictPricingStats = unstable_cache(
   async (district: string): Promise<DistrictRoomMedianStat[]> => {
     try {
-      const snap = await adminDb
-        .collection("apartments")
-        .where("submissionStatus", "==", "published")
-        .where("district", "==", district)
-        .select("roomType", "price", "status", "submissionStatus")
-        .get();
-      const rows = snap.docs.map((docSnap) => {
-        const d = docSnap.data() as Record<string, unknown>;
-        return {
-          roomType: typeof d.roomType === "string" ? d.roomType : "",
-          price: typeof d.price === "number" ? d.price : 0,
-          status: d.status === "rented" ? ("rented" as const) : ("available" as const),
+      const pool = await getCachedPublicSearchPool();
+      const rows = pool
+        .filter((entry) => entry.apt.district === district)
+        .map((entry) => ({
+          roomType: typeof entry.apt.roomType === "string" ? entry.apt.roomType : "",
+          price: typeof entry.apt.price === "number" ? entry.apt.price : 0,
+          status:
+            entry.apt.status === "rented"
+              ? ("rented" as const)
+              : ("available" as const),
           submissionStatus: "published" as const,
-        };
-      });
+        }));
       return computeDistrictRoomMedians(rows);
     } catch (err) {
       console.warn(`getCachedDistrictPricingStats (${district}):`, err);
       return computeDistrictRoomMedians([]);
     }
   },
-  ["district-pricing-medians-v1"],
-  { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
+  ["district-pricing-medians-v2"],
+  { revalidate: 21600, tags: [DISTRICT_STATS_CACHE_TAG] },
 );
 
 /** Thống kê số căn đang hiển thị công khai theo từng hạng mục (CHDV, Chung cư, Nhà nguyên căn, Văn phòng). */
@@ -1480,7 +1488,7 @@ export async function getInternalMapPins(
   return { pins, totalWithCoords: pins.length };
 }
 
-const INTERNAL_MAP_PINS_REVALIDATE = 600; // 10 phút
+const INTERNAL_MAP_PINS_REVALIDATE = 3600; // 60 phút
 const INTERNAL_MAP_PINS_RAM_TTL_MS = INTERNAL_MAP_PINS_REVALIDATE * 1000;
 const UNSTABLE_CACHE_SAFE_MAX_BYTES = 1_800_000; // dưới ngưỡng 2MB của Next.js Data Cache
 
@@ -1499,6 +1507,7 @@ interface CachedGzippedMapPinsEntry {
   oversized: boolean;
 }
 
+// SINGLE-INSTANCE ONLY (maxInstances: 1)
 const globalInternalMapPinsStore = globalThis as typeof globalThis & {
   __hrInternalMapPinsRamFallback?:
     | (InternalMapPinsSnapshot & { fetchedAt: number })
@@ -1507,35 +1516,19 @@ const globalInternalMapPinsStore = globalThis as typeof globalThis & {
 };
 
 async function buildInternalMapPinsSnapshot(): Promise<InternalMapPinsSnapshot> {
-  const [aptSnap, { contactMap, staffMap }] = await Promise.all([
-    adminDb
-      .collection("apartments")
-      .where("submissionStatus", "==", "published")
-      .get(),
-    fetchApartmentPrivateMapsServer("apartments"),
-  ]);
+  const startedAt = Date.now();
+  const base = await loadApartmentBaseSnapshotSingleflight({
+    reason: "internal_map_pins",
+  });
 
   const pins: MapApartmentPin[] = [];
   let maxUpdatedAt = 0;
 
-  for (const docSnap of aptSnap.docs) {
-    const apt = toApartment(docSnap as unknown as Record<string, unknown>);
+  for (const record of base.items) {
+    if (!record.isPublished) continue;
+    const { apt } = record;
     if (!isPreciseInternalGeo(apt.geo, apt.district)) continue;
 
-    const contact = contactMap.get(docSnap.id);
-    const staff = staffMap.get(docSnap.id);
-    const contactAddress =
-      typeof contact?.address === "string" ? contact.address.trim() : "";
-    const rawTitle =
-      typeof staff?.rawTitle === "string" ? staff.rawTitle.trim() : "";
-    const sourceCode =
-      typeof staff?.sourceCode === "string"
-        ? staff.sourceCode.trim()
-        : apt.sourceCode || "";
-    const commission =
-      staff?.commission !== undefined && staff?.commission !== null
-        ? (staff.commission as number | string)
-        : (apt.commission ?? null);
     const updatedAt = getApartmentRecencySeconds(apt) * 1000;
     if (updatedAt > maxUpdatedAt) maxUpdatedAt = updatedAt;
 
@@ -1550,9 +1543,9 @@ async function buildInternalMapPinsSnapshot(): Promise<InternalMapPinsSnapshot> 
       category: normalizeApartmentCategory(apt.category),
       status: apt.status || "available",
       area: Number.isFinite(apt.area) ? apt.area : 0,
-      address: contactAddress || rawTitle || apt.title || "Căn hộ cho thuê",
-      sourceCode,
-      commission,
+      address: record.address || record.rawTitle || apt.title || "Căn hộ cho thuê",
+      sourceCode: record.sourceCode || "",
+      commission: record.commission ?? null,
       publicCode: getPublicListingCode(apt.id, apt.publicNumber),
       thumbnail: apt.imageUrls?.[0] || "",
       updatedAt,
@@ -1561,21 +1554,51 @@ async function buildInternalMapPinsSnapshot(): Promise<InternalMapPinsSnapshot> 
 
   const generatedAt = Date.now();
   const version = `${generatedAt}-${pins.length}-${maxUpdatedAt}`;
+  console.info(
+    `[hr-cache-load] ${JSON.stringify({
+      source: "internal_map_pins_build",
+      reason: "snapshot_projection",
+      docsRead: 0,
+      privateDocsRead: 0,
+      pinCount: pins.length,
+      ms: generatedAt - startedAt,
+    })}`,
+  );
   return { version, total: pins.length, generatedAt, pins };
 }
 
 const getCachedInternalMapPinsGzipped = unstable_cache(
   async (): Promise<CachedGzippedMapPinsEntry> => {
+    const startedAt = Date.now();
+    const genBefore = getApartmentSnapshotGeneration();
     const snapshot = await buildInternalMapPinsSnapshot();
-    const gzipBase64 = gzipSync(JSON.stringify(snapshot.pins)).toString(
-      "base64",
+    const rawJson = JSON.stringify(snapshot.pins);
+    const rawBytes = Buffer.byteLength(rawJson, "utf8");
+    const gzipBase64 = gzipSync(rawJson).toString("base64");
+    const gzipBase64Bytes = Buffer.byteLength(gzipBase64, "utf8");
+
+    console.info(
+      `[hr-cache-load] ${JSON.stringify({
+        source: "internal_map_pins_gzip",
+        reason: "unstable_cache_miss",
+        docsRead: 0,
+        privateDocsRead: 0,
+        rawBytes,
+        gzipBase64Bytes,
+        ms: Date.now() - startedAt,
+      })}`,
     );
 
-    if (Buffer.byteLength(gzipBase64, "utf8") > UNSTABLE_CACHE_SAFE_MAX_BYTES) {
-      globalInternalMapPinsStore.__hrInternalMapPinsRamFallback = {
-        ...snapshot,
-        fetchedAt: Date.now(),
-      };
+    if (gzipBase64Bytes >= UNSTABLE_CACHE_SAFE_MAX_BYTES) {
+      console.warn(
+        `[hr-cache-load] internal-map-pins-v2 approaching/exceeding 1.8MB Data Cache limit (${gzipBase64Bytes} bytes)`,
+      );
+      if (genBefore === getApartmentSnapshotGeneration()) {
+        globalInternalMapPinsStore.__hrInternalMapPinsRamFallback = {
+          ...snapshot,
+          fetchedAt: Date.now(),
+        };
+      }
       return {
         version: snapshot.version,
         total: snapshot.total,
@@ -1596,9 +1619,22 @@ const getCachedInternalMapPinsGzipped = unstable_cache(
   ["internal-map-pins-v2"],
   {
     revalidate: INTERNAL_MAP_PINS_REVALIDATE,
-    tags: [APARTMENTS_CACHE_TAG, MAP_PINS_CACHE_TAG],
+    tags: [MAP_PINS_CACHE_TAG],
   },
 );
+
+function withOverlayMapPins(snapshot: InternalMapPinsSnapshot): InternalMapPinsSnapshot {
+  const overlayMap = getRuntimeOverlaySnapshot();
+  if (overlayMap.size === 0) return snapshot;
+  const pins = applyOverlayToMapPins(snapshot.pins, overlayMap);
+  const ovVer = getOverlayVersion();
+  return {
+    version: `${snapshot.version}-ov${ovVer}`,
+    total: pins.length,
+    generatedAt: snapshot.generatedAt,
+    pins,
+  };
+}
 
 export async function getCachedInternalMapPinsPayload(): Promise<InternalMapPinsSnapshot> {
   const ramFallback = globalInternalMapPinsStore.__hrInternalMapPinsRamFallback;
@@ -1606,12 +1642,12 @@ export async function getCachedInternalMapPinsPayload(): Promise<InternalMapPins
     ramFallback &&
     Date.now() - ramFallback.fetchedAt < INTERNAL_MAP_PINS_RAM_TTL_MS
   ) {
-    return {
+    return withOverlayMapPins({
       version: ramFallback.version,
       total: ramFallback.total,
       generatedAt: ramFallback.generatedAt,
       pins: ramFallback.pins,
-    };
+    });
   }
 
   const cached = await getCachedInternalMapPinsGzipped();
@@ -1621,24 +1657,27 @@ export async function getCachedInternalMapPinsPayload(): Promise<InternalMapPins
       freshRam &&
       Date.now() - freshRam.fetchedAt < INTERNAL_MAP_PINS_RAM_TTL_MS
     ) {
-      return {
+      return withOverlayMapPins({
         version: freshRam.version,
         total: freshRam.total,
         generatedAt: freshRam.generatedAt,
         pins: freshRam.pins,
+      });
+    }
+    const genBefore = getApartmentSnapshotGeneration();
+    const rebuilt = await buildInternalMapPinsSnapshot();
+    if (genBefore === getApartmentSnapshotGeneration()) {
+      globalInternalMapPinsStore.__hrInternalMapPinsRamFallback = {
+        ...rebuilt,
+        fetchedAt: Date.now(),
       };
     }
-    const rebuilt = await buildInternalMapPinsSnapshot();
-    globalInternalMapPinsStore.__hrInternalMapPinsRamFallback = {
-      ...rebuilt,
-      fetchedAt: Date.now(),
-    };
-    return rebuilt;
+    return withOverlayMapPins(rebuilt);
   }
 
   const decoded = globalInternalMapPinsStore.__hrInternalMapPinsDecoded;
   if (decoded && decoded.version === cached.version) {
-    return decoded;
+    return withOverlayMapPins(decoded);
   }
 
   const pins = JSON.parse(
@@ -1651,5 +1690,5 @@ export async function getCachedInternalMapPinsPayload(): Promise<InternalMapPins
     pins,
   };
   globalInternalMapPinsStore.__hrInternalMapPinsDecoded = snapshot;
-  return snapshot;
+  return withOverlayMapPins(snapshot);
 }

@@ -48,11 +48,14 @@ export interface ServiceFeeBreakdownItem {
   sameUnitAsPrimary?: boolean;
 }
 
+export type FeeOrigin = "seo_ai" | "condo_default" | "unchanged" | "manual";
+
 export interface FeeFieldMeta {
   amount: number | null;
   unit: string; // Normalized: "/kWh", "/m³", "/người", "/phòng", "/tháng", ""
   display: string; // Normalized display string, e.g. "4.000đ/kWh", "Miễn phí", "Giá dân"
   source: "manual" | "auto_seo";
+  origin?: FeeOrigin;
   needsReview?: boolean;
   rawText?: string;
 }

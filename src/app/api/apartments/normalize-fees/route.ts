@@ -1,55 +1,44 @@
 import { NextRequest, NextResponse } from "next/server";
+import { FieldPath } from "firebase-admin/firestore";
 import { z } from "zod";
 import { adminDb } from "@/firebase/admin-init";
 import { authErrorResponse, requireAdmin } from "@/lib/server-auth";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
+import { patchApartmentRuntimeOverlay } from "@/lib/apartment-snapshot";
 import {
-  extractFeesFromSeoContent,
-  mergeExtractedFeesIntoForm,
+  normalizeApartmentFeesFromDoc,
+  stripUndefinedDeep,
+  type NormalizeApartmentFeesDocResult,
 } from "@/lib/seo-fee-extractor";
+import type { FeeOrigin } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const MAX_BATCH_SIZE = 50;
+const CHUNK_SIZE = 150;
+const MAX_SCAN_PER_REQUEST = 450;
+
 const NORMALIZE_SELECT_FIELDS = [
+  "category",
   "electricityFee",
   "waterFee",
   "serviceFees",
   "internetFee",
   "aiContent",
   "details",
+  "description",
   "pricingBreakdown",
   "publicNumber",
   "district",
 ] as const;
 
-function stripUndefinedDeep<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value
-      .filter((item) => item !== undefined)
-      .map((item) => stripUndefinedDeep(item)) as unknown as T;
-  }
-  if (
-    value !== null &&
-    typeof value === "object" &&
-    Object.getPrototypeOf(value) === Object.prototype
-  ) {
-    const out: Record<string, unknown> = {};
-    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-      if (val !== undefined) {
-        out[key] = stripUndefinedDeep(val);
-      }
-    }
-    return out as T;
-  }
-  return value;
-}
-
 const postSchema = z.object({
   dryRun: z.boolean().default(true),
   limit: z.number().int().min(1).max(MAX_BATCH_SIZE).default(25),
   includeNeedsReview: z.boolean().default(false),
+  overwriteAll: z.boolean().default(true),
+  cursor: z.string().min(1).optional(),
   ids: z.array(z.string().min(1)).max(MAX_BATCH_SIZE).optional(),
 });
 
@@ -57,105 +46,164 @@ interface NormalizePreviewItem {
   id: string;
   publicNumber: number | null;
   district: string;
+  category: string;
   needsReview: boolean;
   reviewReasons: string[];
+  primaryOrigin: NormalizeApartmentFeesDocResult["primaryOrigin"];
   diffs: Array<{
     field: "electricityFee" | "waterFee" | "serviceFees" | "internetFee";
     label: string;
     before: string;
     after: string;
+    origin: FeeOrigin;
   }>;
-  values: {
-    electricityFee: string;
-    waterFee: string;
-    serviceFees: string;
-    internetFee: string;
-  };
-  pricingSource: string;
-  pricingBreakdown: unknown;
+  values: NormalizeApartmentFeesDocResult["values"];
+  pricingSource: NormalizeApartmentFeesDocResult["pricingSource"];
+  pricingBreakdown: NormalizeApartmentFeesDocResult["pricingBreakdown"];
 }
 
-function buildItemResult(
-  id: string,
-  data: FirebaseFirestore.DocumentData,
-): {
-  extractedFound: boolean;
-  needsReview: boolean;
-  item: NormalizePreviewItem | null;
-} {
-  const current = {
-    electricityFee: typeof data.electricityFee === "string" ? data.electricityFee : "",
-    waterFee: typeof data.waterFee === "string" ? data.waterFee : "",
-    serviceFees: typeof data.serviceFees === "string" ? data.serviceFees : "",
-    internetFee: typeof data.internetFee === "string" ? data.internetFee : "",
+function toPublicItem(item: NormalizePreviewItem) {
+  return {
+    id: item.id,
+    publicNumber: item.publicNumber,
+    district: item.district,
+    category: item.category,
+    needsReview: item.needsReview,
+    reviewReasons: item.reviewReasons,
+    primaryOrigin: item.primaryOrigin,
+    diffs: item.diffs,
   };
+}
 
-  const extracted = extractFeesFromSeoContent({
-    aiContent: data.aiContent || null,
-    details: typeof data.details === "string" ? data.details : "",
-  });
+function evaluateDoc(
+  docSnap: FirebaseFirestore.DocumentSnapshot,
+  overwriteAll: boolean,
+): { result: NormalizeApartmentFeesDocResult; item: NormalizePreviewItem } {
+  const data = docSnap.data() || {};
+  const result = normalizeApartmentFeesFromDoc(
+    {
+      category: typeof data.category === "string" ? data.category : null,
+      electricityFee: typeof data.electricityFee === "string" ? data.electricityFee : "",
+      waterFee: typeof data.waterFee === "string" ? data.waterFee : "",
+      serviceFees: typeof data.serviceFees === "string" ? data.serviceFees : "",
+      internetFee: typeof data.internetFee === "string" ? data.internetFee : "",
+      aiContent: data.aiContent || null,
+      details: typeof data.details === "string" ? data.details : "",
+      description: typeof data.description === "string" ? data.description : "",
+      pricingBreakdown: data.pricingBreakdown || null,
+    },
+    { mode: overwriteAll ? "normalize_all" : "fill_empty", overwriteAll },
+  );
 
-  if (extracted.foundCount === 0) {
-    return { extractedFound: false, needsReview: false, item: null };
-  }
+  return {
+    result,
+    item: {
+      id: docSnap.id,
+      publicNumber: typeof data.publicNumber === "number" ? data.publicNumber : null,
+      district: typeof data.district === "string" ? data.district : "",
+      category: typeof data.category === "string" ? data.category : "",
+      needsReview: result.needsReview,
+      reviewReasons: result.reviewReasons,
+      primaryOrigin: result.primaryOrigin,
+      diffs: result.diffs,
+      values: result.values,
+      pricingSource: result.pricingSource,
+      pricingBreakdown: result.pricingBreakdown,
+    },
+  };
+}
 
-  const merged = mergeExtractedFeesIntoForm({
-    current,
-    currentBreakdown: data.pricingBreakdown || null,
-    manualFields: new Set(),
-    extracted,
-    mode: "normalize_all",
-  });
+async function scanBatchWithCursor(params: {
+  limit: number;
+  includeNeedsReview: boolean;
+  overwriteAll: boolean;
+  cursor?: string;
+}) {
+  const { limit, includeNeedsReview, overwriteAll, cursor } = params;
+  const items: NormalizePreviewItem[] = [];
+  let scannedCount = 0;
+  let updatedFromSeoCount = 0;
+  let filledCondoDefaultCount = 0;
+  let skippedCount = 0;
+  let needsReviewCount = 0;
+  let errorCount = 0;
+  let lastDocId: string | undefined = cursor;
+  let hasMore = false;
 
-  if (merged.filledFields.length === 0) {
-    return {
-      extractedFound: true,
-      needsReview: merged.needsReview,
-      item: null,
-    };
-  }
+  while (items.length < limit && scannedCount < MAX_SCAN_PER_REQUEST) {
+    const remainingBudget = MAX_SCAN_PER_REQUEST - scannedCount;
+    const take = Math.min(CHUNK_SIZE, remainingBudget);
+    let query = adminDb
+      .collection("apartments")
+      .orderBy(FieldPath.documentId())
+      .select(...NORMALIZE_SELECT_FIELDS)
+      .limit(take);
 
-  const diffs = merged.diffs
-    .filter((d) => d.changed)
-    .map((d) => ({
-      field: (d.key === "electricity"
-        ? "electricityFee"
-        : d.key === "water"
-          ? "waterFee"
-          : d.key === "serviceFee"
-            ? "serviceFees"
-            : "internetFee") as
-        | "electricityFee"
-        | "waterFee"
-        | "serviceFees"
-        | "internetFee",
-      label: d.label,
-      before: d.before,
-      after: d.after,
-    }));
+    if (lastDocId) {
+      query = query.startAfter(lastDocId);
+    }
 
-  if (diffs.length === 0) {
-    return {
-      extractedFound: true,
-      needsReview: merged.needsReview,
-      item: null,
-    };
+    const snap = await query.get();
+    if (snap.empty) {
+      hasMore = false;
+      break;
+    }
+
+    let consumed = 0;
+    for (const docSnap of snap.docs) {
+      if (items.length >= limit) {
+        hasMore = true;
+        break;
+      }
+      consumed += 1;
+      scannedCount += 1;
+      lastDocId = docSnap.id;
+
+      try {
+        const { result, item } = evaluateDoc(docSnap, overwriteAll);
+        if (!result.changed) {
+          skippedCount += 1;
+          continue;
+        }
+        if (result.needsReview) {
+          needsReviewCount += 1;
+          if (!includeNeedsReview) {
+            skippedCount += 1;
+            continue;
+          }
+        }
+        if (result.updatedFromSeoCount > 0) updatedFromSeoCount += 1;
+        if (result.filledCondoDefaultCount > 0) filledCondoDefaultCount += 1;
+        items.push(item);
+      } catch (err) {
+        errorCount += 1;
+        console.error("normalize-fees evaluate doc error:", docSnap.id, err);
+      }
+    }
+
+    if (items.length >= limit && consumed < snap.docs.length) {
+      hasMore = true;
+      break;
+    }
+
+    if (snap.docs.length < take) {
+      hasMore = false;
+      break;
+    }
+
+    hasMore = true;
   }
 
   return {
-    extractedFound: true,
-    needsReview: merged.needsReview,
-    item: {
-      id,
-      publicNumber: typeof data.publicNumber === "number" ? data.publicNumber : null,
-      district: typeof data.district === "string" ? data.district : "",
-      needsReview: merged.needsReview,
-      reviewReasons: extracted.reviewReasons,
-      diffs,
-      values: merged.values,
-      pricingSource: merged.pricingSource,
-      pricingBreakdown: merged.pricingBreakdown,
-    },
+    items,
+    scannedCount,
+    updatedFromSeoCount,
+    filledCondoDefaultCount,
+    skippedCount,
+    needsReviewCount,
+    errorCount,
+    nextCursor: hasMore && lastDocId ? lastDocId : null,
+    hasMore: Boolean(hasMore && lastDocId),
   };
 }
 
@@ -166,49 +214,35 @@ export async function GET(request: NextRequest) {
     const rawLimit = Number(searchParams.get("limit") || 25);
     const limit = Math.max(1, Math.min(MAX_BATCH_SIZE, Number.isFinite(rawLimit) ? rawLimit : 25));
     const includeNeedsReview = searchParams.get("includeNeedsReview") === "true";
+    const overwriteAll = searchParams.get("overwriteAll") !== "false";
+    const cursor = searchParams.get("cursor")?.trim() || undefined;
 
-    const snapshot = await adminDb
-      .collection("apartments")
-      .select(...NORMALIZE_SELECT_FIELDS)
-      .get();
-
-    let normalizableTotal = 0;
-    let needsReviewTotal = 0;
-    const items: Array<Omit<NormalizePreviewItem, "values" | "pricingSource" | "pricingBreakdown">> = [];
-
-    for (const docSnap of snapshot.docs) {
-      const res = buildItemResult(docSnap.id, docSnap.data() || {});
-      if (!res.item) continue;
-      if (res.needsReview) {
-        needsReviewTotal += 1;
-        if (!includeNeedsReview) continue;
-      }
-      normalizableTotal += 1;
-      if (items.length < limit) {
-        items.push({
-          id: res.item.id,
-          publicNumber: res.item.publicNumber,
-          district: res.item.district,
-          needsReview: res.item.needsReview,
-          reviewReasons: res.item.reviewReasons,
-          diffs: res.item.diffs,
-        });
-      }
-    }
+    const [countSnap, scan] = await Promise.all([
+      adminDb.collection("apartments").count().get(),
+      scanBatchWithCursor({ limit, includeNeedsReview, overwriteAll, cursor }),
+    ]);
 
     return NextResponse.json({
-      totalApartments: snapshot.size,
-      normalizableTotal,
-      needsReviewTotal,
+      totalApartments: countSnap.data().count,
       includeNeedsReview,
-      items,
+      overwriteAll,
+      scannedCount: scan.scannedCount,
+      updatedFromSeoCount: scan.updatedFromSeoCount,
+      filledCondoDefaultCount: scan.filledCondoDefaultCount,
+      skippedCount: scan.skippedCount,
+      needsReviewCount: scan.needsReviewCount,
+      errorCount: scan.errorCount,
+      nextCursor: scan.nextCursor,
+      hasMore: scan.hasMore,
+      items: scan.items.map(toPublicItem),
     });
   } catch (error) {
     const authErr = authErrorResponse(error);
     if (authErr) return authErr;
+    const detail = error instanceof Error ? error.message : String(error);
     console.error("GET normalize-fees:", error);
     return NextResponse.json(
-      { error: "Không thể quét chi phí SEO của căn hộ." },
+      { error: `Không thể quét chi phí SEO của căn hộ: ${detail}` },
       { status: 500 },
     );
   }
@@ -218,35 +252,65 @@ export async function POST(request: NextRequest) {
   try {
     await requireAdmin(request, "Chỉ Admin hoặc Giám đốc mới được dùng công cụ này.");
     const body = await request.json().catch(() => ({}));
-    const { dryRun, limit, includeNeedsReview, ids } = postSchema.parse(body);
+    const { dryRun, limit, includeNeedsReview, overwriteAll, cursor, ids } =
+      postSchema.parse(body);
 
-    const docs: FirebaseFirestore.DocumentSnapshot[] = [];
+    let candidates: NormalizePreviewItem[] = [];
+    let scannedCount = 0;
+    let updatedFromSeoCount = 0;
+    let filledCondoDefaultCount = 0;
+    let skippedCount = 0;
+    let needsReviewCount = 0;
+    let errorCount = 0;
+    let nextCursor: string | null = null;
+    let hasMore = false;
+
     if (ids && ids.length > 0) {
       const refs = Array.from(new Set(ids)).map((id) => adminDb.doc(`apartments/${id}`));
       const snaps = await adminDb.getAll(...refs);
-      for (const snap of snaps) {
-        if (snap.exists) docs.push(snap);
+      for (const docSnap of snaps) {
+        if (!docSnap.exists) {
+          skippedCount += 1;
+          continue;
+        }
+        scannedCount += 1;
+        try {
+          const { result, item } = evaluateDoc(docSnap, overwriteAll);
+          if (!result.changed) {
+            skippedCount += 1;
+            continue;
+          }
+          if (result.needsReview) {
+            needsReviewCount += 1;
+            if (!includeNeedsReview) {
+              skippedCount += 1;
+              continue;
+            }
+          }
+          if (result.updatedFromSeoCount > 0) updatedFromSeoCount += 1;
+          if (result.filledCondoDefaultCount > 0) filledCondoDefaultCount += 1;
+          candidates.push(item);
+        } catch (err) {
+          errorCount += 1;
+          console.error("POST normalize-fees evaluate doc error:", docSnap.id, err);
+        }
       }
     } else {
-      const snapshot = await adminDb
-        .collection("apartments")
-        .select(...NORMALIZE_SELECT_FIELDS)
-        .get();
-      docs.push(...snapshot.docs);
-    }
-
-    const candidates: NormalizePreviewItem[] = [];
-    let skippedNeedsReview = 0;
-
-    for (const docSnap of docs) {
-      if (candidates.length >= limit) break;
-      const res = buildItemResult(docSnap.id, docSnap.data() || {});
-      if (!res.item) continue;
-      if (res.needsReview && !includeNeedsReview) {
-        skippedNeedsReview += 1;
-        continue;
-      }
-      candidates.push(res.item);
+      const scan = await scanBatchWithCursor({
+        limit,
+        includeNeedsReview,
+        overwriteAll,
+        cursor,
+      });
+      candidates = scan.items;
+      scannedCount = scan.scannedCount;
+      updatedFromSeoCount = scan.updatedFromSeoCount;
+      filledCondoDefaultCount = scan.filledCondoDefaultCount;
+      skippedCount = scan.skippedCount;
+      needsReviewCount = scan.needsReviewCount;
+      errorCount = scan.errorCount;
+      nextCursor = scan.nextCursor;
+      hasMore = scan.hasMore;
     }
 
     if (!dryRun && candidates.length > 0) {
@@ -263,7 +327,26 @@ export async function POST(request: NextRequest) {
         });
       }
       await batch.commit();
-      await revalidateApartmentListings(candidates.map((c) => c.id));
+      const canPatchInPlace = candidates.length <= 200;
+      if (canPatchInPlace) {
+        for (const item of candidates) {
+          patchApartmentRuntimeOverlay(item.id, {
+            aptPatch: {
+              electricityFee: item.values.electricityFee,
+              waterFee: item.values.waterFee,
+              serviceFees: item.values.serviceFees,
+              internetFee: item.values.internetFee,
+              pricingSource: item.pricingSource,
+              needsReview: item.needsReview,
+              pricingBreakdown: stripUndefinedDeep(item.pricingBreakdown),
+            },
+          });
+        }
+      }
+      await revalidateApartmentListings(
+        candidates.map((c) => c.id),
+        { scope: "public_listing", ramPatched: canPatchInPlace },
+      );
     }
 
     return NextResponse.json({
@@ -271,15 +354,15 @@ export async function POST(request: NextRequest) {
       dryRun,
       updatedCount: dryRun ? 0 : candidates.length,
       previewCount: candidates.length,
-      skippedNeedsReview,
-      items: candidates.map((c) => ({
-        id: c.id,
-        publicNumber: c.publicNumber,
-        district: c.district,
-        needsReview: c.needsReview,
-        reviewReasons: c.reviewReasons,
-        diffs: c.diffs,
-      })),
+      scannedCount,
+      updatedFromSeoCount,
+      filledCondoDefaultCount,
+      skippedCount,
+      needsReviewCount,
+      errorCount,
+      nextCursor,
+      hasMore,
+      items: candidates.map(toPublicItem),
     });
   } catch (error) {
     const authErr = authErrorResponse(error);
@@ -287,9 +370,10 @@ export async function POST(request: NextRequest) {
     if (error instanceof z.ZodError) {
       return NextResponse.json({ error: "Tham số không hợp lệ." }, { status: 400 });
     }
+    const detail = error instanceof Error ? error.message : String(error);
     console.error("POST normalize-fees:", error);
     return NextResponse.json(
-      { error: "Không thể chuẩn hóa chi phí căn hộ." },
+      { error: `Không thể chuẩn hóa chi phí căn hộ: ${detail}` },
       { status: 500 },
     );
   }

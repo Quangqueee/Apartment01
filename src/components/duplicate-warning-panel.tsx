@@ -33,15 +33,21 @@ import { auth } from "@/firebase";
 import { revalidateApartmentCacheAction } from "@/app/actions";
 import { buildApartmentPath } from "@/lib/apartment-url";
 
-async function revalidateCacheWithAuth(apartmentId: string, context: string) {
+async function revalidateCacheWithAuth(
+  apartmentId: string,
+  context: string,
+  scope: "public_listing" | "pii_only" = "public_listing",
+) {
   const token = await auth.currentUser?.getIdToken();
   if (!token) {
     console.warn(`revalidateApartmentCacheAction (${context}) skipped: missing auth token`);
     return;
   }
-  await revalidateApartmentCacheAction(token, apartmentId).catch((err) => {
-    console.warn(`revalidateApartmentCacheAction (${context}):`, err);
-  });
+  await revalidateApartmentCacheAction(token, apartmentId, { scope }).catch(
+    (err) => {
+      console.warn(`revalidateApartmentCacheAction (${context}):`, err);
+    },
+  );
 }
 import {
   notifyPartnerStatusChangeClient,
@@ -331,7 +337,11 @@ function DuplicateMatchCard({
         landlordPhoneNumber: normalized,
         ...(alsoPush ? { status: "available", manualUnconfirmed: false } : {}),
       });
-      await revalidateCacheWithAuth(match.id, "phone");
+      await revalidateCacheWithAuth(
+        match.id,
+        "phone",
+        alsoPush ? "public_listing" : "pii_only",
+      );
       setCurrentPhone(normalized);
       setPhoneSynced(true);
       onPhoneUpdated?.(match.id, normalized);

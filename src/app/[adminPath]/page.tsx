@@ -469,9 +469,12 @@ export default function AdminDashboardPage() {
   const [stats, setStats] = useState<DashboardState>(initialState);
   const isAgent = userData?.role === "agent";
 
+  const userUid = user?.uid ?? "";
+  const userRole = userData?.role ?? "";
+
   const fetchStats = useCallback(
     async (isManualRefresh = false) => {
-      if (!user || !userData || userData.role === "agent") return;
+      if (!userUid || !userRole || userRole === "agent") return;
       setStats((prev) => ({
         ...prev,
         isLoading: prev.isLoading && !isManualRefresh,
@@ -565,13 +568,13 @@ export default function AdminDashboardPage() {
         }));
       }
     },
-    [user, userData],
+    [userUid, userRole],
   );
 
   useEffect(() => {
-    if (loading || !user || !userData || isAgent) return;
+    if (loading || !userUid || !userRole || isAgent) return;
     void fetchStats(false);
-  }, [loading, user?.uid, userData?.role, isAgent, fetchStats]);
+  }, [loading, userUid, userRole, isAgent, fetchStats]);
 
   if (isAgent) {
     return <AgentOverviewDashboard />;
