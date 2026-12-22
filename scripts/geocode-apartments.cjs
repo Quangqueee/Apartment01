@@ -218,12 +218,25 @@ async function main() {
         const key = `${geo.lat.toFixed(5)},${geo.lng.toFixed(5)}`;
         let group = coordGroups.get(key);
         if (!group) {
-          group = { coord: key, count: 0, districts: new Set(), flaggedBadCount: 0 };
+          group = {
+            coord: key,
+            lat: Number(geo.lat.toFixed(5)),
+            lng: Number(geo.lng.toFixed(5)),
+            count: 0,
+            districts: new Set(),
+            flaggedBadCount: 0,
+            docIds: [],
+            rootAddresses: new Map(),
+          };
           coordGroups.set(key, group);
         }
         group.count += 1;
         if (district) group.districts.add(district);
         if (!diag.valid) group.flaggedBadCount += 1;
+        group.docIds.push(docSnap.id);
+        if (typeof data.address === "string" && data.address.trim()) {
+          group.rootAddresses.set(docSnap.id, data.address.trim());
+        }
       }
 
       if (diag.valid) {
@@ -263,6 +276,51 @@ async function main() {
         flaggedBadCount: g.flaggedBadCount,
       }));
 
+    // Batch-read private/contact for coordinates with >= 10 apartments (0 Geoapify credits).
+    const suspectCandidates = Array.from(coordGroups.values())
+      .filter((g) => g.count >= 10)
+      .sort((a, b) => b.count - a.count);
+    const candidateIds = Array.from(
+      new Set(suspectCandidates.flatMap((g) => g.docIds)),
+    );
+    const contactAddrById = new Map();
+    const GET_ALL_CHUNK = 200;
+    for (let i = 0; i < candidateIds.length; i += GET_ALL_CHUNK) {
+      const chunk = candidateIds.slice(i, i + GET_ALL_CHUNK);
+      const refs = chunk.map((id) => db.doc(`apartments/${id}/private/contact`));
+      const snaps = await db.getAll(...refs);
+      for (let j = 0; j < chunk.length; j += 1) {
+        const s = snaps[j];
+        const raw = s && s.exists ? s.data()?.address : "";
+        if (typeof raw === "string" && raw.trim()) {
+          contactAddrById.set(chunk[j], raw.trim());
+        }
+      }
+    }
+
+    const suspectStreetCentroids = [];
+    for (const g of suspectCandidates) {
+      const normalizedSet = new Map();
+      for (const id of g.docIds) {
+        const rawAddr = contactAddrById.get(id) || g.rootAddresses.get(id) || "";
+        const norm = rawAddr.toLowerCase().replace(/\s+/g, " ").trim();
+        if (!norm) continue;
+        if (!normalizedSet.has(norm)) {
+          normalizedSet.set(norm, rawAddr);
+        }
+      }
+      if (normalizedSet.size >= 2) {
+        suspectStreetCentroids.push({
+          lat: g.lat,
+          lng: g.lng,
+          count: g.count,
+          distinctAddressCount: normalizedSet.size,
+          districts: Array.from(g.districts),
+          sampleAddresses: Array.from(normalizedSet.values()).slice(0, 5),
+        });
+      }
+    }
+
     console.log(
       JSON.stringify(
         {
@@ -279,6 +337,7 @@ async function main() {
           badByReason,
           badByDistrict: sortedBadByDistrict,
           topRepeatedCoords,
+          suspectStreetCentroids,
           samples,
         },
         null,

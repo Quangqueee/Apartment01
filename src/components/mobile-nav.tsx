@@ -18,7 +18,7 @@ import { ADMIN_PATH } from "@/lib/constants";
 import { isAdmin, isAgent, isCollaborator } from "@/lib/rbac";
 import { SITE_PATHS } from "@/lib/site";
 import { districtFromPathname } from "@/lib/districts";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 type NavId = "home" | "schedule" | "search" | "favorites" | "account";
 
@@ -85,9 +85,6 @@ export default function MobileNav() {
   const { user, userData, loading: authLoading } = useAuth();
   const { pendingPath } = useNavProgress();
   const [mounted, setMounted] = useState(false);
-  const [optimisticNavId, setOptimisticNavId] = useState<NavId | null>(null);
-  const [isStretching, setIsStretching] = useState(false);
-  const stretchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isStaffRole =
     isAdmin(userData?.role) ||
@@ -96,15 +93,7 @@ export default function MobileNav() {
 
   useEffect(() => {
     setMounted(true);
-    return () => {
-      if (stretchTimerRef.current) clearTimeout(stretchTimerRef.current);
-    };
   }, []);
-
-  // Đồng bộ lại trạng thái active ngay khi route thật hoàn tất điều hướng
-  useEffect(() => {
-    setOptimisticNavId(null);
-  }, [pathname]);
 
   const authReady = mounted && !authLoading;
 
@@ -144,78 +133,24 @@ export default function MobileNav() {
     };
   }, [isApartmentDetails]);
 
-  if (pathname.startsWith(`/${ADMIN_PATH}`)) return null;
+  if (
+    pathname.startsWith(`/${ADMIN_PATH}`) ||
+    pathname === "/ban-do" ||
+    pathname.startsWith("/ban-do/")
+  ) {
+    return null;
+  }
 
   const targetPath = pendingPath || pathname;
   const activeNavId: NavId | null =
-    optimisticNavId ??
-    navItems.find((item) => isNavActive(item.id, targetPath))?.id ??
-    null;
-
-  const activeNavIndex = activeNavId
-    ? navItems.findIndex((item) => item.id === activeNavId)
-    : -1;
-
-  const triggerLiquidTransition = (id: NavId) => {
-    if (id !== activeNavId) {
-      setIsStretching(true);
-      if (stretchTimerRef.current) clearTimeout(stretchTimerRef.current);
-      stretchTimerRef.current = setTimeout(() => {
-        setIsStretching(false);
-      }, 260);
-    }
-    setOptimisticNavId(id);
-  };
+    navItems.find((item) => isNavActive(item.id, targetPath))?.id ?? null;
 
   return (
     <nav
       aria-label="Điều hướng nhanh trên di động"
-      className={cn(
-        "pointer-events-none fixed inset-x-0 z-[65] flex justify-center px-4 md:hidden",
-        isApartmentDetails
-          ? "bottom-[calc(0.625rem+var(--safe-bottom))]"
-          : "bottom-[calc(1rem+var(--safe-bottom))]",
-      )}
+      className="fixed inset-x-0 bottom-0 z-[65] border-t border-stone-200/80 bg-white/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden"
     >
-      <div className="pointer-events-auto relative flex h-[58px] w-full max-w-[332px] items-center rounded-full border border-white/10 bg-[#1A2E26]/95 p-1.5 shadow-[0_14px_34px_rgba(12,24,19,0.42)] backdrop-blur-md">
-        {/* Gooey / liquid sliding golden orb indicator (GPU-accelerated) */}
-        {activeNavIndex >= 0 && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-1.5"
-          >
-            {/* Trailing liquid stretch layer */}
-            <div
-              className="absolute inset-y-0 left-0 w-1/5 transition-transform duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform motion-reduce:transition-none"
-              style={{
-                transform: `translate3d(${activeNavIndex * 100}%, 0, 0)`,
-              }}
-            >
-              <div
-                className={cn(
-                  "mx-auto h-full w-[46px] rounded-full bg-[#CDA533]/40 blur-[5px] transition-transform duration-200 ease-out motion-reduce:transition-none",
-                  isStretching ? "scale-x-[1.45] scale-y-[0.78]" : "scale-100",
-                )}
-              />
-            </div>
-
-            {/* Primary glowing gold orb */}
-            <div
-              className="relative h-full w-1/5 transition-transform duration-[280ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform motion-reduce:transition-none"
-              style={{
-                transform: `translate3d(${activeNavIndex * 100}%, 0, 0)`,
-              }}
-            >
-              <div
-                className={cn(
-                  "mx-auto h-full w-[46px] rounded-full bg-gradient-to-br from-[#E5C158] via-[#CDA533] to-[#B08A22] shadow-[0_0_16px_rgba(205,165,51,0.55)] transition-transform duration-200 ease-out motion-reduce:transition-none",
-                  isStretching ? "scale-x-[1.24] scale-y-[0.86]" : "scale-100",
-                )}
-              />
-            </div>
-          </div>
-        )}
-
+      <div className="flex h-[56px] w-full items-stretch justify-around px-1">
         {navItems.map((item) => {
           const targetHref = !authReady
             ? item.href
@@ -226,15 +161,17 @@ export default function MobileNav() {
                 : item.href;
 
           const label = !authReady
-            ? item.label
+            ? item.id === "schedule"
+              ? "Lịch xem"
+              : item.label
             : item.id === "account"
               ? user
                 ? "Tài khoản"
                 : "Đăng nhập"
               : item.id === "schedule"
                 ? user && isStaffRole
-                  ? "Lịch dẫn khách"
-                  : "Lịch xem nhà"
+                  ? "Lịch dẫn"
+                  : "Lịch xem"
                 : item.label;
 
           const isHighlighted = activeNavId === item.id;
@@ -252,43 +189,40 @@ export default function MobileNav() {
               suppressHydrationWarning
               aria-current={isNavActive(item.id, pathname) ? "page" : undefined}
               aria-busy={isPending || undefined}
-              aria-label={label}
-              title={label}
-              onPointerDown={() => triggerLiquidTransition(item.id)}
-              onClick={() => triggerLiquidTransition(item.id)}
               className={cn(
-                "relative z-10 flex h-full min-h-[44px] min-w-[44px] flex-1 items-center justify-center rounded-full",
-                "transition-colors duration-200 motion-reduce:transition-none",
+                "relative flex h-full min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 transition-colors duration-150 motion-reduce:transition-none",
                 isHighlighted
-                  ? "text-[#1A2E26]"
-                  : "text-white/65 hover:text-white/95 active:text-white",
+                  ? "font-semibold text-[#2D4A3E]"
+                  : "font-medium text-stone-500 active:text-[#2D4A3E]",
               )}
             >
+              {isHighlighted && (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-4 top-0 h-[2px] rounded-b-full bg-[#2D4A3E]"
+                />
+              )}
+              {isPending ? (
+                <Loader2
+                  className="h-5 w-5 shrink-0 animate-spin"
+                  aria-hidden="true"
+                />
+              ) : (
+                <item.icon
+                  className="h-5 w-5 shrink-0"
+                  strokeWidth={isHighlighted ? 2.2 : 1.75}
+                  fill={
+                    isHighlighted && item.id === "favorites"
+                      ? "currentColor"
+                      : "none"
+                  }
+                  aria-hidden="true"
+                />
+              )}
               <span
-                className={cn(
-                  "flex items-center justify-center transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:transform-none",
-                  isHighlighted ? "scale-[1.06]" : "scale-100",
-                )}
+                suppressHydrationWarning
+                className="max-w-full truncate text-[10.5px] leading-tight whitespace-nowrap"
               >
-                {isPending ? (
-                  <Loader2
-                    className="h-[21px] w-[21px] animate-spin"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <item.icon
-                    className="h-[21px] w-[21px]"
-                    strokeWidth={isHighlighted ? 2.4 : 1.9}
-                    fill={
-                      isHighlighted && item.id === "favorites"
-                        ? "currentColor"
-                        : "none"
-                    }
-                    aria-hidden="true"
-                  />
-                )}
-              </span>
-              <span suppressHydrationWarning className="sr-only">
                 {label}
               </span>
             </Link>

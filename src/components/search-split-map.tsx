@@ -59,6 +59,7 @@ interface SearchSplitMapProps {
   onPinClick?: (id: string) => void;
   onPinCoordsUpdated?: (apartmentId: string, lat: number, lng: number) => void;
   onAreaFilterChange?: (ids: string[] | null) => void;
+  borderless?: boolean;
 }
 
 interface PinClusterProps {
@@ -331,6 +332,27 @@ function renderMapPopupCardHtml(
   `;
 }
 
+const getClusterZIndex = (count: number, isHighlighted: boolean): number =>
+  isHighlighted ? 10000 : 1000 + Math.min(count * 10, 5000);
+
+function hasSuspectStreetCentroid(members: MapApartmentPin[]): boolean {
+  const byCoord = new globalThis.Map<string, Set<string>>();
+  for (let i = 0; i < members.length; i++) {
+    const m = members[i];
+    const addr = (m.address || "").trim().toLowerCase().replace(/\s+/g, " ");
+    if (!addr) continue;
+    const key = `${m.lat.toFixed(5)},${m.lng.toFixed(5)}`;
+    let set = byCoord.get(key);
+    if (!set) {
+      set = new Set<string>();
+      byCoord.set(key, set);
+    }
+    set.add(addr);
+    if (set.size >= 2) return true;
+  }
+  return false;
+}
+
 function buildClusterListPopupHtml(
   members: MapApartmentPin[],
   totalCount: number,
@@ -341,6 +363,9 @@ function buildClusterListPopupHtml(
     totalCount > members.length
       ? `<span class="hr-map-cluster-sub">Hiển thị tối đa ${members.length.toLocaleString("vi-VN")} căn gần nhất</span>`
       : "";
+  const centroidWarning = hasSuspectStreetCentroid(members)
+    ? `<span class="hr-map-cluster-warn">Có thể bị dồn tâm phố — Admin có thể bấm Sửa vị trí để ghim chuẩn</span>`
+    : "";
   const visibleMembers = members.slice(0, initialLimit);
   const itemsHtml = visibleMembers
     .map((pin, idx) =>
@@ -359,6 +384,7 @@ function buildClusterListPopupHtml(
         <div class="hr-map-cluster-heading">
           <strong>${totalCount.toLocaleString("vi-VN")} căn hộ tại vị trí này</strong>
           ${truncatedNote}
+          ${centroidWarning}
         </div>
         <button type="button" class="hr-map-cluster-close" data-action="close-cluster-popup" aria-label="Đóng danh sách" title="Đóng">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" x2="6" y1="6" y2="18"/><line x1="6" x2="18" y1="6" y2="18"/></svg>
@@ -408,6 +434,7 @@ export default function SearchSplitMap({
   onPinClick,
   onPinCoordsUpdated,
   onAreaFilterChange,
+  borderless = false,
 }: SearchSplitMapProps) {
   const { user, userData } = useAuth();
   const userRef = useRef(user);
@@ -516,7 +543,7 @@ export default function SearchSplitMap({
 
   const clusterIndex = useMemo(() => {
     const index = new Supercluster<PinClusterProps>({
-      radius: 52,
+      radius: 42,
       maxZoom: UNCLUSTER_ZOOM - 1,
       minPoints: 2,
     });
@@ -585,7 +612,7 @@ export default function SearchSplitMap({
       if (btn) {
         btn.classList.toggle("hr-price-pin--active", isHighlighted);
       }
-      entry.marker.setZIndexOffset(isHighlighted ? 1000 : 0);
+      entry.marker.setZIndexOffset(isHighlighted ? 10000 : 0);
     }
 
     for (const [id, entry] of spiderMarkersByIdRef.current.entries()) {
@@ -594,7 +621,7 @@ export default function SearchSplitMap({
       if (btn) {
         btn.classList.toggle("hr-price-pin--active", isHighlighted);
       }
-      entry.marker.setZIndexOffset(isHighlighted ? 1500 : 1200);
+      entry.marker.setZIndexOffset(isHighlighted ? 10000 : 1200);
     }
 
     for (const cluster of clusterMarkersRef.current) {
@@ -605,7 +632,7 @@ export default function SearchSplitMap({
       if (btn) {
         btn.classList.toggle("hr-cluster-pin--highlight", isHighlighted);
       }
-      cluster.marker.setZIndexOffset(isHighlighted ? 1000 : 200);
+      cluster.marker.setZIndexOffset(getClusterZIndex(cluster.count, isHighlighted));
     }
   };
 
@@ -935,7 +962,7 @@ export default function SearchSplitMap({
 
       const legMarker = L.marker(legLatLng, {
         icon,
-        zIndexOffset: isHighlighted ? 1500 : 1200,
+        zIndexOffset: isHighlighted ? 10000 : 1200,
       }).addTo(spiderLayer);
 
       legMarker.on("click", (e) => {
@@ -1023,7 +1050,7 @@ export default function SearchSplitMap({
       });
       const marker = L.marker([lead.lat, lead.lng], {
         icon,
-        zIndexOffset: isHighlighted ? 1000 : 0,
+        zIndexOffset: isHighlighted ? 10000 : 0,
       }).addTo(layer);
 
       marker.on("click", (e) => {
@@ -1062,7 +1089,7 @@ export default function SearchSplitMap({
       });
       const marker = L.marker([centerLat, centerLng], {
         icon,
-        zIndexOffset: isHighlighted ? 1000 : 200,
+        zIndexOffset: getClusterZIndex(count, isHighlighted),
       }).addTo(layer);
 
       clusterMarkersRef.current.push({
@@ -1735,7 +1762,7 @@ export default function SearchSplitMap({
     const container = containerRef.current;
     if (!container) return;
     const handleDelegatedClick = (event: MouseEvent) => {
-      const target = event.target as HTMLElement | null;
+      const target = event.target as Element | null;
 
       const closeClusterBtn = target?.closest?.(
         '[data-action="close-cluster-popup"]',
@@ -1806,22 +1833,41 @@ export default function SearchSplitMap({
             copyPhoneBtn.classList.remove("hr-map-card-phone-btn--copied");
           }, 1600);
         };
-        if (navigator.clipboard?.writeText) {
-          void navigator.clipboard.writeText(phone).then(markCopied).catch(() => {});
-        } else {
+        const markCopyFailed = () => {
+          copyPhoneBtn.textContent = "Lỗi copy";
+          window.setTimeout(() => {
+            if (!copyPhoneBtn.isConnected) return;
+            copyPhoneBtn.textContent = "Copy";
+          }, 1600);
+        };
+        const fallbackCopy = () => {
           try {
             const ta = document.createElement("textarea");
             ta.value = phone;
+            ta.setAttribute("readonly", "");
             ta.style.position = "fixed";
+            ta.style.top = "0";
+            ta.style.left = "0";
             ta.style.opacity = "0";
             document.body.appendChild(ta);
+            ta.focus();
             ta.select();
-            document.execCommand("copy");
+            ta.setSelectionRange(0, phone.length);
+            const ok = document.execCommand("copy");
             document.body.removeChild(ta);
-            markCopied();
+            if (ok) markCopied();
+            else markCopyFailed();
           } catch {
-            // ignore clipboard fallback error
+            markCopyFailed();
           }
+        };
+        if (navigator.clipboard?.writeText) {
+          void navigator.clipboard
+            .writeText(phone)
+            .then(markCopied)
+            .catch(fallbackCopy);
+        } else {
+          fallbackCopy();
         }
         return;
       }
@@ -1896,7 +1942,16 @@ export default function SearchSplitMap({
               error?: string;
             };
             if (!res.ok) {
-              applyBar({ error: data.error || "Không lấy được SĐT chủ." });
+              console.warn(`[map owner-phone] HTTP ${res.status}`);
+              const fallbackMsg =
+                res.status === 401
+                  ? "Phiên đăng nhập hết hạn. Vui lòng đăng nhập lại."
+                  : res.status === 403
+                    ? "Bạn không có quyền xem SĐT chủ nhà."
+                    : res.status === 404
+                      ? "Không tìm thấy thông tin căn hộ."
+                      : "Lỗi máy chủ khi lấy SĐT chủ nhà.";
+              applyBar({ error: data.error || fallbackMsg });
               return;
             }
             const payload = {
@@ -1927,8 +1982,9 @@ export default function SearchSplitMap({
       setGeoInput(`${pin.lat}, ${pin.lng}`);
       setGeoSaveError(null);
     };
-    container.addEventListener("click", handleDelegatedClick);
-    return () => container.removeEventListener("click", handleDelegatedClick);
+    // Capture phase is required so L.DomEvent.disableClickPropagation(popupEl) cannot swallow button clicks.
+    container.addEventListener("click", handleDelegatedClick, true);
+    return () => container.removeEventListener("click", handleDelegatedClick, true);
   }, []);
 
   const handleCloseGeoModal = () => {
@@ -2031,7 +2087,14 @@ export default function SearchSplitMap({
   const activeLayerCount = (showDistricts ? 1 : 0) + enabledPoiLayers.length;
 
   return (
-    <div className="hr-map-shell relative z-10 isolate h-full w-full overflow-hidden rounded-2xl border border-stone-200 bg-[#F7F8F5] shadow-sm">
+    <div
+      className={cn(
+        "hr-map-shell relative z-10 isolate h-full w-full overflow-hidden bg-[#F7F8F5]",
+        borderless
+          ? "rounded-none border-0 shadow-none"
+          : "rounded-2xl border border-stone-200 shadow-sm",
+      )}
+    >
       <div
         ref={containerRef}
         className={`h-full min-h-[340px] w-full${GEOAPIFY_API_KEY ? "" : " hr-map-osm-muted"}`}

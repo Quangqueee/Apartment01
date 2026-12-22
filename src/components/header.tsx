@@ -524,7 +524,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
       {isMobileMenuOpen ? (
         <div className="fixed inset-x-0 bottom-0 top-[var(--site-header-height)] z-[59] overflow-x-hidden bg-white lg:hidden">
           <div className="flex h-full flex-col">
-            <div className="flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-4 py-4 pb-[calc(6rem+var(--safe-bottom))]">
+            <div className="flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-4 py-4 pb-[calc(56px+env(safe-area-inset-bottom))]">
               {/* Liên hệ nhanh Zalo & Hotline */}
               <div className="grid grid-cols-2 gap-2.5">
                 <a
@@ -569,7 +569,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                 />
                 {canViewInternalMap && (
                   <MobileNavLink
-                    href="/tim-kiem?view=map"
+                    href="/ban-do"
                     icon={Map}
                     label="Bản đồ"
                     onClick={() => setIsMobileMenuOpen(false)}

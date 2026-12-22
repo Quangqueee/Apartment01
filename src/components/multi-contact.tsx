@@ -43,7 +43,7 @@ export default function MultiContact() {
 
   return (
     <>
-      <div className="fixed z-30 bottom-[calc(4.75rem+var(--safe-bottom))] right-3 md:bottom-6 md:right-6 flex flex-col items-end gap-2.5 pointer-events-none">
+      <div className="fixed z-30 bottom-[calc(64px+env(safe-area-inset-bottom))] right-3 md:bottom-6 md:right-6 flex flex-col items-end gap-2.5 pointer-events-none">
         {/* KHUNG POP-UP LIÊN HỆ */}
         <div
           className={cn(

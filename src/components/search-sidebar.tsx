@@ -58,6 +58,7 @@ export default function SearchSidebar({
   hideDistricts = false,
   autoApply = false,
   categoryCounts,
+  basePath = "/tim-kiem",
 }: {
   className?: string;
   onApplied?: () => void;
@@ -66,6 +67,7 @@ export default function SearchSidebar({
   hideDistricts?: boolean;
   autoApply?: boolean;
   categoryCounts?: Partial<Record<ApartmentCategory, number>>;
+  basePath?: string;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -122,9 +124,19 @@ export default function SearchSidebar({
           : []
       : next.districts;
 
+    const toTargetHref = (input: Parameters<typeof buildSearchHref>[0]) => {
+      const searchHref = buildSearchHref(input);
+      if (basePath === "/tim-kiem") return searchHref;
+      const qs = searchHref.split("?")[1] || "";
+      const params = new URLSearchParams(qs);
+      params.delete("view");
+      const nextQs = params.toString();
+      return nextQs ? `${basePath}?${nextQs}` : basePath;
+    };
+
     startTransition(() => {
       router.push(
-        buildSearchHref({
+        toTargetHref({
           query:
             hideQuery || hideTopQuery
               ? (searchParams.get("query") || "").trim()
@@ -141,7 +153,7 @@ export default function SearchSidebar({
           available:
             next.availability !== "any" ? next.availability : undefined,
           sort: currentSort || undefined,
-          view: currentView,
+          view: basePath === "/tim-kiem" ? currentView : undefined,
         }),
         { scroll: false },
       );
@@ -189,16 +201,24 @@ export default function SearchSidebar({
     setAvailability("any");
     setPriceMinInput("");
     setPriceMaxInput("");
+    const searchHref = buildSearchHref({
+      query: keptQuery || undefined,
+      districts: keptDistricts,
+      sort: currentSort || undefined,
+      view: basePath === "/tim-kiem" ? currentView : undefined,
+    });
+    const nextHref =
+      basePath === "/tim-kiem"
+        ? searchHref
+        : (() => {
+            const qs = searchHref.split("?")[1] || "";
+            const params = new URLSearchParams(qs);
+            params.delete("view");
+            const nextQs = params.toString();
+            return nextQs ? `${basePath}?${nextQs}` : basePath;
+          })();
     startTransition(() => {
-      router.push(
-        buildSearchHref({
-          query: keptQuery || undefined,
-          districts: keptDistricts,
-          sort: currentSort || undefined,
-          view: currentView,
-        }),
-        { scroll: false },
-      );
+      router.push(nextHref, { scroll: false });
       onApplied?.();
     });
   };

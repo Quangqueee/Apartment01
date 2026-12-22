@@ -67,6 +67,7 @@ export async function GET(
 
     const [aptSnap, contactSnap, realLandlordSnap] = await adminDb.getAll(...refs);
     if (!aptSnap.exists) {
+      console.warn(`[owner-phone] 404 apartment not found: ${id}`);
       return NextResponse.json(
         { error: "Không tìm thấy căn hộ." },
         { status: 404, headers: NO_STORE_HEADERS },
@@ -118,7 +119,10 @@ export async function GET(
     );
   } catch (error) {
     const authErr = authErrorResponse(error);
-    if (authErr) return authErr;
+    if (authErr) {
+      console.warn(`[owner-phone] auth denied HTTP ${authErr.status}`);
+      return authErr;
+    }
     console.error("GET /api/internal/apartments/[id]/owner-phone error:", error);
     return NextResponse.json(
       { error: "Không thể lấy SĐT chủ nhà." },

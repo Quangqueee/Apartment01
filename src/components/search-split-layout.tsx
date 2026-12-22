@@ -50,6 +50,10 @@ const MAP_FILTER_PARAM_KEYS = [
   "available",
 ] as const;
 
+const isMobileViewport = () =>
+  typeof window !== "undefined" &&
+  window.matchMedia("(max-width: 767px)").matches;
+
 const VIEW_MODES: Array<{
   value: SearchViewMode;
   label: string;
@@ -145,6 +149,7 @@ export default function SearchSplitLayout({
   );
 
   // Sync with URL changes (e.g., clicking "Bản đồ" in Header while already on /tim-kiem)
+  // On mobile (< md), fallback ?view=split to grid and strip view param from URL.
   useEffect(() => {
     if (!canUseMap) {
       setViewMode("grid");
@@ -152,6 +157,15 @@ export default function SearchSplitLayout({
       return;
     }
     const raw = searchParams.get("view");
+    if (raw === "split" && isMobileViewport()) {
+      setViewMode("grid");
+      setShowSidebar(true);
+      const params = new URLSearchParams(searchParams.toString());
+      params.delete("view");
+      const qs = params.toString();
+      router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+      return;
+    }
     const next: SearchViewMode =
       raw === "map" ? "map" : raw === "split" ? "split" : "grid";
     setViewMode((prev) => {
@@ -160,7 +174,7 @@ export default function SearchSplitLayout({
       }
       return next;
     });
-  }, [searchParams, canUseMap]);
+  }, [searchParams, canUseMap, pathname, router]);
 
   const effectiveViewMode: SearchViewMode = canUseMap ? viewMode : "grid";
 
@@ -323,6 +337,13 @@ export default function SearchSplitLayout({
 
   const handleChangeView = (next: SearchViewMode) => {
     if (!canUseMap) return;
+    if (next === "map" && isMobileViewport()) {
+      const params = new URLSearchParams(searchParams.toString());
+      params.delete("view");
+      const qs = params.toString();
+      router.push(qs ? `/ban-do?${qs}` : "/ban-do");
+      return;
+    }
     setViewMode(next);
     if (next === "map") {
       setShowSidebar(false);
@@ -397,7 +418,8 @@ export default function SearchSplitLayout({
                     onClick={() => handleChangeView(mode.value)}
                     aria-pressed={isActive}
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 transition-colors sm:px-3.5",
+                      "items-center gap-1.5 rounded-full px-3 py-1.5 transition-colors sm:px-3.5",
+                      mode.value === "split" ? "hidden md:inline-flex" : "inline-flex",
                       isActive
                         ? "bg-[#2D4A3E] text-white shadow-sm"
                         : "text-stone-600 hover:text-[#1E332A]",

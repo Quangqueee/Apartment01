@@ -175,7 +175,7 @@ export default function RootLayout({
           <CompareProvider>
             <NavigationProgressProvider>
               <div className="relative flex min-h-dvh flex-col overflow-x-clip">
-                <main className="flex-1 overflow-x-clip pb-[calc(6rem+var(--safe-bottom))] md:pb-0">
+                <main className="flex-1 overflow-x-clip pb-[calc(56px+env(safe-area-inset-bottom))] md:pb-0">
                   {children}
                 </main>
               </div>
