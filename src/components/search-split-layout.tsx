@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { Columns2, LayoutGrid, Map, SlidersHorizontal } from "lucide-react";
 import ApartmentCard from "@/components/apartment-card";
 import { useAuth } from "@/context/auth-context";
@@ -34,6 +34,7 @@ const SearchSplitMap = dynamic(() => import("@/components/search-split-map"), {
 interface SearchSplitLayoutProps {
   apartments: Apartment[];
   initialViewMode?: SearchViewMode;
+  initialQueryString?: string;
   emptyNode: React.ReactNode;
   sidebarNode?: React.ReactNode;
   headingNode?: React.ReactNode;
@@ -67,6 +68,7 @@ const VIEW_MODES: Array<{
 export default function SearchSplitLayout({
   apartments,
   initialViewMode = "grid",
+  initialQueryString = "",
   emptyNode,
   sidebarNode,
   headingNode,
@@ -75,7 +77,10 @@ export default function SearchSplitLayout({
 }: SearchSplitLayoutProps) {
   const router = useRouter();
   const pathname = usePathname();
-  const searchParams = useSearchParams();
+  const searchParams = useMemo(
+    () => new URLSearchParams(initialQueryString),
+    [initialQueryString],
+  );
   const { user, userData } = useAuth();
   const canUseMap = canAccessInternalMap(userData);
 

@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import ReactMarkdown from "react-markdown";
-import dynamic from "next/dynamic";
 import {
   BadgeCheck,
   CalendarClock,
@@ -29,12 +28,7 @@ import {
 import { extractAmenityChecklist } from "@/lib/apartment-amenities";
 import { getApartmentCategoryMeta, ROOM_TYPES } from "@/lib/constants";
 
-const PdpLocationMap = dynamic(() => import("@/components/pdp-location-map"), {
-  ssr: false,
-  loading: () => (
-    <div className="h-[260px] w-full rounded-2xl border border-stone-200 bg-[#F7F8F5]" />
-  ),
-});
+import PdpLocationMap from "@/components/pdp-location-map";
 import { LandlordContact } from "@/components/landlord-contact";
 import { ListingReference } from "@/components/listing-reference";
 import type { ApartmentAvailabilityInfo } from "@/lib/apartment-availability";

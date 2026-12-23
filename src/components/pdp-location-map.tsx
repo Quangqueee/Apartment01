@@ -1,91 +1,47 @@
-"use client";
-
-import { useEffect, useRef } from "react";
-import { MapPin, ShieldCheck, Navigation } from "lucide-react";
+import { MapPin, Navigation } from "lucide-react";
 import type { Apartment } from "@/lib/types";
 import { getDistrictPois, getPublicApproximateCoords } from "@/lib/hanoi-geo";
-import { addVietnamArchipelagoLabels } from "@/lib/leaflet-sovereignty";
 
 interface PdpLocationMapProps {
   apartment: Pick<Apartment, "id" | "district" | "geo">;
 }
 
+const ZOOM = 15;
+const TILE_SIZE = 256;
+const COLS = [-2, -1, 0, 1, 2] as const;
+const ROWS = [-1, 0, 1] as const;
+const CENTER_COL_OFFSET = 2;
+const CENTER_ROW_OFFSET = 1;
+
+function latLngToTilePoint(lat: number, lng: number, zoom: number) {
+  const n = 2 ** zoom;
+  const xFloat = ((lng + 180) / 360) * n;
+  const latRad = (lat * Math.PI) / 180;
+  const yFloat =
+    ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) *
+    n;
+  const tx = Math.floor(xFloat);
+  const ty = Math.floor(yFloat);
+  return {
+    tx,
+    ty,
+    px: (xFloat - tx) * TILE_SIZE,
+    py: (yFloat - ty) * TILE_SIZE,
+  };
+}
+
+/**
+ * Khung bản đồ tĩnh khóa cứng tại vị trí ước lượng căn hộ (0 KB Leaflet JS/CDN CSS).
+ * Không cho phép kéo thả, di chuyển, phóng to/thu nhỏ hay khám phá khu vực xung quanh.
+ */
 export default function PdpLocationMap({ apartment }: PdpLocationMapProps) {
-  const mapContainerRef = useRef<HTMLDivElement>(null);
-  const mapInstanceRef = useRef<{ remove: () => void } | null>(null);
   const coords = getPublicApproximateCoords(apartment);
   const pois = getDistrictPois(apartment.district);
-
-  useEffect(() => {
-    let active = true;
-    const container = mapContainerRef.current;
-    if (!container) return;
-
-    const init = async () => {
-      const L = await import("leaflet");
-      if (!active || !mapContainerRef.current) return;
-
-      // Ensure Leaflet stylesheet is loaded once in client DOM
-      if (!document.getElementById("leaflet-css-cdn")) {
-        const link = document.createElement("link");
-        link.id = "leaflet-css-cdn";
-        link.rel = "stylesheet";
-        link.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
-        link.crossOrigin = "";
-        document.head.appendChild(link);
-      }
-
-      if (mapInstanceRef.current) {
-        mapInstanceRef.current.remove();
-        mapInstanceRef.current = null;
-      }
-
-      const map = L.map(mapContainerRef.current, {
-        center: [coords.lat, coords.lng],
-        zoom: 15,
-        scrollWheelZoom: false,
-        attributionControl: true,
-        preferCanvas: true,
-      });
-
-      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        maxZoom: 19,
-        attribution:
-          '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors',
-      }).addTo(map);
-
-      addVietnamArchipelagoLabels(L, map);
-
-      // Vòng tròn bán kính 200m (ẩn số nhà để bảo mật)
-      L.circle([coords.lat, coords.lng], {
-        radius: 200,
-        color: "#2D4A3E",
-        weight: 2,
-        fillColor: "#2D4A3E",
-        fillOpacity: 0.16,
-      }).addTo(map);
-
-      L.circleMarker([coords.lat, coords.lng], {
-        radius: 6,
-        color: "#FFFFFF",
-        weight: 2,
-        fillColor: "#CDA533",
-        fillOpacity: 1,
-      }).addTo(map);
-
-      mapInstanceRef.current = map;
-    };
-
-    void init();
-
-    return () => {
-      active = false;
-      if (mapInstanceRef.current) {
-        mapInstanceRef.current.remove();
-        mapInstanceRef.current = null;
-      }
-    };
-  }, [coords.lat, coords.lng]);
+  const { tx, ty, px, py } = latLngToTilePoint(coords.lat, coords.lng, ZOOM);
+  const gridWidth = COLS.length * TILE_SIZE;
+  const gridHeight = ROWS.length * TILE_SIZE;
+  const shiftX = Math.round(CENTER_COL_OFFSET * TILE_SIZE + px);
+  const shiftY = Math.round(CENTER_ROW_OFFSET * TILE_SIZE + py);
 
   return (
     <section
@@ -103,15 +59,70 @@ export default function PdpLocationMap({ apartment }: PdpLocationMapProps) {
         >
           Khu vực {apartment.district || "Hà Nội"}
         </h2>
-
       </div>
 
       <div className="relative z-10 isolate overflow-hidden rounded-2xl border border-stone-200 bg-[#F7F8F5]">
-        <div
-          ref={mapContainerRef}
-          className="hr-map-osm-muted h-[260px] w-full sm:h-[300px]"
-          aria-label={`Bản đồ ước lượng bán kính 200m tại ${apartment.district || "Hà Nội"}`}
-        />
+        <div className="relative h-[260px] w-full overflow-hidden bg-[#eef0ec] select-none sm:h-[300px]">
+          <div
+            role="img"
+            aria-label={`Vị trí ước lượng căn hộ tại ${apartment.district || "Hà Nội"}`}
+            className="pointer-events-none absolute inset-0 touch-none"
+          >
+            {/* Lưới tile OSM tĩnh khóa cứng — pointer-events-none chặn mọi kéo/zoom */}
+            <div
+              aria-hidden="true"
+              className="absolute left-1/2 top-1/2 grid"
+              style={{
+                width: `${gridWidth}px`,
+                height: `${gridHeight}px`,
+                gridTemplateColumns: `repeat(${COLS.length}, ${TILE_SIZE}px)`,
+                gridTemplateRows: `repeat(${ROWS.length}, ${TILE_SIZE}px)`,
+                transform: `translate(${-shiftX}px, ${-shiftY}px)`,
+                filter: "saturate(0.35) brightness(1.06) contrast(0.92)",
+              }}
+            >
+              {ROWS.map((dy) =>
+                COLS.map((dx) => (
+                  <img
+                    key={`${dx}_${dy}`}
+                    src={`https://tile.openstreetmap.org/${ZOOM}/${tx + dx}/${ty + dy}.png`}
+                    alt=""
+                    width={TILE_SIZE}
+                    height={TILE_SIZE}
+                    loading="lazy"
+                    decoding="async"
+                    draggable={false}
+                    className="block h-[256px] w-[256px] max-w-none select-none"
+                  />
+                )),
+              )}
+            </div>
+
+            {/* Vòng tròn bán kính ~200m + điểm tâm căn hộ cố định giữa khung */}
+            <div
+              aria-hidden="true"
+              className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
+            >
+              <div className="flex h-[90px] w-[90px] items-center justify-center rounded-full border-2 border-[#2D4A3E] bg-[#2D4A3E]/15">
+                <span className="h-3.5 w-3.5 rounded-full border-2 border-white bg-[#CDA533] shadow-sm" />
+              </div>
+            </div>
+          </div>
+
+          {/* Ghi công OpenStreetMap chuẩn bản quyền (nằm ngoài role="img") */}
+          <div className="absolute bottom-1.5 right-2 rounded bg-white/85 px-1.5 py-0.5 text-[10px] leading-tight text-stone-600 backdrop-blur-xs">
+            ©{" "}
+            <a
+              href="https://www.openstreetmap.org/copyright"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline hover:text-stone-900"
+            >
+              OpenStreetMap
+            </a>
+          </div>
+        </div>
+
         <div className="flex items-center gap-2 border-t border-stone-200 bg-white px-4 py-2.5 text-xs text-stone-600">
           <MapPin className="h-3.5 w-3.5 shrink-0 text-[#2D4A3E]" />
           <span>

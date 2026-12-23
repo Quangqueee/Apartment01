@@ -12,7 +12,6 @@ import CompareBar from "@/components/compare-bar";
 import { CompareProvider } from "@/context/compare-context";
 import { NavigationProgressProvider } from "@/components/navigation-progress";
 import { JsonLd } from "@/components/json-ld";
-import { PwaHead } from "@/components/pwa-head";
 import { PwaOrientationLock } from "@/components/pwa-orientation-lock";
 import { cn } from "@/lib/utils";
 import { GA_MEASUREMENT_ID, GTM_ID, META_PIXEL_ID } from "@/lib/constants";
@@ -215,7 +214,6 @@ export default function RootLayout({
         playfairDisplayLatin.variable,
       )}
     >
-      <PwaHead />
       {GTM_ID ? <GoogleTagManager gtmId={GTM_ID} /> : null}
       <body
         suppressHydrationWarning
@@ -230,9 +228,9 @@ export default function RootLayout({
           <CompareProvider>
             <NavigationProgressProvider>
               <div className="relative flex min-h-dvh flex-col overflow-x-clip">
-                <main className="flex-1 overflow-x-clip pb-[calc(56px+env(safe-area-inset-bottom))] md:pb-0">
+                <div className="flex-1 overflow-x-clip pb-[calc(56px+env(safe-area-inset-bottom))] md:pb-0">
                   {children}
-                </main>
+                </div>
               </div>
               <CompareBar />
               <MultiContact />
@@ -243,13 +241,13 @@ export default function RootLayout({
             </NavigationProgressProvider>
           </CompareProvider>
         </FirebaseClientProvider>
+        {GA_MEASUREMENT_ID ? <GoogleAnalytics gaId={GA_MEASUREMENT_ID} /> : null}
+        {META_PIXEL_ID ? (
+          <Script id="meta-pixel" strategy="afterInteractive">
+            {`!function(f,b,e,v,n,t,s){if(f.fbq)return;n=f.fbq=function(){n.callMethod?n.callMethod.apply(n,arguments):n.queue.push(arguments)};if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version='2.0';n.queue=[];t=b.createElement(e);t.async=!0;t.src=v;s=b.getElementsByTagName(e)[0];s.parentNode.insertBefore(t,s)}(window,document,'script','https://connect.facebook.net/en_US/fbevents.js');fbq('init',${JSON.stringify(META_PIXEL_ID)});fbq('track','PageView');`}
+          </Script>
+        ) : null}
       </body>
-      {GA_MEASUREMENT_ID ? <GoogleAnalytics gaId={GA_MEASUREMENT_ID} /> : null}
-      {META_PIXEL_ID ? (
-        <Script id="meta-pixel" strategy="afterInteractive">
-          {`!function(f,b,e,v,n,t,s){if(f.fbq)return;n=f.fbq=function(){n.callMethod?n.callMethod.apply(n,arguments):n.queue.push(arguments)};if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version='2.0';n.queue=[];t=b.createElement(e);t.async=!0;t.src=v;s=b.getElementsByTagName(e)[0];s.parentNode.insertBefore(t,s)}(window,document,'script','https://connect.facebook.net/en_US/fbevents.js');fbq('init',${JSON.stringify(META_PIXEL_ID)});fbq('track','PageView');`}
-        </Script>
-      ) : null}
     </html>
   );
 }

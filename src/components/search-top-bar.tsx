@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useEffect, useMemo, useState, useTransition } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import { Loader2, Search, X } from "lucide-react";
 import { useAuth } from "@/context/auth-context";
 import { canAccessInternalMap } from "@/lib/rbac";
@@ -13,16 +13,29 @@ import {
 import { normalizeAvailabilityFilter } from "@/lib/apartment-availability";
 import DistrictMultiSelect from "@/components/district-multi-select";
 
-export default function SearchTopBar() {
+export default function SearchTopBar({
+  initialQueryString = "",
+}: {
+  initialQueryString?: string;
+} = {}) {
   const router = useRouter();
   const pathname = usePathname();
-  const searchParams = useSearchParams();
+  const searchParams = useMemo(
+    () => new URLSearchParams(initialQueryString),
+    [initialQueryString],
+  );
   const { userData } = useAuth();
   const canUseMap = canAccessInternalMap(userData);
   const [isPending, startTransition] = useTransition();
 
-  const [selectedDistricts, setSelectedDistricts] = useState<string[]>([]);
-  const [queryText, setQueryText] = useState("");
+  const [selectedDistricts, setSelectedDistricts] = useState<string[]>(() => {
+    const fromQuery = parseDistrictParam(searchParams.getAll("district"));
+    const fromPath = districtFromPathname(pathname);
+    return fromQuery.length > 0 ? fromQuery : fromPath ? [fromPath] : [];
+  });
+  const [queryText, setQueryText] = useState(
+    () => searchParams.get("query") || "",
+  );
 
   useEffect(() => {
     const fromQuery = parseDistrictParam(searchParams.getAll("district"));

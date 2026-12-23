@@ -647,7 +647,7 @@ export default memo(function ApartmentCard({
               }
             }}
           >
-            {imageUrls.length > 0 && !hasLoadedAnyImage && (
+            {imageUrls.length > 0 && !imagePriority && !hasLoadedAnyImage && (
               <div
                 aria-hidden="true"
                 className="img-shimmer pointer-events-none absolute inset-0 z-[1]"
@@ -675,12 +675,15 @@ export default memo(function ApartmentCard({
                     key={idx}
                     className="relative h-full w-full shrink-0 grow-0 basis-full snap-center snap-always bg-stone-100"
                   >
-                    {shouldLoadImage && !imageReady && !isFailed && (
-                      <div
-                        aria-hidden="true"
-                        className="img-shimmer pointer-events-none absolute inset-0 z-[1]"
-                      />
-                    )}
+                    {shouldLoadImage &&
+                      idx > 0 &&
+                      !imageReady &&
+                      !isFailed && (
+                        <div
+                          aria-hidden="true"
+                          className="img-shimmer pointer-events-none absolute inset-0 z-[1]"
+                        />
+                      )}
                     {isFailed ? (
                       <div
                         aria-hidden="true"
@@ -704,9 +707,11 @@ export default memo(function ApartmentCard({
                         fetchPriority={imagePriority && idx === 0 ? "high" : undefined}
                         loading={
                           idx === 0
-                            ? imagePriority || eagerImage
-                              ? "eager"
-                              : "lazy"
+                            ? imagePriority
+                              ? undefined
+                              : eagerImage
+                                ? "eager"
+                                : "lazy"
                             : "eager"
                         }
                         decoding="async"
@@ -715,7 +720,7 @@ export default memo(function ApartmentCard({
                         onError={() => markImageError(idx)}
                         className={cn(
                           "object-cover pointer-events-none select-none [-webkit-touch-callout:none] transition-opacity duration-200",
-                          imageReady || (hasLoadedAnyImage && idx === 0)
+                          idx === 0 || imageReady
                             ? "opacity-100"
                             : "opacity-0",
                         )}
@@ -794,6 +799,7 @@ export default memo(function ApartmentCard({
           <div className="flex items-center justify-between gap-2">
             <Link
               href={apartmentHref}
+              prefetch={false}
               onClick={handleLinkClick}
               className="flex shrink-0 items-baseline whitespace-nowrap"
               {...detailsLinkTarget}
@@ -898,6 +904,7 @@ export default memo(function ApartmentCard({
 
           <Link
             href={apartmentHref}
+            prefetch={false}
             onClick={handleLinkClick}
             className="flex flex-1 flex-col"
             {...detailsLinkTarget}
@@ -925,7 +932,7 @@ export default memo(function ApartmentCard({
               </p>
               <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-stone-500 whitespace-nowrap">
                 <Clock3 className="h-3 w-3 shrink-0" />
-                <span>{formatRelativeTime(timeToDisplay)}</span>
+                <span suppressHydrationWarning>{formatRelativeTime(timeToDisplay)}</span>
               </span>
             </div>
 

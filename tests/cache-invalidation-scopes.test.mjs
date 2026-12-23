@@ -356,12 +356,12 @@ test("5. Patch null / rented / hidden removes listing from PublicSearchPool and 
 
 test("6. getApartments filter branches use getCachedPublicSearchPool instead of uncached getDocs", () => {
   const dataSrc = fs.readFileSync(path.join(rootDir, "src/lib/data.ts"), "utf8");
-  const start = dataSrc.indexOf("if (hasInMemoryOnlyFilter)");
+  const start = dataSrc.indexOf("const pool = await getCachedPublicSearchPool();", dataSrc.indexOf("if (searchPlan)"));
   const end = dataSrc.indexOf("const baseQuery = buildSortedQuery();");
-  assert.ok(start > 0 && end > start, "Expected getApartments filter branches in src/lib/data.ts");
+  assert.ok(start > 0 && end > start, "Expected unified getApartments RAM pool branch in src/lib/data.ts");
   const slice = dataSrc.slice(start, end);
   assert.ok(!slice.includes("await getDocs("), "getApartments filter branches must not call uncached getDocs()");
-  assert.equal((slice.match(/getCachedPublicSearchPool\(\)/g) || []).length, 3);
+  assert.ok(slice.includes("getCachedPublicSearchPool()"), "getApartments filter branch must read from getCachedPublicSearchPool()");
   assert.ok(dataSrc.includes("limit(300)"), "fallbackQueryAndFilter must be bounded with limit(300)");
 });
 

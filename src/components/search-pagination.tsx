@@ -168,23 +168,6 @@ export default function SearchPagination({
     return buildHref({ ...shared, page: targetPage });
   };
 
-  // Prefetch trang kề ngay khi mount để bấm chuyển trang phản hồi gần như tức thì
-  useEffect(() => {
-    if (totalPages <= 1) return;
-    if (currentPage < totalPages) {
-      router.prefetch(
-        buildHref({ ...shared, page: currentPage + 1, cursor: nextCursor }),
-      );
-    }
-    if (currentPage > 1) {
-      router.prefetch(
-        currentPage === 2
-          ? buildHref({ ...shared, page: 1 })
-          : buildHref({ ...shared, page: currentPage - 1, before: prevAnchor }),
-      );
-    }
-  }, [currentPage, totalPages, nextCursor, prevAnchor, router, shared]);
-
   if (totalPages <= 1) return null;
 
   const activePage = pendingPage ?? currentPage;

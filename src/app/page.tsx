@@ -63,7 +63,7 @@ export default async function Home() {
       />
       <SeasonalThemeOverlay template={activeTheme} />
 
-      <div className="bg-white">
+      <main className="bg-white">
         {/* (2) Hero ảnh thật + Heading + khung tìm kiếm có tab loại hình + 3 chỉ số */}
         <Hero
           totalListings={totalResults}
@@ -156,7 +156,7 @@ export default async function Home() {
 
         {/* (8) Banner Zalo tư vấn tìm căn nhanh trong 15 phút */}
         <HomeZaloBanner />
-      </div>
+      </main>
 
       <DesktopScrollTop />
 

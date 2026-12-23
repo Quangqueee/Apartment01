@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import {
   CalendarDays,
   Heart,
@@ -81,7 +81,6 @@ function isNavActive(id: NavId, pathname: string): boolean {
 
 export default function MobileNav() {
   const pathname = usePathname();
-  const router = useRouter();
   const { user, userData, loading: authLoading } = useAuth();
   const { pendingPath } = useNavProgress();
   const [mounted, setMounted] = useState(false);
@@ -96,23 +95,6 @@ export default function MobileNav() {
   }, []);
 
   const authReady = mounted && !authLoading;
-
-  useEffect(() => {
-    [
-      SITE_PATHS.home,
-      SITE_PATHS.search,
-      "/favorites",
-      "/profile",
-      "/profile/bookings",
-      "/login",
-    ].forEach((href) => {
-      try {
-        router.prefetch(href);
-      } catch {
-        /* prefetch is best-effort */
-      }
-    });
-  }, [router]);
 
   const isApartmentDetails = /^\/(apartments|can-ho|can-ho-ngan-han)\/[^/]+/.test(
     pathname,
@@ -185,7 +167,7 @@ export default function MobileNav() {
             <Link
               key={item.id}
               href={targetHref}
-              prefetch
+              prefetch={false}
               suppressHydrationWarning
               aria-current={isNavActive(item.id, pathname) ? "page" : undefined}
               aria-busy={isPending || undefined}

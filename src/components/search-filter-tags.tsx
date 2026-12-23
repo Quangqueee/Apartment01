@@ -1,6 +1,7 @@
 "use client";
 
-import { useRouter, useSearchParams } from "next/navigation";
+import { useMemo } from "react";
+import { useRouter } from "next/navigation";
 import { X } from "lucide-react";
 import { APARTMENT_CATEGORIES, ROOM_TYPES } from "@/lib/constants";
 import {
@@ -36,9 +37,16 @@ const formatPriceTag = (priceParam: string) => {
   return "Ngân sách";
 };
 
-export default function SearchFilterTags() {
+export default function SearchFilterTags({
+  initialQueryString = "",
+}: {
+  initialQueryString?: string;
+} = {}) {
   const router = useRouter();
-  const searchParams = useSearchParams();
+  const searchParams = useMemo(
+    () => new URLSearchParams(initialQueryString),
+    [initialQueryString],
+  );
 
   const query = searchParams.get("query") || "";
   const categories = Array.from(

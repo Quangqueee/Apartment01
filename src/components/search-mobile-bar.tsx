@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useMemo, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import { Loader2, RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
 import { APARTMENT_CATEGORIES } from "@/lib/constants";
 import {
@@ -26,13 +26,18 @@ import {
 
 export default function SearchMobileBar({
   categoryCounts,
+  initialQueryString = "",
 }: {
   categoryCounts?: Partial<Record<ApartmentCategory, number>>;
+  initialQueryString?: string;
 } = {}) {
   const router = useRouter();
-  const searchParams = useSearchParams();
+  const searchParams = useMemo(
+    () => new URLSearchParams(initialQueryString),
+    [initialQueryString],
+  );
   const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(() => searchParams.get("query") || "");
   const [isPending, startTransition] = useTransition();
 
   useEffect(() => {
@@ -265,12 +270,14 @@ export default function SearchMobileBar({
               ) : null}
             </div>
           </SheetHeader>
-          <SearchSidebar
-            hideQuery
-            className="min-h-0 flex-1"
-            categoryCounts={categoryCounts}
-            onApplied={() => setOpen(false)}
-          />
+          <Suspense fallback={<div className="min-h-[320px]" />}>
+            <SearchSidebar
+              hideQuery
+              className="min-h-0 flex-1"
+              categoryCounts={categoryCounts}
+              onApplied={() => setOpen(false)}
+            />
+          </Suspense>
         </SheetContent>
       </Sheet>
     </div>

@@ -82,9 +82,7 @@ function SearchResultsHeading({
       </div>
 
       <div className="flex shrink-0 items-center self-start sm:self-end">
-        <Suspense fallback={null}>
-          <SortControls />
-        </Suspense>
+        <SortControls />
       </div>
     </div>
   );
@@ -177,46 +175,58 @@ export default async function SearchResults({
   const shownEnd =
     shownStart > 0 ? Math.min(totalResults, shownStart + apartments.length - 1) : 0;
 
+  const initialUrlParams = new URLSearchParams();
+  for (const [key, rawVal] of Object.entries(searchParams)) {
+    if (Array.isArray(rawVal)) {
+      for (const item of rawVal) {
+        if (typeof item === "string") initialUrlParams.append(key, item);
+      }
+    } else if (typeof rawVal === "string") {
+      initialUrlParams.set(key, rawVal);
+    }
+  }
+  const initialQueryString = initialUrlParams.toString();
+
   return (
     <div className="flex min-h-screen flex-col overflow-x-clip bg-white">
       <Header />
-      <Suspense fallback={null}>
-        <SearchMobileBar categoryCounts={categoryCounts} />
-      </Suspense>
-      <Suspense fallback={null}>
-        <SearchTopBar />
-      </Suspense>
+      <SearchMobileBar
+        categoryCounts={categoryCounts}
+        initialQueryString={initialQueryString}
+      />
+      <SearchTopBar initialQueryString={initialQueryString} />
 
       <main className="flex-1 overflow-x-clip">
         <section className="mx-auto w-full max-w-[1920px] overflow-x-clip px-4 py-5 lg:px-8 md:py-6">
-          <Suspense fallback={null}>
-            <SearchSplitLayout
-              apartments={apartments}
-              initialViewMode={initialViewMode}
-              sidebarNode={
-                <Suspense key="search-sidebar" fallback={null}>
-                  <SearchSidebar
-                    hideTopQuery
-                    hideDistricts
-                    autoApply
-                    className="min-h-0"
-                    categoryCounts={categoryCounts}
-                  />
-                </Suspense>
-              }
-              headingNode={
-                <SearchResultsHeading
-                  title={headingTitle}
-                  totalResults={totalResults}
-                  shownStart={shownStart}
-                  shownEnd={shownEnd}
+          <SearchSplitLayout
+            apartments={apartments}
+            initialViewMode={initialViewMode}
+            initialQueryString={initialQueryString}
+            sidebarNode={
+              <Suspense
+                key="search-sidebar"
+                fallback={<div className="min-h-[420px]" />}
+              >
+                <SearchSidebar
+                  hideTopQuery
+                  hideDistricts
+                  autoApply
+                  className="min-h-0"
+                  categoryCounts={categoryCounts}
                 />
-              }
-              filterTagsNode={
-                <Suspense key="search-filter-tags" fallback={null}>
-                  <SearchFilterTags />
-                </Suspense>
-              }
+              </Suspense>
+            }
+            headingNode={
+              <SearchResultsHeading
+                title={headingTitle}
+                totalResults={totalResults}
+                shownStart={shownStart}
+                shownEnd={shownEnd}
+              />
+            }
+            filterTagsNode={
+              <SearchFilterTags initialQueryString={initialQueryString} />
+            }
               emptyNode={
                 <div className="flex h-56 flex-col items-center justify-center rounded-2xl border border-dashed border-stone-200 bg-[#faf9f6]/60 px-4 text-center">
                   <h2 className="font-headline text-2xl text-stone-900">
@@ -262,9 +272,8 @@ export default async function SearchResults({
                     />
                   )}
                 </div>
-              }
-            />
-          </Suspense>
+            }
+          />
         </section>
       </main>
 

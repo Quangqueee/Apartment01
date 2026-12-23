@@ -29,10 +29,13 @@ export function FirebaseErrorListener() {
     };
   }, []);
 
-  // On re-render, if an error exists in state, throw it.
-  if (error) {
-    throw error;
-  }
+  // Log instead of throwing during render so a transient permission event never crashes the whole app.
+  useEffect(() => {
+    if (error) {
+      console.warn("FirebaseErrorListener:", error.message || error);
+      setError(null);
+    }
+  }, [error]);
 
   // This component renders nothing.
   return null;

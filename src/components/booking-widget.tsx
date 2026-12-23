@@ -190,12 +190,32 @@ export default function BookingWidget({
     contactMethod: GuestContactMethod;
   } | null>(null);
   const [isSavingStep2, setIsSavingStep2] = useState(false);
-  const defaultViewing = getDefaultViewingDateTime();
-  const [viewingDate, setViewingDate] = useState<string>(defaultViewing.date);
-  const [viewingTime, setViewingTime] = useState<string>(defaultViewing.time);
-  const [calendarMonth, setCalendarMonth] = useState<Date>(() =>
-    parseIsoDateLocal(defaultViewing.date),
+  const [viewingDate, setViewingDate] = useState<string>("");
+  const [viewingTime, setViewingTime] = useState<string>("");
+  const [calendarMonth, setCalendarMonth] = useState<Date | undefined>(
+    undefined,
   );
+  const [clockInfo, setClockInfo] = useState<{
+    todayIso: string;
+    tomorrowIso: string;
+    isTodayDisabled: boolean;
+  }>({ todayIso: "", tomorrowIso: "", isTodayDisabled: false });
+
+  useEffect(() => {
+    const def = getDefaultViewingDateTime();
+    setViewingDate((prev) => prev || def.date);
+    setViewingTime((prev) => prev || def.time);
+    setCalendarMonth((prev) => prev ?? parseIsoDateLocal(def.date));
+    const nowBkk = localViewingNow();
+    setClockInfo({
+      todayIso: nowBkk.slice(0, 10),
+      tomorrowIso: localViewingNow(new Date(Date.now() + 86_400_000)).slice(
+        0,
+        10,
+      ),
+      isTodayDisabled: nowBkk.slice(11, 16) >= "19:45",
+    });
+  }, []);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState("");
   const [turnstileResetSignal, setTurnstileResetSignal] = useState(0);
@@ -331,14 +351,18 @@ export default function BookingWidget({
     setCtvSearchTerm("");
   };
 
-  const availableGuestTimes = getAvailableTimeSlotsForDate(viewingDate);
+  const availableGuestTimes = viewingDate
+    ? getAvailableTimeSlotsForDate(viewingDate)
+    : [];
   const guestContactMethod: GuestContactMethod =
     formData.contactChannel === "phone" ||
     formData.contactChannel === "whatsapp" ||
     formData.contactChannel === "telegram"
       ? formData.contactChannel
       : "zalo";
-  const selectedSlotLabel = `${formatViewingDateVi(viewingDate)}${viewingTime ? ` lúc ${viewingTime}` : ""}`;
+  const selectedSlotLabel = viewingDate
+    ? `${formatViewingDateVi(viewingDate)}${viewingTime ? ` lúc ${viewingTime}` : ""}`
+    : "Đang tải lịch xem";
 
   const handleSelectGuestDate = (nextIso: string) => {
     setViewingDate(nextIso);
@@ -665,14 +689,7 @@ export default function BookingWidget({
     });
   };
 
-  const nowBangkok = localViewingNow();
-  const todayIso = nowBangkok.slice(0, 10);
-  const nowHm = nowBangkok.slice(11, 16);
-  const isTodayDisabled = nowHm >= "19:45";
-  const tomorrowIso = localViewingNow(new Date(Date.now() + 86_400_000)).slice(
-    0,
-    10,
-  );
+  const { todayIso, tomorrowIso, isTodayDisabled } = clockInfo;
 
   const handleTodayPreset = () => {
     if (isTodayDisabled) return;
@@ -949,14 +966,16 @@ export default function BookingWidget({
               <Calendar
                 mode="single"
                 locale={vi}
-                selected={parseIsoDateLocal(viewingDate)}
+                selected={viewingDate ? parseIsoDateLocal(viewingDate) : undefined}
                 month={calendarMonth}
                 onMonthChange={setCalendarMonth}
                 onSelect={(date) => {
                   if (!date) return;
                   handleSelectGuestDate(toIsoDateLocal(date));
                 }}
-                disabled={{ before: parseIsoDateLocal(todayIso) }}
+                disabled={
+                  todayIso ? { before: parseIsoDateLocal(todayIso) } : undefined
+                }
                 showOutsideDays={false}
                 className="p-1.5"
                 classNames={{

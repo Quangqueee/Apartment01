@@ -589,70 +589,43 @@ export async function getApartments(
     }
   }
 
-  // Fallback lọc trên RAM pool khi tổ hợp district × roomType × category vượt giới hạn 30 disjunction của Firestore
-  if (hasInMemoryOnlyFilter) {
-    try {
-      const pool = await getCachedPublicSearchPool();
-      const matched = pool
-        .map((entry) => entry.apt)
-        .filter(matchesAllFiltersInMemory);
-      if (
-        sortBy === "price-asc" ||
-        sortBy === "price-desc" ||
-        isFilteringAvailability ||
-        sortBy === "available" ||
-        tagsArray.length > 0 ||
-        isFilteringPrice
-      ) {
-        matched.sort((a, b) =>
-          compareApartmentsBySort(a, b, effectiveSort, nowMs),
-        );
-      } else {
-        matched.sort((a, b) =>
-          compareApartmentsBySort(a, b, effectiveSort, nowMs),
-        );
-      }
-      return paginateSlice(matched, matched.length);
-    } catch (error) {
-      console.error("In-memory filtered apartment query failed, using fallback:", error);
+  // Phục vụ toàn bộ truy vấn lọc công khai từ RAM pool dùng chung (0ms I/O, không gọi Client Web SDK Firestore).
+  // Chỉ rơi về truy vấn Firestore bên dưới nếu snapshot RAM gặp lỗi.
+  try {
+    const pool = await getCachedPublicSearchPool();
+    const matched = pool
+      .map((entry) => entry.apt)
+      .filter(matchesAllFiltersInMemory);
+    if (
+      effectiveSort === "price-asc" ||
+      effectiveSort === "price-desc" ||
+      effectiveSort === "available"
+    ) {
+      matched.sort((a, b) =>
+        compareApartmentsBySort(a, b, effectiveSort, nowMs),
+      );
+    } else if (isFilteringPrice) {
+      matched.sort(
+        (a, b) =>
+          getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
+      );
+    } else {
+      matched.sort(
+        (a, b) =>
+          (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0) ||
+          getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
+      );
+    }
+    return paginateSlice(matched, matched.length);
+  } catch (error) {
+    console.error("Public search pool failed, falling back to Firestore:", error);
+    if (hasInMemoryOnlyFilter || isFilteringAvailability || sortBy === "available" || tagsArray.length > 0) {
       try {
         return await fallbackQueryAndFilter();
       } catch (fallbackErr) {
-        console.warn("In-memory filtered apartment fallback query failed:", fallbackErr);
+        console.warn("Filtered apartment fallback query failed:", fallbackErr);
         return { apartments: [], totalResults: 0, nextCursor: null };
       }
-    }
-  }
-
-  // Lọc theo mốc ngày trống (now / 1m / 2m / 3m), sắp xếp theo ngày trống sớm nhất, hoặc theo tag tiện ích trên RAM pool
-  if (isFilteringAvailability || sortBy === "available" || tagsArray.length > 0) {
-    try {
-      const pool = await getCachedPublicSearchPool();
-      const matched = pool
-        .map((entry) => entry.apt)
-        .filter(matchesAllFiltersInMemory)
-        .sort((a, b) => compareApartmentsBySort(a, b, effectiveSort, nowMs));
-      return paginateSlice(matched, matched.length);
-    } catch (error) {
-      console.error("Availability/tag-filtered apartment query failed, using fallback:", error);
-      return await fallbackQueryAndFilter();
-    }
-  }
-
-  // Khi lọc theo khoảng giá nhưng giữ sắp xếp "Mới nhất", ưu tiên căn có ngày cập nhật mới hơn trên RAM pool
-  if (isFilteringPrice && sortBy !== "price-asc" && sortBy !== "price-desc") {
-    try {
-      const pool = await getCachedPublicSearchPool();
-      const matched = pool
-        .map((entry) => entry.apt)
-        .filter(matchesAllFiltersInMemory)
-        .sort(
-          (a, b) => getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
-        );
-      return paginateSlice(matched, matched.length);
-    } catch (error) {
-      console.error("Price-filtered newest query failed, using fallback:", error);
-      return await fallbackQueryAndFilter();
     }
   }
 
@@ -992,25 +965,37 @@ export const getCachedLoadMoreApartments = unstable_cache(
 
 export const getCachedFeaturedDistrictStats = unstable_cache(
   async () => {
-    const stats = await Promise.all(
-      HOME_INNER_DISTRICTS.map(async (name) => {
-        try {
-          const snap = await adminDb
-            .collection("apartments")
-            .where("submissionStatus", "==", "published")
-            .where("district", "==", name)
-            .count()
-            .get();
-          return { name, count: snap.data().count };
-        } catch (err) {
-          console.warn(`getCachedFeaturedDistrictStats admin fallback (${name}):`, err);
-          return { name, count: await getPublishedCountByDistrict(name) };
-        }
-      }),
-    );
-    return stats;
+    try {
+      const pool = await getCachedPublicSearchPool();
+      const byDistrict = new Map<string, number>();
+      for (const entry of pool) {
+        const d = entry.apt.district;
+        if (d) byDistrict.set(d, (byDistrict.get(d) ?? 0) + 1);
+      }
+      return HOME_INNER_DISTRICTS.map((name) => ({
+        name,
+        count: byDistrict.get(name) ?? 0,
+      }));
+    } catch (err) {
+      console.warn("getCachedFeaturedDistrictStats pool fallback:", err);
+      return Promise.all(
+        HOME_INNER_DISTRICTS.map(async (name) => {
+          try {
+            const snap = await adminDb
+              .collection("apartments")
+              .where("submissionStatus", "==", "published")
+              .where("district", "==", name)
+              .count()
+              .get();
+            return { name, count: snap.data().count };
+          } catch {
+            return { name, count: await getPublishedCountByDistrict(name) };
+          }
+        }),
+      );
+    }
   },
-  ["featured-district-stats-v4"],
+  ["featured-district-stats-v5"],
   { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
 );
 
@@ -1040,32 +1025,42 @@ export const getCachedDistrictPricingStats = unstable_cache(
   { revalidate: 21600, tags: [DISTRICT_STATS_CACHE_TAG] },
 );
 
-/** Thống kê số căn đang hiển thị công khai theo từng hạng mục (CHDV, Chung cư, Nhà nguyên căn, Văn phòng). */
+/** Thống kê số căn đang hiển thị công khai theo từng hạng mục (tính từ RAM pool, 0 Firestore reads phụ). */
 export const getCachedPublishedCategoryCounts = unstable_cache(
   async (): Promise<Record<ApartmentCategory, number>> => {
-    const snaps = await Promise.all(
-      APARTMENT_CATEGORIES.map((cat) =>
-        getCountFromServer(
-          query(
-            apartmentsCollection,
-            where("submissionStatus", "==", "published"),
-            where("category", "==", cat.value),
-          ),
-        ),
-      ),
-    );
     const counts = {
       serviced_apartment: 0,
       condo: 0,
       whole_house: 0,
       office: 0,
     } as Record<ApartmentCategory, number>;
-    APARTMENT_CATEGORIES.forEach((cat, idx) => {
-      counts[cat.value] = snaps[idx]?.data().count ?? 0;
-    });
-    return counts;
+    try {
+      const pool = await getCachedPublicSearchPool();
+      for (const entry of pool) {
+        const cat = normalizeApartmentCategory(entry.apt.category);
+        if (cat in counts) counts[cat] += 1;
+      }
+      return counts;
+    } catch (err) {
+      console.warn("getCachedPublishedCategoryCounts pool fallback:", err);
+      const snaps = await Promise.all(
+        APARTMENT_CATEGORIES.map((cat) =>
+          getCountFromServer(
+            query(
+              apartmentsCollection,
+              where("submissionStatus", "==", "published"),
+              where("category", "==", cat.value),
+            ),
+          ),
+        ),
+      );
+      APARTMENT_CATEGORIES.forEach((cat, idx) => {
+        counts[cat.value] = snaps[idx]?.data().count ?? 0;
+      });
+      return counts;
+    }
   },
-  ["published-category-counts-v1"],
+  ["published-category-counts-v2"],
   { revalidate: LISTING_REVALIDATE, tags: [APARTMENTS_CACHE_TAG] },
 );
 
