@@ -80,7 +80,7 @@ export const metadata: Metadata = {
     },
   },
   openGraph: {
-    title: `${SITE.name} (Hanoi Residence) | Cho thuê căn hộ Hà Nội`,
+    title: `${SITE.name}| Cho thuê căn hộ cao cấp tại Hà Nội`,
     description: SITE.description,
     url: SITE.url,
     siteName: SITE.name,
@@ -97,7 +97,7 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: "summary_large_image",
-    title: `${SITE.name} (Hanoi Residence) | Cho thuê căn hộ Hà Nội`,
+    title: `${SITE.name}| Cho thuê căn hộ cao cấp tại Hà Nội`,
     description: SITE.description,
     images: [SITE.ogImage],
   },
