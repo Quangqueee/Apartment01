@@ -27,12 +27,16 @@ export interface FirestoreTimestampLike {
 }
 
 // Interface chuẩn hóa đóng gói toàn bộ dữ liệu AI & SEO
-export interface AiContent {
+export interface AiContentLocaleFields {
   seoTitle?: string;
   seoDescription?: string;
-  description?: string; // Đổi từ b2cDescription sang description cho đồng bộ Data Flow
+  description?: string;
   highlights?: string[];
   updatedAt?: FirestoreTimestampLike | string | number | null;
+}
+
+export interface AiContent extends AiContentLocaleFields {
+  en?: AiContentLocaleFields | null;
 }
 
 export type PricingSource = "manual" | "auto_seo" | "mixed";
@@ -86,6 +90,8 @@ export interface ApartmentGeo {
   updatedAt?: string;
   queryUsed?: string;
   geocodedAt?: string;
+  confidence?: number;
+  matchedDistrict?: string;
   publicOffsetApplied?: boolean;
 }
 

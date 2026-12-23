@@ -6,6 +6,18 @@ import type {
   SeasonalOrnamentType,
   SeasonalThemeTemplate,
 } from "@/lib/seasonal-theme";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
+
+const BUILTIN_BANNER_EN: Record<string, { badge: string; text: string }> = {
+  noel: {
+    badge: "Merry Christmas",
+    text: "Season's greetings — Discover warm, welcoming homes in the heart of Hanoi with Hanoi Residences.",
+  },
+  tet: {
+    badge: "Happy New Year",
+    text: "Wishing you a prosperous Lunar New Year — Find your ideal home in Hanoi to start the year right.",
+  },
+};
 
 const PARTICLES = [
   { left: "4%", size: 11, delay: "0s", dur: "11s", opacity: 0.72 },
@@ -154,13 +166,24 @@ export function SeasonalTopBanner({
 }: {
   template: SeasonalThemeTemplate | null;
 }) {
+  const { locale } = useLocaleCurrency();
   const [bannerClosed, setBannerClosed] = useState(false);
 
   if (!template) return null;
+  const enFallback =
+    locale === "en" ? BUILTIN_BANNER_EN[template.id] : undefined;
+  const badgeText =
+    locale === "en" && enFallback && template.builtIn
+      ? enFallback.badge
+      : template.bannerBadge;
+  const bannerBody =
+    locale === "en" && enFallback && template.builtIn
+      ? enFallback.text
+      : template.bannerText;
   const showBanner =
     template.bannerEnabled &&
     !bannerClosed &&
-    Boolean(template.bannerBadge || template.bannerText);
+    Boolean(badgeText || bannerBody);
   if (!showBanner) return null;
 
   return (
@@ -176,21 +199,21 @@ export function SeasonalTopBanner({
             kind={template.cornerOrnament}
             accentColor={template.accentColor}
           />
-          {template.bannerBadge && (
+          {badgeText && (
             <span className="shrink-0 rounded-full border border-[#e6c25b]/50 bg-[#e6c25b]/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#f7df94] sm:text-[11px]">
-              {template.bannerBadge}
+              {badgeText}
             </span>
           )}
-          {template.bannerText && (
+          {bannerBody && (
             <span className="truncate font-medium text-white/95">
-              {template.bannerText}
+              {bannerBody}
             </span>
           )}
         </div>
         <button
           type="button"
           onClick={() => setBannerClosed(true)}
-          aria-label="Ẩn thông báo lễ hội"
+          aria-label={locale === "en" ? "Dismiss announcement" : "Ẩn thông báo lễ hội"}
           className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-white/75 transition-colors hover:bg-white/15 hover:text-white"
         >
           <X className="h-3.5 w-3.5" />

@@ -8,10 +8,15 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
-import { HOME_FAQ_ITEMS } from "@/lib/faq";
+import { HOME_FAQ_ITEMS, HOME_FAQ_ITEMS_EN } from "@/lib/faq";
 import { SITE_PATHS } from "@/lib/site";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
 
 export default function HomeFaqSection() {
+  const { locale } = useLocaleCurrency();
+  const isEn = locale === "en";
+  const items = isEn ? HOME_FAQ_ITEMS_EN : HOME_FAQ_ITEMS;
+
   return (
     <section
       aria-labelledby="home-faq-heading"
@@ -21,13 +26,15 @@ export default function HomeFaqSection() {
         <div className="mx-auto max-w-3xl">
           <div className="mb-8 text-center">
             <p className="text-xs font-bold uppercase tracking-wider text-[#B89124]">
-              Giải đáp nhanh
+              {isEn ? "Quick answers" : "Giải đáp nhanh"}
             </p>
             <h2
               id="home-faq-heading"
               className="mt-1.5 font-headline text-2xl font-bold tracking-tight text-[#1E332A] md:text-3xl"
             >
-              Câu hỏi thường gặp khi thuê căn hộ tại Hà Nội
+              {isEn
+                ? "Frequently asked questions about renting in Hanoi"
+                : "Câu hỏi thường gặp khi thuê căn hộ tại Hà Nội"}
             </h2>
           </div>
 
@@ -37,9 +44,9 @@ export default function HomeFaqSection() {
             defaultValue="faq-0"
             className="space-y-3"
           >
-            {HOME_FAQ_ITEMS.map((item, index) => (
+            {items.map((item, index) => (
               <AccordionItem
-                key={item.question}
+                key={`faq-${index}`}
                 value={`faq-${index}`}
                 className="rounded-2xl border border-stone-200 bg-[#FAFBF9] px-5 transition-colors data-[state=open]:border-[#CDA533]/70 data-[state=open]:bg-white"
               >
@@ -58,7 +65,9 @@ export default function HomeFaqSection() {
               href={SITE_PATHS.faq}
               className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#2D4A3E] transition-colors hover:text-[#B89124]"
             >
-              <span>Xem thêm các câu hỏi khác</span>
+              <span>
+                {isEn ? "View more FAQs" : "Xem thêm các câu hỏi khác"}
+              </span>
               <ArrowRight className="h-4 w-4" />
             </Link>
           </div>

@@ -5,6 +5,8 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, MapPin } from "lucide-react";
 import { DISTRICT_LANDINGS } from "@/lib/districts";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
+import { localizeDistrictName } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 export default function DistrictNav({
@@ -19,6 +21,7 @@ export default function DistrictNav({
   label?: string;
 }) {
   const pathname = usePathname();
+  const { locale } = useLocaleCurrency();
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const hoverOpenedAtRef = useRef(0);
@@ -86,7 +89,7 @@ export default function DistrictNav({
                       : "text-gray-600 hover:bg-gray-50",
                   )}
                 >
-                  {item.name}
+                  {localizeDistrictName(item.name, locale)}
                 </Link>
               );
             })}
@@ -117,14 +120,16 @@ export default function DistrictNav({
           setOpen((value) => !value);
         }}
         className={cn(
-          "flex items-center gap-1.5 text-sm font-medium transition-colors whitespace-nowrap",
+          "relative flex items-center gap-1.5 py-1.5 text-sm font-medium transition-colors duration-200 whitespace-nowrap",
+          tone === "light" &&
+            "after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:origin-left after:rounded-full after:bg-[#F1D47E] after:transition-transform after:duration-200 after:ease-out",
           open ||
             DISTRICT_LANDINGS.some((item) => pathname === `/${item.slug}`)
             ? tone === "light"
-              ? "text-white"
+              ? "font-semibold text-[#F1D47E] after:scale-x-100"
               : "text-gray-900"
             : tone === "light"
-              ? "text-stone-200 hover:text-white"
+              ? "text-stone-100 hover:text-[#F1D47E] after:scale-x-0 hover:after:scale-x-100"
               : "text-gray-600 hover:text-gray-900",
         )}
       >
@@ -158,7 +163,7 @@ export default function DistrictNav({
             tone === "light" ? "text-[#E6CA78]" : "text-stone-400",
           )}
         >
-          Căn hộ theo quận tại Hà Nội
+          {locale === "en" ? "Apartments by district in Hanoi" : "Căn hộ theo quận tại Hà Nội"}
         </p>
         <div className="grid grid-cols-2 gap-1 sm:grid-cols-3">
           {DISTRICT_LANDINGS.map((item) => {
@@ -184,7 +189,7 @@ export default function DistrictNav({
                       : "text-stone-700 hover:bg-stone-50",
                 )}
               >
-                {item.name}
+                {localizeDistrictName(item.name, locale)}
               </Link>
             );
           })}

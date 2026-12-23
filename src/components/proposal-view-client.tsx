@@ -7,20 +7,28 @@ import {
   Building2,
   CalendarCheck,
   CalendarDays,
+  Car,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
   Clock,
+  Droplets,
   ExternalLink,
+  Globe,
   Home,
   Loader2,
   MapPin,
   Maximize2,
   Phone,
+  ReceiptText,
+  Scale,
   ShieldCheck,
   Video,
+  Wifi,
+  Zap,
 } from "lucide-react";
 import { ZaloSvgIcon } from "@/components/icons/zalo-icon";
 import Header from "@/components/header";
@@ -35,6 +43,22 @@ import { localViewingNow, validViewingPhone } from "@/lib/viewing-booking";
 import { cn } from "@/lib/utils";
 import { trackEvent } from "@/lib/analytics";
 import { getAttributionPayload } from "@/lib/attribution";
+import {
+  COMPARISON_COPY,
+  formatRentPrice,
+  formatVndAmount,
+  localizeAvailabilityText,
+  localizeCategoryLabel,
+  localizeRoomTypeLabel,
+  type Currency,
+  type Locale,
+} from "@/lib/i18n";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
+import {
+  buildPublicFeeSummary,
+  formatLeaseTermText,
+  type PublicPricingBreakdown,
+} from "@/lib/public-fee-display";
 
 interface PublicProposalApartment {
   id: string;
@@ -50,6 +74,7 @@ interface PublicProposalApartment {
   waterFee: string;
   internetFee: string;
   serviceFees: string;
+  pricingBreakdown?: PublicPricingBreakdown | null;
   deposit: string;
   minimumLease: string;
   status: string;
@@ -57,6 +82,11 @@ interface PublicProposalApartment {
   tags: string[];
   highlights: string[];
   cleanDescription: string;
+  en?: {
+    title: string;
+    highlights: string[];
+    cleanDescription: string;
+  };
 }
 
 interface PublicProposal {
@@ -74,26 +104,37 @@ interface PublicProposal {
   createdAt: string | null;
 }
 
-function formatVndMonthly(price: number) {
-  if (!Number.isFinite(price) || price <= 0) return "Liên hệ";
-  return `₫${(price * 1_000_000).toLocaleString("vi-VN")}`;
-}
-
 function cleanPhoneDigits(phone: string) {
   return (phone || "").replace(/[^\d]/g, "");
 }
+
+const FEE_ICONS = {
+  electricity: Zap,
+  water: Droplets,
+  wifi: Wifi,
+  serviceFee: ReceiptText,
+} as const;
 
 function ProposalApartmentCard({
   apt,
   selected,
   onToggle,
+  locale,
+  currency,
 }: {
   apt: PublicProposalApartment;
   selected: boolean;
   onToggle: () => void;
+  locale: Locale;
+  currency: Currency;
 }) {
   const [imgIdx, setImgIdx] = useState(0);
+  const [feesExpanded, setFeesExpanded] = useState(false);
   const touchStartXRef = useRef<number | null>(null);
+  const copy = COMPARISON_COPY[locale];
+  const displayTitle =
+    locale === "en" && apt.en?.title ? apt.en.title : apt.title;
+  const feeSummary = buildPublicFeeSummary(apt, locale, currency);
   const images = apt.imageUrls?.length ? apt.imageUrls : [];
   const availability = getApartmentAvailabilityStatus({
     status:
@@ -106,9 +147,16 @@ function ProposalApartmentCard({
     updatedAt: { seconds: 0, nanoseconds: 0 },
     createdAt: { seconds: 0, nanoseconds: 0 },
   });
-  const categoryMeta = getApartmentCategoryMeta(apt.category);
-  const roomTypeLabel =
-    ROOM_TYPES.find((r) => r.value === apt.roomType)?.label || apt.roomType;
+  const categoryLabel = localizeCategoryLabel(
+    apt.category,
+    getApartmentCategoryMeta(apt.category).label,
+    locale,
+  );
+  const roomTypeLabel = localizeRoomTypeLabel(
+    apt.roomType,
+    ROOM_TYPES.find((r) => r.value === apt.roomType)?.label || apt.roomType,
+    locale,
+  );
 
   const goPrev = () => {
     if (images.length <= 1) return;
@@ -185,7 +233,11 @@ function ProposalApartmentCard({
                 : "bg-emerald-600/90 text-white",
             )}
           >
-            {availability.label}
+            {localizeAvailabilityText(
+              availability.state,
+              availability.label,
+              locale,
+            )}
           </span>
         </div>
 
@@ -238,7 +290,7 @@ function ProposalApartmentCard({
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-stone-500">
               <span className="rounded bg-[#faf7f0] border border-[#e7dcc1] px-1.5 py-0.5 font-semibold text-[#8c6e23]">
-                {categoryMeta.label}
+                {categoryLabel}
               </span>
               <span>·</span>
               <span>{roomTypeLabel}</span>
@@ -248,32 +300,115 @@ function ProposalApartmentCard({
               </span>
             </div>
             <h2 className="line-clamp-1 text-base font-bold text-stone-900">
-              {apt.title}
+              {displayTitle}
             </h2>
             <p className="inline-flex items-center gap-1 text-xs text-stone-500 line-clamp-1">
               <MapPin className="h-3.5 w-3.5 shrink-0" />
-              {apt.district ? `${apt.district}, Hà Nội` : "Hà Nội"}
+              {apt.district
+                ? locale === "en"
+                  ? `${apt.district}, Hanoi`
+                  : `${apt.district}, Hà Nội`
+                : locale === "en"
+                  ? "Hanoi"
+                  : "Hà Nội"}
             </p>
           </div>
 
           <div className="shrink-0 text-right">
-            <p className="text-lg sm:text-xl font-extrabold tracking-tight text-stone-900 whitespace-nowrap">
-              {formatVndMonthly(apt.price)}
+            <p className="text-lg sm:text-xl font-extrabold tracking-tight text-[#2D4A3E] whitespace-nowrap">
+              {formatRentPrice(apt.price, currency, locale)}
             </p>
-            <p className="text-[11px] text-stone-500">/tháng</p>
+            <p className="text-[11px] text-stone-500">{copy.perMonth}</p>
           </div>
         </div>
 
-        {/* Điều kiện hợp đồng gọn (chi tiết điện nước xem trong mô tả chi tiết căn) */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-200/80 bg-[#faf8f4]/80 px-3 py-2.5 text-xs text-stone-600">
+        {/* Điều kiện hợp đồng gọn */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-200/80 bg-[#faf8f4]/80 px-3 py-2 text-xs text-stone-600">
           <span className="inline-flex items-center gap-1.5 truncate">
             <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#9b8052]" />
-            Cọc: <strong className="text-stone-900">{apt.deposit?.trim() || "1 tháng"}</strong>
+            {locale === "en" ? "Deposit:" : "Cọc:"}{" "}
+            <strong className="text-stone-900">
+              {formatLeaseTermText(
+                apt.deposit,
+                locale,
+                locale === "en" ? "1 month" : "1 tháng",
+              )}
+            </strong>
           </span>
           <span className="inline-flex items-center gap-1.5 truncate">
             <CalendarDays className="h-3.5 w-3.5 shrink-0 text-[#9b8052]" />
-            HĐ tối thiểu: <strong className="text-stone-900">{apt.minimumLease?.trim() || "1 năm"}</strong>
+            {locale === "en" ? "Min lease:" : "HĐ tối thiểu:"}{" "}
+            <strong className="text-stone-900">
+              {formatLeaseTermText(
+                apt.minimumLease,
+                locale,
+                locale === "en" ? "1 year" : "1 năm",
+              )}
+            </strong>
           </span>
+        </div>
+
+        {/* Khối Phí dịch vụ chuẩn hóa 2x2 + Chi tiết phụ phí thu gọn mặc định */}
+        <div className="rounded-xl border border-[#2D4A3E]/15 bg-[#F7F8F5]/80 p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[#2D4A3E]">
+              {copy.feesHeading}
+            </span>
+            {feeSummary.hasAnyExtra && (
+              <button
+                type="button"
+                onClick={() => setFeesExpanded((prev) => !prev)}
+                className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#8c6e23] hover:text-[#2D4A3E]"
+              >
+                {copy.feeDetails} ({feeSummary.extraItems.length})
+                <ChevronDown
+                  className={cn(
+                    "h-3 w-3 transition-transform",
+                    feesExpanded && "rotate-180",
+                  )}
+                />
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
+            {feeSummary.coreRows.map((row) => {
+              const Icon = FEE_ICONS[row.key];
+              return (
+                <div key={row.key} className="min-w-0">
+                  <p className="flex items-center gap-1 text-stone-500">
+                    <Icon className="h-3 w-3 shrink-0 text-[#9b8052]" />
+                    <span className="truncate">{row.label}</span>
+                  </p>
+                  <p
+                    className={cn(
+                      "truncate pl-4 font-semibold",
+                      row.hasValue ? "text-stone-900" : "text-stone-400 font-normal",
+                    )}
+                    title={row.value}
+                  >
+                    {row.value}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+          {feesExpanded && feeSummary.extraItems.length > 0 && (
+            <ul className="space-y-1 border-t border-[#2D4A3E]/10 pt-2 text-[11px] text-stone-700">
+              {feeSummary.extraItems.map((item, idx) => (
+                <li
+                  key={`${item.label}-${idx}`}
+                  className="flex items-start justify-between gap-2"
+                >
+                  <span className="text-stone-500">
+                    {item.label || (item.isParking ? copy.parking : copy.extraFees)}
+                  </span>
+                  <span className="text-right font-semibold text-stone-900">
+                    {item.display}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
 
         {/* Footer cố định đáy */}
@@ -299,14 +434,14 @@ function ProposalApartmentCard({
             >
               {selected && <Check className="h-3 w-3 stroke-[3]" />}
             </span>
-            {selected ? "Đã chọn đi xem" : "Chọn căn này đi xem"}
+            {selected ? copy.selectedForViewing : copy.selectForViewing}
           </button>
 
           <Link
             href={buildApartmentPath(apt)}
             className="inline-flex h-10 shrink-0 items-center gap-1 rounded-xl border border-stone-200 px-3 text-xs font-semibold text-stone-700 hover:border-stone-300 hover:bg-stone-50"
           >
-            Chi tiết <ExternalLink className="h-3.5 w-3.5" />
+            {copy.detailsShort} <ExternalLink className="h-3.5 w-3.5" />
           </Link>
         </div>
       </div>
@@ -342,6 +477,10 @@ export default function ProposalViewClient({
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState("");
   const [turnstileResetSignal, setTurnstileResetSignal] = useState(0);
+  const { locale, currency, setLocale: changeLocale, setCurrency: changeCurrency } =
+    useLocaleCurrency();
+
+  const copy = COMPARISON_COPY[locale];
 
   useEffect(() => {
     const today = localViewingNow().slice(0, 10);
@@ -469,6 +608,24 @@ export default function ProposalViewClient({
     .filter((a) => selectedIds.includes(a.id))
     .map((a) => a.publicCode);
 
+  const feeSummaries = new Map(
+    apartments.map((apt) => [apt.id, buildPublicFeeSummary(apt, locale, currency)]),
+  );
+  const validPrices = apartments
+    .map((a) => (Number.isFinite(a.price) && a.price > 0 ? a.price : Infinity))
+    .filter((v) => Number.isFinite(v));
+  const minPrice = validPrices.length > 1 ? Math.min(...validPrices) : null;
+  const validAreas = apartments
+    .map((a) => (Number.isFinite(a.area) && a.area > 0 ? a.area : 0))
+    .filter((v) => v > 0);
+  const maxArea = validAreas.length > 1 ? Math.max(...validAreas) : null;
+  const hasAnyParking = apartments.some((apt) =>
+    Boolean(feeSummaries.get(apt.id)?.parkingHighlight),
+  );
+  const hasAnyOtherExtras = apartments.some(
+    (apt) => (feeSummaries.get(apt.id)?.otherExtraItems.length || 0) > 0,
+  );
+
   const inputClass =
     "w-full min-w-0 max-w-full h-11 rounded-xl border border-stone-200 bg-stone-50/70 px-3 text-sm text-stone-900 placeholder:text-stone-400 outline-none transition-all focus:border-[#b8922a] focus:bg-white focus:ring-2 focus:ring-[#cda533]/20";
 
@@ -503,9 +660,45 @@ export default function ProposalViewClient({
             <section className="rounded-3xl border border-stone-200/90 bg-[#141413] p-6 sm:p-8 text-white shadow-xl">
               <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
                 <div className="space-y-3 max-w-2xl">
-                  <div className="inline-flex items-center gap-1.5 rounded-full border border-[#cda533]/40 bg-[#cda533]/15 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-[#f3d684]">
-                    <ClipboardList className="h-3.5 w-3.5" />
-                    Bộ đề xuất riêng · Dành cho {proposal.customerName}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex items-center gap-1.5 rounded-full border border-[#cda533]/40 bg-[#cda533]/15 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-[#f3d684]">
+                      <ClipboardList className="h-3.5 w-3.5" />
+                      {copy.proposalBadge(proposal.customerName)}
+                    </div>
+                    <div className="inline-flex items-center gap-1 rounded-full border border-white/20 bg-white/10 p-0.5 text-[10px] font-bold">
+                      <Globe className="ml-1.5 h-3 w-3 text-stone-300" />
+                      {(["vi", "en"] as const).map((lng) => (
+                        <button
+                          key={lng}
+                          type="button"
+                          onClick={() => changeLocale(lng)}
+                          className={cn(
+                            "rounded-full px-2 py-0.5 uppercase transition-colors",
+                            locale === lng
+                              ? "bg-white text-stone-950"
+                              : "text-stone-300 hover:text-white",
+                          )}
+                        >
+                          {lng}
+                        </button>
+                      ))}
+                      <span className="h-3 w-px bg-white/25" />
+                      {(["VND", "USD"] as const).map((cur) => (
+                        <button
+                          key={cur}
+                          type="button"
+                          onClick={() => changeCurrency(cur)}
+                          className={cn(
+                            "rounded-full px-2 py-0.5 transition-colors",
+                            currency === cur
+                              ? "bg-[#CDA533] text-stone-950"
+                              : "text-stone-300 hover:text-white",
+                          )}
+                        >
+                          {cur}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                   <h1 className="text-2xl sm:text-3xl font-bold tracking-tight leading-tight">
                     {proposal.title}
@@ -516,9 +709,12 @@ export default function ProposalViewClient({
                     </p>
                   ) : (
                     <p className="text-sm text-stone-300">
-                      Dưới đây là {apartments.length} căn hộ phù hợp nhất được chọn lọc
-                      sẵn. Anh/chị có thể lướt ảnh, so sánh chi phí và tick trực tiếp
-                      những căn muốn đi xem thực tế.
+                      {copy.defaultProposalIntro(apartments.length)}
+                    </p>
+                  )}
+                  {currency === "USD" && (
+                    <p className="text-[11px] text-[#f3d684]/90">
+                      {copy.usdEstimateNote}
                     </p>
                   )}
                 </div>
@@ -526,13 +722,13 @@ export default function ProposalViewClient({
                 <div className="rounded-2xl border border-white/15 bg-white/[0.06] p-4 sm:p-5 space-y-3 lg:w-80 shrink-0">
                   <div>
                     <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-400">
-                      Chuyên viên phụ trách
+                      {copy.advisorTitle}
                     </p>
                     <p className="text-base font-bold text-white mt-0.5">
                       {proposal.advisorName}
                     </p>
                     <p className="text-xs text-[#f3d684] font-medium mt-0.5">
-                      0đ phí môi giới · Dẫn xem nhà miễn phí
+                      {copy.zeroBrokerPitch}
                     </p>
                   </div>
 
@@ -544,7 +740,7 @@ export default function ProposalViewClient({
                       }
                       className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-[#cda533] px-3 text-xs font-bold text-stone-950 hover:bg-[#dfb94b] transition-colors"
                     >
-                      <Phone className="h-3.5 w-3.5" /> Gọi ngay
+                      <Phone className="h-3.5 w-3.5" /> {copy.callNow}
                     </a>
                     <a
                       href={`https://zalo.me/${zaloDigits}`}
@@ -555,7 +751,7 @@ export default function ProposalViewClient({
                       }
                       className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3 text-xs font-bold text-white hover:bg-white/20 transition-colors"
                     >
-                      <ZaloSvgIcon size={16} className="shrink-0" /> Nhắn Zalo
+                      <ZaloSvgIcon size={16} className="shrink-0" /> {copy.chatZalo}
                     </a>
                   </div>
                 </div>
@@ -566,11 +762,7 @@ export default function ProposalViewClient({
             {apartments.length > 1 && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-stone-200 bg-white px-4 py-3">
                 <p className="text-xs sm:text-sm font-medium text-stone-700">
-                  Đã chọn{" "}
-                  <strong className="text-[#9b8052]">
-                    {selectedIds.length}/{apartments.length}
-                  </strong>{" "}
-                  căn trong bộ đề xuất để đi xem
+                  {copy.selectedSummary(selectedIds.length, apartments.length)}
                 </p>
                 <div className="flex items-center gap-2">
                   <button
@@ -580,7 +772,7 @@ export default function ProposalViewClient({
                     }
                     className="rounded-lg border border-[#cda533]/70 bg-[#faf7f0] px-3 py-1 text-xs font-semibold text-stone-900 hover:bg-[#cda533]/20"
                   >
-                    Chọn tất cả ({apartments.length} căn)
+                    {copy.selectAll(apartments.length)}
                   </button>
                   {selectedIds.length > 0 && (
                     <button
@@ -588,7 +780,7 @@ export default function ProposalViewClient({
                       onClick={() => setSelectedIds([])}
                       className="rounded-lg px-2 py-1 text-xs font-semibold text-stone-500 hover:text-stone-900"
                     >
-                      Bỏ chọn
+                      {copy.clearSelection}
                     </button>
                   )}
                 </div>
@@ -603,9 +795,259 @@ export default function ProposalViewClient({
                   apt={apt}
                   selected={selectedIds.includes(apt.id)}
                   onToggle={() => toggleSelect(apt.id)}
+                  locale={locale}
+                  currency={currency}
                 />
               ))}
             </section>
+
+            {/* Bảng so sánh nhanh giá & phí dịch vụ (hiển thị khi có >= 2 căn) */}
+            {apartments.length >= 2 && (
+              <section className="overflow-hidden rounded-3xl border border-stone-200 bg-white shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 bg-[#faf8f4] px-5 py-4">
+                  <div>
+                    <h2 className="flex items-center gap-2 text-base font-bold text-stone-900 sm:text-lg">
+                      <Scale className="h-4 w-4 text-[#cda533]" />
+                      {copy.quickCompareTitle}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-stone-500">
+                      {copy.quickCompareSubtitle}
+                    </p>
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[640px] border-collapse text-left text-xs sm:text-sm">
+                    <thead>
+                      <tr className="border-b border-stone-200 bg-white">
+                        <th className="w-40 p-3.5 text-[11px] font-bold uppercase tracking-wider text-stone-500">
+                          {copy.criteria}
+                        </th>
+                        {apartments.map((apt) => {
+                          const selected = selectedIds.includes(apt.id);
+                          const displayTitle =
+                            locale === "en" && apt.en?.title
+                              ? apt.en.title
+                              : apt.title;
+                          return (
+                            <th
+                              key={apt.id}
+                              className="min-w-[170px] border-l border-stone-100 p-3.5 align-top font-normal"
+                            >
+                              <p className="text-[10px] font-bold text-[#9b8052]">
+                                {apt.publicCode}
+                              </p>
+                              <p className="line-clamp-1 font-bold text-stone-900">
+                                {displayTitle}
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => toggleSelect(apt.id)}
+                                className={cn(
+                                  "mt-2 inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors",
+                                  selected
+                                    ? "bg-[#cda533] text-stone-950"
+                                    : "bg-stone-100 text-stone-700 hover:bg-stone-200",
+                                )}
+                              >
+                                {selected && <Check className="h-3 w-3" />}
+                                {selected
+                                  ? copy.selectedForViewing
+                                  : copy.selectForViewing}
+                              </button>
+                            </th>
+                          );
+                        })}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-stone-100">
+                      <tr>
+                        <td className="p-3.5 font-semibold text-stone-600">
+                          {copy.rentPrice}
+                        </td>
+                        {apartments.map((apt) => {
+                          const isBest =
+                            minPrice !== null && apt.price === minPrice;
+                          return (
+                            <td
+                              key={`price-${apt.id}`}
+                              className="border-l border-stone-100 p-3.5"
+                            >
+                              <span className="font-bold text-[#2D4A3E]">
+                                {formatRentPrice(apt.price, currency, locale)}
+                              </span>
+                              <span className="text-[11px] text-stone-500">
+                                {copy.perMonth}
+                              </span>
+                              {isBest && (
+                                <span className="ml-1.5 inline-flex rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                  {copy.bestPrice}
+                                </span>
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                      <tr>
+                        <td className="p-3.5 font-semibold text-stone-600">
+                          {copy.pricePerSqm}
+                        </td>
+                        {apartments.map((apt) => (
+                          <td
+                            key={`sqm-${apt.id}`}
+                            className="border-l border-stone-100 p-3.5 text-stone-700"
+                          >
+                            {apt.area > 0 && apt.price > 0
+                              ? `${formatVndAmount(Math.round((apt.price * 1_000_000) / apt.area), currency, locale)}/m²`
+                              : copy.notUpdated}
+                          </td>
+                        ))}
+                      </tr>
+                      <tr>
+                        <td className="p-3.5 font-semibold text-stone-600">
+                          {copy.area} · {copy.roomType}
+                        </td>
+                        {apartments.map((apt) => {
+                          const isBest = maxArea !== null && apt.area === maxArea;
+                          const rt = localizeRoomTypeLabel(
+                            apt.roomType,
+                            ROOM_TYPES.find((r) => r.value === apt.roomType)
+                              ?.label || apt.roomType,
+                            locale,
+                          );
+                          return (
+                            <td
+                              key={`area-${apt.id}`}
+                              className="border-l border-stone-100 p-3.5 text-stone-800"
+                            >
+                              <strong>{apt.area}m²</strong> · {rt}
+                              {isBest && (
+                                <span className="ml-1.5 inline-flex rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                                  {copy.largest}
+                                </span>
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                      {(
+                        [
+                          { key: "electricity", label: copy.electricity, idx: 0, icon: Zap },
+                          { key: "water", label: copy.water, idx: 1, icon: Droplets },
+                          { key: "internet", label: copy.internet, idx: 2, icon: Wifi },
+                          { key: "serviceFee", label: copy.serviceFee, idx: 3, icon: ReceiptText },
+                        ] as const
+                      ).map(({ key, label, idx, icon: Icon }) => (
+                        <tr key={key}>
+                          <td className="p-3.5 font-semibold text-stone-600">
+                            <span className="inline-flex items-center gap-1.5">
+                              <Icon className="h-3.5 w-3.5 shrink-0 text-[#9b8052]" />
+                              {label}
+                            </span>
+                          </td>
+                          {apartments.map((apt) => {
+                            const row = feeSummaries.get(apt.id)?.coreRows[idx];
+                            return (
+                              <td
+                                key={`${key}-${apt.id}`}
+                                className={cn(
+                                  "border-l border-stone-100 p-3.5 text-xs",
+                                  row?.hasValue
+                                    ? "font-medium text-stone-900"
+                                    : "text-stone-400",
+                                )}
+                              >
+                                {row?.value || copy.notUpdated}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                      {hasAnyParking && (
+                        <tr>
+                          <td className="p-3.5 font-semibold text-stone-600">
+                            <span className="inline-flex items-center gap-1.5">
+                              <Car className="h-3.5 w-3.5 shrink-0 text-[#9b8052]" />
+                              {copy.parking}
+                            </span>
+                          </td>
+                          {apartments.map((apt) => {
+                            const parking = feeSummaries.get(apt.id)?.parkingHighlight;
+                            return (
+                              <td
+                                key={`parking-${apt.id}`}
+                                className={cn(
+                                  "border-l border-stone-100 p-3.5 text-xs",
+                                  parking
+                                    ? "font-medium text-stone-900"
+                                    : "text-stone-400",
+                                )}
+                              >
+                                {parking || copy.notUpdated}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      )}
+                      {hasAnyOtherExtras && (
+                        <tr>
+                          <td className="p-3.5 font-semibold text-stone-600">
+                            {copy.extraFees}
+                          </td>
+                          {apartments.map((apt) => {
+                            const extras =
+                              feeSummaries.get(apt.id)?.otherExtraItems || [];
+                            return (
+                              <td
+                                key={`extra-${apt.id}`}
+                                className="border-l border-stone-100 p-3.5 text-xs text-stone-700"
+                              >
+                                {extras.length === 0 ? (
+                                  <span className="text-stone-400">—</span>
+                                ) : (
+                                  <ul className="space-y-0.5">
+                                    {extras.map((item, idx) => (
+                                      <li key={`${item.label}-${idx}`}>
+                                        {item.label ? `${item.label}: ` : ""}
+                                        <span className="font-medium text-stone-900">
+                                          {item.display}
+                                        </span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                )}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      )}
+                      <tr>
+                        <td className="p-3.5 font-semibold text-stone-600">
+                          {copy.deposit} · {copy.minLease}
+                        </td>
+                        {apartments.map((apt) => (
+                          <td
+                            key={`terms-${apt.id}`}
+                            className="border-l border-stone-100 p-3.5 text-xs text-stone-800"
+                          >
+                            {formatLeaseTermText(
+                              apt.deposit,
+                              locale,
+                              locale === "en" ? "1 month" : "1 tháng",
+                            )}{" "}
+                            ·{" "}
+                            {formatLeaseTermText(
+                              apt.minimumLease,
+                              locale,
+                              locale === "en" ? "1 year" : "1 năm",
+                            )}
+                          </td>
+                        ))}
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
 
             {/* Form chốt lịch xem nhà (tự động tạo lịch dẫn vào hệ thống CTV & Admin/Giám đốc) */}
             <section className="rounded-3xl border border-stone-200 bg-white p-5 sm:p-8 shadow-sm">
@@ -616,17 +1058,20 @@ export default function ProposalViewClient({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="text-lg sm:text-xl font-bold text-stone-900">
-                      Xác nhận đặt lịch xem nhà
+                      {copy.bookingTitle}
                     </h2>
                     <p className="text-xs text-stone-500 mt-0.5">
                       {selectedIds.length > 0
-                        ? `Đang chọn ${selectedIds.length} căn: ${selectedCodes.join(", ")}`
-                        : "Tick chọn các căn ưng ý ở trên rồi điền SĐT & ngày xem để xếp lịch ngay."}
+                        ? copy.bookingSubtitleSelected(
+                            selectedIds.length,
+                            selectedCodes.join(", "),
+                          )
+                        : copy.bookingSubtitleEmpty}
                     </p>
                   </div>
                   {savedSuccess && (
                     <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700">
-                      <CheckCircle2 className="h-4 w-4" /> Đã gửi lịch xem thành công
+                      <CheckCircle2 className="h-4 w-4" /> {copy.bookingSent}
                     </span>
                   )}
                 </div>
@@ -643,7 +1088,7 @@ export default function ProposalViewClient({
                         : "text-stone-500 hover:text-stone-800",
                     )}
                   >
-                    <Home className="h-3.5 w-3.5" /> Xem trực tiếp
+                    <Home className="h-3.5 w-3.5" /> {copy.inPerson}
                   </button>
                   <button
                     type="button"
@@ -655,20 +1100,22 @@ export default function ProposalViewClient({
                         : "text-stone-500 hover:text-stone-800",
                     )}
                   >
-                    <Video className="h-3.5 w-3.5" /> Xem qua video
+                    <Video className="h-3.5 w-3.5" /> {copy.videoTour}
                   </button>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="min-w-0 space-y-1.5">
                     <label className="text-xs font-semibold text-stone-700">
-                      Họ và tên <span className="text-rose-500">*</span>
+                      {copy.fullName} <span className="text-rose-500">*</span>
                     </label>
                     <input
                       required
                       type="text"
                       maxLength={80}
-                      placeholder="Nhập họ tên của bạn"
+                      placeholder={
+                        locale === "en" ? "Enter your full name" : "Nhập họ tên của bạn"
+                      }
                       value={clientName}
                       onChange={(e) => setClientName(e.target.value)}
                       className={inputClass}
@@ -676,7 +1123,7 @@ export default function ProposalViewClient({
                   </div>
                   <div className="min-w-0 space-y-1.5">
                     <label className="text-xs font-semibold text-stone-700">
-                      Số điện thoại / Zalo <span className="text-rose-500">*</span>
+                      {copy.phoneZalo} <span className="text-rose-500">*</span>
                     </label>
                     <input
                       required
@@ -694,7 +1141,7 @@ export default function ProposalViewClient({
                   <label className="flex min-w-0 flex-col gap-1.5">
                     <span className="inline-flex items-center gap-1 text-xs font-semibold text-stone-700">
                       <CalendarDays className="h-3.5 w-3.5 text-[#9b8052]" />
-                      Ngày dự kiến xem <span className="text-rose-500">*</span>
+                      {copy.preferredDate} <span className="text-rose-500">*</span>
                     </span>
                     <input
                       required
@@ -708,7 +1155,7 @@ export default function ProposalViewClient({
                   <label className="flex min-w-0 flex-col gap-1.5">
                     <span className="inline-flex items-center gap-1 text-xs font-semibold text-stone-700">
                       <Clock className="h-3.5 w-3.5 text-[#9b8052]" />
-                      Giờ xem (tùy chọn)
+                      {copy.preferredTime}
                     </span>
                     <input
                       type="time"
@@ -723,12 +1170,16 @@ export default function ProposalViewClient({
 
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-stone-700">
-                    Ghi chú thêm (nếu có)
+                    {copy.notesOptional}
                   </label>
                   <input
                     type="text"
                     maxLength={1000}
-                    placeholder="VD: Xem từ 17h30, cần chỗ gửi xe điện, nuôi thú cưng..."
+                    placeholder={
+                      locale === "en"
+                        ? "e.g. Available after 5:30 PM, need EV parking, have a cat..."
+                        : "VD: Xem từ 17h30, cần chỗ gửi xe điện, nuôi thú cưng..."
+                    }
                     value={feedback}
                     onChange={(e) => setFeedback(e.target.value)}
                     className={inputClass}
@@ -752,7 +1203,7 @@ export default function ProposalViewClient({
                     ) : (
                       <CalendarCheck className="h-4 w-4" />
                     )}
-                    Xác nhận đặt lịch xem ({selectedIds.length} căn)
+                    {copy.confirmBooking(selectedIds.length)}
                   </Button>
 
                   <a
@@ -765,13 +1216,13 @@ export default function ProposalViewClient({
                     className="inline-flex h-11 items-center gap-2 rounded-xl border border-stone-300 bg-white px-5 text-sm font-semibold text-stone-800 hover:bg-stone-50"
                   >
                     <ZaloSvgIcon size={16} className="shrink-0" />
-                    Nhắn trực tiếp qua Zalo
+                    {copy.chatZalo}
                   </a>
                 </div>
 
                 <p className="flex items-center gap-1.5 text-xs text-stone-500">
                   <ShieldCheck className="h-4 w-4 text-emerald-600 shrink-0" />
-                  Cam kết thông tin minh bạch, xem nhà trực tiếp miễn phí 100%.
+                  {copy.transparencyNote}
                 </p>
               </form>
             </section>

@@ -5,14 +5,20 @@ import { ZaloSvgIcon } from "@/components/icons/zalo-icon";
 import { SITE } from "@/lib/site";
 import { HOTLINE_TEL_HREF, ZALO_PHONE_NUMBER } from "@/lib/zalo-contact";
 import { trackEvent } from "@/lib/analytics";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
 
-const ZALO_CONCIERGE_MESSAGE =
+const ZALO_CONCIERGE_MESSAGE_VI =
   "Chào Hanoi Residences, mình đang tìm căn hộ tại Hà Nội. Nhờ gửi giúp 5 căn đang trống phù hợp với tiêu chí sau:";
-const ZALO_CONCIERGE_URL = `https://zalo.me/${ZALO_PHONE_NUMBER}?text=${encodeURIComponent(
-  ZALO_CONCIERGE_MESSAGE,
-)}`;
+const ZALO_CONCIERGE_MESSAGE_EN =
+  "Hi Hanoi Residences, I'm looking for an apartment in Hanoi. Could you send 5 available units matching these criteria:";
 
 export default function HomeZaloBanner() {
+  const { locale, currency } = useLocaleCurrency();
+  const isEn = locale === "en";
+  const zaloUrl = `https://zalo.me/${ZALO_PHONE_NUMBER}?text=${encodeURIComponent(
+    isEn ? ZALO_CONCIERGE_MESSAGE_EN : ZALO_CONCIERGE_MESSAGE_VI,
+  )}`;
+
   return (
     <section
       aria-labelledby="zalo-banner-heading"
@@ -29,24 +35,30 @@ export default function HomeZaloBanner() {
             <div className="max-w-2xl space-y-3">
               <div className="inline-flex items-center gap-1.5 rounded-full border border-[#CDA533]/40 bg-[#CDA533]/15 px-3 py-1 text-xs font-semibold text-[#F1D47E]">
                 <Clock className="h-3.5 w-3.5" />
-                <span>Phản hồi nhanh trong 15 phút</span>
+                <span>
+                  {isEn
+                    ? "Fast reply within 15 minutes"
+                    : "Phản hồi nhanh trong 15 phút"}
+                </span>
               </div>
               <h2
                 id="zalo-banner-heading"
                 className="font-headline text-2xl font-bold leading-snug tracking-tight text-white sm:text-3xl"
               >
-                Nhắn tiêu chí qua Zalo — Nhận 5 căn trống phù hợp trong 15 phút
+                {isEn
+                  ? "Message us on Zalo — Get 5 available apartments in 15 minutes"
+                  : "Nhắn tiêu chí qua Zalo — Nhận 5 căn trống phù hợp trong 15 phút"}
               </h2>
               <p className="text-sm leading-relaxed text-stone-200 sm:text-base">
-                Chỉ cần gửi quận mong muốn, khoảng ngân sách VND và ngày dự kiến
-                chuyển vào. Chuyên viên sẽ lọc sẵn 5 căn hộ đang trống, kèm ảnh
-                thực tế và bảng phụ phí rõ ràng.
+                {isEn
+                  ? `Simply share your preferred district, ${currency} budget, and move-in date. Our advisors will shortlist 5 available units with real photos and clear utility fees.`
+                  : "Chỉ cần gửi quận mong muốn, khoảng ngân sách VND và ngày dự kiến chuyển vào. Chuyên viên sẽ lọc sẵn 5 căn hộ đang trống, kèm ảnh thực tế và bảng phụ phí rõ ràng."}
               </p>
             </div>
 
             <div className="flex w-full shrink-0 flex-col gap-3 sm:w-auto sm:flex-row lg:flex-col xl:flex-row">
               <a
-                href={ZALO_CONCIERGE_URL}
+                href={zaloUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={() =>
@@ -55,7 +67,9 @@ export default function HomeZaloBanner() {
                 className="inline-flex items-center justify-center gap-2 rounded-full bg-[#CDA533] px-6 py-3.5 text-sm font-bold text-[#1A2D25] shadow-md transition-all hover:bg-[#B89124] active:scale-[0.98]"
               >
                 <ZaloSvgIcon size={20} className="shrink-0" />
-                <span>Nhắn tiêu chí qua Zalo</span>
+                <span>
+                  {isEn ? "Chat on Zalo" : "Nhắn tiêu chí qua Zalo"}
+                </span>
               </a>
               <a
                 href={HOTLINE_TEL_HREF}

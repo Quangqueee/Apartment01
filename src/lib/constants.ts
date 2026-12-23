@@ -60,10 +60,10 @@ export function getApartmentCategoryMeta(value?: string | null) {
 
 export const ROOM_TYPES: { label: string; value: RoomType }[] = [
   { label: "Studio", value: "studio" },
-  { label: "1 Phòng ngủ", value: "1n1k" },
-  { label: "2 Phòng ngủ", value: "2n1k" },
-  { label: "3 Phòng ngủ", value: "3n1k" },
-  { label: "4 Phòng ngủ", value: "4n1k" },
+  { label: "1 phòng ngủ", value: "1n1k" },
+  { label: "2 phòng ngủ", value: "2n1k" },
+  { label: "3 phòng ngủ", value: "3n1k" },
+  { label: "4 phòng ngủ", value: "4n1k" },
   { label: "Duplex", value: "duplex" },
   { label: "Penthouse", value: "penthouse" },
   { label: "Khác", value: "other" },
@@ -81,6 +81,10 @@ export const MAX_APARTMENT_IMAGES = 20;
 // ===== Căn hộ ngắn hạn =====
 /** Hiện danh sách, chi tiết và luồng gửi yêu cầu đặt căn ngắn hạn. */
 export const SHORT_TERM_PUBLIC_ACCESS = true;
+
+// ===== Bản đồ công khai =====
+/** Bật/tắt hiển thị bản đồ cho người dùng thường và khách vãng lai (nội bộ: CTV dẫn khách/Admin/Giám đốc vẫn giữ nguyên). */
+export const PUBLIC_MAP_ENABLED = false;
 
 export const STAY_BOOKING_STATUS_LABELS: Record<string, string> = {
   pending: "Chờ duyệt",

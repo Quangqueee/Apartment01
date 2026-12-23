@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { Columns2, LayoutGrid, Map, SlidersHorizontal } from "lucide-react";
 import ApartmentCard from "@/components/apartment-card";
 import { useAuth } from "@/context/auth-context";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
 import {
   filterMapPinsInMemory,
   readMapPinsCache,
@@ -82,6 +83,8 @@ export default function SearchSplitLayout({
     [initialQueryString],
   );
   const { user, userData } = useAuth();
+  const { locale } = useLocaleCurrency();
+  const isEn = locale === "en";
   const canUseMap = canAccessInternalMap(userData);
 
   const [viewMode, setViewMode] = useState<SearchViewMode>(
@@ -402,7 +405,15 @@ export default function SearchSplitLayout({
                 aria-pressed={showSidebar}
               >
                 <SlidersHorizontal className="h-3.5 w-3.5" />
-                <span>{showSidebar ? "Ẩn bộ lọc" : "Hiện bộ lọc"}</span>
+                <span>
+                  {isEn
+                    ? showSidebar
+                      ? "Hide filters"
+                      : "Show filters"
+                    : showSidebar
+                      ? "Ẩn bộ lọc"
+                      : "Hiện bộ lọc"}
+                </span>
               </button>
             )}
           </div>
@@ -431,7 +442,15 @@ export default function SearchSplitLayout({
                     )}
                   >
                     <Icon className="h-3.5 w-3.5 shrink-0" />
-                    <span className="whitespace-nowrap">{mode.label}</span>
+                    <span className="whitespace-nowrap">
+                      {isEn
+                        ? mode.value === "grid"
+                          ? "Grid"
+                          : mode.value === "split"
+                            ? "Split"
+                            : "Map"
+                        : mode.label}
+                    </span>
                   </button>
                 );
               })}

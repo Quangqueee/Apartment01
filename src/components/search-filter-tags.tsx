@@ -4,6 +4,15 @@ import { useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { X } from "lucide-react";
 import { APARTMENT_CATEGORIES, ROOM_TYPES } from "@/lib/constants";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
+import {
+  formatRentPrice,
+  localizeCategoryLabel,
+  localizeDistrictName,
+  localizeRoomTypeLabel,
+  type Currency,
+  type Locale,
+} from "@/lib/i18n";
 import {
   getAvailabilityFilterLabel,
   normalizeAvailabilityFilter,
@@ -20,16 +29,45 @@ type SearchTag = {
   remove: (params: URLSearchParams) => void;
 };
 
-const getRoomTypeLabel = (value: string) =>
-  ROOM_TYPES.find((item) => item.value === value)?.label || value;
+const getRoomTypeLabel = (value: string, locale: Locale) =>
+  localizeRoomTypeLabel(
+    value,
+    ROOM_TYPES.find((item) => item.value === value)?.label || value,
+    locale,
+  );
 
-const getCategoryLabel = (value: string) =>
-  APARTMENT_CATEGORIES.find((item) => item.value === value)?.label || value;
+const getCategoryLabel = (value: string, locale: Locale) =>
+  localizeCategoryLabel(
+    value,
+    APARTMENT_CATEGORIES.find((item) => item.value === value)?.label || value,
+    locale,
+  );
 
-const formatPriceTag = (priceParam: string) => {
+const formatPriceTag = (
+  priceParam: string,
+  locale: Locale,
+  currency: Currency,
+) => {
   const range = parsePriceRange(priceParam);
   const hasMin = range.min > PRICE_FILTER_MIN;
   const hasMax = range.max !== null;
+  const isEn = locale === "en";
+
+  if (currency === "USD") {
+    const minStr = hasMin ? formatRentPrice(range.min, "USD", locale) : "";
+    const maxStr = hasMax && range.max !== null ? formatRentPrice(range.max, "USD", locale) : "";
+    if (hasMin && hasMax) return `${isEn ? "Budget" : "Ngân sách"}: ${minStr} – ${maxStr}/${isEn ? "mo" : "tháng"}`;
+    if (hasMin) return `${isEn ? "Budget: from" : "Ngân sách: từ"} ${minStr}/${isEn ? "mo" : "tháng"}`;
+    if (hasMax) return `${isEn ? "Budget: up to" : "Ngân sách: đến"} ${maxStr}/${isEn ? "mo" : "tháng"}`;
+    return isEn ? "Budget" : "Ngân sách";
+  }
+
+  if (isEn) {
+    if (hasMin && hasMax) return `Budget: ${range.min} – ${range.max}M VND/mo`;
+    if (hasMin) return `Budget: from ${range.min}M VND/mo`;
+    if (hasMax) return `Budget: up to ${range.max}M VND/mo`;
+    return "Budget";
+  }
 
   if (hasMin && hasMax) return `Ngân sách: ${range.min} – ${range.max} tr/tháng`;
   if (hasMin) return `Ngân sách: từ ${range.min} tr/tháng`;
@@ -43,6 +81,8 @@ export default function SearchFilterTags({
   initialQueryString?: string;
 } = {}) {
   const router = useRouter();
+  const { locale, currency } = useLocaleCurrency();
+  const isEn = locale === "en";
   const searchParams = useMemo(
     () => new URLSearchParams(initialQueryString),
     [initialQueryString],
@@ -76,7 +116,7 @@ export default function SearchFilterTags({
   categories.forEach((cat) => {
     tags.push({
       id: `category-${cat}`,
-      label: getCategoryLabel(cat),
+      label: getCategoryLabel(cat, locale),
       remove: (params) => {
         const next = (params.get("category") || "")
           .split(",")
@@ -91,7 +131,7 @@ export default function SearchFilterTags({
   districts.forEach((district) => {
     tags.push({
       id: `district-${district}`,
-      label: district,
+      label: localizeDistrictName(district, locale),
       remove: (params) => {
         const next = parseDistrictParam(params.getAll("district")).filter(
           (item) => item !== district,
@@ -106,7 +146,7 @@ export default function SearchFilterTags({
   roomTypes.forEach((roomType) => {
     tags.push({
       id: `roomType-${roomType}`,
-      label: getRoomTypeLabel(roomType),
+      label: getRoomTypeLabel(roomType, locale),
       remove: (params) => {
         const next = (params.get("roomType") || "")
           .split(",")
@@ -121,7 +161,7 @@ export default function SearchFilterTags({
   if (availability !== "any") {
     tags.push({
       id: "available",
-      label: getAvailabilityFilterLabel(availability),
+      label: getAvailabilityFilterLabel(availability, locale),
       remove: (params) => {
         params.delete("available");
       },
@@ -131,7 +171,7 @@ export default function SearchFilterTags({
   if (price) {
     tags.push({
       id: "price",
-      label: formatPriceTag(price),
+      label: formatPriceTag(price, locale, currency),
       remove: (params) => {
         params.delete("price");
       },
@@ -159,7 +199,7 @@ export default function SearchFilterTags({
           key={tag.id}
           type="button"
           onClick={() => applyParams(tag.remove)}
-          aria-label={`Bỏ bộ lọc ${tag.label}`}
+          aria-label={isEn ? `Remove filter ${tag.label}` : `Bỏ bộ lọc ${tag.label}`}
           className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-stone-200 bg-[#faf9f6] px-3 py-1 text-xs font-semibold text-stone-800 transition-colors hover:border-[#2D4A3E]/40 hover:bg-[#2D4A3E]/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D4A3E]/50"
         >
           <span className="truncate">{tag.label}</span>
@@ -172,7 +212,7 @@ export default function SearchFilterTags({
           onClick={() => router.push("/tim-kiem", { scroll: false })}
           className="inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold text-stone-500 underline underline-offset-4 transition-colors hover:text-stone-900"
         >
-          Xóa tất cả
+          {isEn ? "Clear all" : "Xóa tất cả"}
         </button>
       )}
     </div>

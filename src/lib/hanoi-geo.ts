@@ -151,13 +151,16 @@ const KNOWN_FALLBACK_CENTROIDS: GeoPoint[] = [
   { lat: 21.06895, lng: 105.81053 }, // Tây Hồ
   { lat: 21.03652, lng: 105.82684 }, // Ba Đình
   { lat: 21.029216, lng: 105.803363 }, // Cầu Giấy
+  { lat: 21.03032, lng: 105.80139 }, // Nút giao Cầu Giấy (57 căn dồn cụm)
+  { lat: 21.03228, lng: 105.80073 }, // Cụm Cầu Giấy phụ (13 căn khác địa chỉ)
   { lat: 20.99472, lng: 105.79977 }, // Thanh Xuân
+  { lat: 20.99, lng: 105.85399 }, // Cụm Hoàng Mai (16 căn khác địa chỉ)
   ...Object.values(DISTRICT_CENTERS),
 ];
 
 const CENTROID_TOLERANCE_DEG = 0.00025; // ~25–30m
 
-function normalizeDistrictKey(district?: string | null): string {
+export function normalizeDistrictKey(district?: string | null): string {
   if (!district) return "";
   return district
     .normalize("NFD")
@@ -225,13 +228,90 @@ const COARSE_GEO_LEVELS = new Set([
   "match_by_postcode",
 ]);
 
+export function haversineDistanceMeters(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number,
+): number {
+  const R = 6371000;
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) *
+      Math.cos(toRad(lat2)) *
+      Math.sin(dLng / 2) *
+      Math.sin(dLng / 2);
+  return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+}
+
+export interface SuspectClusterResult {
+  key: string;
+  lat: number;
+  lng: number;
+  count: number;
+  distinctAddressCount: number;
+  docIds: string[];
+}
+
+/**
+ * Phát hiện cụm tọa độ bị dồn bất thường (>= minCount căn với >= minDistinctAddresses địa chỉ khác nhau).
+ */
+export function detectSuspectCoordClusters(
+  entries: Array<{ id: string; lat: number; lng: number; address?: string | null }>,
+  options?: { minCount?: number; minDistinctAddresses?: number; gridDigits?: number },
+): Map<string, SuspectClusterResult> {
+  const minCount = options?.minCount ?? 5;
+  const minDistinctAddresses = options?.minDistinctAddresses ?? 3;
+  const gridDigits = options?.gridDigits ?? 4; // ~11m bucket
+  const buckets = new Map<
+    string,
+    { sumLat: number; sumLng: number; count: number; addrs: Set<string>; docIds: string[] }
+  >();
+
+  for (const e of entries) {
+    if (!Number.isFinite(e.lat) || !Number.isFinite(e.lng)) continue;
+    const key = `${e.lat.toFixed(gridDigits)},${e.lng.toFixed(gridDigits)}`;
+    let b = buckets.get(key);
+    if (!b) {
+      b = { sumLat: 0, sumLng: 0, count: 0, addrs: new Set(), docIds: [] };
+      buckets.set(key, b);
+    }
+    b.sumLat += e.lat;
+    b.sumLng += e.lng;
+    b.count += 1;
+    b.docIds.push(e.id);
+    const normAddr = String(e.address || "").toLowerCase().replace(/\s+/g, " ").trim();
+    if (normAddr) b.addrs.add(normAddr);
+  }
+
+  const flagged = new Map<string, SuspectClusterResult>();
+  for (const [key, b] of buckets.entries()) {
+    if (b.count >= minCount && b.addrs.size >= minDistinctAddresses) {
+      flagged.set(key, {
+        key,
+        lat: Number((b.sumLat / b.count).toFixed(6)),
+        lng: Number((b.sumLng / b.count).toFixed(6)),
+        count: b.count,
+        distinctAddressCount: b.addrs.size,
+        docIds: b.docIds,
+      });
+    }
+  }
+  return flagged;
+}
+
 export type InternalGeoRejectReason =
   | "missing_geo"
   | "invalid_coords"
   | "missing_precision"
   | "coarse_precision"
   | "city_or_district_centroid"
-  | "out_of_district_bounds";
+  | "out_of_district_bounds"
+  | "low_confidence"
+  | "suspect_cluster";
 
 export function diagnoseInternalGeo(
   rawGeo: unknown,
@@ -274,6 +354,10 @@ export function diagnoseInternalGeo(
 
   if (district && !isWithinDistrictBounds(lat, lng, district)) {
     return { valid: false, reason: "out_of_district_bounds" };
+  }
+
+  if (typeof geo.confidence === "number" && geo.confidence > 0 && geo.confidence < 0.35) {
+    return { valid: false, reason: "low_confidence" };
   }
 
   return { valid: true };

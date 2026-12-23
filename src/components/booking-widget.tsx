@@ -20,7 +20,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Calendar } from "@/components/ui/calendar";
-import { vi } from "date-fns/locale";
+import { enUS, vi } from "date-fns/locale";
 import {
   Heart,
   Phone,
@@ -43,7 +43,14 @@ import {
   CheckCircle2,
   Send,
 } from "lucide-react";
-import { cn, formatPrice } from "@/lib/utils";
+import { cn } from "@/lib/utils";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
+import {
+  PUBLIC_UI_COPY,
+  formatRentPrice,
+  localizeAvailabilityText,
+  localizeDistrictName,
+} from "@/lib/i18n";
 import { Apartment } from "@/lib/types";
 import { trackEvent } from "@/lib/analytics";
 import {
@@ -177,6 +184,8 @@ export default function BookingWidget({
   adminControls,
 }: BookingWidgetProps) {
   const { user, userData } = useAuth();
+  const { locale, currency } = useLocaleCurrency();
+  const p = PUBLIC_UI_COPY[locale].pdp;
   const { toast } = useToast();
   const isMobile = useIsMobile();
 
@@ -598,19 +607,19 @@ export default function BookingWidget({
   const getButtonText = () => {
     if (role === "admin" || role === "director") return "Thêm lịch cho căn này";
     if (isCollaborator) return "Gửi yêu cầu dẫn khách";
-    return "Đặt lịch xem căn hộ";
+    return p.bookViewing;
   };
 
   const getMobileButtonText = () => {
     if (role === "admin" || role === "director") return "Thêm lịch";
     if (isCollaborator) return "Dẫn khách";
-    return "Đặt lịch xem";
+    return p.bookViewing;
   };
 
-  const formattedPrice =
-    typeof apartment.price === "number"
-      ? `₫${(apartment.price * 1000000).toLocaleString("vi-VN")}`
-      : formatPrice(apartment.price);
+  const formattedPrice = formatRentPrice(apartment.price, currency, locale);
+  const localizedStatusLabel = isCollaborator
+    ? statusLabel
+    : localizeAvailabilityText(availability?.state || "", statusLabel, locale);
 
   const isAdminRole = role === "admin" || role === "director";
   const useCtvFields = isCtvRole || isAdminRole;
@@ -891,7 +900,8 @@ export default function BookingWidget({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2.5">
             <div className="flex flex-col gap-1.5">
               <label className={labelClass}>
-                Họ và tên <span className="text-rose-500">*</span>
+                {locale === "en" ? "Full name" : "Họ và tên"}{" "}
+                <span className="text-rose-500">*</span>
               </label>
               <input
                 required
@@ -899,7 +909,11 @@ export default function BookingWidget({
                 maxLength={80}
                 name="name"
                 autoComplete="name"
-                placeholder="Nhập họ và tên của bạn"
+                placeholder={
+                  locale === "en"
+                    ? "Enter your full name"
+                    : "Nhập họ và tên của bạn"
+                }
                 value={formData.name}
                 onChange={handleChange}
                 className={inputClass}
@@ -907,7 +921,8 @@ export default function BookingWidget({
             </div>
             <div className="flex flex-col gap-1.5">
               <label className={labelClass}>
-                Số điện thoại / Zalo <span className="text-rose-500">*</span>
+                {locale === "en" ? "Phone / Zalo" : "Số điện thoại / Zalo"}{" "}
+                <span className="text-rose-500">*</span>
               </label>
               <input
                 required
@@ -928,19 +943,38 @@ export default function BookingWidget({
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <p className={labelClass}>
-                Chọn thời gian xem phòng <span className="text-rose-500">*</span>
+                {locale === "en" ? "Choose viewing date & time" : "Chọn thời gian xem phòng"}{" "}
+                <span className="text-rose-500">*</span>
               </p>
               <span className="text-[11px] font-medium text-stone-500">
-                {formatViewingDateVi(viewingDate)}
+                {locale === "en" && viewingDate
+                  ? parseIsoDateLocal(viewingDate).toLocaleDateString("en-US", {
+                      month: "short",
+                      day: "numeric",
+                      year: "numeric",
+                    })
+                  : formatViewingDateVi(viewingDate)}
                 {viewingTime ? ` · ${viewingTime}` : ""}
               </span>
             </div>
 
-            <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Chọn nhanh ngày xem">
+            <div
+              className="grid grid-cols-3 gap-1.5"
+              role="group"
+              aria-label={locale === "en" ? "Quick date presets" : "Chọn nhanh ngày xem"}
+            >
               {ONE_TAP_DAY_OPTIONS.map((opt) => {
                 const targetIso = getOneTapDateIso(opt.id);
                 const disabled = getAvailableTimeSlotsForDate(targetIso).length === 0;
                 const active = viewingDate === targetIso && !disabled;
+                const dayLabel =
+                  locale === "en"
+                    ? opt.id === "today"
+                      ? "Today"
+                      : opt.id === "tomorrow"
+                        ? "Tomorrow"
+                        : "Weekend"
+                    : opt.label;
                 return (
                   <button
                     key={opt.id}
@@ -955,7 +989,7 @@ export default function BookingWidget({
                         : "border-stone-200 bg-white text-stone-700 hover:border-stone-300 hover:bg-stone-50",
                     )}
                   >
-                    {opt.label}
+                    {dayLabel}
                   </button>
                 );
               })}
@@ -965,7 +999,15 @@ export default function BookingWidget({
             <div className="rounded-xl border border-stone-200/90 bg-white p-1.5">
               <Calendar
                 mode="single"
-                locale={vi}
+                locale={locale === "en" ? enUS : vi}
+                formatters={
+                  locale === "en"
+                    ? {
+                        formatWeekdayName: (date) =>
+                          date.toLocaleDateString("en-US", { weekday: "short" }),
+                      }
+                    : undefined
+                }
                 selected={viewingDate ? parseIsoDateLocal(viewingDate) : undefined}
                 month={calendarMonth}
                 onMonthChange={setCalendarMonth}
@@ -1008,18 +1050,21 @@ export default function BookingWidget({
             <label className="flex flex-col gap-1.5">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-stone-700">
                 <Clock className="h-3.5 w-3.5 text-[#9b8052] shrink-0" />
-                Giờ xem cụ thể <span className="text-rose-500">*</span>
+                {locale === "en" ? "Specific time" : "Giờ xem cụ thể"}{" "}
+                <span className="text-rose-500">*</span>
               </span>
               <div className="relative">
                 <select
                   required
-                  aria-label="Chọn giờ xem cụ thể"
+                  aria-label={locale === "en" ? "Select viewing time" : "Chọn giờ xem cụ thể"}
                   value={viewingTime}
                   onChange={(e) => setViewingTime(e.target.value)}
                   className={`${inputClass} appearance-none bg-white pr-9 tabular-nums`}
                 >
                   <option value="" disabled>
-                    Chọn khung giờ (08:00 – 21:00)
+                    {locale === "en"
+                      ? "Select a time slot (08:00 – 21:00)"
+                      : "Chọn khung giờ (08:00 – 21:00)"}
                   </option>
                   {availableGuestTimes.map((slot) => (
                     <option key={slot} value={slot}>
@@ -1031,7 +1076,9 @@ export default function BookingWidget({
               </div>
               {availableGuestTimes.length === 0 && (
                 <p className="text-[11px] font-medium text-amber-700">
-                  Hôm nay không còn khung giờ phù hợp (cần hẹn trước ít nhất 2 giờ). Vui lòng chọn ngày khác.
+                  {locale === "en"
+                    ? "No slots left today (please book at least 2 hours in advance). Please pick another day."
+                    : "Hôm nay không còn khung giờ phù hợp (cần hẹn trước ít nhất 2 giờ). Vui lòng chọn ngày khác."}
                 </p>
               )}
             </label>
@@ -1040,11 +1087,12 @@ export default function BookingWidget({
           {/* Phương thức xem */}
           <div className="space-y-1.5">
             <p className={labelClass}>
-              Phương thức xem <span className="text-rose-500">*</span>
+              {locale === "en" ? "Viewing method" : "Phương thức xem"}{" "}
+              <span className="text-rose-500">*</span>
             </p>
             <div
               role="radiogroup"
-              aria-label="Phương thức xem"
+              aria-label={locale === "en" ? "Viewing method" : "Phương thức xem"}
               className="grid grid-cols-2 gap-1.5 rounded-xl border border-stone-200/80 bg-stone-100/80 p-1"
             >
               <button
@@ -1062,7 +1110,7 @@ export default function BookingWidget({
                 )}
               >
                 <Home className="h-3.5 w-3.5 shrink-0" />
-                Xem trực tiếp
+                {locale === "en" ? "In-person" : "Xem trực tiếp"}
               </button>
               <button
                 type="button"
@@ -1079,7 +1127,7 @@ export default function BookingWidget({
                 )}
               >
                 <Video className="h-3.5 w-3.5 shrink-0" />
-                Xem qua video
+                {locale === "en" ? "Video call" : "Xem qua video"}
               </button>
             </div>
           </div>
@@ -1087,16 +1135,17 @@ export default function BookingWidget({
           {/* Phương thức liên hệ mong muốn */}
           <div className="space-y-1.5">
             <p className={labelClass}>
-              Phương thức liên hệ <span className="text-rose-500">*</span>
+              {locale === "en" ? "Contact method" : "Phương thức liên hệ"}{" "}
+              <span className="text-rose-500">*</span>
             </p>
             <div
               role="radiogroup"
-              aria-label="Phương thức liên hệ mong muốn"
+              aria-label={locale === "en" ? "Preferred contact method" : "Phương thức liên hệ mong muốn"}
               className="grid grid-cols-2 gap-1.5"
             >
               {(
                 [
-                  { id: "phone", label: "Điện thoại" },
+                  { id: "phone", label: locale === "en" ? "Phone" : "Điện thoại" },
                   { id: "zalo", label: "Zalo" },
                   { id: "whatsapp", label: "WhatsApp" },
                   { id: "telegram", label: "Telegram" },
@@ -1397,7 +1446,7 @@ export default function BookingWidget({
                     {formattedPrice}
                   </span>
                   <span className="text-xs font-medium text-stone-500">
-                    /tháng
+                    {p.perMonth}
                   </span>
                 </div>
                 <span
@@ -1410,7 +1459,7 @@ export default function BookingWidget({
                     aria-hidden="true"
                     className={cn("h-1.5 w-1.5 rounded-full", statusDotColor)}
                   />
-                  {statusLabel}
+                  {localizedStatusLabel}
                 </span>
               </div>
               <p className="text-[11px] font-semibold uppercase tracking-wider text-[#9b8052]">
@@ -1445,7 +1494,7 @@ export default function BookingWidget({
                     {formattedPrice}
                   </span>
                   <span className="text-xs font-medium text-stone-500">
-                    /tháng
+                    {p.perMonth}
                   </span>
                 </div>
                 <span
@@ -1458,13 +1507,17 @@ export default function BookingWidget({
                     aria-hidden="true"
                     className={cn("h-1.5 w-1.5 rounded-full", statusDotColor)}
                   />
-                  {statusLabel}
+                  {localizedStatusLabel}
                 </span>
               </div>
               <p className="text-xs text-stone-600">
                 {isCollaborator
-                  ? "Gửi yêu cầu dẫn khách · Xác nhận lịch nhanh"
-                  : "Đặt lịch xem nhà trực tiếp hoặc online · Phản hồi trong ngày"}
+                  ? locale === "en"
+                    ? "Submit a client tour request · Quick confirmation"
+                    : "Gửi yêu cầu dẫn khách · Xác nhận lịch nhanh"
+                  : locale === "en"
+                    ? "Book an in-person or video tour · Same-day response"
+                    : "Đặt lịch xem nhà trực tiếp hoặc online · Phản hồi trong ngày"}
               </p>
             </div>
 
@@ -1516,7 +1569,7 @@ export default function BookingWidget({
                         className="flex items-center justify-center min-h-[44px] rounded-xl border border-[#0068FF]/30 bg-[#0068FF]/5 text-[#0068FF] font-semibold text-xs sm:text-sm hover:bg-[#0068FF]/10 transition-colors motion-reduce:transition-none gap-1.5 cursor-pointer"
                       >
                         <ZaloSvgIcon size={18} className="shrink-0" />
-                        Nhắn Zalo
+                        {locale === "en" ? "Chat Zalo" : "Nhắn Zalo"}
                       </button>
                     <button
                       type="button"
@@ -1542,7 +1595,7 @@ export default function BookingWidget({
                     className="flex items-center justify-center w-full min-h-[44px] rounded-xl border border-stone-200 bg-white text-stone-800 font-semibold text-sm hover:border-stone-300 hover:bg-stone-50 transition-colors motion-reduce:transition-none gap-2"
                   >
                     <Phone className="h-4 w-4 text-[#9b8052]" aria-hidden="true" />
-                    Gọi 081.2442.111
+                    {locale === "en" ? "Call 081.2442.111" : "Gọi 081.2442.111"}
                   </a>
                 </div>
               ) : completedStep1 && !useCtvFields ? (
@@ -1706,7 +1759,7 @@ export default function BookingWidget({
                         className="flex items-center justify-center min-h-[44px] rounded-xl border border-[#0068FF]/30 bg-[#0068FF]/5 text-[#0068FF] font-semibold text-xs sm:text-sm hover:bg-[#0068FF]/10 transition-colors motion-reduce:transition-none gap-1.5 cursor-pointer"
                       >
                         <ZaloSvgIcon size={18} className="shrink-0" />
-                        Nhắn Zalo
+                        {locale === "en" ? "Chat Zalo" : "Nhắn Zalo"}
                       </button>
                       <button
                         type="button"
@@ -1732,14 +1785,18 @@ export default function BookingWidget({
                       className="flex items-center justify-center w-full min-h-[44px] rounded-xl border border-stone-200 bg-white text-stone-800 font-semibold text-sm hover:border-stone-300 hover:bg-stone-50 transition-colors motion-reduce:transition-none gap-2"
                     >
                       <Phone className="h-4 w-4 text-[#9b8052]" aria-hidden="true" />
-                      Gọi 081.2442.111
+                      {locale === "en" ? "Call 081.2442.111" : "Gọi 081.2442.111"}
                     </a>
                   </div>
 
                   {!isCollaborator && (
                     <div className="flex items-center justify-center gap-1.5 pt-1 text-[11px] font-medium text-stone-500">
                       <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                      <span>0đ phí môi giới · Miễn phí dẫn xem căn hộ</span>
+                      <span>
+                        {locale === "en"
+                          ? "0% brokerage fee · Free apartment viewings"
+                          : "0đ phí môi giới · Miễn phí dẫn xem căn hộ"}
+                      </span>
                     </div>
                   )}
                 </form>
@@ -1763,7 +1820,7 @@ export default function BookingWidget({
                 {formattedPrice}
               </span>
               <span className="text-xs font-medium text-stone-500 whitespace-nowrap">
-                /tháng
+                {p.perMonth}
               </span>
             </div>
           </div>
@@ -1779,11 +1836,11 @@ export default function BookingWidget({
                 placement: "pdp_mobile_dock",
               })
             }
-            aria-label="Gọi ngay tư vấn căn hộ"
+            aria-label={locale === "en" ? "Call now about this apartment" : "Gọi ngay tư vấn căn hộ"}
             className="min-h-[44px] shrink-0 inline-flex items-center justify-center gap-2 rounded-full bg-[#2D4A3E] px-6 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-[#233B31] active:scale-[0.97] transition-all whitespace-nowrap"
           >
             <Phone className="h-4 w-4 shrink-0" aria-hidden="true" />
-            Gọi ngay
+            {p.callNow}
           </a>
         </div>
       </div>
@@ -1809,13 +1866,13 @@ export default function BookingWidget({
             <DialogTitle className="text-lg font-bold text-stone-900 pr-7">
               {getButtonText()}
             </DialogTitle>
-            <p className="text-xs text-stone-600 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <p className="text-xs text-stone-600 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="font-semibold text-stone-900">
-                {formattedPrice}/tháng
+                {formattedPrice}{p.perMonth}
               </span>
               <span>·</span>
               <span className={cn("font-semibold", statusTextColor)}>
-                {statusLabel}
+                {localizedStatusLabel}
               </span>
             </p>
           </DialogHeader>
@@ -1978,7 +2035,9 @@ export default function BookingWidget({
                   <CalendarCheck className="h-4 w-4" />
                   {isAdminRole
                     ? "Tạo yêu cầu trong hệ thống"
-                    : "Gửi yêu cầu xem nhà"}
+                    : locale === "en"
+                      ? "Submit viewing request"
+                      : "Gửi yêu cầu xem nhà"}
                 </>
               )}
             </Button>
@@ -1986,7 +2045,11 @@ export default function BookingWidget({
             {!isCollaborator && (
               <p className="flex items-center justify-center gap-1.5 text-[11px] font-medium text-stone-500">
                 <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                <span>0đ phí môi giới · Miễn phí dẫn xem căn hộ</span>
+                <span>
+                  {locale === "en"
+                    ? "0% brokerage fee · Free apartment viewings"
+                    : "0đ phí môi giới · Miễn phí dẫn xem căn hộ"}
+                </span>
               </p>
             )}
           </form>
@@ -2000,7 +2063,9 @@ export default function BookingWidget({
               Nhận 5 căn tương tự đang trống qua Zalo
             </DialogTitle>
             <p className="text-xs sm:text-sm text-stone-600">
-              Căn #{listingCodeLabel} vừa có khách thuê. Chọn nhanh nhu cầu để chuyên viên lọc ngay 5 căn trống cùng khu vực {apartment.district || "Hà Nội"}.
+              {locale === "en"
+                ? `Unit #${listingCodeLabel} was recently rented. Share your preferences and our team will send 5 matching available units in ${apartment.district ? localizeDistrictName(apartment.district, locale) : "Hanoi"}.`
+                : `Căn #${listingCodeLabel} vừa có khách thuê. Chọn nhanh nhu cầu để chuyên viên lọc ngay 5 căn trống cùng khu vực ${apartment.district || "Hà Nội"}.`}
             </p>
           </DialogHeader>
           <CustomRequestForm

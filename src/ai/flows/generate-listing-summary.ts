@@ -117,6 +117,8 @@ type RawSummaryPayload = {
   seoDescription?: unknown;
   description?: unknown;
   highlights?: unknown;
+  vi?: unknown;
+  en?: unknown;
   items?: unknown;
 };
 
@@ -250,6 +252,21 @@ interface CacheEntry {
 
 const summaryCache = new Map<string, CacheEntry>();
 
+function cloneSummary(value: AiSummaryResponse): AiSummaryResponse {
+  return {
+    ...value,
+    highlights: [...value.highlights],
+    ...(value.en
+      ? {
+          en: {
+            ...value.en,
+            highlights: [...value.en.highlights],
+          },
+        }
+      : {}),
+  };
+}
+
 function getCachedSummary(fingerprint: string): AiSummaryResponse | null {
   const hit = summaryCache.get(fingerprint);
   if (!hit) return null;
@@ -260,7 +277,7 @@ function getCachedSummary(fingerprint: string): AiSummaryResponse | null {
   // Refresh LRU recency
   summaryCache.delete(fingerprint);
   summaryCache.set(fingerprint, hit);
-  return { ...hit.value, highlights: [...hit.value.highlights] };
+  return cloneSummary(hit.value);
 }
 
 function setCachedSummary(fingerprint: string, value: AiSummaryResponse) {
@@ -269,7 +286,7 @@ function setCachedSummary(fingerprint: string, value: AiSummaryResponse) {
     if (oldestKey !== undefined) summaryCache.delete(oldestKey);
   }
   summaryCache.set(fingerprint, {
-    value: { ...value, highlights: [...value.highlights] },
+    value: cloneSummary(value),
     expiresAt: Date.now() + CACHE_TTL_MS,
   });
 }
@@ -297,6 +314,15 @@ function clipDetails(text: string, maxLen = 1600): string {
   return (lastBreak > maxLen * 0.7 ? slice.slice(0, lastBreak) : slice).trim();
 }
 
+export type SeoLanguageMode = "vi_only" | "en_only" | "both";
+
+export interface ExistingViSeoInput {
+  seoTitle?: string;
+  seoDescription?: string;
+  description?: string;
+  highlights?: string[];
+}
+
 export interface GenerateListingSummaryInput {
   title: string;
   roomType: string;
@@ -314,14 +340,20 @@ export interface GenerateListingSummaryInput {
   serviceFees?: string;
   deposit?: string;
   minimumLease?: string;
+  mode?: SeoLanguageMode;
+  existingVi?: ExistingViSeoInput;
 }
 
-export interface AiSummaryResponse {
+export interface AiSummaryLocaleContent {
   seoTitle: string;
   seoDescription: string;
-  description: string; // Trả đúng key description để nạp vào aiContent object
+  description: string;
   highlights: string[];
   slug?: string;
+}
+
+export interface AiSummaryResponse extends AiSummaryLocaleContent {
+  en?: AiSummaryLocaleContent;
 }
 
 export type BatchSummaryItemInput = GenerateListingSummaryInput & { id: string };
@@ -329,6 +361,90 @@ export type BatchSummaryItemInput = GenerateListingSummaryInput & { id: string }
 export interface BatchSummaryResult {
   results: Record<string, AiSummaryResponse>;
   errors: Record<string, string>;
+}
+
+function normalizeEnglishSummary(
+  parsedData: RawSummaryPayload | null | undefined,
+  fallbackTitle: string,
+  options?: { tags?: string[] },
+): AiSummaryLocaleContent {
+  const seoTitle = stripSensitiveSeoText(
+    typeof parsedData?.seoTitle === "string" ? parsedData.seoTitle : "",
+  )
+    .replace(/\n+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  const seoDescription = stripSensitiveSeoText(
+    typeof parsedData?.seoDescription === "string" ? parsedData.seoDescription : "",
+  )
+    .replace(/\n+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  const description = stripSensitiveSeoText(
+    typeof parsedData?.description === "string" ? parsedData.description : "",
+  );
+  const highlights = dedupeApartmentHighlights(
+    Array.isArray(parsedData?.highlights)
+      ? parsedData.highlights
+      : typeof parsedData?.highlights === "string"
+        ? parsedData.highlights.split("\n").map((s) => s.trim()).filter(Boolean)
+        : undefined,
+    {
+      tags: options?.tags,
+      includeTagLabels: false,
+      maxItems: 5,
+    },
+  );
+
+  return {
+    seoTitle,
+    seoDescription,
+    description,
+    highlights,
+    slug: generateSlug(seoTitle || fallbackTitle),
+  };
+}
+
+function asRawPayload(val: unknown): RawSummaryPayload | null {
+  return val && typeof val === "object" && !Array.isArray(val)
+    ? (val as RawSummaryPayload)
+    : null;
+}
+
+function normalizeByMode(
+  parsedData: RawSummaryPayload | null | undefined,
+  mode: SeoLanguageMode,
+  fallbackTitle: string,
+  options?: { district?: string; tags?: string[] },
+): AiSummaryResponse {
+  if (mode === "en_only") {
+    const enSource = asRawPayload(parsedData?.en) || parsedData;
+    const en = normalizeEnglishSummary(enSource, fallbackTitle, {
+      tags: options?.tags,
+    });
+    return {
+      seoTitle: "",
+      seoDescription: "",
+      description: "",
+      highlights: [],
+      en,
+    };
+  }
+
+  if (mode === "both") {
+    const viSource = asRawPayload(parsedData?.vi) || parsedData;
+    const enSource = asRawPayload(parsedData?.en);
+    const vi = normalizeSummary(viSource, fallbackTitle, options);
+    const en = enSource
+      ? normalizeEnglishSummary(enSource, fallbackTitle, { tags: options?.tags })
+      : undefined;
+    return {
+      ...vi,
+      ...(en && (en.seoTitle || en.description || en.seoDescription) ? { en } : {}),
+    };
+  }
+
+  return normalizeSummary(parsedData, fallbackTitle, options);
 }
 
 function normalizeSummary(
@@ -423,14 +539,93 @@ const BATCH_SYSTEM_PROMPT = `Bạn là chuyên gia Content SEO Bất động s�
 ${COMPACT_SCHEMA_RULES}
 Trả về đúng JSON dạng {"items": [{"id": "<đúng id đầu vào>", "seoTitle": "...", "seoDescription": "...", "description": "...", "highlights": [...]}]} chứa ĐẦY ĐỦ các id đã nhận.`;
 
+const EN_SCHEMA_RULES = `PRIVACY & SAFETY RULES (STRICTLY FORBIDDEN in every field):
+- NO commission / brokerage percentages / agent notes / rebates / discounts.
+- NO internal source codes, phone numbers, Zalo, landlord names, door passcodes, exact house/room numbers.
+
+HIGHLIGHTS RULES (4–5 concise bullets, 4–12 words each):
+- Each bullet must add distinct value; no duplicates or filler.
+- Prioritize real practical features: balcony/natural light, elevator, washer/dryer, motorbike/car/EV parking, fingerprint lock, no live-in landlord, flexible hours, proximity to main roads/lakes/schools.
+
+OUTPUT SCHEMA (4 keys only, natural English for expats in Hanoi, DO NOT fabricate facts):
+{
+  "seoTitle": "[Room Type] for Rent in [Area], [District] — [Size] (50–68 chars, natural English, no repeated district)",
+  "seoDescription": "Concise 2-sentence SEO meta description (~135–160 chars), clean of private info.",
+  "description": "2–3 sentence intro.\\n\\n## Apartment Overview\\n- Area / Layout / Size / Furnishing...\\n\\n## Rent & Utility Fees\\n- Monthly rent & exact fees from source (write 'Free' / 'Included' / 'EVN gov. rate' accurately, never invent).\\n\\n## Location & Connectivity\\n- 2–3 real location strengths.\\n\\n## Why Rent Here?\\n- 3–4 concise bullet points.",
+  "highlights": ["Highlight 1", "Highlight 2", "Highlight 3", "Highlight 4"]
+}`;
+
+const EN_SYSTEM_PROMPT = `You are a Hanoi real estate SEO copywriter (Hanoi Residences). Write crisp, natural, accurate English apartment listings for expats and international tenants.
+
+${EN_SCHEMA_RULES}
+Return ONLY valid JSON with the 4 keys above ("description" must be one single Markdown string).`;
+
+const EN_BATCH_SYSTEM_PROMPT = `You are a Hanoi real estate SEO copywriter (Hanoi Residences). Write crisp, natural, accurate English apartment listings for multiple units in one batch.
+
+${EN_SCHEMA_RULES}
+Return ONLY valid JSON in this format: {"items": [{"id": "<exact input id>", "seoTitle": "...", "seoDescription": "...", "description": "...", "highlights": [...]}]} including EVERY input id.`;
+
+const BOTH_SYSTEM_PROMPT = `Bạn là chuyên gia Content SEO song ngữ Bất động sản Hà Nội (Hanoi Residences). Trong 1 lần trả lời duy nhất, hãy viết cả bản TIẾNG VIỆT (key "vi") và bản TIẾNG ANH tự nhiên cho khách nước ngoài (key "en") từ cùng dữ liệu đầu vào.
+
+BẢO MẬT TUYỆT ĐỐI (CẤM ở cả vi & en): hoa hồng/HH/% môi giới, mã nguồn nội bộ, SĐT/Zalo, tên chủ nhà, pass cửa, số nhà/số phòng cụ thể. KHÔNG bịa thông tin.
+
+${COMPACT_SCHEMA_RULES}
+
+Với "en": viết tiếng Anh tự nhiên cho expat tại Hà Nội, giữ nguyên 4 key (seoTitle, seoDescription, description dùng heading tiếng Anh "## Apartment Overview", "## Rent & Utility Fees", "## Location & Connectivity", "## Why Rent Here?", highlights 4–5 ý ngắn).
+
+Trả về đúng JSON:
+{
+  "vi": {"seoTitle": "...", "seoDescription": "...", "description": "...", "highlights": [...]},
+  "en": {"seoTitle": "...", "seoDescription": "...", "description": "...", "highlights": [...]}
+}`;
+
+const BOTH_BATCH_SYSTEM_PROMPT = `Bạn là chuyên gia Content SEO song ngữ Bất động sản Hà Nội (Hanoi Residences). Viết đồng thời bản TIẾNG VIỆT ("vi") và TIẾNG ANH ("en") cho lô nhiều căn trong 1 request.
+
+BẢO MẬT TUYỆT ĐỐI (CẤM ở cả vi & en): hoa hồng/HH/% môi giới, mã nguồn nội bộ, SĐT/Zalo, tên chủ nhà, pass cửa, số nhà/số phòng cụ thể. KHÔNG bịa thông tin.
+Mỗi căn trong "items" phải giữ đúng "id" đầu vào và gồm cả "vi" lẫn "en", mỗi ngôn ngữ có đúng 4 key (seoTitle, seoDescription, description dạng 1 chuỗi Markdown, highlights 4–5 ý ngắn).
+Trả về đúng JSON: {"items": [{"id": "<exact input id>", "vi": {"seoTitle": "...", "seoDescription": "...", "description": "...", "highlights": [...]}, "en": {"seoTitle": "...", "seoDescription": "...", "description": "...", "highlights": [...]}}]}.`;
+
+function getPromptsForMode(mode: SeoLanguageMode, isBatch: boolean) {
+  if (mode === "en_only") {
+    return {
+      systemPrompt: isBatch ? EN_BATCH_SYSTEM_PROMPT : EN_SYSTEM_PROMPT,
+      singleGeminiMaxTokens: 950,
+      singleGroqMaxTokens: 950,
+      batchGeminiMaxTokens: 2800,
+      batchGroqMaxTokens: 2800,
+    };
+  }
+  if (mode === "both") {
+    return {
+      systemPrompt: isBatch ? BOTH_BATCH_SYSTEM_PROMPT : BOTH_SYSTEM_PROMPT,
+      singleGeminiMaxTokens: 2000,
+      singleGroqMaxTokens: 2000,
+      batchGeminiMaxTokens: 3800,
+      batchGroqMaxTokens: 3600,
+    };
+  }
+  return {
+    systemPrompt: isBatch ? BATCH_SYSTEM_PROMPT : SYSTEM_PROMPT,
+    singleGeminiMaxTokens: 950,
+    singleGroqMaxTokens: 850,
+    batchGeminiMaxTokens: 2600,
+    batchGroqMaxTokens: 2600,
+  };
+}
+
 interface PreparedListing {
+  mode: SeoLanguageMode;
   safeLocation: string;
   activeTags: string[];
   fingerprint: string;
   itemBlock: string;
 }
 
-function prepareListingInput(input: GenerateListingSummaryInput): PreparedListing {
+function prepareListingInput(
+  input: GenerateListingSummaryInput,
+  modeOverride?: SeoLanguageMode,
+): PreparedListing {
+  const mode: SeoLanguageMode = modeOverride || input.mode || "vi_only";
   const formattedPrice =
     input.price > 0
       ? `${(input.price * 1000000).toLocaleString("de-DE")} VNĐ/tháng`
@@ -451,6 +646,30 @@ function prepareListingInput(input: GenerateListingSummaryInput): PreparedListin
     input.district,
   );
   const safeDetails = clipDetails(sanitizeInputForSeoAi(input.detailedInformation), 1600);
+
+  // Khi tạo en_only, ưu tiên dịch từ aiContent tiếng Việt đã làm sạch (tiết kiệm token & tránh lộ PII)
+  const existingViDesc =
+    mode === "en_only" && input.existingVi?.description
+      ? clipDetails(sanitizeInputForSeoAi(input.existingVi.description), 1600)
+      : "";
+  const existingViTitle =
+    mode === "en_only" && input.existingVi?.seoTitle
+      ? stripSensitiveSeoText(input.existingVi.seoTitle)
+      : "";
+  const existingViSeoDesc =
+    mode === "en_only" && input.existingVi?.seoDescription
+      ? stripSensitiveSeoText(input.existingVi.seoDescription)
+      : "";
+  const existingViHighlights =
+    mode === "en_only" && Array.isArray(input.existingVi?.highlights)
+      ? input.existingVi.highlights
+          .map((h) => stripSensitiveSeoText(String(h || "")).trim())
+          .filter(Boolean)
+          .slice(0, 6)
+      : [];
+  const useExistingVi = Boolean(
+    mode === "en_only" && (existingViDesc.length >= 20 || existingViTitle.length >= 10),
+  );
 
   const activeTags = Array.isArray(input.tags) ? [...input.tags].sort() : [];
   const activeTagLabels: string[] = [];
@@ -473,6 +692,7 @@ function prepareListingInput(input: GenerateListingSummaryInput): PreparedListin
   const fingerprint = createHash("sha256")
     .update(
       JSON.stringify({
+        mode,
         categoryLabel,
         roomTypeLabel,
         district: input.district,
@@ -481,7 +701,9 @@ function prepareListingInput(input: GenerateListingSummaryInput): PreparedListin
         area: input.area,
         activeTags,
         structuredFeeLines,
-        safeDetails,
+        source: useExistingVi
+          ? { existingViTitle, existingViSeoDesc, existingViDesc, existingViHighlights }
+          : safeDetails,
         customNote,
       }),
     )
@@ -494,11 +716,14 @@ function prepareListingInput(input: GenerateListingSummaryInput): PreparedListin
       ? `Tag đã hiển thị sẵn (không lặp chung chung): ${activeTagLabels.join(", ")}`
       : "",
     structuredFeeLines.length ? `Chi phí chuẩn: ${structuredFeeLines.join(" | ")}` : "",
-    `Mô tả gốc:\n"""\n${safeDetails || "Căn hộ cho thuê đầy đủ tiện nghi cơ bản."}\n"""`,
+    useExistingVi
+      ? `Bản SEO tiếng Việt đã làm sạch (hãy dịch/biên tập sang tiếng Anh tự nhiên, giữ nguyên mọi số liệu chính xác):\nTitle: ${existingViTitle}\nMeta: ${existingViSeoDesc}\nHighlights: ${existingViHighlights.join(" | ")}\nDescription:\n"""\n${existingViDesc}\n"""`
+      : `Mô tả gốc:\n"""\n${safeDetails || "Căn hộ cho thuê đầy đủ tiện nghi cơ bản."}\n"""`,
     customNote ? `Định hướng thêm: """${customNote}"""` : "",
   ].filter(Boolean);
 
   return {
+    mode,
     safeLocation,
     activeTags,
     fingerprint,
@@ -544,33 +769,68 @@ export async function generateListingSummary(
   input: GenerateListingSummaryInput,
   options?: { useCache?: boolean },
 ): Promise<AiSummaryResponse> {
-  const prepared = prepareListingInput(input);
+  const mode: SeoLanguageMode = input.mode || "vi_only";
+  const prepared = prepareListingInput(input, mode);
   if (options?.useCache) {
     const cached = getCachedSummary(prepared.fingerprint);
     if (cached) return cached;
   }
 
-  const userPrompt = `Chuyển thông tin căn hộ sau thành JSON chuẩn SEO:\n${prepared.itemBlock}`;
+  const promptCfg = getPromptsForMode(mode, false);
+  const userPrompt =
+    mode === "en_only"
+      ? `Convert the following apartment listing into clean SEO English JSON:\n${prepared.itemBlock}`
+      : mode === "both"
+        ? `Chuyển thông tin căn hộ sau thành JSON SEO song ngữ {"vi": ..., "en": ...} trong 1 lần trả lời:\n${prepared.itemBlock}`
+        : `Chuyển thông tin căn hộ sau thành JSON chuẩn SEO:\n${prepared.itemBlock}`;
   const slots = getGroqSlots();
   let lastError: unknown;
 
+  // For bilingual "both", Gemini Flash Lite handles larger JSON output cleanly without OTPM truncation
+  if (mode === "both" && isGeminiAvailable()) {
+    try {
+      const parsed = await callGeminiJson(
+        promptCfg.systemPrompt,
+        userPrompt,
+        promptCfg.singleGeminiMaxTokens,
+      );
+      const result = normalizeByMode(parsed, mode, prepared.safeLocation, {
+        district: input.district,
+        tags: prepared.activeTags,
+      });
+      if (result.description || result.en?.description) {
+        if (options?.useCache) setCachedSummary(prepared.fingerprint, result);
+        return result;
+      }
+    } catch (geminiErr) {
+      lastError = geminiErr;
+    }
+  }
+
   if (slots.length > 0) {
     const MAX_RETRIES = Math.max(4, slots.length * 2);
+    const candidateModels =
+      mode === "both"
+        ? SEO_MODELS.filter((m) => m.id !== "qwen/qwen3.8-27b")
+        : SEO_MODELS;
 
-    for (const model of SEO_MODELS) {
-      let maxCompletionTokens = model.maxCompletionTokens;
+    for (const model of candidateModels) {
+      let maxCompletionTokens =
+        mode === "both"
+          ? Math.max(model.maxCompletionTokens, promptCfg.singleGroqMaxTokens)
+          : model.maxCompletionTokens;
 
       for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
         const estimatedTokens =
-          Math.ceil((SYSTEM_PROMPT.length + userPrompt.length) / 3) +
-          Math.min(maxCompletionTokens, 750);
+          Math.ceil((promptCfg.systemPrompt.length + userPrompt.length) / 3) +
+          Math.min(maxCompletionTokens, mode === "both" ? 1600 : 750);
         const { slot, entry } = await acquireGroqSlot(estimatedTokens);
 
         try {
           const response = await slot.client.chat.completions.create({
             model: model.id,
             messages: [
-              { role: "system", content: SYSTEM_PROMPT },
+              { role: "system", content: promptCfg.systemPrompt },
               { role: "user", content: userPrompt },
             ],
             response_format: { type: "json_object" },
@@ -585,8 +845,9 @@ export async function generateListingSummary(
           }
 
           const content = response.choices[0]?.message?.content || "{}";
-          const result = normalizeSummary(
+          const result = normalizeByMode(
             JSON.parse(content) as RawSummaryPayload,
+            mode,
             prepared.safeLocation,
             {
               district: input.district,
@@ -611,8 +872,8 @@ export async function generateListingSummary(
             errObj.error?.failed_generation || errObj.failed_generation;
           if (failedGeneration) {
             const salvaged = salvageFailedGeneration(failedGeneration);
-            if (salvaged?.seoTitle || salvaged?.description) {
-              const result = normalizeSummary(salvaged, prepared.safeLocation, {
+            if (salvaged?.seoTitle || salvaged?.description || salvaged?.vi || salvaged?.en) {
+              const result = normalizeByMode(salvaged, mode, prepared.safeLocation, {
                 district: input.district,
                 tags: prepared.activeTags,
               });
@@ -659,8 +920,12 @@ export async function generateListingSummary(
   // Fallback sang Gemini Flash Lite nếu Groq hết quota/lỗi hoặc chưa cấu hình GROQ_API_KEY
   if (isGeminiAvailable()) {
     try {
-      const parsed = await callGeminiJson(SYSTEM_PROMPT, userPrompt, 950);
-      const result = normalizeSummary(parsed, prepared.safeLocation, {
+      const parsed = await callGeminiJson(
+        promptCfg.systemPrompt,
+        userPrompt,
+        promptCfg.singleGeminiMaxTokens,
+      );
+      const result = normalizeByMode(parsed, mode, prepared.safeLocation, {
         district: input.district,
         tags: prepared.activeTags,
       });
@@ -685,7 +950,9 @@ const BATCH_PROMPT_SIZE = 3;
 
 async function generateMultiItemChunk(
   chunk: Array<{ item: BatchSummaryItemInput; prepared: PreparedListing }>,
+  mode: SeoLanguageMode,
 ): Promise<Record<string, AiSummaryResponse>> {
+  const promptCfg = getPromptsForMode(mode, true);
   const userPrompt = chunk
     .map(
       ({ item, prepared }, idx) =>
@@ -698,7 +965,11 @@ async function generateMultiItemChunk(
   // 1. Ưu tiên Gemini Flash Lite (nhanh, rẻ, output lớn) nếu có GEMINI_API_KEY
   if (isGeminiAvailable()) {
     try {
-      parsed = await callGeminiJson(BATCH_SYSTEM_PROMPT, userPrompt, 2600);
+      parsed = await callGeminiJson(
+        promptCfg.systemPrompt,
+        userPrompt,
+        promptCfg.batchGeminiMaxTokens,
+      );
     } catch {
       parsed = null;
     }
@@ -707,19 +978,20 @@ async function generateMultiItemChunk(
   // 2. Fallback sang Groq gpt-oss-120b (không gửi batch lên Qwen vì OTPM ~1000)
   if (!parsed && getGroqSlots().length > 0) {
     const estimatedTokens =
-      Math.ceil((BATCH_SYSTEM_PROMPT.length + userPrompt.length) / 3) + 1800;
+      Math.ceil((promptCfg.systemPrompt.length + userPrompt.length) / 3) +
+      (mode === "both" ? 2400 : 1800);
     const { slot, entry } = await acquireGroqSlot(estimatedTokens);
     try {
       const response = await slot.client.chat.completions.create({
         model: "openai/gpt-oss-120b",
         messages: [
-          { role: "system", content: BATCH_SYSTEM_PROMPT },
+          { role: "system", content: promptCfg.systemPrompt },
           { role: "user", content: userPrompt },
         ],
         response_format: { type: "json_object" },
         temperature: 0.5,
         top_p: 0.85,
-        max_completion_tokens: 2600,
+        max_completion_tokens: promptCfg.batchGroqMaxTokens,
         reasoning_effort: "low",
       });
       if (response.usage?.total_tokens) {
@@ -745,12 +1017,22 @@ async function generateMultiItemChunk(
     const id = typeof rawItem?.id === "string" ? rawItem.id : "";
     const entry = byId.get(id);
     if (!entry) continue;
-    if (!rawItem?.seoTitle && !rawItem?.description) continue;
 
-    const normalized = normalizeSummary(rawItem, entry.prepared.safeLocation, {
+    const normalized = normalizeByMode(rawItem, mode, entry.prepared.safeLocation, {
       district: entry.item.district,
       tags: entry.prepared.activeTags,
     });
+    const hasUsefulOutput =
+      mode === "en_only"
+        ? Boolean(normalized.en?.seoTitle || normalized.en?.description)
+        : mode === "both"
+          ? Boolean(
+              (normalized.seoTitle || normalized.description) &&
+                (normalized.en?.seoTitle || normalized.en?.description),
+            )
+          : Boolean(normalized.seoTitle || normalized.description);
+    if (!hasUsefulOutput) continue;
+
     setCachedSummary(entry.prepared.fingerprint, normalized);
     out[id] = normalized;
   }
@@ -760,9 +1042,10 @@ async function generateMultiItemChunk(
 
 export async function generateListingSummariesBatch(
   items: BatchSummaryItemInput[],
-  options?: { useCache?: boolean },
+  options?: { useCache?: boolean; mode?: SeoLanguageMode },
 ): Promise<BatchSummaryResult> {
   const useCache = options?.useCache !== false;
+  const mode: SeoLanguageMode = options?.mode || items[0]?.mode || "vi_only";
   const results: Record<string, AiSummaryResponse> = {};
   const errors: Record<string, string> = {};
 
@@ -775,7 +1058,8 @@ export async function generateListingSummariesBatch(
   >();
 
   for (const item of items) {
-    const prepared = prepareListingInput(item);
+    const itemWithMode: BatchSummaryItemInput = { ...item, mode };
+    const prepared = prepareListingInput(itemWithMode, mode);
     if (useCache) {
       const cached = getCachedSummary(prepared.fingerprint);
       if (cached) {
@@ -788,7 +1072,7 @@ export async function generateListingSummariesBatch(
       existingGroup.ids.push(item.id);
     } else {
       fingerprintGroups.set(prepared.fingerprint, {
-        representative: item,
+        representative: itemWithMode,
         prepared,
         ids: [item.id],
       });
@@ -800,7 +1084,8 @@ export async function generateListingSummariesBatch(
     return { results, errors };
   }
 
-  // Tách riêng nhóm không có customPrompt để gộp batch 3 căn / request
+  // Tách riêng nhóm không có customPrompt để gộp batch (2 căn cho song ngữ, 3 căn cho đơn ngữ)
+  const batchChunkSize = mode === "both" ? 2 : BATCH_PROMPT_SIZE;
   const batchable: typeof uniqueEntries = [];
   const singleOnly: typeof uniqueEntries = [];
   for (const group of uniqueEntries) {
@@ -812,8 +1097,8 @@ export async function generateListingSummariesBatch(
   }
 
   const chunks: Array<typeof uniqueEntries> = [];
-  for (let i = 0; i < batchable.length; i += BATCH_PROMPT_SIZE) {
-    chunks.push(batchable.slice(i, i + BATCH_PROMPT_SIZE));
+  for (let i = 0; i < batchable.length; i += batchChunkSize) {
+    chunks.push(batchable.slice(i, i + batchChunkSize));
   }
   for (const group of singleOnly) {
     chunks.push([group]);
@@ -823,7 +1108,7 @@ export async function generateListingSummariesBatch(
 
   const assignGroupResult = (group: (typeof uniqueEntries)[number], res: AiSummaryResponse) => {
     for (const targetId of group.ids) {
-      results[targetId] = { ...res, highlights: [...res.highlights] };
+      results[targetId] = cloneSummary(res);
     }
   };
 
@@ -838,6 +1123,7 @@ export async function generateListingSummariesBatch(
     if (chunk.length >= 2) {
       const batchOut = await generateMultiItemChunk(
         chunk.map((g) => ({ item: g.representative, prepared: g.prepared })),
+        mode,
       );
       const stillMissing: typeof uniqueEntries = [];
       for (const group of chunk) {

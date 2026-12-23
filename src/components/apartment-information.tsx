@@ -27,6 +27,18 @@ import {
 } from "lucide-react";
 import { extractAmenityChecklist } from "@/lib/apartment-amenities";
 import { getApartmentCategoryMeta, ROOM_TYPES } from "@/lib/constants";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
+import {
+  PUBLIC_UI_COPY,
+  localizeAvailabilityText,
+  localizeCategoryLabel,
+  localizeDistrictName,
+  localizeRoomTypeLabel,
+} from "@/lib/i18n";
+import {
+  buildPublicFeeSummary,
+  formatLeaseTermText,
+} from "@/lib/public-fee-display";
 
 import PdpLocationMap from "@/components/pdp-location-map";
 import { LandlordContact } from "@/components/landlord-contact";
@@ -49,9 +61,29 @@ interface ApartmentInformationProps {
   isCollaborator: boolean;
   isAdmin: boolean;
   isDirector?: boolean;
+  canViewLocationMap?: boolean;
   commissionLabel: string;
   onCopyInternalInfo: () => void;
   onCopyField?: (value: string, label: string) => void;
+}
+
+const KNOWN_HEADINGS_EN: Array<[RegExp, string]> = [
+  [/^(#{1,4}\s*)Thông tin căn hộ\s*$/gim, "$1Apartment details"],
+  [/^(#{1,4}\s*)Chi phí\s*&\s*dịch vụ\s*$/gim, "$1Costs & services"],
+  [/^(#{1,4}\s*)Vị trí\s*&\s*kết nối\s*$/gim, "$1Location & connectivity"],
+  [/^(#{1,4}\s*)Vì sao nên thuê\??\s*$/gim, "$1Why rent this apartment?"],
+  [/^(#{1,4}\s*)Tổng quan căn hộ\s*$/gim, "$1Apartment overview"],
+  [/^(#{1,4}\s*)Điểm nổi bật\s*$/gim, "$1Key highlights"],
+  [/^(#{1,4}\s*)Tiện ích(?:\s*&\s*nội thất)?\s*$/gim, "$1Amenities & furnishings"],
+];
+
+function localizeMarkdownHeadings(text: string, locale: "vi" | "en"): string {
+  if (!text || locale !== "en") return text;
+  let out = text;
+  for (const [re, rep] of KNOWN_HEADINGS_EN) {
+    out = out.replace(re, rep);
+  }
+  return out;
 }
 
 const knownValue = (value?: string | null) => value?.trim() || "Chưa cập nhật";
@@ -70,58 +102,87 @@ export default function ApartmentInformation({
   isCollaborator,
   isAdmin,
   isDirector = false,
+  canViewLocationMap = false,
   commissionLabel,
   onCopyInternalInfo,
   onCopyField,
 }: ApartmentInformationProps) {
   const [adminNotesTab, setAdminNotesTab] = useState<"raw" | "seo">("raw");
   const [feeBreakdownOpen, setFeeBreakdownOpen] = useState(false);
-  const roomType =
+  const { locale, currency } = useLocaleCurrency();
+  const p = PUBLIC_UI_COPY[locale].pdp;
+  const knownValueLocalized = (value?: string | null) =>
+    formatLeaseTermText(value, locale, p.notUpdated);
+
+  const roomType = localizeRoomTypeLabel(
+    apartment.roomType,
     ROOM_TYPES.find((item) => item.value === apartment.roomType)?.label ||
-    apartment.roomType ||
-    "Cần xác nhận";
+      apartment.roomType ||
+      p.confirming,
+    locale,
+  );
   const district = apartment.district?.trim();
+  const displayDistrict = district ? localizeDistrictName(district, locale) : "";
   const area =
     Number.isFinite(apartment.area) && apartment.area > 0
       ? `${apartment.area} m²`
-      : "Cần xác nhận";
-  const location = district ? `${district}, Hà Nội` : "Hà Nội";
-  const description = stripSensitiveSeoText(
-    apartment.aiContent?.description?.trim() || apartment.details?.trim(),
-  );
-  const introduction = `Căn ${roomType.toLowerCase()} tại ${location}${area !== "Cần xác nhận" ? `, diện tích ${area}` : ""}. Giá thuê ${formattedPrice}/tháng.`;
+      : p.confirming;
+  const location = displayDistrict ? `${displayDistrict}, ${p.hanoi}` : p.hanoi;
 
-  const uniqueHighlights = dedupeApartmentHighlights(
-    apartment.aiContent?.highlights,
-    {
-      tags: apartment.tags,
-      includeTagLabels: true,
-    },
+  const hasEnDescription = Boolean(
+    locale === "en" && apartment.aiContent?.en?.description?.trim(),
   );
+  const rawDescription = stripSensitiveSeoText(
+    hasEnDescription
+      ? apartment.aiContent?.en?.description?.trim()
+      : apartment.aiContent?.description?.trim() || apartment.details?.trim(),
+  );
+  const description = localizeMarkdownHeadings(rawDescription, locale);
+  const introduction =
+    locale === "en"
+      ? `${roomType} in ${location}${area !== p.confirming ? `, ${area}` : ""}. Monthly rent ${formattedPrice}${p.perMonth}.`
+      : `Căn ${roomType.toLowerCase()} tại ${location}${area !== p.confirming ? `, diện tích ${area}` : ""}. Giá thuê ${formattedPrice}${p.perMonth}.`;
+  const showEnFallbackNotice =
+    !isCollaborator && locale === "en" && !hasEnDescription && Boolean(description);
+
+  const sourceHighlights =
+    locale === "en" && apartment.aiContent?.en?.highlights?.length
+      ? apartment.aiContent.en.highlights
+      : apartment.aiContent?.highlights;
+
+  const uniqueHighlights = dedupeApartmentHighlights(sourceHighlights, {
+    tags: apartment.tags,
+    includeTagLabels: locale !== "en",
+  });
 
   const categoryMeta = getApartmentCategoryMeta(apartment.category);
+  const categoryLabel = localizeCategoryLabel(
+    apartment.category,
+    categoryMeta.shortLabel,
+    locale,
+  );
   const amenityChecklist = extractAmenityChecklist(apartment);
 
   const facts = [
-    { label: "Diện tích", value: area, icon: Maximize, isCode: false },
-    { label: "Loại phòng", value: roomType, icon: LayoutGrid, isCode: false },
-    { label: "Hạng mục", value: categoryMeta.shortLabel, icon: Home, isCode: false },
-    { label: "Khu vực", value: district || "Hà Nội", icon: MapPin, isCode: false },
+    { label: p.areaLabel, value: area, icon: Maximize, isCode: false },
+    { label: p.roomTypeLabel, value: roomType, icon: LayoutGrid, isCode: false },
+    { label: p.categoryLabel, value: categoryLabel, icon: Home, isCode: false },
+    { label: p.districtLabel, value: displayDistrict || p.hanoi, icon: MapPin, isCode: false },
     {
-      label: "Đặt cọc",
-      value: apartment.deposit?.trim() || "Thỏa thuận",
+      label: p.depositLabel,
+      value: formatLeaseTermText(apartment.deposit, locale, p.negotiable),
       icon: ShieldCheck,
       isCode: false,
     },
     isAdmin
       ? {
-          label: "Hợp đồng",
-          value: apartment.minimumLease?.trim() || "Thỏa thuận",
+          label: p.minLeaseLabel,
+          value: formatLeaseTermText(apartment.minimumLease, locale, p.negotiable),
           icon: CalendarClock,
           isCode: false,
         }
       : {
-          label: isCollaborator ? "Mã nguồn" : "Mã căn",
+          label: isCollaborator ? p.internalCodeLabel : p.codeLabel,
           value: displayCode,
           icon: Hash,
           isCode: true,
@@ -129,29 +190,31 @@ export default function ApartmentInformation({
   ];
 
   const terms = [
-    { label: "Tiền đặt cọc", value: apartment.deposit, icon: ShieldCheck },
+    { label: p.depositLabel, value: apartment.deposit, icon: ShieldCheck },
     {
-      label: "Thời hạn tối thiểu",
+      label: p.minLeaseLabel,
       value: apartment.minimumLease,
       icon: CalendarClock,
     },
   ] as const;
 
+  const feeSummary = buildPublicFeeSummary(apartment, locale, currency);
+
   const quickNav = isCollaborator
     ? [
-        { href: "#tong-quan", label: "Tổng quan" },
+        { href: "#tong-quan", label: p.quickNavOverview },
         ...(uniqueHighlights.length > 0
-          ? [{ href: "#diem-noi-bat", label: "Điểm nổi bật" }]
+          ? [{ href: "#diem-noi-bat", label: p.quickNavHighlights }]
           : []),
-        ...(SHOW_LOCATION_SECTION ? [{ href: "#vi-tri", label: "Vị trí" }] : []),
+        ...(SHOW_LOCATION_SECTION ? [{ href: "#vi-tri", label: locale === "en" ? "Location" : "Vị trí" }] : []),
       ]
     : [
-        { href: "#chi-phi", label: "Điều kiện thuê" },
+        { href: "#chi-phi", label: p.quickNavTerms },
         ...(uniqueHighlights.length > 0
-          ? [{ href: "#diem-noi-bat", label: "Điểm nổi bật" }]
+          ? [{ href: "#diem-noi-bat", label: p.quickNavHighlights }]
           : []),
-        { href: "#tong-quan", label: "Tổng quan" },
-        ...(SHOW_LOCATION_SECTION ? [{ href: "#vi-tri", label: "Vị trí" }] : []),
+        { href: "#tong-quan", label: p.quickNavOverview },
+        ...(SHOW_LOCATION_SECTION ? [{ href: "#vi-tri", label: locale === "en" ? "Location" : "Vị trí" }] : []),
       ];
 
   const resolvedInternalCode =
@@ -394,20 +457,20 @@ export default function ApartmentInformation({
       className="scroll-mt-28 border-b border-stone-200 pb-8 md:pb-10"
     >
       <p className="mb-2 text-xs font-semibold uppercase tracking-[0.18em] text-[#9b8052]">
-        Không gian sống
+        {locale === "en" ? "Living space" : "Không gian sống"}
       </p>
       <h2
         id="tong-quan-title"
         className="mb-4 font-airbnb text-2xl font-semibold tracking-tight text-stone-900 md:text-[28px]"
       >
-        Tổng quan căn hộ
+        {p.overviewTitle}
       </h2>
       <p className="mb-5 max-w-2xl text-[15px] leading-7 text-stone-600 md:text-base">
         {introduction}
       </p>
       {apartment.design?.trim() && (
         <p className="mb-5 text-sm leading-6 text-stone-700">
-          <strong>Thiết kế:</strong> {apartment.design}
+          <strong>{locale === "en" ? "Design:" : "Thiết kế:"}</strong> {apartment.design}
         </p>
       )}
       {isCollaborator ? (
@@ -436,11 +499,18 @@ export default function ApartmentInformation({
         </div>
       ) : (
         <div className="prose prose-stone max-w-none text-[15px] leading-7 prose-p:leading-7 prose-headings:font-body prose-headings:font-bold prose-headings:tracking-tight prose-headings:text-stone-900 prose-h1:text-lg prose-h1:mt-6 prose-h1:mb-3 prose-h2:text-base prose-h2:mt-5 prose-h2:mb-2.5 prose-h3:text-[15px] prose-h3:mt-4 prose-h3:mb-2 prose-li:my-1 md:text-base">
+          {showEnFallbackNotice && (
+            <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2 text-xs font-medium text-amber-900 not-prose">
+              {p.enFallbackNotice}
+            </p>
+          )}
           {description ? (
             <ReactMarkdown>{description}</ReactMarkdown>
           ) : (
             <p>
-              Thông tin mô tả đang được cập nhật. Vui lòng liên hệ để được tư vấn.
+              {locale === "en"
+                ? "Description is being updated. Please contact us for details."
+                : "Thông tin mô tả đang được cập nhật. Vui lòng liên hệ để được tư vấn."}
             </p>
           )}
         </div>
@@ -455,13 +525,13 @@ export default function ApartmentInformation({
       className="scroll-mt-28 border-b border-stone-200 pb-8 md:pb-10"
     >
       <p className="mb-2 text-xs font-semibold uppercase tracking-[0.18em] text-[#9b8052]">
-        Điều đáng chú ý
+        {locale === "en" ? "Worth noting" : "Điều đáng chú ý"}
       </p>
       <h2
         id="diem-noi-bat-title"
         className="mb-5 font-airbnb text-2xl font-semibold tracking-tight text-stone-900 md:text-[28px]"
       >
-        Điểm nổi bật &amp; Tiện ích
+        {p.highlightsTitle}
       </h2>
       <ul className="grid gap-3 sm:grid-cols-2">
         {uniqueHighlights.map((highlight) => (
@@ -512,38 +582,31 @@ export default function ApartmentInformation({
   const utilityRows = [
     {
       key: "electricity",
-      label: "Giá điện",
-      value:
-        apartment.pricingBreakdown?.electricity?.display ||
-        apartment.electricityFee?.trim() ||
-        "",
+      label: feeSummary.coreRows[0].label,
+      value: feeSummary.coreRows[0].hasValue ? feeSummary.coreRows[0].value : "",
       icon: Zap,
     },
     {
       key: "water",
-      label: "Giá nước",
-      value:
-        apartment.pricingBreakdown?.water?.display ||
-        apartment.waterFee?.trim() ||
-        "",
+      label: feeSummary.coreRows[1].label,
+      value: feeSummary.coreRows[1].hasValue ? feeSummary.coreRows[1].value : "",
       icon: Droplets,
     },
     {
       key: "serviceFee",
-      label: "Phí dịch vụ / Phụ phí",
-      value: servicePrimaryDisplay,
+      label: feeSummary.coreRows[3].label,
+      value: feeSummary.coreRows[3].hasValue ? feeSummary.coreRows[3].value : "",
       icon: ReceiptText,
     },
     {
       key: "wifi",
-      label: "Wifi / Internet",
-      value:
-        apartment.pricingBreakdown?.wifi?.display ||
-        apartment.internetFee?.trim() ||
-        "",
+      label: feeSummary.coreRows[2].label,
+      value: feeSummary.coreRows[2].hasValue ? feeSummary.coreRows[2].value : "",
       icon: Wifi,
     },
   ];
+  const localizedExtraItems = feeSummary.extraItems;
+  const localizedDetailCount = localizedExtraItems.length;
 
   const pricingSection = !isCollaborator && (
     <section
@@ -552,7 +615,7 @@ export default function ApartmentInformation({
       className="scroll-mt-28 border-b border-stone-200 pb-8 md:pb-10"
     >
       <p className="mb-2 text-xs font-semibold uppercase tracking-[0.18em] text-[#9b8052]">
-        Minh bạch hợp đồng
+        {locale === "en" ? "Transparent pricing" : "Minh bạch hợp đồng"}
       </p>
       <div className="mb-5 flex flex-wrap items-end justify-between gap-2">
         <div>
@@ -560,10 +623,10 @@ export default function ApartmentInformation({
             id="chi-phi-title"
             className="font-airbnb text-2xl font-semibold tracking-tight text-stone-900 md:text-[28px]"
           >
-            Giá thuê &amp; điều kiện hợp đồng
+            {p.pricingTitle}
           </h2>
           <p className="mt-1 text-sm leading-6 text-stone-600">
-            Chi tiết điện, nước &amp; dịch vụ tòa nhà được nêu trong phần Tổng quan căn hộ và xác nhận lại trực tiếp trước khi đặt cọc.
+            {p.pricingSubtitle}
           </p>
         </div>
       </div>
@@ -572,18 +635,18 @@ export default function ApartmentInformation({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-200 bg-[#faf7f0] px-5 py-5 md:px-6">
           <div>
             <span className="text-xs font-semibold uppercase tracking-wider text-stone-500">
-              Giá thuê cơ bản / tháng
+              {p.baseRentLabel}
             </span>
             <div className="mt-0.5 flex items-baseline gap-1.5">
               <strong className="text-2xl font-bold tracking-tight text-stone-900 md:text-[26px]">
                 {formattedPrice}
               </strong>
-              <span className="text-sm text-stone-500">/tháng</span>
+              <span className="text-sm text-stone-500">{p.perMonth}</span>
             </div>
           </div>
           <div className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-white px-3.5 py-2 text-xs font-semibold text-emerald-800 shadow-2xs">
             <Sparkles aria-hidden="true" className="h-3.5 w-3.5 text-emerald-600" />
-            Không thu phí môi giới khách thuê
+            {p.zeroBrokerBadge}
           </div>
         </div>
 
@@ -598,28 +661,39 @@ export default function ApartmentInformation({
                 {label}
               </dt>
               <dd className="max-w-[55%] text-right font-semibold text-stone-900">
-                {knownValue(value)}
+                {knownValueLocalized(value)}
               </dd>
             </div>
           ))}
           <div className="flex items-start justify-between gap-4 py-3 text-sm">
             <dt className="flex shrink-0 items-center gap-2 text-stone-600">
               <BadgeCheck aria-hidden="true" className="h-4 w-4 text-emerald-600" />
-              Phí tư vấn &amp; dẫn xem
+              {p.consultingFeeLabel}
             </dt>
             <dd className="text-right font-semibold text-emerald-700">
-              Miễn phí (0đ)
+              {locale === "en"
+                ? currency === "USD"
+                  ? "Free ($0)"
+                  : "Free"
+                : p.consultingFeeValue}
             </dd>
           </div>
           <div className="flex items-start justify-between gap-4 py-3 text-sm">
             <dt className="flex shrink-0 items-center gap-2 text-stone-600">
               <Clock aria-hidden="true" className="h-4 w-4 text-[#9b8052]" />
-              Tình trạng phòng
+              {p.statusLabel}
             </dt>
             <dd className="text-right font-semibold text-stone-900">
-              {availability.state === "available" && availability.checkedDate
-                ? `${availability.label} (${availability.checkedDate})`
-                : availability.label}
+              {(() => {
+                const availLabel = localizeAvailabilityText(
+                  availability.state,
+                  availability.label,
+                  locale,
+                );
+                return availability.state === "available" && availability.checkedDate
+                  ? `${availLabel} (${availability.checkedDate})`
+                  : availLabel;
+              })()}
             </dd>
           </div>
         </dl>
@@ -627,7 +701,7 @@ export default function ApartmentInformation({
         {hasUtilityFees && (
           <div className="border-t border-stone-200 px-5 py-4 md:px-6">
             <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-[#2D4A3E]">
-              Chi phí sinh hoạt thực tế
+              {p.feesTitle}
             </p>
             <div className="divide-y divide-stone-100">
               {utilityRows.map(({ key, label, value, icon: Icon }) => (
@@ -641,21 +715,22 @@ export default function ApartmentInformation({
                       <span className="truncate">{label}</span>
                       {key === "serviceFee" && serviceOtherUnitCount > 0 && (
                         <span className="hidden shrink-0 rounded-full border border-[#CDA533]/50 bg-[#FAF7F0] px-2 py-0 text-[11px] font-semibold text-[#8A6D1B] sm:inline-flex">
-                          + {serviceOtherUnitCount} phụ phí khác
+                          + {serviceOtherUnitCount}{" "}
+                          {locale === "en" ? "other fees" : "phụ phí khác"}
                         </span>
                       )}
                     </span>
                     <div className="flex shrink-0 items-center gap-2 text-right">
                       <span className="font-semibold tabular-nums text-stone-900">
-                        {value || "Theo thỏa thuận"}
+                        {value || p.negotiable}
                       </span>
-                      {key === "serviceFee" && serviceDetailCount > 0 && (
+                      {key === "serviceFee" && localizedDetailCount > 0 && (
                         <button
                           type="button"
                           onClick={() => setFeeBreakdownOpen((prev) => !prev)}
                           className="inline-flex items-center gap-0.5 text-xs font-semibold text-[#2D4A3E] hover:underline"
                         >
-                          Chi tiết ({serviceDetailCount})
+                          {p.feeDetails} ({localizedDetailCount})
                           <ChevronDown
                             className={`h-3.5 w-3.5 transition-transform duration-200 ${
                               feeBreakdownOpen ? "rotate-180" : ""
@@ -669,30 +744,27 @@ export default function ApartmentInformation({
                   {key === "serviceFee" && serviceOtherUnitCount > 0 && (
                     <div className="mt-1 sm:hidden">
                       <span className="inline-flex rounded-full border border-[#CDA533]/50 bg-[#FAF7F0] px-2 py-0 text-[11px] font-semibold text-[#8A6D1B]">
-                        + {serviceOtherUnitCount} phụ phí khác
+                        + {serviceOtherUnitCount}{" "}
+                        {locale === "en" ? "other fees" : "phụ phí khác"}
                       </span>
                     </div>
                   )}
 
                   {key === "serviceFee" &&
                     feeBreakdownOpen &&
-                    serviceDetailCount > 0 && (
+                    localizedDetailCount > 0 && (
                       <ul className="mt-2.5 space-y-1.5 rounded-xl border border-[#D4E2DC]/80 bg-[#F9FBFA] px-3.5 py-2.5 text-xs text-stone-700">
-                        {serviceBreakdownItems.length > 0
-                          ? serviceBreakdownItems.map((item, idx) => (
-                              <li
-                                key={`${item.label}-${idx}`}
-                                className="flex items-center justify-between gap-3"
-                              >
-                                <span className="truncate">{item.label}</span>
-                                <span className="shrink-0 font-semibold tabular-nums text-stone-900">
-                                  {item.display}
-                                </span>
-                              </li>
-                            ))
-                          : legacyServiceLines.map((line, idx) => (
-                              <li key={`${line}-${idx}`}>{line}</li>
-                            ))}
+                        {localizedExtraItems.map((item, idx) => (
+                          <li
+                            key={`${item.label}-${idx}`}
+                            className="flex items-center justify-between gap-3"
+                          >
+                            <span className="truncate">{item.label}</span>
+                            <span className="shrink-0 font-semibold tabular-nums text-stone-900">
+                              {item.display}
+                            </span>
+                          </li>
+                        ))}
                       </ul>
                     )}
                 </div>
@@ -835,27 +907,37 @@ export default function ApartmentInformation({
           {highlightsSection}
           {overviewSection}
 
-          {/* Bản đồ ước lượng bán kính 200m (ẩn số nhà) + POI thực */}
-          <PdpLocationMap apartment={apartment} />
+          {/* Bản đồ ước lượng bán kính 200m (ẩn số nhà) + POI thực — tạm ẩn với public qua PUBLIC_MAP_ENABLED */}
+          {canViewLocationMap && <PdpLocationMap apartment={apartment} />}
 
           {/* Thẻ quy trình thuê 4 bước gọn gàng */}
           <section className="rounded-2xl border border-[#CDA533]/35 bg-[#F7F8F5] p-5">
             <h2 className="font-headline text-lg font-bold text-[#1E332A]">
-              Quy trình xem nhà &amp; ký hợp đồng 4 bước
+              {locale === "en"
+                ? "4-step viewing & lease process"
+                : "Quy trình xem nhà & ký hợp đồng 4 bước"}
             </h2>
             <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-4">
-              {[
-                { n: "01", t: "Chốt lịch xem miễn phí" },
-                { n: "02", t: "Khảo sát thực tế & PCCC cơ bản" },
-                { n: "03", t: "Đối chiếu bảng chi phí VND" },
-                { n: "04", t: "Ký trực tiếp & hỗ trợ tạm trú" },
-              ].map((step) => (
+              {(locale === "en"
+                ? [
+                    { n: "01", t: "Book a free viewing" },
+                    { n: "02", t: "On-site tour & basic fire safety check" },
+                    { n: "03", t: "Review transparent VND fee sheet" },
+                    { n: "04", t: "Sign directly & residency registration support" },
+                  ]
+                : [
+                    { n: "01", t: "Chốt lịch xem miễn phí" },
+                    { n: "02", t: "Khảo sát thực tế & PCCC cơ bản" },
+                    { n: "03", t: "Đối chiếu bảng chi phí VND" },
+                    { n: "04", t: "Ký trực tiếp & hỗ trợ tạm trú" },
+                  ]
+              ).map((step) => (
                 <div
                   key={step.n}
                   className="rounded-xl border border-stone-200/80 bg-white px-3.5 py-3"
                 >
                   <span className="text-xs font-bold text-[#B89124] tabular-nums">
-                    Bước {step.n}
+                    {locale === "en" ? `Step ${step.n}` : `Bước ${step.n}`}
                   </span>
                   <p className="mt-1 text-sm font-semibold text-[#1E332A]">
                     {step.t}

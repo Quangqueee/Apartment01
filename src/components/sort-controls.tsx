@@ -11,6 +11,14 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { SORT_OPTIONS } from "@/lib/constants";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
+
+const SORT_LABELS_EN: Record<string, string> = {
+  newest: "Newest",
+  available: "Earliest available",
+  "price-asc": "Price: Low to High",
+  "price-desc": "Price: High to Low",
+};
 
 function SortControlsFallback() {
   return (
@@ -22,6 +30,8 @@ function SortControlsInner() {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const { locale } = useLocaleCurrency();
+  const isEn = locale === "en";
 
   const [isMounted, setIsMounted] = useState(false);
 
@@ -57,7 +67,7 @@ function SortControlsInner() {
     <Select value={currentSort} onValueChange={handleSortChange}>
       <SelectTrigger
         id="sort-by"
-        aria-label="Sắp xếp kết quả"
+        aria-label={isEn ? "Sort results" : "Sắp xếp kết quả"}
         className="h-10 w-auto min-w-[205px] gap-2 rounded-full border-stone-200/90 bg-white px-4 text-sm text-stone-800 shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-colors hover:border-stone-300 hover:bg-stone-50/70 focus:ring-[#1B3A2F]/20"
       >
         <div className="flex items-center gap-1.5 truncate">
@@ -65,9 +75,9 @@ function SortControlsInner() {
             aria-hidden="true"
             className="h-3.5 w-3.5 shrink-0 text-stone-500"
           />
-          <span className="text-stone-500">Sắp xếp:</span>
+          <span className="text-stone-500">{isEn ? "Sort:" : "Sắp xếp:"}</span>
           <span className="truncate font-semibold text-stone-900">
-            <SelectValue placeholder="Mới nhất" />
+            <SelectValue placeholder={isEn ? "Newest" : "Mới nhất"} />
           </span>
         </div>
       </SelectTrigger>
@@ -77,7 +87,7 @@ function SortControlsInner() {
       >
         {SORT_OPTIONS.map((opt) => (
           <SelectItem key={opt.value} value={opt.value}>
-            {opt.label}
+            {isEn ? SORT_LABELS_EN[opt.value] || opt.label : opt.label}
           </SelectItem>
         ))}
       </SelectContent>

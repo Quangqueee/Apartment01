@@ -1,37 +1,76 @@
-import { Camera, ShieldCheck, ReceiptText, CalendarCheck2 } from "lucide-react";
+"use client";
 
-const VERIFICATION_STEPS = [
-  {
-    number: "01",
-    title: "Khảo sát thực tế",
-    description:
-      "Đội ngũ khảo sát thực tế không gian, ánh sáng và tình trạng nội thất theo nguồn tin từ chủ nhà, cập nhật lại khi có thay đổi.",
-    icon: Camera,
-  },
-  {
-    number: "02",
-    title: "Ghi nhận hiện trạng PCCC cơ bản",
-    description:
-      "Ưu tiên giới thiệu các tòa nhà có trang bị cơ bản như bình chữa cháy, lối thoát hiểm và hỗ trợ khách thuê đối chiếu thông tin với chủ nhà trước khi ký hợp đồng.",
-    icon: ShieldCheck,
-  },
-  {
-    number: "03",
-    title: "Minh bạch giá thuê & phụ phí",
-    description:
-      "Niêm yết giá theo đồng Việt Nam tròn và công khai điện, nước, mạng, phí dịch vụ ngay khi có dữ liệu từ chủ nhà.",
-    icon: ReceiptText,
-  },
-  {
-    number: "04",
-    title: "Xác nhận tình trạng trống định kỳ",
-    description:
-      "Cập nhật ngày trống thực tế và rà soát lại thông tin trước mỗi lịch hẹn để khách không mất thời gian xem căn đã thuê.",
-    icon: CalendarCheck2,
-  },
-] as const;
+import { Camera, ShieldCheck, ReceiptText, CalendarCheck2 } from "lucide-react";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
+
+const VERIFICATION_STEPS = {
+  vi: [
+    {
+      number: "01",
+      title: "Khảo sát thực tế",
+      description:
+        "Đội ngũ khảo sát thực tế không gian, ánh sáng và tình trạng nội thất theo nguồn tin từ chủ nhà, cập nhật lại khi có thay đổi.",
+      icon: Camera,
+    },
+    {
+      number: "02",
+      title: "Ghi nhận hiện trạng PCCC cơ bản",
+      description:
+        "Ưu tiên giới thiệu các tòa nhà có trang bị cơ bản như bình chữa cháy, lối thoát hiểm và hỗ trợ khách thuê đối chiếu thông tin với chủ nhà trước khi ký hợp đồng.",
+      icon: ShieldCheck,
+    },
+    {
+      number: "03",
+      title: "Minh bạch giá thuê & phụ phí",
+      description:
+        "Niêm yết giá theo đồng Việt Nam tròn và công khai điện, nước, mạng, phí dịch vụ ngay khi có dữ liệu từ chủ nhà.",
+      icon: ReceiptText,
+    },
+    {
+      number: "04",
+      title: "Xác nhận tình trạng trống định kỳ",
+      description:
+        "Cập nhật ngày trống thực tế và rà soát lại thông tin trước mỗi lịch hẹn để khách không mất thời gian xem căn đã thuê.",
+      icon: CalendarCheck2,
+    },
+  ],
+  en: [
+    {
+      number: "01",
+      title: "On-site inspection",
+      description:
+        "Our team checks layout, natural light, and furnishing condition from landlord sources and updates listings whenever details change.",
+      icon: Camera,
+    },
+    {
+      number: "02",
+      title: "Basic fire safety check",
+      description:
+        "We prioritize buildings with basic extinguishers and exit routes, and help tenants verify safety details with landlords before signing.",
+      icon: ShieldCheck,
+    },
+    {
+      number: "03",
+      title: "Transparent rent & fees",
+      description:
+        "Rent is clearly listed in VND (with optional USD estimate) alongside electricity, water, internet, and service fees whenever available.",
+      icon: ReceiptText,
+    },
+    {
+      number: "04",
+      title: "Regular availability checks",
+      description:
+        "Move-in dates and unit status are reconfirmed before every viewing so you never waste time visiting an already rented apartment.",
+      icon: CalendarCheck2,
+    },
+  ],
+} as const;
 
 export default function HomeVerificationSection() {
+  const { locale } = useLocaleCurrency();
+  const isEn = locale === "en";
+  const steps = VERIFICATION_STEPS[locale];
+
   return (
     <section
       aria-labelledby="verification-heading"
@@ -40,22 +79,25 @@ export default function HomeVerificationSection() {
       <div className="container mx-auto px-4 md:px-6">
         <div className="mx-auto mb-8 max-w-2xl text-center lg:mb-10">
           <p className="text-xs font-bold uppercase tracking-wider text-[#B89124]">
-            Tiêu chuẩn Hanoi Residences
+            {isEn ? "Hanoi Residences Standard" : "Tiêu chuẩn Hanoi Residences"}
           </p>
           <h2
             id="verification-heading"
             className="mt-1.5 font-headline text-2xl font-bold tracking-tight text-[#1E332A] md:text-3xl"
           >
-            Quy trình 4 bước chọn lọc &amp; khảo sát căn hộ
+            {isEn
+              ? "Our 4-step apartment screening process"
+              : "Quy trình 4 bước chọn lọc & khảo sát căn hộ"}
           </h2>
           <p className="mt-2 text-sm leading-relaxed text-stone-600">
-            Chúng tôi chọn lọc kỹ từng căn hộ trước khi giới thiệu để bạn yên
-            tâm về hình ảnh, chi phí và điều kiện sinh hoạt an toàn.
+            {isEn
+              ? "Every listing is carefully screened before we recommend it, giving you peace of mind on photos, costs, and everyday living conditions."
+              : "Chúng tôi chọn lọc kỹ từng căn hộ trước khi giới thiệu để bạn yên tâm về hình ảnh, chi phí và điều kiện sinh hoạt an toàn."}
           </p>
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 lg:gap-5">
-          {VERIFICATION_STEPS.map((step) => {
+          {steps.map((step) => {
             const Icon = step.icon;
             return (
               <div

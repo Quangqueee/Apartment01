@@ -887,8 +887,33 @@ export async function listUnmigratedAiApartmentsClient() {
   }
 }
 
-function sanitizeClientAiContent(aiContent: AiContent, now: Timestamp) {
+function sanitizeClientAiEnContent(
+  en: NonNullable<AiContent["en"]>,
+  now: Timestamp,
+) {
+  const seoTitle = stripSensitiveSeoText(
+    maskPublicAddressInText(en.seoTitle || ""),
+  );
+  const seoDescription = stripSensitiveSeoText(
+    maskPublicAddressInText(en.seoDescription || ""),
+  );
+  const description = stripSensitiveSeoText(
+    maskPublicAddressInMultilineText(en.description || ""),
+  );
+  const highlights = dedupeApartmentHighlights(en.highlights || [], {
+    includeTagLabels: false,
+  });
   return {
+    seoTitle,
+    seoDescription,
+    description,
+    highlights,
+    updatedAt: now,
+  };
+}
+
+function sanitizeClientAiContent(aiContent: AiContent, now: Timestamp) {
+  const base: Record<string, unknown> = {
     seoTitle: cleanSeoTitle(maskPublicAddressInText(aiContent.seoTitle || "")),
     seoDescription: stripSensitiveSeoText(
       maskPublicAddressInText(aiContent.seoDescription || ""),
@@ -901,29 +926,147 @@ function sanitizeClientAiContent(aiContent: AiContent, now: Timestamp) {
     }),
     updatedAt: now,
   };
+  if (aiContent.en) {
+    const cleanEn = sanitizeClientAiEnContent(aiContent.en, now);
+    if (
+      cleanEn.seoTitle ||
+      cleanEn.seoDescription ||
+      cleanEn.description ||
+      cleanEn.highlights.length > 0
+    ) {
+      base.en = cleanEn;
+    }
+  }
+  return base;
 }
 
-export async function applyAiMigrationClient(
-  apartmentId: string,
-  aiContent: AiContent,
-  clearLegacyRoot = false,
-) {
-  try {
-    const now = Timestamp.now();
-    const payload: Record<string, unknown> = {
-      aiContent: sanitizeClientAiContent(aiContent, now),
+export interface SeoAuditApartmentEntry {
+  id: string;
+  publicNumber: number | null;
+  hasVi: boolean;
+  hasEn: boolean;
+  hasLegacyRoot: boolean;
+  missingVi: boolean;
+  missingEn: boolean;
+  missingBoth: boolean;
+  aptData: Record<string, unknown> & {
+    title: string;
+    roomType: string;
+    district: string;
+    address: string;
+    price: number;
+    area: number;
+    detailedInformation: string;
+    category?: string;
+    tags?: string[];
+    electricityFee?: string;
+    waterFee?: string;
+    internetFee?: string;
+    serviceFees?: string;
+    deposit?: string;
+    minimumLease?: string;
+    existingVi?: {
+      seoTitle?: string;
+      seoDescription?: string;
+      description?: string;
+      highlights?: string[];
     };
-    if (clearLegacyRoot) {
-      payload.listingSummary = deleteField();
-      payload.seoTitle = deleteField();
-      payload.seoDescription = deleteField();
-      payload.highlights = deleteField();
+  };
+}
+
+export async function listSeoAuditApartmentsClient(): Promise<
+  | {
+      success: true;
+      total: number;
+      items: SeoAuditApartmentEntry[];
+      counts: { missingVi: number; missingEn: number; missingBoth: number; legacy: number };
     }
-    await updateDoc(doc(db, "apartments", apartmentId), payload);
-    return { success: true as const };
+  | { error: string }
+> {
+  try {
+    const snapshot = await getDocs(collection(db, "apartments"));
+    const items: SeoAuditApartmentEntry[] = [];
+    let missingViCount = 0;
+    let missingEnCount = 0;
+    let missingBothCount = 0;
+    let legacyCount = 0;
+
+    for (const docSnap of snapshot.docs) {
+      const rawData = docSnap.data();
+      const ai = (rawData.aiContent || {}) as AiContent;
+      const hasVi = Boolean(ai.description && ai.description.trim().length > 0);
+      const hasEn = Boolean(
+        ai.en &&
+          ((ai.en.description && ai.en.description.trim().length > 0) ||
+            (ai.en.seoTitle && ai.en.seoTitle.trim().length > 0)),
+      );
+      const hasLegacyRoot = Boolean(
+        rawData.listingSummary || rawData.seoTitle || rawData.seoDescription,
+      );
+      const missingVi = !hasVi || hasLegacyRoot;
+      const missingEn = !hasEn;
+      const missingBoth = !hasVi && !hasEn;
+
+      if (missingVi) missingViCount += 1;
+      if (missingEn) missingEnCount += 1;
+      if (missingBoth) missingBothCount += 1;
+      if (hasLegacyRoot) legacyCount += 1;
+
+      const merged = toApartment(docSnap);
+      const existingVi = hasVi
+        ? {
+            seoTitle: ai.seoTitle || "",
+            seoDescription: ai.seoDescription || "",
+            description: ai.description || "",
+            highlights: Array.isArray(ai.highlights) ? ai.highlights : [],
+          }
+        : undefined;
+
+      items.push({
+        id: docSnap.id,
+        publicNumber: typeof merged.publicNumber === "number" ? merged.publicNumber : null,
+        hasVi,
+        hasEn,
+        hasLegacyRoot,
+        missingVi,
+        missingEn,
+        missingBoth,
+        aptData: {
+          ...rawData,
+          title: merged.title || "Căn hộ cho thuê",
+          roomType: merged.roomType || "studio",
+          district: merged.district || "Hà Nội",
+          address: merged.address || "",
+          price: Number(merged.price) || 0,
+          area: Number(merged.area) || 0,
+          detailedInformation: merged.details || "",
+          category: merged.category,
+          tags: Array.isArray(merged.tags) ? merged.tags : [],
+          electricityFee: merged.electricityFee,
+          waterFee: merged.waterFee,
+          internetFee: merged.internetFee,
+          serviceFees: merged.serviceFees,
+          deposit: merged.deposit,
+          minimumLease: merged.minimumLease,
+          ...(existingVi ? { existingVi } : {}),
+        },
+      });
+    }
+
+    return {
+      success: true,
+      total: snapshot.docs.length,
+      items,
+      counts: {
+        missingVi: missingViCount,
+        missingEn: missingEnCount,
+        missingBoth: missingBothCount,
+        legacy: legacyCount,
+      },
+    };
   } catch (error) {
-    console.error("applyAiMigrationClient:", error);
-    return { error: "Không ghi được nội dung AI." };
+    console.error("listSeoAuditApartmentsClient:", error);
+    return { error: "Không thể quét danh sách căn hộ thiếu SEO." };
   }
 }
 
@@ -932,6 +1075,7 @@ export async function applyAiMigrationBatchClient(
     apartmentId: string;
     aiContent: AiContent;
     clearLegacyRoot?: boolean;
+    patchEnOnly?: boolean;
   }>,
 ) {
   if (!entries.length) return { success: true as const, updatedCount: 0 };
@@ -941,6 +1085,14 @@ export async function applyAiMigrationBatchClient(
     for (let i = 0; i < entries.length; i += CHUNK) {
       const batch = writeBatch(db);
       for (const item of entries.slice(i, i + CHUNK)) {
+        const ref = doc(db, "apartments", item.apartmentId);
+        if (item.patchEnOnly && item.aiContent.en) {
+          // Dot-field update guarantees existing Vietnamese aiContent fields are never overwritten
+          batch.update(ref, {
+            "aiContent.en": sanitizeClientAiEnContent(item.aiContent.en, now),
+          });
+          continue;
+        }
         const payload: Record<string, unknown> = {
           aiContent: sanitizeClientAiContent(item.aiContent, now),
         };
@@ -950,7 +1102,7 @@ export async function applyAiMigrationBatchClient(
           payload.seoDescription = deleteField();
           payload.highlights = deleteField();
         }
-        batch.update(doc(db, "apartments", item.apartmentId), payload);
+        batch.update(ref, payload);
       }
       await batch.commit();
     }

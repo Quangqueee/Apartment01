@@ -18,6 +18,7 @@ import {
   generateListingSummary,
   generateListingSummariesBatch,
   type AiSummaryResponse,
+  type SeoLanguageMode,
 } from "@/ai/flows/generate-listing-summary";
 import type { Apartment } from "@/lib/types";
 
@@ -112,6 +113,15 @@ export async function revalidateApartmentCacheAction(
   }
 }
 
+const seoModeSchema = z.enum(["vi_only", "en_only", "both"]);
+
+const existingViSchema = z.object({
+  seoTitle: z.string().max(300).optional(),
+  seoDescription: z.string().max(1000).optional(),
+  description: z.string().max(12000).optional(),
+  highlights: z.array(z.string().max(300)).max(10).optional(),
+});
+
 const generateSummarySchema = z.object({
   title: z.string(),
   roomType: z.string(),
@@ -129,10 +139,12 @@ const generateSummarySchema = z.object({
   serviceFees: z.string().optional(),
   deposit: z.string().optional(),
   minimumLease: z.string().optional(),
+  mode: seoModeSchema.optional().default("vi_only"),
+  existingVi: existingViSchema.optional(),
 });
 
 export async function generateSummaryAction(
-  input: z.infer<typeof generateSummarySchema>,
+  input: z.input<typeof generateSummarySchema>,
   idToken: string,
 ): Promise<Partial<AiSummaryResponse> & { error?: string }> {
   try {
@@ -152,6 +164,8 @@ export async function generateSummaryAction(
     return { error: "Invalid input for summary generation." };
   }
 
+  const mode: SeoLanguageMode = validatedInput.data.mode || "vi_only";
+
   try {
     const result = await generateListingSummary({
       title: validatedInput.data.title,
@@ -170,13 +184,20 @@ export async function generateSummaryAction(
       serviceFees: validatedInput.data.serviceFees,
       deposit: validatedInput.data.deposit,
       minimumLease: validatedInput.data.minimumLease,
+      mode,
+      existingVi: validatedInput.data.existingVi,
     });
+
+    if (mode === "en_only") {
+      return { en: result.en };
+    }
 
     return {
       description: result.description,
       seoTitle: result.seoTitle,
       seoDescription: result.seoDescription,
       highlights: result.highlights,
+      ...(result.en ? { en: result.en } : {}),
     };
   } catch (error) {
     console.error("AI summary generation failed:", error);
@@ -190,8 +211,9 @@ const generateSummariesBatchSchema = z
   .max(15);
 
 export async function generateSummariesBatchAction(
-  items: z.infer<typeof generateSummariesBatchSchema>,
+  items: z.input<typeof generateSummariesBatchSchema>,
   idToken: string,
+  options?: { mode?: SeoLanguageMode },
 ): Promise<{
   results: Record<string, AiSummaryResponse>;
   errors: Record<string, string>;
@@ -222,6 +244,9 @@ export async function generateSummariesBatchAction(
     };
   }
 
+  const batchMode: SeoLanguageMode =
+    options?.mode || validated.data[0]?.mode || "vi_only";
+
   try {
     const batchItems = validated.data.map((item) => ({
       id: item.id,
@@ -241,9 +266,14 @@ export async function generateSummariesBatchAction(
       serviceFees: item.serviceFees,
       deposit: item.deposit,
       minimumLease: item.minimumLease,
+      mode: batchMode,
+      existingVi: item.existingVi,
     }));
 
-    return await generateListingSummariesBatch(batchItems, { useCache: true });
+    return await generateListingSummariesBatch(batchItems, {
+      useCache: true,
+      mode: batchMode,
+    });
   } catch (error) {
     console.error("AI batch summary generation failed:", error);
     return {

@@ -67,6 +67,7 @@ export function removeVietnameseTones(str: string) {
 
 export function formatRelativeTime(
   timestamp: { seconds?: number; _seconds?: number; nanoseconds?: number } | null | undefined,
+  locale: "vi" | "en" = "vi",
 ) {
   const seconds = timestampSeconds(timestamp);
   if (seconds === null || seconds === 0) return "N/A";
@@ -78,14 +79,14 @@ export function formatRelativeTime(
   const diffInDays = Math.floor(diffInHours / 24);
 
   if (diffInHours < 1) {
-    return "Vừa xong";
+    return locale === "en" ? "Just now" : "Vừa xong";
   } else if (diffInHours < 24) {
-    return `${diffInHours} giờ trước`;
+    return locale === "en" ? `${diffInHours}h ago` : `${diffInHours} giờ trước`;
   } else if (diffInDays < 7) {
-    return `${diffInDays} ngày trước`;
+    return locale === "en" ? `${diffInDays}d ago` : `${diffInDays} ngày trước`;
   } else {
     // Trả về định dạng DD/MM/YYYY
-    return updateDate.toLocaleDateString('vi-VN');
+    return updateDate.toLocaleDateString(locale === "en" ? "en-GB" : "vi-VN");
   }
 }
 

@@ -18,46 +18,50 @@ export function ApartmentRouteError({
   }, [error]);
 
   return (
-    <div className="flex flex-col min-h-screen bg-gray-50/50">
+    <div className="flex min-h-screen flex-col bg-[#F7F8F5]">
       <Header />
-      <main className="flex-1 flex flex-col items-center justify-center px-6 py-20">
-        <div className="bg-white p-8 sm:p-10 md:p-12 rounded-[2rem] shadow-[0_8px_30px_rgb(0,0,0,0.04)] border border-gray-100 max-w-lg w-full text-center">
-          <div className="w-20 h-20 bg-amber-50 rounded-full flex items-center justify-center mx-auto mb-6 border border-amber-100">
-            <AlertTriangle className="h-9 w-9 text-amber-600" strokeWidth={1.5} />
+      <main className="flex flex-1 flex-col items-center justify-center px-4 py-16 sm:px-6 sm:py-24">
+        <div className="w-full max-w-xl rounded-3xl border border-stone-200/80 bg-white px-6 py-10 text-center shadow-[0_12px_40px_rgba(30,51,42,0.06)] sm:px-10 sm:py-12">
+          <div className="mx-auto mb-6 flex h-16 w-16 items-center justify-center rounded-2xl border border-[#CDA533]/35 bg-[#FAF7EE] shadow-xs">
+            <AlertTriangle
+              className="h-7 w-7 text-[#B89124]"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
           </div>
 
-          <h1 className="text-2xl md:text-3xl font-bold text-gray-900 mb-3 font-headline tracking-tight">
+          <h1 className="mx-auto max-w-md text-balance font-headline text-2xl font-bold tracking-tight text-[#1E332A] sm:text-[28px] sm:leading-snug">
             Không thể tải thông tin căn hộ lúc này
           </h1>
 
-          <p className="text-gray-500 mb-8 leading-relaxed text-[15px] md:text-base">
-            Hệ thống đang gặp gián đoạn tạm thời. Vui lòng thử tải lại trang hoặc quay về trang tìm kiếm căn hộ.
+          <p className="mx-auto mt-3 mb-8 max-w-md text-balance text-sm leading-relaxed text-stone-600 sm:text-[15px]">
+            Hệ thống đang gián đoạn tạm thời. Vui lòng thử tải lại trang hoặc quay về danh sách căn hộ.
           </p>
 
-          <div className="flex flex-col sm:flex-row gap-3 justify-center">
+          <div className="flex flex-col items-stretch justify-center gap-2.5 sm:flex-row sm:items-center sm:gap-3">
             <button
               type="button"
               onClick={() => reset()}
-              className="flex items-center justify-center gap-2 py-3.5 px-6 bg-gray-900 text-white rounded-xl font-semibold hover:bg-primary transition-all shadow-sm active:scale-95"
+              className="inline-flex h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-[#2D4A3E] px-5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#1E332A] active:scale-[0.98]"
             >
-              <RotateCcw className="h-4 w-4" />
-              Thử lại
+              <RotateCcw className="h-4 w-4 shrink-0 text-[#F1D47E]" />
+              <span>Thử lại</span>
             </button>
 
             <Link
               href="/tim-kiem"
-              className="flex items-center justify-center gap-2 py-3.5 px-5 bg-white text-gray-700 border border-gray-200 rounded-xl font-semibold hover:bg-gray-50 transition-all active:scale-95"
+              className="inline-flex h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-[#2D4A3E]/25 bg-white px-5 text-sm font-semibold text-[#1E332A] transition-colors hover:border-[#CDA533] hover:bg-[#FAF7EE] active:scale-[0.98]"
             >
-              <Search className="h-4 w-4" />
-              Tìm kiếm căn hộ
+              <Search className="h-4 w-4 shrink-0 text-[#2D4A3E]" />
+              <span>Tìm kiếm căn hộ</span>
             </Link>
 
             <Link
               href="/"
-              className="flex items-center justify-center gap-2 py-3.5 px-5 bg-white text-gray-700 border border-gray-200 rounded-xl font-semibold hover:bg-gray-50 transition-all active:scale-95"
+              className="inline-flex h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-stone-200 bg-white px-5 text-sm font-semibold text-stone-700 transition-colors hover:border-[#CDA533] hover:bg-[#FAF7EE] hover:text-[#1E332A] active:scale-[0.98]"
             >
-              <Home className="h-4 w-4" />
-              Trang chủ
+              <Home className="h-4 w-4 shrink-0 text-stone-500" />
+              <span>Trang chủ</span>
             </Link>
           </div>
         </div>

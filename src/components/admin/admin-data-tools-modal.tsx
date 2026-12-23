@@ -112,29 +112,94 @@ const FEE_ORIGIN_BADGE: Record<
   },
 };
 
+interface GeocodeDistrictSummary {
+  district: string;
+  total: number;
+  missing: number;
+  valid: number;
+  manual: number;
+  bad: number;
+}
+
+interface GeocodeMissingItem {
+  id: string;
+  publicNumber: number | null;
+  district: string;
+  addressPreview: string;
+  hasRawAddress: boolean;
+  primaryQuery: string;
+}
+
+interface GeocodeExistingItem {
+  id: string;
+  publicNumber: number | null;
+  district: string;
+  addressPreview: string;
+  lat: number;
+  lng: number;
+  precision: string;
+  source: string;
+  confidence: number | null;
+  status: "valid" | "manual" | "bad";
+  reasons: string[];
+  clusterCount: number;
+  clusterDistinctAddresses: number;
+  queryUsed: string;
+}
+
 interface GeocodeStats {
   totalApartments: number;
   geocodedCount: number;
   missingGeoCount: number;
+  manualCount?: number;
+  badGeoCount?: number;
+  suspectClusterCount?: number;
   dateKey: string;
   usedCreditsToday: number;
   dailyLimit: number;
   remainingCredits: number;
   hasApiKey?: boolean;
+  districts?: GeocodeDistrictSummary[];
+  selectedDistrict?: string | null;
+  selectedSummary?: GeocodeDistrictSummary | null;
+  missingItems?: GeocodeMissingItem[];
+  existingItems?: GeocodeExistingItem[];
 }
 
-interface GeocodeResultItem {
+interface GeocodeGeoPayload {
+  lat: number;
+  lng: number;
+  precision: "exact" | "sub_alley" | "alley" | "street" | "district";
+  source?: string;
+  queryUsed?: string;
+  geocodedAt?: string;
+  confidence?: number;
+  matchedDistrict?: string;
+}
+
+interface GeocodeDryRunItem {
   id: string;
   publicNumber: number | null;
   district: string;
-  status: "preview" | "geocoded" | "not_found" | "stopped_limit" | "error";
-  hasRawAddress?: boolean;
-  primaryQuery?: string;
-  fallbackCount?: number;
-  precision?: string;
-  creditsSpent?: number;
+  addressPreview: string;
+  status: "ready" | "not_found" | "stopped_limit" | "error";
+  oldGeo: { lat: number; lng: number; precision: string } | null;
+  newGeo: GeocodeGeoPayload | null;
+  distanceMeters: number | null;
+  lowConfidence: boolean;
+  creditsSpent: number;
   error?: string;
 }
+
+const GEO_REASON_LABEL: Record<string, string> = {
+  city_or_district_centroid: "Trùng tâm TP/Quận",
+  out_of_district_bounds: "Sai quận cũ",
+  coarse_precision: "Mức thô (quận)",
+  missing_precision: "Thiếu độ chính xác",
+  invalid_coords: "Tọa độ lỗi",
+  low_confidence: "Tin cậy thấp",
+  suspect_cluster: "Dồn cụm",
+};
 
 function formatHrCode(publicNumber: number | null, id: string): string {
   if (typeof publicNumber === "number" && publicNumber > 0) {
@@ -180,15 +245,20 @@ export function AdminDataToolsModal({
   const [feeLastAppliedNote, setFeeLastAppliedNote] = useState<string | null>(null);
   const [feePreviewItems, setFeePreviewItems] = useState<FeePreviewRow[]>([]);
 
-  // Geocode state
+  // Geocode state (quy trình 2 bước theo quận cũ)
   const [geoStats, setGeoStats] = useState<GeocodeStats | null>(null);
+  const [geoDistrict, setGeoDistrict] = useState<string>("");
+  const [geoListTab, setGeoListTab] = useState<"missing" | "existing">("missing");
+  const [geoMode, setGeoMode] = useState<"missing_only" | "bad_only" | "regeocode_all">("missing_only");
+  const [geoBatchSize, setGeoBatchSize] = useState<10 | 25 | 50>(25);
   const [geoLoading, setGeoLoading] = useState(false);
   const [geoRunning, setGeoRunning] = useState(false);
+  const [geoApplying, setGeoApplying] = useState(false);
   const [geoError, setGeoError] = useState<string | null>(null);
-  const [geoItems, setGeoItems] = useState<GeocodeResultItem[]>([]);
-  const [geoLastMode, setGeoLastMode] = useState<"preview" | "apply" | null>(null);
+  const [geoDryRunItems, setGeoDryRunItems] = useState<GeocodeDryRunItem[]>([]);
+  const [geoSelectedIds, setGeoSelectedIds] = useState<Set<string>>(new Set());
   const [geoLastSpent, setGeoLastSpent] = useState(0);
-  const [geoLastUpdated, setGeoLastUpdated] = useState(0);
+  const [geoLastAppliedNote, setGeoLastAppliedNote] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -205,42 +275,50 @@ export function AdminDataToolsModal({
     return token;
   }, [user]);
 
-  const loadGeoStats = useCallback(async () => {
-    setGeoLoading(true);
-    setGeoError(null);
-    try {
-      const token = await getToken();
-      const { ok, data } = await fetchJsonWithTimeout(
-        "/api/apartments/geocode",
-        { headers: { Authorization: `Bearer ${token}` } },
-        30_000,
-      );
-      if (!ok) {
-        throw new Error(
-          typeof data.error === "string"
-            ? data.error
-            : "Không thể tải trạng thái tọa độ.",
+  const loadGeoStats = useCallback(
+    async (districtOverride?: string) => {
+      const targetDistrict =
+        districtOverride !== undefined ? districtOverride : geoDistrict;
+      setGeoLoading(true);
+      setGeoError(null);
+      try {
+        const token = await getToken();
+        const qs = targetDistrict
+          ? `?district=${encodeURIComponent(targetDistrict)}`
+          : "";
+        const { ok, data } = await fetchJsonWithTimeout(
+          `/api/apartments/geocode${qs}`,
+          { headers: { Authorization: `Bearer ${token}` } },
+          45_000,
         );
+        if (!ok) {
+          throw new Error(
+            typeof data.error === "string"
+              ? data.error
+              : "Không thể tải trạng thái tọa độ.",
+          );
+        }
+        setGeoStats(data as unknown as GeocodeStats);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "Thử lại sau.";
+        setGeoError(msg);
+        toast({
+          variant: "destructive",
+          title: "Lỗi tải trạng thái Geocode",
+          description: msg,
+        });
+      } finally {
+        setGeoLoading(false);
       }
-      setGeoStats(data as unknown as GeocodeStats);
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : "Thử lại sau.";
-      setGeoError(msg);
-      toast({
-        variant: "destructive",
-        title: "Lỗi tải trạng thái Geocode",
-        description: msg,
-      });
-    } finally {
-      setGeoLoading(false);
-    }
-  }, [getToken, toast]);
+    },
+    [getToken, geoDistrict, toast],
+  );
 
   useEffect(() => {
     if (open && activeTab === "geocode" && !authLoading) {
-      void loadGeoStats();
+      void loadGeoStats(geoDistrict);
     }
-  }, [open, activeTab, authLoading, loadGeoStats]);
+  }, [open, activeTab, authLoading, geoDistrict, loadGeoStats]);
 
   const handleFeePreview = async (cursor?: string | null) => {
     setFeeLoading(true);
@@ -351,8 +429,87 @@ export function AdminDataToolsModal({
     }
   };
 
-  const handleGeoRun = async (dryRun: boolean) => {
+  const handleGeoDryRun = async () => {
+    if (!geoDistrict) {
+      toast({
+        variant: "destructive",
+        title: "Vui lòng chọn quận cũ Hà Nội",
+        description: "Hãy chọn 1 quận cụ thể trước khi chạy thử dry-run.",
+      });
+      return;
+    }
     setGeoRunning(true);
+    setGeoError(null);
+    setGeoLastAppliedNote(null);
+    try {
+      const token = await getToken();
+      const { ok, data } = await fetchJsonWithTimeout(
+        "/api/apartments/geocode",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            action: "dry_run",
+            district: geoDistrict,
+            mode: geoMode,
+            batchSize: geoBatchSize,
+          }),
+        },
+        180_000,
+      );
+      if (!ok) {
+        throw new Error(
+          typeof data.error === "string"
+            ? data.error
+            : "Không thể chạy thử dry-run.",
+        );
+      }
+
+      const items = Array.isArray(data.items) ? (data.items as GeocodeDryRunItem[]) : [];
+      setGeoDryRunItems(items);
+      // Tự tick sẵn các căn ready (không bao gồm lỗi / not_found)
+      setGeoSelectedIds(
+        new Set(items.filter((i) => i.status === "ready" && i.newGeo).map((i) => i.id)),
+      );
+      setGeoLastSpent(Number(data.creditsSpentThisRun ?? 0));
+      setGeoStats((prev) =>
+        prev
+          ? {
+              ...prev,
+              dateKey: String(data.dateKey ?? prev.dateKey),
+              usedCreditsToday: Number(data.usedCreditsToday ?? prev.usedCreditsToday),
+              dailyLimit: Number(data.dailyLimit ?? prev.dailyLimit),
+              remainingCredits: Number(data.remainingCredits ?? prev.remainingCredits),
+            }
+          : prev,
+      );
+      toast({
+        title: `Dry-run xong (${geoDistrict})`,
+        description: `Tìm thấy ${Number(data.readyCount ?? 0)} căn hợp lệ, tốn ${Number(data.creditsSpentThisRun ?? 0)} credits. Chưa ghi Firebase.`,
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "Thử lại sau.";
+      setGeoError(msg);
+      toast({
+        variant: "destructive",
+        title: "Lỗi chạy thử Dry-run",
+        description: msg,
+      });
+    } finally {
+      setGeoRunning(false);
+    }
+  };
+
+  const handleGeoApplyConfirmed = async () => {
+    const confirmed = geoDryRunItems
+      .filter((i) => i.status === "ready" && i.newGeo && geoSelectedIds.has(i.id))
+      .map((i) => ({ id: i.id, geo: i.newGeo! }));
+    if (confirmed.length === 0) return;
+
+    setGeoApplying(true);
     setGeoError(null);
     try {
       const token = await getToken();
@@ -364,7 +521,11 @@ export function AdminDataToolsModal({
             "Content-Type": "application/json",
             Authorization: `Bearer ${token}`,
           },
-          body: JSON.stringify({ dryRun, batchSize: 50 }),
+          body: JSON.stringify({
+            action: "apply_confirmed",
+            district: geoDistrict || undefined,
+            items: confirmed,
+          }),
         },
         120_000,
       );
@@ -372,44 +533,45 @@ export function AdminDataToolsModal({
         throw new Error(
           typeof data.error === "string"
             ? data.error
-            : "Không thể chạy geocode.",
+            : "Không thể ghi đè tọa độ lên Firebase.",
         );
       }
 
-      setGeoStats((prev) => ({
-        totalApartments: Number(data.totalApartments ?? prev?.totalApartments ?? 0),
-        geocodedCount: Number(data.geocodedCount ?? prev?.geocodedCount ?? 0),
-        missingGeoCount: Number(data.missingGeoCount ?? prev?.missingGeoCount ?? 0),
-        dateKey: String(data.dateKey ?? prev?.dateKey ?? ""),
-        usedCreditsToday: Number(data.usedCreditsToday ?? prev?.usedCreditsToday ?? 0),
-        dailyLimit: Number(data.dailyLimit ?? prev?.dailyLimit ?? 2000),
-        remainingCredits: Number(data.remainingCredits ?? prev?.remainingCredits ?? 0),
-        hasApiKey: prev?.hasApiKey,
-      }));
-      setGeoItems(Array.isArray(data.items) ? (data.items as GeocodeResultItem[]) : []);
-      setGeoLastMode(dryRun ? "preview" : "apply");
-      setGeoLastSpent(Number(data.creditsSpentThisRun ?? 0));
-      setGeoLastUpdated(Number(data.updatedCount ?? 0));
-
-      if (!dryRun) {
-        toast({
-          title: `Đã gắn tọa độ cho ${Number(data.updatedCount ?? 0)} căn`,
-          description: `Dùng ${Number(data.creditsSpentThisRun ?? 0)} credits trong lô này${data.stoppedByLimit ? " (đã chạm giới hạn ngày)." : "."}`,
-          className: "bg-emerald-50 text-emerald-900 border-emerald-200",
-        });
-        await onDataChanged?.();
-      }
+      const appliedCount = Number(data.appliedCount ?? 0);
+      const skippedManualCount = Number(data.skippedManualCount ?? 0);
+      const rejectedCount = Number(data.rejectedCount ?? 0);
+      setGeoLastAppliedNote(
+        `Đã ghi đè ${appliedCount} căn lên Firebase (0 credit thêm)${skippedManualCount ? ` · bỏ qua ${skippedManualCount} căn ghim tay` : ""}${rejectedCount ? ` · từ chối ${rejectedCount} căn không đạt chuẩn` : ""}.`,
+      );
+      setGeoDryRunItems([]);
+      setGeoSelectedIds(new Set());
+      toast({
+        title: `Đã cập nhật tọa độ ${appliedCount} căn`,
+        description: `Quận ${geoDistrict} · không tốn thêm credit Geoapify.`,
+        className: "bg-emerald-50 text-emerald-900 border-emerald-200",
+      });
+      await loadGeoStats(geoDistrict);
+      await onDataChanged?.();
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Thử lại sau.";
       setGeoError(msg);
       toast({
         variant: "destructive",
-        title: dryRun ? "Lỗi xem trước Geocode" : "Lỗi chạy Geocode",
+        title: "Lỗi ghi đè Firebase",
         description: msg,
       });
     } finally {
-      setGeoRunning(false);
+      setGeoApplying(false);
     }
+  };
+
+  const toggleGeoSelectedId = (id: string) => {
+    setGeoSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   };
 
   return (
@@ -691,7 +853,7 @@ export function AdminDataToolsModal({
           </div>
         )}
 
-        {/* TAB 2: GEOCODE */}
+        {/* TAB 2: GEOCODE (Quy trình 2 bước theo quận cũ Hà Nội) */}
         {activeTab === "geocode" && (
           <div className="space-y-4 pt-1">
             {geoStats && geoStats.hasApiKey === false && (
@@ -702,7 +864,7 @@ export function AdminDataToolsModal({
                   <p className="mt-0.5 text-amber-900/80">
                     Thêm biến môi trường <code>GEOAPIFY_API_KEY</code> (hoặc{" "}
                     <code>NEXT_PUBLIC_GEOAPIFY_API_KEY</code>) trước khi bấm chạy
-                    thật. Chế độ xem trước vẫn hoạt động với 0 credit.
+                    thử dry-run. Bước 1 (quét danh sách) vẫn chạy 0 credit.
                   </p>
                 </div>
               </div>
@@ -718,8 +880,8 @@ export function AdminDataToolsModal({
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={geoLoading || geoRunning}
-                  onClick={() => void loadGeoStats()}
+                  disabled={geoLoading || geoRunning || geoApplying}
+                  onClick={() => void loadGeoStats(geoDistrict)}
                   className="h-7 shrink-0 border-rose-300 bg-white px-2.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
                 >
                   Thử lại
@@ -727,157 +889,379 @@ export function AdminDataToolsModal({
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-              <div className="rounded-xl border border-stone-200 bg-[#F7F8F5] p-3">
-                <p className="text-[11px] font-medium text-stone-500">
-                  Đã gắn tọa độ
-                </p>
-                <p className="mt-0.5 text-lg font-bold tabular-nums text-[#1E332A]">
-                  {geoLoading && !geoStats ? (
-                    "..."
-                  ) : !geoStats ? (
-                    "—"
-                  ) : (
-                    <>
-                      {geoStats.geocodedCount.toLocaleString("vi-VN")} /{" "}
-                      {geoStats.totalApartments.toLocaleString("vi-VN")}
-                    </>
-                  )}
+            {/* Thống kê tổng quan & quota */}
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div className="rounded-xl border border-stone-200 bg-[#F7F8F5] p-2.5">
+                <p className="text-[10px] font-medium text-stone-500">Chưa cắm</p>
+                <p className="text-base font-bold tabular-nums text-stone-900">
+                  {geoStats ? geoStats.missingGeoCount.toLocaleString("vi-VN") : "..."}
                 </p>
               </div>
-              <div className="rounded-xl border border-[#CDA533]/40 bg-[#FAF7EE] p-3">
-                <p className="text-[11px] font-medium text-amber-800">
-                  Credits dùng hôm nay
-                </p>
-                <p className="mt-0.5 text-lg font-bold tabular-nums text-[#1E332A]">
-                  {geoLoading && !geoStats ? (
-                    "..."
-                  ) : !geoStats ? (
-                    "—"
-                  ) : (
-                    <>
-                      {geoStats.usedCreditsToday.toLocaleString("vi-VN")} /{" "}
-                      {geoStats.dailyLimit.toLocaleString("vi-VN")}
-                    </>
-                  )}
+              <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-2.5">
+                <p className="text-[10px] font-medium text-rose-700">Nghi lỗi / Dồn tâm</p>
+                <p className="text-base font-bold tabular-nums text-rose-900">
+                  {geoStats ? (geoStats.badGeoCount ?? 0).toLocaleString("vi-VN") : "..."}
                 </p>
               </div>
-              <div className="col-span-2 rounded-xl border border-stone-200 bg-white p-3 sm:col-span-1">
-                <p className="text-[11px] font-medium text-stone-500">
-                  Còn lại chưa gắn
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5">
+                <p className="text-[10px] font-medium text-emerald-700">Ghim tay (khóa)</p>
+                <p className="text-base font-bold tabular-nums text-emerald-900">
+                  {geoStats ? (geoStats.manualCount ?? 0).toLocaleString("vi-VN") : "..."}
                 </p>
-                <p className="mt-0.5 text-lg font-bold tabular-nums text-stone-900">
-                  {geoLoading && !geoStats
-                    ? "..."
-                    : !geoStats
-                      ? "—"
-                      : geoStats.missingGeoCount.toLocaleString("vi-VN")}
+              </div>
+              <div className="rounded-xl border border-[#CDA533]/40 bg-[#FAF7EE] p-2.5">
+                <p className="text-[10px] font-medium text-amber-800">Credits hôm nay</p>
+                <p className="text-base font-bold tabular-nums text-[#1E332A]">
+                  {geoStats
+                    ? `${geoStats.usedCreditsToday.toLocaleString("vi-VN")}/${geoStats.dailyLimit.toLocaleString("vi-VN")}`
+                    : "..."}
                 </p>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-200 bg-white p-3">
-              <p className="text-xs text-stone-600">
-                Mặc định giữ <strong>2.000 credits/ngày</strong> (chừa ~1.000 cho
-                lượt xem bản đồ). Pin công khai tự lệch ổn định để giấu số nhà.
-              </p>
-              <div className="flex items-center gap-2">
+            {/* Bước 1: Bộ lọc quận cũ của Hà Nội */}
+            <div className="space-y-2.5 rounded-xl border border-stone-200 bg-[#F7F8F5] p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-bold text-[#1E332A]" htmlFor="geo-district-select">
+                  Bước 1 — Chọn quận cũ Hà Nội (0 credit):
+                </label>
+                <div className="flex items-center gap-2">
+                  <select
+                    id="geo-district-select"
+                    value={geoDistrict}
+                    onChange={(e) => {
+                      setGeoDistrict(e.target.value);
+                      setGeoDryRunItems([]);
+                      setGeoSelectedIds(new Set());
+                      setGeoLastAppliedNote(null);
+                    }}
+                    className="h-8 rounded-lg border border-stone-300 bg-white px-2.5 text-xs font-semibold text-stone-800 outline-none focus:border-[#2D4A3E]"
+                  >
+                    <option value="">-- Chọn quận để quét --</option>
+                    {(geoStats?.districts ?? []).map((d) => (
+                      <option key={d.district} value={d.district}>
+                        {d.district} (thiếu {d.missing} · lỗi {d.bad} · chuẩn {d.valid + d.manual})
+                      </option>
+                    ))}
+                  </select>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={geoLoading || geoRunning || geoApplying}
+                    onClick={() => void loadGeoStats(geoDistrict)}
+                    className="h-8 border-[#2D4A3E]/30 px-2.5 text-xs text-[#2D4A3E]"
+                  >
+                    {geoLoading ? (
+                      <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Eye className="mr-1 h-3.5 w-3.5" />
+                    )}
+                    Quét
+                  </Button>
+                </div>
+              </div>
+
+              {geoStats?.selectedSummary && (
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <span className="font-semibold text-stone-700">
+                    {geoStats.selectedSummary.district} ({geoStats.selectedSummary.total} căn):
+                  </span>
+                  <span className="rounded-full bg-stone-200 px-2 py-0.5 font-semibold text-stone-800">
+                    Chưa cắm: {geoStats.selectedSummary.missing}
+                  </span>
+                  <span className="rounded-full bg-rose-100 px-2 py-0.5 font-semibold text-rose-800">
+                    Nghi lỗi/dồn tâm: {geoStats.selectedSummary.bad}
+                  </span>
+                  <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800">
+                    Hợp lệ: {geoStats.selectedSummary.valid}
+                  </span>
+                  <span className="rounded-full bg-sky-100 px-2 py-0.5 font-semibold text-sky-800">
+                    Ghim tay (bảo vệ): {geoStats.selectedSummary.manual}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* 2 nhóm tách bạch: (a) Chưa cắm map & (b) Đã cắm map */}
+            {geoDistrict && geoStats && (
+              <div className="space-y-2 rounded-xl border border-stone-200 bg-white p-2.5">
+                <div className="flex gap-1 rounded-lg bg-stone-100 p-0.5 text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setGeoListTab("missing")}
+                    className={cn(
+                      "flex-1 rounded-md px-2.5 py-1.5 transition-colors",
+                      geoListTab === "missing"
+                        ? "bg-white text-[#1E332A] shadow-xs"
+                        : "text-stone-600 hover:text-stone-900",
+                    )}
+                  >
+                    (a) Chưa cắm map ({(geoStats.missingItems ?? []).length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGeoListTab("existing")}
+                    className={cn(
+                      "flex-1 rounded-md px-2.5 py-1.5 transition-colors",
+                      geoListTab === "existing"
+                        ? "bg-white text-[#1E332A] shadow-xs"
+                        : "text-stone-600 hover:text-stone-900",
+                    )}
+                  >
+                    (b) Đã cắm map ({(geoStats.existingItems ?? []).length})
+                  </button>
+                </div>
+
+                {geoListTab === "missing" ? (
+                  <div className="max-h-[160px] space-y-1 overflow-y-auto pr-1">
+                    {(geoStats.missingItems ?? []).length === 0 ? (
+                      <p className="py-3 text-center text-xs text-stone-500">
+                        Không còn căn chưa cắm map ở quận {geoDistrict}.
+                      </p>
+                    ) : (
+                      (geoStats.missingItems ?? []).slice(0, 100).map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-stone-100 bg-stone-50 px-2.5 py-1.5 text-[11px]"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <span className="font-bold text-[#1E332A]">
+                              {formatHrCode(item.publicNumber, item.id)}
+                            </span>
+                            <span className="ml-1.5 text-stone-600">
+                              {item.addressPreview || "(Chưa có địa chỉ)"}
+                            </span>
+                          </div>
+                          <span className="shrink-0 rounded-full bg-stone-200 px-2 py-0.5 text-[10px] font-semibold text-stone-700">
+                            Chưa cắm
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                ) : (
+                  <div className="max-h-[160px] space-y-1 overflow-y-auto pr-1">
+                    {(geoStats.existingItems ?? []).length === 0 ? (
+                      <p className="py-3 text-center text-xs text-stone-500">
+                        Chưa có căn nào đã cắm map ở quận {geoDistrict}.
+                      </p>
+                    ) : (
+                      (geoStats.existingItems ?? []).slice(0, 100).map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-stone-100 bg-stone-50 px-2.5 py-1.5 text-[11px]"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <span className="font-bold text-[#1E332A]">
+                              {formatHrCode(item.publicNumber, item.id)}
+                            </span>
+                            <span className="ml-1.5 text-stone-600">
+                              {item.addressPreview || "(Không rõ địa chỉ)"}
+                            </span>
+                            <p className="font-mono text-[10px] text-stone-400">
+                              {item.lat.toFixed(5)}, {item.lng.toFixed(5)} · {PRECISION_LABEL[item.precision] || item.precision || "?"}
+                              {item.confidence !== null ? ` · tin cậy ${(item.confidence * 100).toFixed(0)}%` : ""}
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1">
+                            {item.status === "manual" ? (
+                              <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-semibold text-sky-800">
+                                Ghim tay (bảo vệ)
+                              </span>
+                            ) : item.status === "valid" ? (
+                              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                                Hợp lệ
+                              </span>
+                            ) : (
+                              item.reasons.map((r) => (
+                                <span
+                                  key={r}
+                                  className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-800"
+                                >
+                                  {GEO_REASON_LABEL[r] || r}
+                                  {r === "suspect_cluster" && item.clusterCount
+                                    ? ` (${item.clusterCount} căn)`
+                                    : ""}
+                                </span>
+                              ))
+                            )}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Bước 2: Dry-run gọi Geoapify thật (chưa ghi Firebase) */}
+            <div className="space-y-2.5 rounded-xl border border-stone-200 bg-white p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-bold text-[#1E332A]">Bước 2 — Dry-run:</span>
+                  <select
+                    value={geoMode}
+                    onChange={(e) =>
+                      setGeoMode(e.target.value as "missing_only" | "bad_only" | "regeocode_all")
+                    }
+                    className="h-8 rounded-lg border border-stone-300 bg-white px-2 text-xs font-medium text-stone-800"
+                  >
+                    <option value="missing_only">Chỉ căn chưa cắm</option>
+                    <option value="bad_only">Chỉ căn nghi lỗi / dồn tâm</option>
+                    <option value="regeocode_all">Cắm lại cả quận (trừ ghim tay)</option>
+                  </select>
+                  <div className="flex items-center gap-1">
+                    {([10, 25, 50] as const).map((sz) => (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => setGeoBatchSize(sz)}
+                        className={cn(
+                          "rounded-full border px-2 py-0.5 text-[11px] font-bold",
+                          geoBatchSize === sz
+                            ? "border-[#2D4A3E] bg-[#2D4A3E] text-white"
+                            : "border-stone-300 bg-white text-stone-700",
+                        )}
+                      >
+                        {sz}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={geoRunning || geoLoading}
-                  onClick={() => handleGeoRun(true)}
-                  className="border-[#2D4A3E]/30 text-[#2D4A3E]"
+                  disabled={
+                    !geoDistrict ||
+                    geoRunning ||
+                    geoApplying ||
+                    geoLoading ||
+                    (geoStats !== null &&
+                      (geoStats.remainingCredits <= 0 || geoStats.hasApiKey === false))
+                  }
+                  onClick={() => void handleGeoDryRun()}
+                  className="border-[#2D4A3E]/40 text-[#2D4A3E]"
                 >
                   {geoRunning ? (
                     <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
                   ) : (
                     <Eye className="mr-1.5 h-3.5 w-3.5" />
                   )}
-                  Xem trước (--dry-run)
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={
-                    geoRunning ||
-                    geoLoading ||
-                    (geoStats !== null &&
-                      (geoStats.remainingCredits <= 0 ||
-                        geoStats.missingGeoCount <= 0 ||
-                        geoStats.hasApiKey === false))
-                  }
-                  onClick={() => handleGeoRun(false)}
-                  className="bg-[#2D4A3E] text-white hover:bg-[#233B31]"
-                >
-                  {geoRunning ? (
-                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Play className="mr-1.5 h-3.5 w-3.5 text-[#CDA533]" />
-                  )}
-                  Chạy lô tiếp theo (50 căn)
+                  Chạy thử Dry-run ({geoBatchSize} căn)
                 </Button>
               </div>
+              <p className="text-[11px] text-stone-500">
+                Dry-run gọi Geoapify thật (tính credit) để hiện rõ chênh lệch tọa độ cũ → mới nhưng{" "}
+                <strong>KHÔNG ghi đè Firebase</strong> cho tới khi bạn bấm xác nhận ở Bước 3.
+              </p>
             </div>
 
-            {geoLastMode === "apply" && (
+            {geoLastAppliedNote && (
               <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs font-medium text-emerald-900">
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
-                <span>
-                  Lô vừa chạy: gắn thành công <strong>{geoLastUpdated}</strong>{" "}
-                  căn, tiêu tốn <strong>{geoLastSpent}</strong> credits.
-                </span>
+                <span>{geoLastAppliedNote}</span>
               </div>
             )}
 
-            {geoItems.length > 0 && (
-              <div className="max-h-[260px] space-y-1.5 overflow-y-auto rounded-xl border border-stone-200 bg-stone-50/50 p-2.5">
-                {geoItems.map((item) => (
-                  <div
-                    key={item.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-200 bg-white px-2.5 py-2 text-xs"
+            {/* Kết quả dry-run + Bước 3: Xác nhận ghi đè */}
+            {geoDryRunItems.length > 0 && (
+              <div className="space-y-2 rounded-xl border border-[#CDA533]/40 bg-[#FAF9F5] p-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-[#1E332A]">
+                    Xem trước Dry-run ({geoDryRunItems.length} căn · tốn {geoLastSpent} credits)
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={geoApplying || geoRunning || geoSelectedIds.size === 0}
+                    onClick={() => void handleGeoApplyConfirmed()}
+                    className="bg-[#2D4A3E] text-white hover:bg-[#233B31]"
                   >
-                    <div className="min-w-0 flex-1">
-                      <span className="font-bold text-[#1E332A]">
-                        {formatHrCode(item.publicNumber, item.id)}
-                      </span>
-                      {item.district ? (
-                        <span className="text-stone-500"> · {item.district}</span>
-                      ) : null}
-                      {item.primaryQuery ? (
-                        <p className="truncate text-[11px] text-stone-500">
-                          {item.primaryQuery}
-                        </p>
-                      ) : null}
-                      {item.error ? (
-                        <p className="text-[11px] text-rose-600">{item.error}</p>
-                      ) : null}
-                    </div>
-                    <span
-                      className={cn(
-                        "shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold",
-                        item.status === "geocoded"
-                          ? "bg-emerald-100 text-emerald-800"
-                          : item.status === "preview"
-                            ? "bg-stone-100 text-stone-700"
-                            : item.status === "stopped_limit"
-                              ? "bg-amber-100 text-amber-800"
-                              : "bg-rose-100 text-rose-700",
-                      )}
-                    >
-                      {item.status === "geocoded"
-                        ? `OK · ${PRECISION_LABEL[item.precision || ""] || item.precision || ""}`
-                        : item.status === "preview"
-                          ? `${item.fallbackCount ? `+${item.fallbackCount} fallback` : "1 query"}`
-                          : item.status === "stopped_limit"
-                            ? "Dừng hạn mức"
-                            : item.status === "not_found"
-                              ? "Không tìm thấy"
-                              : "Lỗi"}
-                    </span>
-                  </div>
-                ))}
+                    {geoApplying ? (
+                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Play className="mr-1.5 h-3.5 w-3.5 text-[#CDA533]" />
+                    )}
+                    Bước 3: Xác nhận ghi đè Firebase ({geoSelectedIds.size})
+                  </Button>
+                </div>
+
+                <div className="max-h-[240px] space-y-1.5 overflow-y-auto pr-1">
+                  {geoDryRunItems.map((item) => {
+                    const isReady = item.status === "ready" && Boolean(item.newGeo);
+                    const checked = geoSelectedIds.has(item.id);
+                    return (
+                      <div
+                        key={item.id}
+                        className="flex items-start gap-2 rounded-lg border border-stone-200 bg-white px-2.5 py-2 text-[11px]"
+                      >
+                        {isReady ? (
+                          <Checkbox
+                            className="mt-0.5"
+                            checked={checked}
+                            onCheckedChange={() => toggleGeoSelectedId(item.id)}
+                          />
+                        ) : (
+                          <span className="mt-1 h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-bold text-[#1E332A]">
+                              {formatHrCode(item.publicNumber, item.id)}
+                            </span>
+                            <span className="truncate text-stone-600">
+                              {item.addressPreview || "(Trống)"}
+                            </span>
+                          </div>
+                          {isReady && item.newGeo && (
+                            <p className="font-mono text-[10px] text-stone-600">
+                              {item.oldGeo
+                                ? `${item.oldGeo.lat.toFixed(5)},${item.oldGeo.lng.toFixed(5)} → `
+                                : "Mới: "}
+                              <strong className="text-emerald-700">
+                                {item.newGeo.lat.toFixed(5)},{item.newGeo.lng.toFixed(5)}
+                              </strong>
+                              {item.distanceMeters !== null
+                                ? ` (lệch ${item.distanceMeters.toLocaleString("vi-VN")}m)`
+                                : ""}
+                              {item.newGeo.matchedDistrict
+                                ? ` · ${item.newGeo.matchedDistrict}`
+                                : ""}
+                            </p>
+                          )}
+                          {item.error && (
+                            <p className="text-[10px] text-rose-600">{item.error}</p>
+                          )}
+                        </div>
+                        <div className="flex shrink-0 flex-col items-end gap-1">
+                          <span
+                            className={cn(
+                              "rounded-full px-2 py-0.5 text-[10px] font-semibold",
+                              isReady
+                                ? item.lowConfidence
+                                  ? "bg-amber-100 text-amber-800"
+                                  : "bg-emerald-100 text-emerald-800"
+                                : "bg-rose-100 text-rose-700",
+                            )}
+                          >
+                            {isReady
+                              ? `${PRECISION_LABEL[item.newGeo?.precision || ""] || item.newGeo?.precision}${item.lowConfidence ? " (tin cậy thấp)" : ""}`
+                              : item.status === "stopped_limit"
+                                ? "Hết quota"
+                                : item.status === "not_found"
+                                  ? "Không tìm thấy"
+                                  : "Lỗi"}
+                          </span>
+                          <span className="text-[9px] text-stone-400">
+                            {item.creditsSpent} cr
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>

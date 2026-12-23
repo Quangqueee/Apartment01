@@ -20,9 +20,12 @@ const {
   getVietnamDateKey,
   hasValidApartmentGeo,
 } = loadTs(path.resolve(__dirname, "../src/lib/geoapify-geocoder.ts"));
-const { diagnoseInternalGeo, isPreciseInternalGeo } = loadTs(
-  path.resolve(__dirname, "../src/lib/hanoi-geo.ts"),
-);
+const {
+  detectSuspectCoordClusters,
+  diagnoseInternalGeo,
+  isPreciseInternalGeo,
+  normalizeDistrictKey,
+} = loadTs(path.resolve(__dirname, "../src/lib/hanoi-geo.ts"));
 
 const isManualGeo = (geo) =>
   Boolean(geo && typeof geo === "object" && geo.source === "manual");
@@ -97,6 +100,10 @@ async function main() {
   const resetBad = !auditBad && args.has("--reset-bad");
   const apply = !auditBad && !resetBad && args.has("--apply");
   const projectArg = parseFlagValue("--project");
+  const districtFilter = (parseFlagValue("--district") || "").trim();
+  const matchesDistrictFilter = (rawDistrict) =>
+    !districtFilter ||
+    normalizeDistrictKey(rawDistrict) === normalizeDistrictKey(districtFilter);
   const rawLimit = Number(parseFlagValue("--limit", "--batch-size"));
   const batchLimit =
     Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : 50;
@@ -198,6 +205,8 @@ async function main() {
 
     for (const docSnap of apartmentsSnap.docs) {
       const data = docSnap.data() || {};
+      const district = typeof data.district === "string" ? data.district.trim() : "";
+      if (!matchesDistrictFilter(district)) continue;
       const isPublished = data.submissionStatus === "published";
       if (isPublished) publishedApartments += 1;
       const geo = data.geo;
@@ -211,7 +220,6 @@ async function main() {
         validPreciseGeoCount += 1;
         continue;
       }
-      const district = typeof data.district === "string" ? data.district.trim() : "";
       const diag = diagnoseInternalGeo(geo, district);
 
       if (typeof geo.lat === "number" && typeof geo.lng === "number") {
@@ -298,7 +306,7 @@ async function main() {
       }
     }
 
-    const suspectStreetCentroids = [];
+      const suspectStreetCentroids = [];
     for (const g of suspectCandidates) {
       const normalizedSet = new Map();
       for (const id of g.docIds) {
@@ -321,10 +329,32 @@ async function main() {
       }
     }
 
+    const dynamicClusterEntries = [];
+    for (const docSnap of apartmentsSnap.docs) {
+      const data = docSnap.data() || {};
+      const dist = typeof data.district === "string" ? data.district.trim() : "";
+      if (!matchesDistrictFilter(dist)) continue;
+      const geo = data.geo;
+      if (!geo || typeof geo.lat !== "number" || typeof geo.lng !== "number") continue;
+      if (isManualGeo(geo)) continue;
+      dynamicClusterEntries.push({
+        id: docSnap.id,
+        lat: geo.lat,
+        lng: geo.lng,
+        address: contactAddrById.get(docSnap.id) || data.address || "",
+      });
+    }
+    const dynamicClusters = detectSuspectCoordClusters(dynamicClusterEntries, {
+      minCount: 5,
+      minDistinctAddresses: 3,
+      gridDigits: 4,
+    });
+
     console.log(
       JSON.stringify(
         {
           mode: "audit-bad",
+          districtFilter: districtFilter || null,
           projectId: credential.project_id,
           totalApartments: apartmentsSnap.size,
           publishedApartments,
@@ -337,6 +367,7 @@ async function main() {
           badByReason,
           badByDistrict: sortedBadByDistrict,
           topRepeatedCoords,
+          dynamicClusterCount: dynamicClusters.size,
           suspectStreetCentroids,
           samples,
         },
@@ -364,7 +395,10 @@ async function main() {
   const missingDocs = [];
   let alreadyGeocoded = 0;
   for (const docSnap of apartmentsSnap.docs) {
-    const geo = docSnap.data()?.geo;
+    const data = docSnap.data() || {};
+    const dist = typeof data.district === "string" ? data.district.trim() : "";
+    if (!matchesDistrictFilter(dist)) continue;
+    const geo = data.geo;
     if (isManualGeo(geo) || hasValidApartmentGeo(geo)) {
       alreadyGeocoded += 1;
     } else {

@@ -10,6 +10,7 @@ const ImageLightbox = dynamic(() => import("@/components/image-lightbox"), {
 });
 
 import { Images, Video, LayoutTemplate } from "lucide-react";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
 
 type ApartmentImageGalleryProps = {
   imageUrls: string[];
@@ -19,14 +20,6 @@ type ApartmentImageGalleryProps = {
   onLightboxChange?: (isOpen: boolean) => void;
   children?: React.ReactNode;
 };
-
-const BENTO_ROOM_LABELS = [
-  "Ảnh thực tế chính",
-  "Góc phòng 2",
-  "Góc phòng 3",
-  "Góc phòng 4",
-  "Góc phòng 5",
-];
 
 const TAP_MAX_MS = 400;
 const TAP_MAX_MOVE = 12;
@@ -39,6 +32,8 @@ export default function ApartmentImageGallery({
   onLightboxChange,
   children,
 }: ApartmentImageGalleryProps) {
+  const { locale } = useLocaleCurrency();
+  const isEn = locale === "en";
   const [activeMediaTab, setActiveMediaTab] = useState<"photos" | "video" | "floorplan">("photos");
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [lightboxMounted, setLightboxMounted] = useState(false);
@@ -156,7 +151,7 @@ export default function ApartmentImageGallery({
               )}
             >
               <Images className="h-3.5 w-3.5" />
-              Ảnh thực tế ({imageUrls.length})
+              {isEn ? `Photos (${imageUrls.length})` : `Ảnh thực tế (${imageUrls.length})`}
             </button>
             {videoUrl?.trim() && (
               <button
@@ -170,7 +165,7 @@ export default function ApartmentImageGallery({
                 )}
               >
                 <Video className="h-3.5 w-3.5" />
-                Video thực tế
+                {isEn ? "Video" : "Video thực tế"}
               </button>
             )}
             {floorPlanUrl?.trim() && (
@@ -185,7 +180,7 @@ export default function ApartmentImageGallery({
                 )}
               >
                 <LayoutTemplate className="h-3.5 w-3.5" />
-                Mặt bằng
+                {isEn ? "Floor plan" : "Mặt bằng"}
               </button>
             )}
           </div>
@@ -266,7 +261,7 @@ export default function ApartmentImageGallery({
             >
               <Image
                 src={url}
-                alt={`${BENTO_ROOM_LABELS[idx] || `Ảnh căn hộ ${idx + 1}`}`}
+                alt={isEn ? `Apartment photo ${idx + 1}` : `Ảnh căn hộ ${idx + 1}`}
                 fill
                 sizes={idx === 0 ? "(max-width: 1024px) 100vw, 50vw" : "25vw"}
                 quality={60}
@@ -278,13 +273,12 @@ export default function ApartmentImageGallery({
                 className="object-cover [-webkit-touch-callout:default]"
                 style={{ WebkitTouchCallout: "default" }}
               />
-              <span className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 rounded-full bg-[#182922]/75 px-2.5 py-0.5 text-[11px] font-medium text-white backdrop-blur-xs">
-                {BENTO_ROOM_LABELS[idx] || `Ảnh ${idx + 1}`}
-              </span>
               {idx === 4 && imageUrls.length > 5 && (
                 <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1 bg-[#182922]/55 px-4 text-center text-white backdrop-blur-[2px] pointer-events-none">
                   <span className="rounded-full border border-[#CDA533]/60 bg-[#182922]/80 px-4 py-1.5 text-sm font-semibold tracking-tight text-white shadow-sm">
-                    Xem thêm {imageUrls.length - 5} ảnh
+                    {isEn
+                      ? `View ${imageUrls.length - 5} more photos`
+                      : `Xem thêm ${imageUrls.length - 5} ảnh`}
                   </span>
                 </div>
               )}

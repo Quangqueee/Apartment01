@@ -15,6 +15,7 @@ import {
   stripSensitiveSeoText,
 } from "@/lib/seo-content-cleaner";
 import { getPublicListingCode } from "@/lib/source-code";
+import { sanitizePublicPricingBreakdown } from "@/lib/public-fee-display";
 import { ADMIN_PATH } from "@/lib/constants";
 import { getPublicOriginFromRequest } from "@/lib/site";
 import {
@@ -272,7 +273,47 @@ export async function GET(
           a.address,
         ).slice(0, 900);
 
-        // Tuyệt đối KHÔNG trả về sourceCode, address nội bộ, landlordPhoneNumber, contactPhone, commission
+        const enContent =
+          a.aiContent?.en && typeof a.aiContent.en === "object"
+            ? (a.aiContent.en as {
+                seoTitle?: string;
+                description?: string;
+                highlights?: unknown;
+              })
+            : null;
+        const cleanEnTitle = enContent?.seoTitle
+          ? stripSensitiveSeoText(
+              maskPublicAddressInText(enContent.seoTitle, a.district, a.address),
+            )
+          : "";
+        const cleanEnHighlights = enContent?.highlights
+          ? dedupeApartmentHighlights(
+              Array.isArray(enContent.highlights)
+                ? enContent.highlights.map((h: unknown) =>
+                    typeof h === "string"
+                      ? maskPublicAddressInText(h, a.district, a.address)
+                      : h,
+                  )
+                : undefined,
+              {
+                tags: Array.isArray(a.tags) ? a.tags : [],
+                includeTagLabels: false,
+                maxItems: 6,
+              },
+            )
+          : [];
+        const cleanEnDescription = enContent?.description
+          ? maskPublicAddressInText(
+              sanitizePublicDetails(stripSensitiveSeoText(enContent.description)),
+              a.district,
+              a.address,
+            ).slice(0, 900)
+          : "";
+        const safePricingBreakdown = sanitizePublicPricingBreakdown(
+          a.pricingBreakdown,
+        );
+
+        // Tuyệt đối KHÔNG trả về sourceCode, address nội bộ, landlordPhoneNumber, contactPhone, commission, adminNotes, rawText
         apartments.push({
           id: aptSnap.id,
           publicCode,
@@ -287,6 +328,7 @@ export async function GET(
           waterFee: String(a.waterFee || ""),
           internetFee: String(a.internetFee || ""),
           serviceFees: String(a.serviceFees || ""),
+          ...(safePricingBreakdown ? { pricingBreakdown: safePricingBreakdown } : {}),
           deposit: String(a.deposit || ""),
           minimumLease: String(a.minimumLease || ""),
           status: String(a.status || "available"),
@@ -294,6 +336,15 @@ export async function GET(
           tags: Array.isArray(a.tags) ? a.tags : [],
           highlights: rawHighlights,
           cleanDescription,
+          ...(cleanEnTitle || cleanEnDescription || cleanEnHighlights.length > 0
+            ? {
+                en: {
+                  title: cleanEnTitle || safeLocation,
+                  highlights: cleanEnHighlights,
+                  cleanDescription: cleanEnDescription,
+                },
+              }
+            : {}),
         });
       }
     }

@@ -3,6 +3,8 @@
  * Định nghĩa các role, quyền hạn, và các hàm kiểm tra quyền
  */
 
+import { PUBLIC_MAP_ENABLED } from "./constants";
+
 // Định nghĩa các role có trong hệ thống
 export type UserRole = 'user' | 'collaborator' | 'admin' | 'landlord' | 'director' | 'agent';
 
@@ -89,6 +91,17 @@ export function canAccessInternalMap(
             ? user.toLowerCase()
             : String(user?.role || '').toLowerCase();
     return role === 'admin' || role === 'director' || role === 'agent';
+}
+
+/**
+ * Kiểm tra quyền hiển thị bản đồ (trang chi tiết & bộ lọc/view bản đồ).
+ * - Khi PUBLIC_MAP_ENABLED = false: chỉ giữ cho CTV dẫn khách (agent), Admin và Giám đốc (director).
+ * - API nội bộ (/api/internal/map-pins, /api/apartments/map-pins) vẫn luôn dùng canAccessInternalMap().
+ */
+export function canViewMap(
+    user?: { role?: UserRole | string | null } | UserRole | string | null,
+): boolean {
+    return PUBLIC_MAP_ENABLED || canAccessInternalMap(user);
 }
 
 export function isCollaborator(role: UserRole | null | undefined): boolean {

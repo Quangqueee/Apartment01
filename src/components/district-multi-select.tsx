@@ -9,6 +9,8 @@ import {
 } from "@/components/ui/popover";
 import { HANOI_DISTRICTS } from "@/lib/constants";
 import { formatDistrictTriggerLabel } from "@/lib/districts";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
+import { localizeDistrictName } from "@/lib/i18n";
 import { cn, removeVietnameseTones } from "@/lib/utils";
 
 interface DistrictMultiSelectProps {
@@ -26,6 +28,8 @@ export default function DistrictMultiSelect({
   align = "start",
   className,
 }: DistrictMultiSelectProps) {
+  const { locale } = useLocaleCurrency();
+  const isEn = locale === "en";
   const [open, setOpen] = useState(false);
   const [keyword, setKeyword] = useState("");
 
@@ -45,8 +49,8 @@ export default function DistrictMultiSelect({
     }
   };
 
-  const fullLabel = formatDistrictTriggerLabel(value, false);
-  const compactLabel = formatDistrictTriggerLabel(value, true);
+  const fullLabel = formatDistrictTriggerLabel(value, false, locale);
+  const compactLabel = formatDistrictTriggerLabel(value, true, locale);
 
   return (
     <Popover
@@ -60,7 +64,7 @@ export default function DistrictMultiSelect({
         {variant === "hero" ? (
           <button
             type="button"
-            aria-label="Chọn khu vực quận"
+            aria-label={isEn ? "Select district" : "Chọn khu vực quận"}
             aria-expanded={open}
             className={cn(
               "flex w-full flex-col rounded-xl border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D4A3E]/50 focus-visible:ring-offset-1 lg:rounded-lg lg:border-0 lg:bg-transparent lg:px-1 lg:py-1 lg:hover:bg-[#F7F8F5]",
@@ -71,7 +75,7 @@ export default function DistrictMultiSelect({
             )}
           >
             <span className="text-[10px] font-bold uppercase tracking-wider text-stone-400">
-              Khu vực
+              {isEn ? "District" : "Khu vực"}
             </span>
             <span className="mt-0.5 flex w-full items-center justify-between gap-1.5 text-xs font-semibold text-stone-900 sm:text-sm lg:mt-1 lg:gap-2">
               <span className="inline-flex min-w-0 items-center gap-1.5">
@@ -142,15 +146,15 @@ export default function DistrictMultiSelect({
               type="text"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
-              placeholder="Tìm tên quận..."
-              aria-label="Lọc nhanh tên quận"
+              placeholder={isEn ? "Search district..." : "Tìm tên quận..."}
+              aria-label={isEn ? "Filter districts" : "Lọc nhanh tên quận"}
               className="h-9 w-full rounded-xl border border-stone-200 bg-stone-50/70 pl-8 pr-8 text-sm text-stone-900 placeholder:text-stone-400 outline-none transition-colors focus:border-[#CDA533] focus:bg-white focus-visible:ring-2 focus-visible:ring-[#CDA533]/30"
             />
             {keyword && (
               <button
                 type="button"
                 onClick={() => setKeyword("")}
-                aria-label="Xóa từ khóa lọc quận"
+                aria-label={isEn ? "Clear filter" : "Xóa từ khóa lọc quận"}
                 className="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-stone-400 hover:bg-stone-200/70 hover:text-stone-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D4A3E]/50"
               >
                 <X className="h-3.5 w-3.5" />
@@ -160,14 +164,14 @@ export default function DistrictMultiSelect({
           {value.length > 0 && (
             <div className="mt-1.5 flex items-center justify-between px-1">
               <span className="text-[11px] font-medium text-stone-500">
-                Đã chọn {value.length} quận
+                {isEn ? `${value.length} selected` : `Đã chọn ${value.length} quận`}
               </span>
               <button
                 type="button"
                 onClick={() => onChange([])}
                 className="rounded-md px-1.5 py-0.5 text-[11px] font-semibold text-[#2D4A3E] underline underline-offset-2 transition-colors hover:bg-[#FAF7EE] hover:text-[#1E332A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D4A3E]/50"
               >
-                Xóa chọn
+                {isEn ? "Clear" : "Xóa chọn"}
               </button>
             </div>
           )}
@@ -210,14 +214,14 @@ export default function DistrictMultiSelect({
                         {checked && <Check className="h-3 w-3 stroke-[3]" />}
                       </span>
                     </span>
-                    <span className="truncate">{district}</span>
+                    <span className="truncate">{localizeDistrictName(district, locale)}</span>
                   </label>
                 );
               })}
             </div>
           ) : (
             <p className="px-3 py-6 text-center text-xs font-medium text-stone-400">
-              Không tìm thấy quận phù hợp
+              {isEn ? "No matching district" : "Không tìm thấy quận phù hợp"}
             </p>
           )}
         </div>

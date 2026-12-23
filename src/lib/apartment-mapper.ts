@@ -41,15 +41,26 @@ export const toApartment = (docSnap: DocumentData): Apartment => {
 
   const createdAt = toPlainTimestamp(data.createdAt);
   const updatedAt = toPlainTimestamp(data.updatedAt);
+  const normalizeTimestampIso = (ts: unknown) => {
+    const obj = ts as { toDate?: () => Date; seconds?: number; _seconds?: number } | null | undefined;
+    if (obj?.toDate) return obj.toDate().toISOString();
+    const sec = obj?.seconds ?? obj?._seconds;
+    if (typeof sec === "number") return new Date(sec * 1000).toISOString();
+    return ts ?? null;
+  };
   const aiContent = data.aiContent
     ? {
-      ...data.aiContent,
-      updatedAt: data.aiContent.updatedAt?.toDate
-        ? data.aiContent.updatedAt.toDate().toISOString()
-        : data.aiContent.updatedAt?.seconds
-          ? new Date(data.aiContent.updatedAt.seconds * 1000).toISOString()
-          : data.aiContent.updatedAt ?? null,
-    }
+        ...data.aiContent,
+        updatedAt: normalizeTimestampIso(data.aiContent.updatedAt),
+        ...(data.aiContent.en
+          ? {
+              en: {
+                ...data.aiContent.en,
+                updatedAt: normalizeTimestampIso(data.aiContent.en.updatedAt),
+              },
+            }
+          : {}),
+      }
     : null;
 
   return { ...data, id: docSnap.id, category: normalizeApartmentCategory(data.category),
@@ -94,6 +105,49 @@ export const toPublicApartment = (apt: Apartment): Apartment => {
       )
     : "";
 
+  const sanitizeEnContent = (
+    en: NonNullable<Apartment["aiContent"]>["en"],
+  ) => {
+    if (!en) return null;
+    const seoTitle = stripSensitiveSeoText(
+      maskPublicAddressInText(en.seoTitle || "", apt.district, apt.address),
+    );
+    const seoDescription = stripSensitiveSeoText(
+      maskPublicAddressInText(en.seoDescription || "", apt.district, apt.address),
+    );
+    const description = stripSensitiveSeoText(
+      maskPublicAddressInMultilineText(
+        en.description || "",
+        apt.district,
+        apt.address,
+      ),
+    );
+    const highlights = dedupeApartmentHighlights(
+      Array.isArray(en.highlights)
+        ? en.highlights.map((h) =>
+            typeof h === "string"
+              ? maskPublicAddressInText(h, apt.district, apt.address)
+              : h,
+          )
+        : [],
+      { tags: apt.tags, includeTagLabels: false },
+    );
+    if (!seoTitle && !seoDescription && !description && highlights.length === 0) {
+      return null;
+    }
+    return {
+      seoTitle,
+      seoDescription,
+      description,
+      highlights,
+      updatedAt: en.updatedAt ?? null,
+    };
+  };
+
+  const sanitizedEn = apt.aiContent?.en
+    ? sanitizeEnContent(apt.aiContent.en)
+    : null;
+
   const publicAiContent = apt.aiContent
     ? {
         seoTitle: cleanSeoTitle(
@@ -126,6 +180,7 @@ export const toPublicApartment = (apt: Apartment): Apartment => {
           },
         ),
         updatedAt: apt.aiContent.updatedAt ?? null,
+        ...(sanitizedEn ? { en: sanitizedEn } : {}),
       }
     : null;
 
@@ -200,6 +255,37 @@ export const toApartmentCardPayload = (apt: Apartment): Apartment =>
                 },
               )
             : undefined,
+          ...(apt.aiContent.en?.seoTitle || apt.aiContent.en?.highlights?.length
+            ? {
+                en: {
+                  seoTitle: stripSensitiveSeoText(
+                    maskPublicAddressInText(
+                      apt.aiContent.en.seoTitle || "",
+                      apt.district,
+                      apt.address,
+                    ),
+                  ),
+                  highlights: Array.isArray(apt.aiContent.en.highlights)
+                    ? dedupeApartmentHighlights(
+                        apt.aiContent.en.highlights.map((h) =>
+                          typeof h === "string"
+                            ? maskPublicAddressInText(
+                                h,
+                                apt.district,
+                                apt.address,
+                              )
+                            : h,
+                        ),
+                        {
+                          tags: apt.tags,
+                          includeTagLabels: false,
+                          maxItems: 6,
+                        },
+                      )
+                    : undefined,
+                },
+              }
+            : {}),
         }
       : null,
     createdAt: apt.createdAt,

@@ -33,7 +33,14 @@ import {
   serializePriceRange,
   PRICE_FILTER_MIN,
 } from "@/lib/price-range";
-import { cn, formatVndRound } from "@/lib/utils";
+import { cn } from "@/lib/utils";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
+import {
+  PUBLIC_UI_COPY,
+  formatRentPrice,
+  localizeCategoryLabel,
+  localizeRoomTypeLabel,
+} from "@/lib/i18n";
 import type { ApartmentCategory } from "@/lib/types";
 
 type FilterState = {
@@ -69,18 +76,20 @@ const CATEGORY_TABS: {
   { value: "office", label: "Sàn văn phòng", icon: BriefcaseBusiness },
 ];
 
-const VND_PRICE_PRESETS = [
-  { label: "Dưới 6.000.000đ", value: "0-6" },
-  { label: "6.000.000 – 8.000.000đ", value: "6-8" },
-  { label: "8.000.000 – 12.000.000đ", value: "8-12" },
-  { label: "12.000.000 – 18.000.000đ", value: "12-18" },
-  { label: "Trên 18.000.000đ", value: "18-" },
+const PRICE_PRESET_RANGES = [
+  { min: 0, max: 6, value: "0-6" },
+  { min: 6, max: 8, value: "6-8" },
+  { min: 8, max: 12, value: "8-12" },
+  { min: 12, max: 18, value: "12-18" },
+  { min: 18, max: null, value: "18-" },
 ] as const;
 
 function FilterControlsInner({ totalListings }: { totalListings?: number }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [isPending, startTransition] = useTransition();
+  const { locale, currency } = useLocaleCurrency();
+  const fc = PUBLIC_UI_COPY[locale].filter;
 
   const [rentalMode, setRentalMode] = useState<"long" | "short">("long");
   const [categoryTouched, setCategoryTouched] = useState(false);
@@ -183,28 +192,49 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
     filters.priceMaxInput.trim() !== "";
 
   const categorySummary = categoryTouched
-    ? APARTMENT_CATEGORIES.find((c) => c.value === filters.category)
-        ?.shortLabel || "CHDV"
-    : "Mọi hạng mục";
+    ? localizeCategoryLabel(
+        filters.category,
+        APARTMENT_CATEGORIES.find((c) => c.value === filters.category)
+          ?.shortLabel || "CHDV",
+        locale,
+      )
+    : fc.allCategories;
 
   const roomTypeSummary =
     filters.roomType.length === 0
-      ? "Mọi loại"
+      ? fc.allTypes
       : filters.roomType.length === 1
-        ? ROOM_TYPES.find((r) => r.value === filters.roomType[0])?.label ||
-          filters.roomType[0]
-        : `${filters.roomType.length} loại phòng`;
+        ? localizeRoomTypeLabel(
+            filters.roomType[0],
+            ROOM_TYPES.find((r) => r.value === filters.roomType[0])?.label ||
+              filters.roomType[0],
+            locale,
+          )
+        : fc.multipleRooms(filters.roomType.length);
 
   const priceSummary = (() => {
     const min = parsePriceInput(filters.priceMinInput);
     const max = parsePriceInput(filters.priceMaxInput);
-    if (min === null && max === null) return "Mọi mức giá";
+    if (min === null && max === null) return fc.anyPrice;
     if (min !== null && max !== null) {
-      return `${formatVndRound(min)} – ${formatVndRound(max)}`;
+      return `${formatRentPrice(min, currency, locale)} – ${formatRentPrice(max, currency, locale)}`;
     }
-    if (min !== null) return `Từ ${formatVndRound(min)}`;
-    return `Đến ${formatVndRound(max!)}`;
+    if (min !== null) return fc.from(formatRentPrice(min, currency, locale));
+    return fc.upTo(formatRentPrice(max!, currency, locale));
   })();
+
+  const pricePresets = PRICE_PRESET_RANGES.map((p) => {
+    if (p.min === 0 && p.max !== null) {
+      return { value: p.value, label: fc.under(formatRentPrice(p.max, currency, locale)) };
+    }
+    if (p.max === null) {
+      return { value: p.value, label: fc.over(formatRentPrice(p.min, currency, locale)) };
+    }
+    return {
+      value: p.value,
+      label: `${formatRentPrice(p.min, currency, locale)} – ${formatRentPrice(p.max, currency, locale)}`,
+    };
+  });
 
   return (
     <div className="w-full max-w-5xl select-none">
@@ -233,7 +263,7 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
               )}
             >
               <Icon className="h-3.5 w-3.5 shrink-0" />
-              <span>{tab.label}</span>
+              <span>{localizeCategoryLabel(tab.value, tab.label, locale)}</span>
             </button>
           );
         })}
@@ -261,7 +291,7 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
                   : "text-stone-600 hover:text-[#1E332A]",
               )}
             >
-              Dài hạn
+              {fc.longTerm}
             </button>
             {SHORT_TERM_PUBLIC_ACCESS && (
               <button
@@ -274,7 +304,7 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
                     : "text-stone-600 hover:text-[#1E332A]",
                 )}
               >
-                Ngắn hạn
+                {fc.shortTerm}
               </button>
             )}
           </div>
@@ -282,13 +312,13 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
           <div className="flex min-w-0 items-center gap-2.5">
             {typeof totalListings === "number" && totalListings > 0 && (
               <p className="truncate text-[11px] font-medium text-stone-500 sm:text-xs">
-                <span className="hidden sm:inline">Hiện có </span>
+                <span className="hidden sm:inline">{fc.availablePrefix} </span>
                 <strong className="font-semibold text-[#1E332A] tabular-nums">
-                  {totalListings.toLocaleString("vi-VN")}
+                  {totalListings.toLocaleString(locale === "en" ? "en-US" : "vi-VN")}
                 </strong>{" "}
-                <span className="sm:hidden">căn tại Hà Nội</span>
+                <span className="sm:hidden">{fc.availableSuffixMobile}</span>
                 <span className="hidden sm:inline">
-                  bất động sản cho thuê tại Hà Nội.
+                  {fc.availableSuffixDesktop}
                 </span>
               </p>
             )}
@@ -299,7 +329,7 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
                 className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-stone-400 transition-colors hover:text-rose-600"
               >
                 <RotateCcw className="h-3 w-3" />
-                <span className="hidden sm:inline">Đặt lại</span>
+                <span className="hidden sm:inline">{fc.reset}</span>
               </button>
             )}
           </div>
@@ -313,7 +343,7 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
               htmlFor="hero-search-query"
               className="hidden text-[10px] font-bold uppercase tracking-wider text-stone-400 lg:block"
             >
-              Từ khóa / Địa chỉ
+              {fc.keywordLabel}
             </label>
             <div className="flex items-center gap-2 lg:mt-1">
               <Search className="h-4 w-4 shrink-0 text-[#2D4A3E]" />
@@ -321,7 +351,7 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
                 id="hero-search-query"
                 type="search"
                 enterKeyHint="search"
-                placeholder="Tìm phố, tòa nhà, mã HR-..."
+                placeholder={fc.keywordPlaceholder}
                 value={filters.query}
                 onChange={(e) =>
                   setFilters((prev) => ({ ...prev, query: e.target.value }))
@@ -346,7 +376,7 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
                   )}
                 >
                   <span className="text-[10px] font-bold uppercase tracking-wider text-stone-400">
-                    Hạng mục
+                    {fc.categoryLabel}
                   </span>
                   <span className="mt-0.5 flex w-full items-center justify-between gap-1.5 text-xs font-semibold text-stone-900 sm:text-sm">
                     <span className="inline-flex min-w-0 items-center gap-1.5">
@@ -379,7 +409,7 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
                         : "text-stone-700 hover:bg-stone-50",
                     )}
                   >
-                    <span>Tất cả hạng mục</span>
+                    <span>{fc.allCategories}</span>
                     {!categoryTouched && (
                       <Check className="h-3.5 w-3.5 text-[#2D4A3E]" />
                     )}
@@ -409,7 +439,7 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
                       >
                         <span className="inline-flex items-center gap-2">
                           <Icon className="h-3.5 w-3.5 text-stone-400" />
-                          <span>{tab.label}</span>
+                          <span>{localizeCategoryLabel(tab.value, tab.label, locale)}</span>
                         </span>
                         {active && (
                           <Check className="h-3.5 w-3.5 text-[#2D4A3E]" />
@@ -447,7 +477,7 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
                   )}
                 >
                   <span className="text-[10px] font-bold uppercase tracking-wider text-stone-400">
-                    Loại phòng
+                    {fc.roomTypeLabel}
                   </span>
                   <span className="mt-0.5 flex w-full items-center justify-between gap-1.5 text-xs font-semibold text-stone-900 sm:text-sm lg:mt-1 lg:gap-2">
                     <span className="inline-flex min-w-0 items-center gap-1.5">
@@ -494,7 +524,7 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
                         >
                           {checked && <Check className="h-3 w-3 stroke-[3]" />}
                         </span>
-                        <span>{item.label}</span>
+                        <span>{localizeRoomTypeLabel(item.value, item.label, locale)}</span>
                       </button>
                     );
                   })}
@@ -517,7 +547,7 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
                   )}
                 >
                   <span className="text-[10px] font-bold uppercase tracking-wider text-stone-400">
-                    Giá / tháng
+                    {fc.priceLabel}
                   </span>
                   <span className="mt-0.5 flex w-full items-center justify-between gap-1.5 text-xs font-semibold text-stone-900 sm:text-sm lg:mt-1 lg:gap-2">
                     <span className="inline-flex min-w-0 items-center gap-1.5">
@@ -535,10 +565,10 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
                 align="end"
               >
                 <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
-                  Khoảng giá phổ biến (VND / tháng)
+                  {fc.pricePresetsTitle(currency)}
                 </p>
                 <div className="flex flex-wrap gap-1.5">
-                  {VND_PRICE_PRESETS.map((preset) => (
+                  {pricePresets.map((preset) => (
                     <button
                       key={preset.value}
                       type="button"
@@ -552,14 +582,14 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
                 <div className="grid grid-cols-2 gap-2 border-t border-stone-100 pt-3">
                   <div>
                     <label className="text-[11px] font-semibold text-stone-500">
-                      Tối thiểu (triệu đ)
+                      {fc.minMillions}
                     </label>
                     <input
                       type="number"
                       inputMode="decimal"
                       step={0.5}
                       min={0}
-                      placeholder="VD: 6"
+                      placeholder={locale === "en" ? "e.g. 6" : "VD: 6"}
                       value={filters.priceMinInput}
                       onChange={(e) =>
                         setFilters((prev) => ({
@@ -572,14 +602,14 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
                   </div>
                   <div>
                     <label className="text-[11px] font-semibold text-stone-500">
-                      Tối đa (triệu đ)
+                      {fc.maxMillions}
                     </label>
                     <input
                       type="number"
                       inputMode="decimal"
                       step={0.5}
                       min={0}
-                      placeholder="VD: 12"
+                      placeholder={locale === "en" ? "e.g. 12" : "VD: 12"}
                       value={filters.priceMaxInput}
                       onChange={(e) =>
                         setFilters((prev) => ({
@@ -608,7 +638,7 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
               ) : (
                 <>
                   <Search className="h-4 w-4 text-[#CDA533]" />
-                  <span>Tìm nhà</span>
+                  <span>{fc.searchBtn}</span>
                 </>
               )}
             </button>

@@ -3,6 +3,15 @@ import { useEffect, useState, memo, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/auth-context";
 import { useCompare } from "@/context/compare-context";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
+import {
+  PUBLIC_UI_COPY,
+  formatRentPrice,
+  localizeAvailabilityText,
+  localizeCategoryLabel,
+  localizeDistrictName,
+  localizeRoomTypeLabel,
+} from "@/lib/i18n";
 import { setApartmentFavorite } from "@/lib/favorites-client";
 import { getApartmentById } from "@/lib/data-client";
 import { useToast } from "@/hooks/use-toast";
@@ -26,7 +35,7 @@ import {
   Maximize2,
   Check,
 } from "lucide-react";
-import { formatRelativeTime, formatVndRound, cn, timestampSeconds } from "@/lib/utils";
+import { formatRelativeTime, cn, timestampSeconds } from "@/lib/utils";
 import { ROOM_TYPES, getApartmentCategoryMeta } from "@/lib/constants";
 import { getApartmentAvailabilityStatus } from "@/lib/apartment-availability";
 import { buildApartmentPath } from "@/lib/apartment-url";
@@ -64,6 +73,8 @@ export default memo(function ApartmentCard({
   eagerImage?: boolean;
 }) {
   const { user, userData, favoriteIds } = useAuth();
+  const { locale, currency } = useLocaleCurrency();
+  const c = PUBLIC_UI_COPY[locale].card;
   const { toast } = useToast();
   const router = useRouter();
   const imageUrls = Array.isArray(apartment.imageUrls)
@@ -152,17 +163,27 @@ export default memo(function ApartmentCard({
     });
     if (result === "copied") {
       toast({
-        title: "Đã sao chép liên kết!",
+        title: c.copiedLink,
         className: "bg-stone-900 text-white border-none",
       });
     }
   };
 
   const categoryMeta = getApartmentCategoryMeta(apartment.category);
-  const roomTypeLabel =
+  const categoryLabel = localizeCategoryLabel(
+    apartment.category,
+    categoryMeta.shortLabel,
+    locale,
+  );
+  const roomTypeLabel = localizeRoomTypeLabel(
+    apartment.roomType,
     ROOM_TYPES.find((item) => item.value === apartment.roomType)?.label ||
-    apartment.roomType;
-  const compactPriceLabel = formatVndRound(apartment.price);
+      apartment.roomType,
+    locale,
+  );
+  const compactPriceLabel = formatRentPrice(apartment.price, currency, locale);
+  const isContactPrice =
+    !Number.isFinite(Number(apartment.price)) || Number(apartment.price) <= 0;
   /** Desktop (md+): open details in a new tab; mobile stays same-tab. */
   const detailsLinkTarget = isMobile
     ? undefined
@@ -353,8 +374,8 @@ export default memo(function ApartmentCard({
       onFavoriteToggle?.(apartment.id, !nextIsFavorite);
       toast({
         variant: "destructive",
-        title: "Không thể lưu yêu thích",
-        description: "Vui lòng thử lại sau.",
+        title: locale === "en" ? "Could not save favorite" : "Không thể lưu yêu thích",
+        description: locale === "en" ? "Please try again later." : "Vui lòng thử lại sau.",
       });
     } finally {
       setIsFavoriteUpdating(false);
@@ -484,24 +505,24 @@ export default memo(function ApartmentCard({
 
   if (isRented) {
     tagLabel = availability.isFutureExpected
-      ? availability.shortLabel
-      : "Đã cho thuê";
+      ? localizeAvailabilityText("upcoming", availability.shortLabel, locale)
+      : c.rented;
     tagBgClass = availability.isFutureExpected ? "bg-sky-600" : "bg-gray-500";
     if (availability.isFutureExpected) TagIcon = Clock3;
   } else if (availability.state === "available") {
-    tagLabel = availability.shortLabel;
+    tagLabel = localizeAvailabilityText("available", availability.shortLabel, locale);
     tagBgClass = "bg-[#2D4A3E]";
     TagIcon = CheckCircle2;
   } else if (!isCollaborator && apartment.tags?.includes("pet_friendly")) {
-    tagLabel = "Cho phép thú cưng";
+    tagLabel = c.petFriendly;
     tagBgClass = "bg-emerald-600";
     TagIcon = Dog;
   } else if (!isCollaborator && apartment.tags?.includes("lake_view")) {
-    tagLabel = "Tầm nhìn hồ";
+    tagLabel = c.lakeView;
     tagBgClass = "bg-sky-600";
     TagIcon = Waves;
   } else if (isCollaborator) {
-    tagLabel = availability.shortLabel;
+    tagLabel = localizeAvailabilityText(availability.state, availability.shortLabel, locale);
     tagBgClass = "bg-amber-600";
     TagIcon = Clock3;
   } else {
@@ -522,7 +543,9 @@ export default memo(function ApartmentCard({
   // Với Giám đốc / Admin: thay dòng địa chỉ hiển thị bằng địa chỉ thật (fallback về tiêu đề nếu trống)
   const displayTitle = isAdminOrDirector
     ? cardApt.address?.trim() || cardApt.title
-    : cardApt.title;
+    : locale === "en" && cardApt.aiContent?.en?.seoTitle?.trim()
+      ? cardApt.aiContent.en.seoTitle.trim()
+      : cardApt.title;
 
   return (
     <>
@@ -588,7 +611,7 @@ export default memo(function ApartmentCard({
                   : "px-2.5 py-1 text-xs",
               )}
             >
-              Mã: {canViewInternalSourceCode(userData?.role)
+              {c.codePrefix} {canViewInternalSourceCode(userData?.role)
                 ? getDisplaySourceCode(cardApt.sourceCode, userData?.role, cardApt.id, cardApt.publicNumber)
                 : getReadableListingCode(getDisplaySourceCode(cardApt.sourceCode, userData?.role, cardApt.id, cardApt.publicNumber))}
             </div>
@@ -695,7 +718,7 @@ export default memo(function ApartmentCard({
                       <Image
                         ref={idx === 0 ? firstImgRef : undefined}
                         src={url}
-                        alt={`${displayTitle} - ảnh ${idx + 1}`}
+                        alt={c.imageAlt(displayTitle, idx + 1)}
                         fill
                         sizes={
                           isCompact
@@ -812,9 +835,9 @@ export default memo(function ApartmentCard({
               >
                 {compactPriceLabel}
               </span>
-              {compactPriceLabel !== "Liên hệ" && (
+              {!isContactPrice && (
                 <span className="text-[11px] font-medium text-stone-500">
-                  /tháng
+                  {c.perMonth}
                 </span>
               )}
             </Link>
@@ -827,17 +850,17 @@ export default memo(function ApartmentCard({
                 aria-label={
                   isCollaborator
                     ? cardCartSelected
-                      ? "Bỏ khỏi giỏ đề xuất"
-                      : "Thêm vào giỏ đề xuất"
+                      ? c.removeProposal
+                      : c.addProposal
                     : cardCartSelected
-                      ? "Bỏ so sánh"
-                      : "So sánh căn hộ"
+                      ? c.removeCompare
+                      : c.addCompare
                 }
                 data-no-nav-progress="true"
                 title={
                   isCollaborator
-                    ? "Thêm vào giỏ đề xuất gửi khách (tối đa 8 căn)"
-                    : "So sánh căn hộ (tối đa 4 căn)"
+                    ? c.addProposal
+                    : c.addCompare
                 }
                 className={cn(
                   "inline-flex h-7 items-center justify-center rounded-full transition-colors active:scale-90",
@@ -865,7 +888,7 @@ export default memo(function ApartmentCard({
                         isCompact ? "hidden 2xl:inline" : "hidden sm:inline",
                       )}
                     >
-                      {cardCartSelected ? "Đã chọn" : "Đề xuất"}
+                      {cardCartSelected ? c.selectedShort : c.proposalShort}
                     </span>
                   </>
                 ) : (
@@ -876,7 +899,7 @@ export default memo(function ApartmentCard({
               <button
                 type="button"
                 onClick={handleQuickShare}
-                aria-label="Chia sẻ căn hộ"
+                aria-label={c.share}
                 data-no-nav-progress="true"
                 className="flex h-7 w-7 items-center justify-center rounded-full text-stone-500 transition-colors hover:bg-stone-100 hover:text-stone-900 active:scale-90"
               >
@@ -886,7 +909,7 @@ export default memo(function ApartmentCard({
               <button
                 type="button"
                 onClick={toggleFavorite}
-                aria-label={isFavorite ? "Bỏ lưu yêu thích" : "Lưu yêu thích"}
+                aria-label={isFavorite ? c.removeFavorite : c.saveFavorite}
                 data-no-nav-progress="true"
                 className="flex h-7 w-7 items-center justify-center rounded-full text-stone-500 transition-colors hover:bg-stone-100 hover:text-rose-500 active:scale-90"
               >
@@ -927,12 +950,14 @@ export default memo(function ApartmentCard({
               <p className="flex min-w-0 items-center gap-1 font-medium text-stone-600">
                 <MapPin className="h-3.5 w-3.5 shrink-0 text-[#2D4A3E]/70" />
                 <span className="truncate">
-                  {apartment.district ? `${apartment.district}, Hà Nội` : "Hà Nội"}
+                  {apartment.district
+                    ? `${localizeDistrictName(apartment.district, locale)}, ${c.hanoi}`
+                    : c.hanoi}
                 </span>
               </p>
               <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-stone-500 whitespace-nowrap">
                 <Clock3 className="h-3 w-3 shrink-0" />
-                <span suppressHydrationWarning>{formatRelativeTime(timeToDisplay)}</span>
+                <span suppressHydrationWarning>{formatRelativeTime(timeToDisplay, locale)}</span>
               </span>
             </div>
 
@@ -941,7 +966,7 @@ export default memo(function ApartmentCard({
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-stone-200/75 pt-2.5 text-[12px] font-medium text-stone-700">
                 <span className="inline-flex items-center gap-1 whitespace-nowrap">
                   <Home className="h-3.5 w-3.5 shrink-0 text-stone-400" />
-                  <span>{categoryMeta.shortLabel}</span>
+                  <span>{categoryLabel}</span>
                 </span>
                 <span className="inline-flex items-center gap-1 whitespace-nowrap">
                   <BedDouble className="h-3.5 w-3.5 shrink-0 text-stone-400" />

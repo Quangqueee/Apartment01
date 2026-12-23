@@ -91,6 +91,9 @@ const COLOCATED_GRID_DEG = 0.00015;
 const MAX_UNCLUSTERED_DOM_MARKERS = 250;
 const CLUSTER_LIST_PAGE_SIZE = 30;
 const GEOAPIFY_API_KEY = process.env.NEXT_PUBLIC_GEOAPIFY_API_KEY?.trim() || "";
+const USE_GEOAPIFY_TILES =
+  process.env.NEXT_PUBLIC_USE_GEOAPIFY_TILES === "true" &&
+  Boolean(GEOAPIFY_API_KEY);
 const TOOL_FOCUS_CLASS =
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D4A3E]/50 focus-visible:ring-offset-1";
 
@@ -515,7 +518,7 @@ export default function SearchSplitMap({
   const [drawMode, setDrawMode] = useState<DrawMode>("none");
   const [drawingPointCount, setDrawingPointCount] = useState(0);
   const [hasDrawnArea, setHasDrawnArea] = useState(false);
-  const [polygonVersion, setPolygonVersion] = useState(0);
+  const [drawnPolygon, setDrawnPolygon] = useState<Array<[number, number]> | null>(null);
   const [boundsFilterActive, setBoundsFilterActive] = useState(false);
   const [showSearchInArea, setShowSearchInArea] = useState(false);
   const [areaMatchCount, setAreaMatchCount] = useState<number | null>(null);
@@ -547,7 +550,7 @@ export default function SearchSplitMap({
       maxZoom: UNCLUSTER_ZOOM - 1,
       minPoints: 2,
     });
-    const activePolygon = polygonVersion > 0 ? drawnPolygonRef.current : null;
+    const activePolygon = drawnPolygon;
     const features: Array<{
       type: "Feature";
       properties: PinClusterProps;
@@ -566,7 +569,7 @@ export default function SearchSplitMap({
     }
     index.load(features);
     return index;
-  }, [pins, polygonVersion]);
+  }, [pins, drawnPolygon]);
 
   const clusterIndexRef = useRef(clusterIndex);
   clusterIndexRef.current = clusterIndex;
@@ -753,7 +756,7 @@ export default function SearchSplitMap({
 
   const applyAreaFilter = (polygon: Array<[number, number]> | null) => {
     drawnPolygonRef.current = polygon;
-    setPolygonVersion((v) => v + 1);
+    setDrawnPolygon(polygon);
     if (!polygon) {
       setHasDrawnArea(false);
       setBoundsFilterActive(false);
@@ -1232,8 +1235,13 @@ export default function SearchSplitMap({
           colocatedBuckets.set(key, [pin]);
         }
       }
+      const maxDomMarkers =
+        typeof window !== "undefined" &&
+        window.matchMedia?.("(max-width: 767px)").matches
+          ? 100
+          : MAX_UNCLUSTERED_DOM_MARKERS;
       const groups =
-        colocatedBuckets.size > MAX_UNCLUSTERED_DOM_MARKERS
+        colocatedBuckets.size > maxDomMarkers
           ? clusterByPixelGrid(map, inView)
           : Array.from(colocatedBuckets.values());
 
@@ -1492,7 +1500,7 @@ export default function SearchSplitMap({
           preferCanvas: true,
         });
 
-        if (GEOAPIFY_API_KEY) {
+        if (USE_GEOAPIFY_TILES) {
           L.tileLayer(
             `https://maps.geoapify.com/v1/tile/positron/{z}/{x}/{y}.png?apiKey=${encodeURIComponent(GEOAPIFY_API_KEY)}`,
             {
@@ -1652,7 +1660,7 @@ export default function SearchSplitMap({
         setBoundsFilterActive(false);
         if (drawnPolygonRef.current) {
           drawnPolygonRef.current = null;
-          setPolygonVersion((v) => v + 1);
+          setDrawnPolygon(null);
           drawLayerRef.current?.clearLayers();
           setHasDrawnArea(false);
         }

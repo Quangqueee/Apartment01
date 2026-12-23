@@ -172,12 +172,47 @@ function sanitizeAiContentForPublic(
     { tags, includeTagLabels: false },
   );
 
+  // Preserve & sanitize optional English SEO block so manual/AI EN content is not wiped on save.
+  let sanitizedEn: AiContent["en"] | undefined;
+  if (ai.en && typeof ai.en === "object" && !Array.isArray(ai.en)) {
+    const en = ai.en as Record<string, unknown>;
+    const enSeoTitle = stripSensitiveSeoText(
+      maskPublicAddressInText(asString(en.seoTitle), district, rawAddress),
+    );
+    const enSeoDescription = stripSensitiveSeoText(
+      maskPublicAddressInText(asString(en.seoDescription), district, rawAddress),
+    );
+    const enDescription = stripSensitiveSeoText(
+      maskPublicAddressInMultilineText(asString(en.description), district, rawAddress),
+    );
+    const enHighlights = dedupeApartmentHighlights(
+      Array.isArray(en.highlights)
+        ? en.highlights.map((h) =>
+            typeof h === "string"
+              ? maskPublicAddressInText(h, district, rawAddress)
+              : h,
+          )
+        : [],
+      { tags, includeTagLabels: false },
+    );
+    if (enSeoTitle || enSeoDescription || enDescription || enHighlights.length > 0) {
+      sanitizedEn = {
+        seoTitle: enSeoTitle,
+        seoDescription: enSeoDescription,
+        description: enDescription,
+        highlights: enHighlights,
+        updatedAt: toAiUpdatedAt(en.updatedAt),
+      };
+    }
+  }
+
   return stripUndefinedDeep({
     seoTitle,
     seoDescription,
     description,
     highlights,
     updatedAt: toAiUpdatedAt(ai.updatedAt),
+    ...(sanitizedEn ? { en: sanitizedEn } : {}),
   });
 }
 

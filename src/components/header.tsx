@@ -5,6 +5,8 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useAuth as useAuthContext } from "@/context/auth-context";
 import { useCompare } from "@/context/compare-context";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
+import { PUBLIC_UI_COPY, type Currency } from "@/lib/i18n";
 import UserNav from "./user-nav";
 import NotificationBell from "./notification-bell";
 import DistrictNav from "./district-nav";
@@ -184,29 +186,112 @@ export function HeaderDropdown({
   );
 }
 
-function LanguageSwitchPlaceholder({ className }: { className?: string }) {
+function LocaleCurrencySwitches({
+  tone = "dark",
+}: {
+  compact?: boolean;
+  tone?: "dark" | "light";
+}) {
+  const { locale, currency, setCurrency, toggleLocale } = useLocaleCurrency();
+  const h = PUBLIC_UI_COPY[locale].header;
+  const [currencyOpen, setCurrencyOpen] = useState(false);
+  const currencyRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!currencyOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!currencyRef.current?.contains(event.target as Node)) {
+        setCurrencyOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setCurrencyOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [currencyOpen]);
+
+  const btnClass =
+    tone === "dark"
+      ? "border-white/25 bg-white/10 text-white hover:border-[#CDA533]/80 hover:bg-white/15"
+      : "border-stone-300 bg-white text-[#1E332A] hover:border-[#2D4A3E]";
+
   return (
-    <div
-      className={cn(
-        "inline-flex h-8 shrink-0 items-center rounded-full border border-white/20 bg-white/10 p-0.5 text-[11px] font-semibold",
-        className,
-      )}
-      role="group"
-      aria-label="Chọn ngôn ngữ"
-    >
-      <span
-        className="rounded-full bg-[#CDA533] px-2 py-0.5 font-bold text-[#1A2D25]"
-        aria-current="true"
+    <div className="inline-flex shrink-0 items-center gap-1.5">
+      <button
+        type="button"
+        onClick={toggleLocale}
+        aria-label={`${h.language}: ${locale.toUpperCase()}`}
+        title={locale === "vi" ? "Switch to English" : "Chuyển sang tiếng Việt"}
+        className={cn(
+          "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border text-[11px] font-bold uppercase tracking-wide transition-colors",
+          btnClass,
+        )}
       >
-        VI
-      </span>
-      <Link
-        href="/en"
-        className="rounded-full px-2 py-0.5 text-white/75 transition-colors hover:bg-white/10 hover:text-white"
-        title="English version (coming soon)"
-      >
-        EN
-      </Link>
+        {locale.toUpperCase()}
+      </button>
+
+      <div ref={currencyRef} className="relative">
+        <button
+          type="button"
+          onClick={() => setCurrencyOpen((v) => !v)}
+          aria-expanded={currencyOpen}
+          aria-haspopup="listbox"
+          aria-label={`${h.currency}: ${currency}`}
+          className={cn(
+            "inline-flex h-8 shrink-0 items-center gap-0.5 rounded-full border px-2.5 text-[11px] font-bold tracking-wide transition-colors",
+            btnClass,
+          )}
+        >
+          <span>{currency}</span>
+          <ChevronDown
+            className={cn(
+              "h-3 w-3 opacity-80 transition-transform",
+              currencyOpen && "rotate-180",
+            )}
+          />
+        </button>
+
+        {currencyOpen && (
+          <div
+            role="listbox"
+            aria-label={h.currency}
+            className={cn(
+              "absolute right-0 top-full z-[70] mt-1.5 min-w-[84px] overflow-hidden rounded-xl border p-1 shadow-xl",
+              tone === "dark"
+                ? "border-[#CDA533]/30 bg-[#1E332A] text-white"
+                : "border-stone-200 bg-white text-stone-800",
+            )}
+          >
+            {(["VND", "USD"] as Currency[]).map((cur) => (
+              <button
+                key={cur}
+                type="button"
+                role="option"
+                aria-selected={currency === cur}
+                onClick={() => {
+                  setCurrency(cur);
+                  setCurrencyOpen(false);
+                }}
+                className={cn(
+                  "flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-bold transition-colors",
+                  currency === cur
+                    ? "bg-[#CDA533] text-[#1A2D25]"
+                    : tone === "dark"
+                      ? "text-stone-100 hover:bg-white/10"
+                      : "text-stone-700 hover:bg-stone-100",
+                )}
+              >
+                <span>{cur}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -214,6 +299,8 @@ function LanguageSwitchPlaceholder({ className }: { className?: string }) {
 export default function Header({ topBanner }: { topBanner?: React.ReactNode } = {}) {
   const pathname = usePathname();
   const { user, userData, favoriteIds } = useAuthContext();
+  const { locale } = useLocaleCurrency();
+  const h = PUBLIC_UI_COPY[locale].header;
   const {
     items: compareItems,
     viewingCartItems,
@@ -292,13 +379,16 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
   const iconBtn =
     "relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/20 bg-white/10 text-white transition-all hover:border-[#CDA533]/70 hover:bg-white/15 hover:text-[#F1D47E]";
 
-  const navLinkClass = (href: string) =>
-    cn(
-      "text-sm font-medium whitespace-nowrap transition-colors",
-      pathname === href
-        ? "font-semibold text-[#F1D47E]"
-        : "text-stone-100 hover:text-[#F1D47E]",
+  const navLinkClass = (href: string) => {
+    const active = pathname === href;
+    return cn(
+      "relative py-1.5 text-sm font-medium whitespace-nowrap transition-colors duration-200",
+      "after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:origin-left after:rounded-full after:bg-[#F1D47E] after:transition-transform after:duration-200 after:ease-out",
+      active
+        ? "font-semibold text-[#F1D47E] after:scale-x-100"
+        : "text-stone-100 hover:text-[#F1D47E] after:scale-x-0 hover:after:scale-x-100",
     );
+  };
 
   return (
     <>
@@ -377,65 +467,54 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
               </span>
             </Link>
 
-            {/* Giữa: Đúng 5 mục điều hướng chính (Desktop) */}
+            {/* Giữa: Navigation trực tiếp trên nền header với gạch chân mượt (Desktop) */}
             <nav
-              aria-label="Điều hướng chính"
-              className="hidden shrink-0 items-center gap-3.5 xl:gap-6 lg:flex"
+              aria-label={locale === "en" ? "Primary navigation" : "Điều hướng chính"}
+              className="hidden shrink-0 items-center gap-6 xl:gap-7 lg:flex"
             >
               <Link href={SITE_PATHS.search} className={navLinkClass(SITE_PATHS.search)}>
-                Căn hộ
+                {h.apartments}
               </Link>
               {canViewInternalMap && (
                 <Link
                   href="/tim-kiem?view=map"
-                  className="text-sm font-medium whitespace-nowrap text-stone-100 transition-colors hover:text-[#F1D47E]"
+                  className={cn(
+                    "relative py-1.5 text-sm font-medium whitespace-nowrap text-stone-100 transition-colors duration-200 hover:text-[#F1D47E]",
+                    "after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:origin-left after:scale-x-0 after:rounded-full after:bg-[#F1D47E] after:transition-transform after:duration-200 after:ease-out hover:after:scale-x-100",
+                  )}
                 >
-                  Bản đồ
+                  {h.map}
                 </Link>
               )}
-              <DistrictNav label="Theo Quận" tone="light" />
+              <DistrictNav label={h.districts} tone="light" />
               <Link href="/cam-nang" className={navLinkClass("/cam-nang")}>
-                Cẩm nang
-              </Link>
-              <Link
-                href="/submit-apartment"
-                className={navLinkClass("/submit-apartment")}
-              >
-                Ký gửi
+                {h.guide}
               </Link>
             </nav>
 
-            {/* Phải: Zalo, Hotline, Đã lưu (không cần đăng nhập), VI/EN (+ tiện ích nội bộ khi đã đăng nhập) */}
+            {/* Phải: Ký gửi, VI|EN, VND|USD, Yêu thích, Tài khoản (+ công cụ nội bộ khi đăng nhập) */}
             <div className="hidden shrink-0 items-center gap-2 lg:flex">
-              <a
-                href={HEADER_ZALO_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={() => trackEvent("click_zalo", { placement: "header" })}
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-[#CDA533]/70 bg-[#CDA533]/15 px-3 text-xs font-semibold text-[#F1D47E] transition-colors hover:border-[#CDA533] hover:bg-[#CDA533] hover:text-[#1A2D25] whitespace-nowrap"
+              <Link
+                href="/submit-apartment"
+                className={cn(
+                  "inline-flex h-8 shrink-0 items-center rounded-full border px-3 text-xs font-semibold transition-colors whitespace-nowrap",
+                  pathname === "/submit-apartment"
+                    ? "border-[#CDA533] bg-[#CDA533] text-[#1A2D25]"
+                    : "border-[#CDA533]/70 bg-[#CDA533]/15 text-[#F1D47E] hover:border-[#CDA533] hover:bg-[#CDA533] hover:text-[#1A2D25]",
+                )}
               >
-                <ZaloSvgIcon size={16} className="shrink-0" />
-                <span>Zalo</span>
-              </a>
+                {h.listProperty}
+              </Link>
 
-              <a
-                href={HOTLINE_TEL_HREF}
-                onClick={() => trackEvent("click_call", { placement: "header" })}
-                aria-label={`Gọi ${SITE.telephoneDisplay}`}
-                title={`Hotline ${SITE.telephoneDisplay}`}
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[#CDA533] px-2.5 text-xs font-bold text-[#1A2D25] shadow-sm transition-colors hover:bg-[#B89124] whitespace-nowrap xl:px-3.5"
-              >
-                <Phone className="h-3.5 w-3.5 shrink-0" />
-                <span className="hidden tabular-nums xl:inline">{SITE.telephoneDisplay}</span>
-              </a>
+              <LocaleCurrencySwitches compact />
 
               <Link
                 href="/favorites"
-                aria-label={`Căn hộ đã lưu (${savedCount})`}
-                title="Căn hộ đã lưu"
-                className={cn(iconBtn, "hover:text-rose-200")}
+                aria-label={`${h.favorites} (${savedCount})`}
+                title={h.favorites}
+                className={cn(iconBtn, "h-8 w-8 hover:text-rose-200")}
               >
-                <Heart className="h-4 w-4" />
+                <Heart className="h-3.5 w-3.5" />
                 {savedCount > 0 && (
                   <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#CDA533] px-1 text-[10px] font-bold text-[#1A2D25]">
                     {savedCount}
@@ -443,56 +522,47 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                 )}
               </Link>
 
-              <LanguageSwitchPlaceholder />
-
               {user && canSeeCollaboratorGuide && (
-                <div className="ml-1 flex items-center gap-1.5 border-l border-white/15 pl-2">
+                <div className="flex items-center gap-1.5 border-l border-white/15 pl-2">
                   <HeaderDropdown
-                    label={isAdminOrDirector ? "Quản lý & Sale" : "Công việc"}
+                    label={isAdminOrDirector ? h.adminWorkspace : h.workspace}
                     items={workspaceMenuItems}
                     variant="workspace"
                     align="right"
                   />
                   <NotificationBell
                     userId={user.uid}
-                    triggerClassName={iconBtn}
+                    triggerClassName={cn(iconBtn, "h-8 w-8")}
                   />
                   <UserNav />
                 </div>
               )}
 
               {user && !canSeeCollaboratorGuide && (
-                <div className="ml-1 flex items-center gap-1.5 border-l border-white/15 pl-2">
+                <div className="flex items-center gap-1.5 border-l border-white/15 pl-2">
                   <UserNav />
                 </div>
               )}
 
               {!user && (
-                <div className="ml-1 flex items-center gap-1.5 border-l border-white/15 pl-2">
-                  <Link
-                    href="/login"
-                    className="px-2 py-1.5 text-xs font-semibold text-stone-100 transition-colors hover:text-[#F1D47E] whitespace-nowrap"
-                  >
-                    Đăng nhập
-                  </Link>
-                  <Link
-                    href="/signup"
-                    className="rounded-full bg-white px-3.5 py-1.5 text-xs font-bold text-[#1A2D25] shadow-sm transition-colors hover:bg-[#CDA533] hover:text-[#1A2D25] whitespace-nowrap"
-                  >
-                    Đăng ký
-                  </Link>
-                </div>
+                <Link
+                  href="/login"
+                  className="inline-flex h-8 shrink-0 items-center rounded-full bg-white px-3.5 text-xs font-bold text-[#1A2D25] shadow-sm transition-colors hover:bg-[#CDA533] hover:text-[#1A2D25] whitespace-nowrap"
+                >
+                  {h.login}
+                </Link>
               )}
             </div>
 
             {/* Mobile right actions (gọn 1 hàng trên 375px) */}
             <div className="flex shrink-0 items-center gap-1.5 lg:hidden">
+              <LocaleCurrencySwitches />
               <Link
                 href="/favorites"
-                aria-label={`Căn hộ đã lưu (${savedCount})`}
-                className={iconBtn}
+                aria-label={`${h.favorites} (${savedCount})`}
+                className={cn(iconBtn, "h-8 w-8")}
               >
-                <Heart className="h-4 w-4" />
+                <Heart className="h-3.5 w-3.5" />
                 {savedCount > 0 && (
                   <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#CDA533] px-1 text-[10px] font-bold text-[#1A2D25]">
                     {savedCount}
@@ -501,19 +571,19 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
               </Link>
               <a
                 href={HOTLINE_TEL_HREF}
-                aria-label={`Gọi ${SITE.telephoneDisplay}`}
+                aria-label={`${h.call} ${SITE.telephoneDisplay}`}
                 onClick={() => trackEvent("click_call", { placement: "header_mobile" })}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#CDA533] text-[#1A2D25] shadow-sm transition-colors hover:bg-[#B89124]"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#CDA533] text-[#1A2D25] shadow-sm transition-colors hover:bg-[#B89124]"
               >
-                <Phone className="h-4 w-4" />
+                <Phone className="h-3.5 w-3.5" />
               </a>
               <button
                 type="button"
                 onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-                aria-label={isMobileMenuOpen ? "Đóng danh mục" : "Mở danh mục di động"}
-                className={iconBtn}
+                aria-label={isMobileMenuOpen ? h.closeMenu : h.openMenu}
+                className={cn(iconBtn, "h-8 w-8")}
               >
-                {isMobileMenuOpen ? <X size={20} /> : <Menu size={20} />}
+                {isMobileMenuOpen ? <X size={18} /> : <Menu size={18} />}
               </button>
             </div>
           </div>
@@ -538,7 +608,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                   className="flex items-center justify-center gap-2 rounded-2xl bg-[#2D4A3E] px-3 py-3 text-sm font-bold text-white shadow-sm"
                 >
                   <ZaloSvgIcon size={18} className="shrink-0" />
-                  Nhắn Zalo
+                  {h.chatZalo}
                 </a>
                 <a
                   href={HOTLINE_TEL_HREF}
@@ -558,52 +628,47 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                 <MobileNavLink
                   href="/"
                   icon={Home}
-                  label="Trang chủ"
+                  label={h.home}
                   onClick={() => setIsMobileMenuOpen(false)}
                 />
                 <MobileNavLink
                   href={SITE_PATHS.search}
                   icon={Building2}
-                  label="Căn hộ"
+                  label={h.apartments}
                   onClick={() => setIsMobileMenuOpen(false)}
                 />
                 {canViewInternalMap && (
                   <MobileNavLink
                     href="/ban-do"
                     icon={Map}
-                    label="Bản đồ"
+                    label={h.map}
                     onClick={() => setIsMobileMenuOpen(false)}
                   />
                 )}
                 <DistrictNav
-                  label="Theo Quận"
+                  label={h.districts}
                   variant="mobile"
                   onNavigate={() => setIsMobileMenuOpen(false)}
                 />
                 <MobileNavLink
                   href="/cam-nang"
                   icon={CircleHelp}
-                  label="Cẩm nang"
+                  label={h.guide}
                   onClick={() => setIsMobileMenuOpen(false)}
                 />
                 <MobileNavLink
                   href="/submit-apartment"
                   icon={KeyRound}
-                  label="Ký gửi cho thuê"
+                  label={h.listProperty}
                   onClick={() => setIsMobileMenuOpen(false)}
                 />
               </div>
 
-              <div className="flex items-center justify-between rounded-2xl border border-stone-200 bg-[#F7F8F5] px-4 py-3">
-                <span className="text-sm font-semibold text-stone-700">Ngôn ngữ</span>
-                <div className="inline-flex items-center rounded-full border border-stone-200 bg-white p-0.5 text-xs font-semibold">
-                  <span className="rounded-full bg-[#2D4A3E] px-2.5 py-1 text-white">
-                    VI
-                  </span>
-                  <span className="px-2.5 py-1 text-stone-400" title="Sắp ra mắt">
-                    EN
-                  </span>
-                </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-stone-200 bg-[#F7F8F5] px-4 py-3">
+                <span className="text-xs font-bold uppercase tracking-wide text-stone-600">
+                  {h.language} / {h.currency}
+                </span>
+                <LocaleCurrencySwitches tone="light" />
               </div>
 
               {/* Tiện ích người thuê */}
@@ -611,7 +676,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                 <MobileNavLink
                   href="/favorites"
                   icon={Heart}
-                  label={savedCount > 0 ? `Căn hộ đã lưu (${savedCount})` : "Căn hộ đã lưu"}
+                  label={savedCount > 0 ? `${h.favorites} (${savedCount})` : h.favorites}
                   onClick={() => setIsMobileMenuOpen(false)}
                 />
                 <MobileNavLink
@@ -619,8 +684,8 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                   icon={Scale}
                   label={
                     compareItems.length > 0
-                      ? `So sánh căn hộ (${compareItems.length})`
-                      : "So sánh căn hộ"
+                      ? `${h.compare} (${compareItems.length})`
+                      : h.compare
                   }
                   onClick={() => setIsMobileMenuOpen(false)}
                 />
@@ -630,8 +695,8 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                     icon={ShoppingBag}
                     label={
                       viewingCartItems.length > 0
-                        ? `Danh sách xem nhà (${viewingCartItems.length})`
-                        : "Danh sách xem nhà"
+                        ? `${h.viewingCart} (${viewingCartItems.length})`
+                        : h.viewingCart
                     }
                     onClick={() => setIsMobileMenuOpen(false)}
                   />
@@ -641,8 +706,8 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                     icon={ClipboardList}
                     label={
                       proposalItems.length > 0
-                        ? `Giỏ đề xuất khách (${proposalItems.length})`
-                        : "Giỏ đề xuất khách"
+                        ? `${h.proposalCart} (${proposalItems.length})`
+                        : h.proposalCart
                     }
                     onClick={() => setIsMobileMenuOpen(false)}
                   />
@@ -697,31 +762,31 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
               {/* Hỗ trợ & Pháp lý */}
               <div className="border-t border-stone-100 pt-3">
                 <p className="mb-1 px-2 text-[11px] font-bold uppercase tracking-wider text-stone-400">
-                  Hỗ trợ &amp; Pháp lý
+                  {h.supportLegal}
                 </p>
                 <div className="space-y-0.5">
                   <MobileNavLink
                     href={SITE_PATHS.about}
                     icon={Info}
-                    label="Giới thiệu"
+                    label={h.about}
                     onClick={() => setIsMobileMenuOpen(false)}
                   />
                   <MobileNavLink
                     href="/dieu-khoan-dich-vu"
                     icon={FileText}
-                    label="Điều khoản dịch vụ"
+                    label={h.terms}
                     onClick={() => setIsMobileMenuOpen(false)}
                   />
                   <MobileNavLink
                     href="/chinh-sach-bao-mat"
                     icon={ShieldCheck}
-                    label="Chính sách bảo mật"
+                    label={h.privacy}
                     onClick={() => setIsMobileMenuOpen(false)}
                   />
                   <MobileNavLink
                     href="/ctv-register"
                     icon={Handshake}
-                    label="Hợp tác cộng tác viên"
+                    label={h.partner}
                     onClick={() => setIsMobileMenuOpen(false)}
                   />
                 </div>
@@ -736,21 +801,21 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                     onClick={() => setIsMobileMenuOpen(false)}
                     className="flex items-center justify-center gap-2 rounded-xl bg-stone-100 py-3 text-sm font-bold text-stone-800"
                   >
-                    <LogIn className="h-4 w-4" /> Đăng nhập
+                    <LogIn className="h-4 w-4" /> {h.login}
                   </Link>
                   <Link
                     href="/signup"
                     onClick={() => setIsMobileMenuOpen(false)}
                     className="flex items-center justify-center gap-2 rounded-xl bg-[#2D4A3E] py-3 text-sm font-bold text-white shadow-sm"
                   >
-                    <UserPlus className="h-4 w-4" /> Đăng ký
+                    <UserPlus className="h-4 w-4" /> {h.signup}
                   </Link>
                 </div>
               ) : (
                 <div className="rounded-xl bg-[#F7F8F5] p-3 text-center">
-                  <p className="mb-1 text-xs text-stone-500">Xin chào,</p>
+                  <p className="mb-1 text-xs text-stone-500">{h.hello}</p>
                   <p className="font-bold text-stone-900">
-                    {user.displayName || "Thành viên"}
+                    {user.displayName || h.member}
                   </p>
                 </div>
               )}

@@ -1,10 +1,20 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
+import { useAuth } from "@/context/auth-context";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
+import {
+  USD_EXCHANGE_RATE,
+  localizeCategoryLabel,
+  localizeDistrictName,
+  localizeRoomTypeLabel,
+} from "@/lib/i18n";
+import { canAccessInternalMap } from "@/lib/rbac";
 import { APARTMENT_CATEGORIES, HANOI_DISTRICTS, ROOM_TYPES } from "@/lib/constants";
 import {
   AVAILABILITY_FILTER_OPTIONS,
+  getAvailabilityFilterLabel,
   type AvailabilityFilterValue,
   normalizeAvailabilityFilter,
 } from "@/lib/apartment-availability";
@@ -72,7 +82,28 @@ export default function SearchSidebar({
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const { userData } = useAuth();
+  const { locale, currency } = useLocaleCurrency();
+  const isEn = locale === "en";
+  const isUsd = currency === "USD";
+  const canUseMap = canAccessInternalMap(userData);
   const [isPending, startTransition] = useTransition();
+  const prevCurrencyRef = useRef(currency);
+
+  const millionsToDisplayInput = (millions: number | null | undefined, useUsd: boolean) => {
+    if (millions === null || millions === undefined || !Number.isFinite(millions) || millions <= 0) {
+      return "";
+    }
+    if (useUsd) return String(Math.round((millions * 1_000_000) / USD_EXCHANGE_RATE));
+    return String(millions);
+  };
+
+  const displayInputToMillions = (raw: string, useUsd: boolean): number | null => {
+    const parsed = parsePriceInput(raw);
+    if (parsed === null) return null;
+    if (useUsd) return Number(((parsed * USD_EXCHANGE_RATE) / 1_000_000).toFixed(2));
+    return parsed;
+  };
 
   const [query, setQuery] = useState("");
   const [categories, setCategories] = useState<string[]>([]);
@@ -96,17 +127,34 @@ export default function SearchSidebar({
     );
     setRoomTypes(searchParams.get("roomType")?.split(",").filter(Boolean) || []);
     setAvailability(normalizeAvailabilityFilter(searchParams.get("available")));
-    setPriceMinInput(isDefaultMin ? "" : String(urlPriceRange.min));
-    setPriceMaxInput(isDefaultMax ? "" : String(urlPriceRange.max));
-  }, [pathname, searchParams]);
+    setPriceMinInput(isDefaultMin ? "" : millionsToDisplayInput(urlPriceRange.min, isUsd));
+    setPriceMaxInput(isDefaultMax ? "" : millionsToDisplayInput(urlPriceRange.max, isUsd));
+    prevCurrencyRef.current = currency;
+  }, [pathname, searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const prevCurrency = prevCurrencyRef.current;
+    if (prevCurrency === currency) return;
+    const prevUsd = prevCurrency === "USD";
+    const nextUsd = currency === "USD";
+    setPriceMinInput((cur) =>
+      cur.trim() ? millionsToDisplayInput(displayInputToMillions(cur, prevUsd), nextUsd) : "",
+    );
+    setPriceMaxInput((cur) =>
+      cur.trim() ? millionsToDisplayInput(displayInputToMillions(cur, prevUsd), nextUsd) : "",
+    );
+    prevCurrencyRef.current = currency;
+  }, [currency]);
 
   const navigateWith = (next: FilterSnapshot) => {
     const currentSort = searchParams.get("sort");
     const rawView = searchParams.get("view");
     const currentView =
-      rawView === "split" || rawView === "map" ? rawView : undefined;
-    const rawMin = parsePriceInput(next.priceMinInput) ?? PRICE_FILTER_MIN;
-    const rawMax = parsePriceInput(next.priceMaxInput);
+      canUseMap && (rawView === "split" || rawView === "map")
+        ? rawView
+        : undefined;
+    const rawMin = displayInputToMillions(next.priceMinInput, isUsd) ?? PRICE_FILTER_MIN;
+    const rawMax = displayInputToMillions(next.priceMaxInput, isUsd);
     const normalizedMin = rawMax !== null ? Math.min(rawMin, rawMax) : rawMin;
     const normalizedMax = rawMax !== null ? Math.max(rawMin, rawMax) : null;
     const hasPriceFilter =
@@ -177,7 +225,9 @@ export default function SearchSidebar({
     const currentSort = searchParams.get("sort");
     const rawView = searchParams.get("view");
     const currentView =
-      rawView === "split" || rawView === "map" ? rawView : undefined;
+      canUseMap && (rawView === "split" || rawView === "map")
+        ? rawView
+        : undefined;
     const keptQuery =
       hideQuery || hideTopQuery
         ? (searchParams.get("query") || "").trim()
@@ -234,11 +284,31 @@ export default function SearchSidebar({
   const urlPriceStr = searchParams.get("price") || "";
   const urlPriceParsed = parsePriceRange(urlPriceStr);
   const urlMinStr =
-    urlPriceParsed.min === PRICE_FILTER_MIN ? "" : String(urlPriceParsed.min);
+    urlPriceParsed.min === PRICE_FILTER_MIN
+      ? ""
+      : millionsToDisplayInput(urlPriceParsed.min, isUsd);
   const urlMaxStr =
-    urlPriceParsed.max === null ? "" : String(urlPriceParsed.max);
+    urlPriceParsed.max === null
+      ? ""
+      : millionsToDisplayInput(urlPriceParsed.max, isUsd);
   const isPriceDirty =
     priceMinInput.trim() !== urlMinStr || priceMaxInput.trim() !== urlMaxStr;
+
+  const urlCategoriesSorted = (searchParams.get("category")?.split(",").filter(Boolean) || []).sort().join(",");
+  const urlRoomTypesSorted = (searchParams.get("roomType")?.split(",").filter(Boolean) || []).sort().join(",");
+  const urlAvailability = normalizeAvailabilityFilter(searchParams.get("available"));
+  const urlFromQuery = parseDistrictParam(searchParams.getAll("district"));
+  const urlFromPath = districtFromPathname(pathname);
+  const urlDistrictsSorted = (
+    urlFromQuery.length > 0 ? urlFromQuery : urlFromPath ? [urlFromPath] : []
+  ).sort().join(",");
+  const hasPendingChanges =
+    (!hideQuery && !hideTopQuery && query.trim() !== (searchParams.get("query") || "").trim()) ||
+    [...categories].sort().join(",") !== urlCategoriesSorted ||
+    (!hideDistricts && [...districts].sort().join(",") !== urlDistrictsSorted) ||
+    [...roomTypes].sort().join(",") !== urlRoomTypesSorted ||
+    availability !== urlAvailability ||
+    isPriceDirty;
 
   const handleCategoryToggle = (value: string) => {
     const next = toggleValue(categories, value);
@@ -268,11 +338,11 @@ export default function SearchSidebar({
       {/* Ngày trống kiểu Nestliving AVAILABILITY */}
       <div className="space-y-2">
         <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
-          Ngày trống
+          {isEn ? "Availability" : "Ngày trống"}
         </p>
         <div
           role="radiogroup"
-          aria-label="Lọc theo ngày trống"
+          aria-label={isEn ? "Filter by availability" : "Lọc theo ngày trống"}
           className="space-y-0.5"
         >
           {AVAILABILITY_FILTER_OPTIONS.map((opt) => {
@@ -295,7 +365,7 @@ export default function SearchSidebar({
                   onChange={() => handleAvailabilitySelect(opt.value)}
                   className={ROUND_CHECK_CLASS}
                 />
-                <span>{opt.label}</span>
+                <span>{getAvailabilityFilterLabel(opt.value, locale)}</span>
               </label>
             );
           })}
@@ -307,7 +377,7 @@ export default function SearchSidebar({
       {/* Hạng mục */}
       <div className="space-y-2">
         <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
-          Hạng mục
+          {isEn ? "Property type" : "Hạng mục"}
         </p>
         <div className="flex flex-wrap gap-1.5 overflow-x-hidden">
           {APARTMENT_CATEGORIES.map((item) => {
@@ -326,7 +396,7 @@ export default function SearchSidebar({
                     : "border-stone-200 bg-white text-stone-700 hover:border-stone-300",
                 )}
               >
-                <span>{item.label}</span>
+                <span>{localizeCategoryLabel(item.value, item.label, locale)}</span>
                 {typeof count === "number" && (
                   <span
                     className={cn(
@@ -336,7 +406,7 @@ export default function SearchSidebar({
                         : "bg-stone-100 text-stone-600",
                     )}
                   >
-                    {count.toLocaleString("vi-VN")}
+                    {count.toLocaleString(isEn ? "en-US" : "vi-VN")}
                   </span>
                 )}
               </button>
@@ -352,7 +422,7 @@ export default function SearchSidebar({
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
-                Khu vực
+                {isEn ? "District" : "Khu vực"}
               </p>
               {districts.length > 0 && (
                 <button
@@ -363,7 +433,7 @@ export default function SearchSidebar({
                   }}
                   className="text-[11px] font-semibold text-[#2D4A3E] underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D4A3E]/50"
                 >
-                  Xóa chọn
+                  {isEn ? "Clear" : "Xóa chọn"}
                 </button>
               )}
             </div>
@@ -379,7 +449,7 @@ export default function SearchSidebar({
                       onClick={() => handleDistrictToggle(district)}
                       className={chipClass(checked)}
                     >
-                      {district}
+                      {localizeDistrictName(district, locale)}
                     </button>
                   );
                 })}
@@ -404,7 +474,7 @@ export default function SearchSidebar({
                         checked={checked}
                         onChange={() => handleDistrictToggle(district)}
                       />
-                      <span className="truncate">{district}</span>
+                      <span className="truncate">{localizeDistrictName(district, locale)}</span>
                     </label>
                   );
                 })}
@@ -419,7 +489,7 @@ export default function SearchSidebar({
       {/* Loại phòng */}
       <div className="space-y-2">
         <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
-          Loại phòng
+          {isEn ? "Layout" : "Loại phòng"}
         </p>
         {hideQuery ? (
           <div className="flex flex-wrap gap-2 overflow-x-hidden">
@@ -433,7 +503,7 @@ export default function SearchSidebar({
                   onClick={() => handleRoomTypeToggle(roomType.value)}
                   className={chipClass(checked)}
                 >
-                  {roomType.label}
+                  {localizeRoomTypeLabel(roomType.value, roomType.label, locale)}
                 </button>
               );
             })}
@@ -458,7 +528,9 @@ export default function SearchSidebar({
                     checked={checked}
                     onChange={() => handleRoomTypeToggle(roomType.value)}
                   />
-                  <span className="truncate">{roomType.label}</span>
+                  <span className="truncate">
+                    {localizeRoomTypeLabel(roomType.value, roomType.label, locale)}
+                  </span>
                 </label>
               );
             })}
@@ -471,19 +543,25 @@ export default function SearchSidebar({
       {/* Ngân sách */}
       <div className="space-y-2">
         <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
-          Ngân sách (tr/tháng)
+          {isUsd
+            ? isEn
+              ? "Budget (USD/mo)"
+              : "Ngân sách (USD/tháng)"
+            : isEn
+              ? "Budget (M VND/mo)"
+              : "Ngân sách (tr/tháng)"}
         </p>
         <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-2.5">
           <FloatingPriceInput
             id={hideQuery ? "search-price-min-mobile" : "search-price-min"}
-            label="Tối thiểu"
+            label={isEn ? "Min" : "Tối thiểu"}
             value={priceMinInput}
             onChange={setPriceMinInput}
           />
           <span className="mb-1.5 text-sm text-stone-300">–</span>
           <FloatingPriceInput
             id={hideQuery ? "search-price-max-mobile" : "search-price-max"}
-            label="Tối đa"
+            label={isEn ? "Max" : "Tối đa"}
             value={priceMaxInput}
             onChange={setPriceMaxInput}
           />
@@ -501,6 +579,8 @@ export default function SearchSidebar({
           >
             {isPending ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : isEn ? (
+              "Apply budget"
             ) : (
               "Áp dụng mức giá"
             )}
@@ -527,21 +607,25 @@ export default function SearchSidebar({
             : "h-10 w-full text-[11px] order-2",
         )}
       >
-        <RotateCcw className="h-3.5 w-3.5" /> Đặt lại
+        <RotateCcw className="h-3.5 w-3.5" /> {isEn ? "Clear filters" : "Xóa lọc"}
       </button>
       <Button
         type="submit"
         disabled={isPending}
         className={cn(
-          "rounded-2xl bg-[#1B3A2F] text-sm font-bold uppercase tracking-[0.14em] text-white shadow-[0_8px_20px_rgba(27,58,47,0.22)] transition-all hover:bg-[#142c24]",
-          hideQuery ? "h-12 w-full" : "h-12 w-full order-1",
+          "rounded-2xl text-sm font-bold uppercase tracking-[0.1em] text-white transition-all",
+          hasPendingChanges
+            ? "bg-[#1B3A2F] shadow-[0_8px_20px_rgba(27,58,47,0.28)] ring-2 ring-[#CDA533]/60 hover:bg-[#142c24]"
+            : "bg-[#1B3A2F]/90 shadow-[0_4px_12px_rgba(27,58,47,0.16)] hover:bg-[#142c24]",
+          hideQuery ? "h-12 w-full" : "h-11 w-full order-1",
         )}
       >
         {isPending ? (
           <Loader2 className="h-4 w-4 animate-spin" />
         ) : (
           <>
-            <Search className="mr-2 h-4 w-4" /> Áp dụng
+            <Search className="mr-1.5 h-4 w-4" />
+            {isEn ? "Apply filters" : "Áp dụng bộ lọc"}
           </>
         )}
       </Button>
@@ -564,11 +648,17 @@ export default function SearchSidebar({
         <div className="mb-3.5 flex shrink-0 items-center justify-between border-b border-stone-200/80 pb-3">
           <div className="flex items-center gap-2">
             <h2 className="font-body text-base font-bold tracking-tight text-stone-900">
-              Bộ lọc
+              {isEn ? "Filters" : "Bộ lọc"}
             </h2>
+            {hasPendingChanges && !isPending && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                {isEn ? "Unapplied" : "Chưa áp dụng"}
+              </span>
+            )}
             {isPending && (
               <Loader2
-                aria-label="Đang lọc"
+                aria-label={isEn ? "Filtering" : "Đang lọc"}
                 className="h-3.5 w-3.5 animate-spin text-[#1B3A2F]"
               />
             )}
@@ -579,7 +669,7 @@ export default function SearchSidebar({
               onClick={resetFilters}
               className="text-xs font-semibold text-stone-600 underline underline-offset-4 transition-colors hover:text-stone-950"
             >
-              Đặt lại
+              {isEn ? "Clear filters" : "Xóa lọc"}
             </button>
           )}
         </div>
@@ -627,10 +717,10 @@ export default function SearchSidebar({
       {!autoApply && (
         <div
           className={cn(
-            "shrink-0 border-t border-stone-100 bg-white pt-3",
+            "shrink-0 border-t border-stone-200/80 pt-3",
             hideQuery
-              ? "pb-[max(0.75rem,var(--safe-bottom))]"
-              : "pb-1",
+              ? "bg-white pb-[max(0.75rem,var(--safe-bottom))]"
+              : "mt-3 bg-[#faf9f6] pb-1",
           )}
         >
           {actionButtons}

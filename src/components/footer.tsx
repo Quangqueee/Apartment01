@@ -1,4 +1,8 @@
+"use client";
+
 import Link from "next/link";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
+import { PUBLIC_UI_COPY, localizeDistrictName } from "@/lib/i18n";
 import {
   Phone,
   Mail,
@@ -8,6 +12,7 @@ import {
   Instagram,
 } from "lucide-react";
 import { ZaloSvgIcon } from "@/components/icons/zalo-icon";
+import { PUBLIC_MAP_ENABLED } from "@/lib/constants";
 import { SITE, SITE_PATHS } from "@/lib/site";
 import { districtPath } from "@/lib/districts";
 import { HOTLINE_TEL_HREF, ZALO_PHONE_NUMBER } from "@/lib/zalo-contact";
@@ -24,6 +29,8 @@ const FOOTER_DISTRICTS = [
 ] as const;
 
 export default function Footer() {
+  const { locale } = useLocaleCurrency();
+  const f = PUBLIC_UI_COPY[locale].footer;
   return (
     <footer className="border-t border-[#CDA533]/25 bg-[#1E332A] text-stone-100">
       <div className="container mx-auto overflow-x-hidden px-4 py-12 lg:py-14">
@@ -35,9 +42,7 @@ export default function Footer() {
                 {SITE.name}
               </h2>
               <p className="mt-2 text-sm leading-relaxed text-stone-300">
-                Nền tảng cho thuê căn hộ tại Hà Nội với ảnh thực tế, giá thuê
-                minh bạch bằng đồng Việt Nam và miễn phí hoàn toàn cho khách
-                thuê.
+                {f.tagline}
               </p>
             </div>
 
@@ -52,8 +57,8 @@ export default function Footer() {
               <li className="flex items-start gap-2.5">
                 <Clock className="mt-0.5 h-4 w-4 shrink-0 text-[#CDA533]" />
                 <span>
-                  Giờ hỗ trợ: {SITE.openingHours.opens} –{" "}
-                  {SITE.openingHours.closes} (Thứ 2 – Chủ nhật)
+                  {f.hoursPrefix} {SITE.openingHours.opens} –{" "}
+                  {SITE.openingHours.closes} {f.days}
                 </span>
               </li>
               <li className="flex items-start gap-2.5">
@@ -125,7 +130,7 @@ export default function Footer() {
           {/* Cột 2: Khu vực cho thuê (SEO 8 quận nội đô) */}
           <div>
             <h3 className="mb-4 text-sm font-bold uppercase tracking-wider text-[#F1D47E]">
-              Khu vực cho thuê tại Hà Nội
+              {f.districtsHeading}
             </h3>
             <ul className="grid grid-cols-2 gap-x-4 gap-y-2.5 text-sm text-stone-200">
               {FOOTER_DISTRICTS.map((name) => (
@@ -134,7 +139,7 @@ export default function Footer() {
                     href={districtPath(name)}
                     className="transition-colors hover:text-[#F1D47E]"
                   >
-                    Căn hộ {name}
+                    {f.districtItem(localizeDistrictName(name, locale))}
                   </Link>
                 </li>
               ))}
@@ -144,19 +149,21 @@ export default function Footer() {
                 href={SITE_PATHS.search}
                 className="transition-colors hover:text-[#F1D47E]"
               >
-                Tất cả căn hộ
+                {f.allApartments}
               </Link>
-              <Link
-                href="/tim-kiem?view=map"
-                className="transition-colors hover:text-[#F1D47E]"
-              >
-                Bản đồ căn hộ
-              </Link>
+              {PUBLIC_MAP_ENABLED && (
+                <Link
+                  href="/tim-kiem?view=map"
+                  className="transition-colors hover:text-[#F1D47E]"
+                >
+                  {f.map}
+                </Link>
+              )}
               <Link
                 href="/submit-apartment"
                 className="transition-colors hover:text-[#F1D47E]"
               >
-                Ký gửi cho thuê
+                {f.listProperty}
               </Link>
             </div>
           </div>
@@ -164,7 +171,7 @@ export default function Footer() {
           {/* Cột 3: Hỗ trợ & Pháp lý */}
           <div>
             <h3 className="mb-4 text-sm font-bold uppercase tracking-wider text-[#F1D47E]">
-              Hỗ trợ &amp; Pháp lý
+              {f.supportHeading}
             </h3>
             <ul className="space-y-3 text-sm text-stone-200">
               <li>
@@ -172,7 +179,7 @@ export default function Footer() {
                   href={SITE_PATHS.about}
                   className="transition-colors hover:text-[#F1D47E]"
                 >
-                  Về chúng tôi
+                  {f.about}
                 </Link>
               </li>
               <li>
@@ -180,7 +187,7 @@ export default function Footer() {
                   href={SITE_PATHS.faq}
                   className="transition-colors hover:text-[#F1D47E]"
                 >
-                  Câu hỏi thường gặp
+                  {f.faq}
                 </Link>
               </li>
               <li>
@@ -188,7 +195,7 @@ export default function Footer() {
                   href={SITE_PATHS.privacy}
                   className="transition-colors hover:text-[#F1D47E]"
                 >
-                  Chính sách bảo mật
+                  {f.privacy}
                 </Link>
               </li>
               <li>
@@ -196,7 +203,7 @@ export default function Footer() {
                   href={SITE_PATHS.terms}
                   className="transition-colors hover:text-[#F1D47E]"
                 >
-                  Điều khoản dịch vụ
+                  {f.terms}
                 </Link>
               </li>
               <li>
@@ -204,7 +211,7 @@ export default function Footer() {
                   href={SITE_PATHS.partnerRegister}
                   className="transition-colors hover:text-[#F1D47E]"
                 >
-                  Hợp tác chủ nhà &amp; nhà đầu tư
+                  {f.partner}
                 </Link>
               </li>
             </ul>
@@ -213,7 +220,7 @@ export default function Footer() {
 
         <div className="mt-10 flex flex-col items-center justify-between gap-4 border-t border-white/10 pt-6 text-xs text-stone-300 md:flex-row md:pr-20">
           <p>
-            &copy; {new Date().getFullYear()} {SITE.name}. Bảo lưu mọi quyền.
+            &copy; {new Date().getFullYear()} {SITE.name}. {f.rights}
           </p>
 
           <div className="flex items-center gap-2">

@@ -17,7 +17,7 @@ export interface ParsedVietnameseAddress {
   city: string;
 }
 
-const KNOWN_HANOI_DISTRICTS: ReadonlyArray<string> = [
+export const KNOWN_HANOI_DISTRICTS: ReadonlyArray<string> = [
   "Ba Đình",
   "Hoàn Kiếm",
   "Tây Hồ",
@@ -63,11 +63,11 @@ function foldForMatch(value: string): string {
     .trim();
 }
 
-function findCanonicalDistrict(text: string): string {
+export function findCanonicalDistrict(text: string): string {
   const folded = foldForMatch(text);
   for (const dist of KNOWN_HANOI_DISTRICTS) {
     const distFolded = foldForMatch(dist);
-    const re = new RegExp(`(?:^|[,\\s])(?:q\\.?|quan)?\\s*${distFolded}(?:$|[,\\s])`, "i");
+    const re = new RegExp(`(?:^|[,\\s])(?:q\\.?|quan|h\\.?|huyen|tx\\.?|thi xa)?\\s*${distFolded}(?:$|[,\\s])`, "i");
     if (re.test(folded)) return dist;
   }
   return "";
@@ -243,25 +243,41 @@ export function parseVietnameseAddress(
   let alley = "";
   let street = remainder;
 
-  // Dạng 1: 3 cấp gạch chéo — VD: "285/35/2 Đội Cấn" hoặc "Số 285/35/2 Đội Cấn"
+  // Dạng 1: 3 cấp gạch chéo — VD: "285/35/2 Đội Cấn" hoặc "235/23/22L Yên Hoà"
   const threeSlashMatch = remainder.match(
-    /^(?:số\s+|so\s+)?(\d+[a-z]?)\/(\d+[a-z]?)\/(\d+[a-z]?)\s+(.+)$/iu,
+    /^(?:số\s+|so\s+)?(\d+[a-z]?)\/(\d+[a-z]?)\/(\d+[a-z]?)(?:-\d+[a-z]?)?\s+(.+)$/iu,
   );
-  // Dạng 2: 2 cấp gạch chéo — VD: "12/45 Chùa Bộc" hoặc "285/35 Đội Cấn"
+  // Dạng 2: 2 cấp gạch chéo — VD: "12/45 Chùa Bộc" hoặc "2A/22-24 Văn Cao"
   const twoSlashMatch = !threeSlashMatch
-    ? remainder.match(/^(?:số\s+|so\s+)?(\d+[a-z]?)\/(\d+[a-z]?)\s+(.+)$/iu)
+    ? remainder.match(/^(?:số\s+|so\s+)?(\d+[a-z]?)\/(\d+[a-z]?)(?:-\d+[a-z]?)?\s+(.+)$/iu)
     : null;
-  // Dạng 3: từ khóa tường minh — VD: "Số 2, Ngách 35, Ngõ 285 Đội Cấn" hoặc "Ngõ 285 Đội Cấn"
-  const explicitMatch =
+  // Dạng 3a: "10A Ngõ 125/38 Nguyễn Ngọc Vũ" (số nhà + ngõ + ngõ/ngách gạch chéo + phố)
+  const explicitAlleySlashMatch =
     !threeSlashMatch && !twoSlashMatch
       ? remainder.match(
-          /^(?:(?:số|so)\s*(\d+[a-z]?)[,\s]+)?(?:(?:ngách|ngach|hẻm|hem)\s*(\d+[a-z]?)[,\s]+)?(?:(?:ngõ|ngo)\s*(\d+[a-z]?)[,\s]+)(.+)$/iu,
+          /^(?:(?:số|so)\s*)?(\d+[a-z]?)[,\s]+(?:ngõ|ngo)\s*(\d+[a-z]?)\/(\d+[a-z]?)(?:-\d+[a-z]?)?\s+(.+)$/iu,
         )
+      : null;
+  // Dạng 3b: từ khóa tường minh — VD: "Số 2, Ngách 35, Ngõ 285 Đội Cấn", "Ngõ 285 Đội Cấn", "Ngõ 1 Nghĩa Tân Số 16B20"
+  const explicitMatch =
+    !threeSlashMatch && !twoSlashMatch && !explicitAlleySlashMatch
+      ? remainder.match(
+          /^(?:(?:số|so)\s*(\d+[a-z]?)(?:-\d+[a-z]?)?[,\s]+)?(?:(?:ngách|ngach|hẻm|hem)\s*(\d+[a-z]?)[,\s]+)?(?:(?:ngõ|ngo)\s*(\d+[a-z]?)[,\s]+)(.+)$/iu,
+        )
+      : null;
+  // Dạng 3c: ngõ đặt theo tên chữ — VD: "Ngõ Văn Minh/10" hoặc "Số 10 Ngõ Văn Minh"
+  const namedAlleySlashMatch =
+    !threeSlashMatch && !twoSlashMatch && !explicitAlleySlashMatch && !explicitMatch
+      ? remainder.match(/^(?:ngõ|ngo)\s+([^/,]+)\/(\d+[a-z]?)(?:-\d+[a-z]?)?(?:\s*,\s*(.*))?$/iu)
       : null;
   // Dạng 4: số nhà mặt phố — VD: "173B Trường Chinh" hoặc "Số 173B Đường Trường Chinh"
   const streetHouseMatch =
-    !threeSlashMatch && !twoSlashMatch && !explicitMatch
-      ? remainder.match(/^(?:số\s+|so\s+)?(\d+[a-z]?)\s+(.+)$/iu)
+    !threeSlashMatch &&
+    !twoSlashMatch &&
+    !explicitAlleySlashMatch &&
+    !explicitMatch &&
+    !namedAlleySlashMatch
+      ? remainder.match(/^(?:số\s+|so\s+)?(\d+[a-z]?)(?:-\d+[a-z]?)?\s+(.+)$/iu)
       : null;
 
   if (threeSlashMatch) {
@@ -273,11 +289,30 @@ export function parseVietnameseAddress(
     alley = twoSlashMatch[1];
     houseNumber = twoSlashMatch[2];
     street = stripStreetPrefix(twoSlashMatch[3]);
+  } else if (explicitAlleySlashMatch) {
+    houseNumber = explicitAlleySlashMatch[1] || "";
+    alley = explicitAlleySlashMatch[2] || "";
+    subAlley = explicitAlleySlashMatch[3] || "";
+    street = stripStreetPrefix(explicitAlleySlashMatch[4]);
   } else if (explicitMatch) {
     houseNumber = explicitMatch[1] || "";
     subAlley = explicitMatch[2] || "";
     alley = explicitMatch[3] || "";
-    street = stripStreetPrefix(explicitMatch[4]);
+    let rawStreet = explicitMatch[4] || "";
+    // Tách số nhà nằm cuối tên ngõ/phố — VD: "NGHĨA TÂN SỐ 16B20"
+    if (!houseNumber) {
+      const trailingHouse = rawStreet.match(/^(.+?)[,\s]+(?:số|so)\s*(\d+[a-z0-9-]*)$/iu);
+      if (trailingHouse) {
+        rawStreet = trailingHouse[1];
+        houseNumber = trailingHouse[2];
+      }
+    }
+    street = stripStreetPrefix(rawStreet);
+  } else if (namedAlleySlashMatch) {
+    houseNumber = namedAlleySlashMatch[2] || "";
+    const namedAlley = normalizeSpaces(namedAlleySlashMatch[1]);
+    const extraStreet = normalizeSpaces(namedAlleySlashMatch[3] || "");
+    street = stripStreetPrefix(extraStreet || `Ngõ ${namedAlley}`);
   } else if (streetHouseMatch) {
     houseNumber = streetHouseMatch[1];
     street = stripStreetPrefix(streetHouseMatch[2]);

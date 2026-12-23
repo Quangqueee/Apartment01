@@ -3,6 +3,7 @@ import Link from "next/link";
 import { ArrowRight, Calculator, CircleHelp, MapPin, ShieldCheck } from "lucide-react";
 import Header from "@/components/header";
 import Footer from "@/components/footer";
+import { PUBLIC_MAP_ENABLED } from "@/lib/constants";
 import { districtPath } from "@/lib/districts";
 import { HOME_INNER_DISTRICTS } from "@/lib/data";
 
@@ -32,14 +33,18 @@ const GUIDE_CARDS = [
     cta: "Xem giải đáp",
     icon: CircleHelp,
   },
-  {
-    title: "Bản đồ căn hộ theo khu vực",
-    description:
-      "Tìm kiếm trực quan theo vị trí gần nơi làm việc, trường đại học và xem mặt bằng giá từng quận.",
-    href: "/tim-kiem?view=map",
-    cta: "Mở bản đồ căn hộ",
-    icon: MapPin,
-  },
+  ...(PUBLIC_MAP_ENABLED
+    ? [
+        {
+          title: "Bản đồ căn hộ theo khu vực",
+          description:
+            "Tìm kiếm trực quan theo vị trí gần nơi làm việc, trường đại học và xem mặt bằng giá từng quận.",
+          href: "/tim-kiem?view=map",
+          cta: "Mở bản đồ căn hộ",
+          icon: MapPin,
+        },
+      ]
+    : []),
   {
     title: "Danh sách kiểm tra PCCC cơ bản khi xem nhà",
     description:

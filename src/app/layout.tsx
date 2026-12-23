@@ -10,6 +10,7 @@ import MobileNav from "@/components/mobile-nav";
 import MultiContact from "@/components/multi-contact";
 import CompareBar from "@/components/compare-bar";
 import { CompareProvider } from "@/context/compare-context";
+import { LocaleCurrencyProvider } from "@/context/locale-currency-context";
 import { NavigationProgressProvider } from "@/components/navigation-progress";
 import { JsonLd } from "@/components/json-ld";
 import { PwaOrientationLock } from "@/components/pwa-orientation-lock";
@@ -225,21 +226,23 @@ export default function RootLayout({
 
         {/* FirebaseClientProvider already nests FirebaseProvider + AuthProvider */}
         <FirebaseClientProvider>
-          <CompareProvider>
-            <NavigationProgressProvider>
-              <div className="relative flex min-h-dvh flex-col overflow-x-clip">
-                <div className="flex-1 overflow-x-clip pb-[calc(56px+env(safe-area-inset-bottom))] md:pb-0">
-                  {children}
+          <LocaleCurrencyProvider>
+            <CompareProvider>
+              <NavigationProgressProvider>
+                <div className="relative flex min-h-dvh flex-col overflow-x-clip">
+                  <div className="flex-1 overflow-x-clip pb-[calc(56px+env(safe-area-inset-bottom))] md:pb-0">
+                    {children}
+                  </div>
                 </div>
-              </div>
-              <CompareBar />
-              <MultiContact />
-              <MobileNav />
-              <PwaOrientationLock />
-              <ClientToaster />
-              <AttributionTracker />
-            </NavigationProgressProvider>
-          </CompareProvider>
+                <CompareBar />
+                <MultiContact />
+                <MobileNav />
+                <PwaOrientationLock />
+                <ClientToaster />
+                <AttributionTracker />
+              </NavigationProgressProvider>
+            </CompareProvider>
+          </LocaleCurrencyProvider>
         </FirebaseClientProvider>
         {GA_MEASUREMENT_ID ? <GoogleAnalytics gaId={GA_MEASUREMENT_ID} /> : null}
         {META_PIXEL_ID ? (

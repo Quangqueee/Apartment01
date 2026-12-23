@@ -256,13 +256,24 @@ export function formatDistrictHeading(districts: string[]): string {
 export function formatDistrictTriggerLabel(
   districts: string[],
   compact = false,
+  locale: "vi" | "en" = "vi",
 ): string {
   const names = parseDistrictParam(districts);
-  if (names.length === 0) return "Tất cả quận";
-  if (names.length === 1) return names[0];
+  if (names.length === 0) return locale === "en" ? "All districts" : "Tất cả quận";
+  const formatName = (name: string) =>
+    locale === "en"
+      ? name
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/đ/g, "d")
+          .replace(/Đ/g, "D")
+      : name;
+  if (names.length === 1) return formatName(names[0]);
   return compact
-    ? `Đã chọn ${names.length} quận`
-    : `${names[0]} +${names.length - 1}`;
+    ? locale === "en"
+      ? `${names.length} districts`
+      : `Đã chọn ${names.length} quận`
+    : `${formatName(names[0])} +${names.length - 1}`;
 }
 
 export function getDistrictBySlug(slug: string): DistrictLanding | undefined {

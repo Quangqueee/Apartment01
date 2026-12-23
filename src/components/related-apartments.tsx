@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
 import { ArrowRight, ChevronLeft, ChevronRight } from "lucide-react";
 import ApartmentCard from "@/components/apartment-card";
 import { cn } from "@/lib/utils";
@@ -18,12 +19,15 @@ interface RelatedApartmentsProps {
 
 export default function RelatedApartments({
   related,
-  title = "Có thể bạn cũng thích",
+  title,
   subtitle,
   viewAllHref = "/",
   embedded = false,
   className,
 }: RelatedApartmentsProps) {
+  const { locale } = useLocaleCurrency();
+  const isEn = locale === "en";
+  const resolvedTitle = title ?? (isEn ? "You may also like" : "Có thể bạn cũng thích");
   const scrollRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
@@ -71,7 +75,7 @@ export default function RelatedApartments({
                 id="similar-apartments-heading"
                 className="font-headline text-xl sm:text-2xl md:text-3xl font-bold text-stone-900"
               >
-                {title}
+                {resolvedTitle}
               </h2>
               {subtitle && (
                 <p className="text-xs sm:text-sm text-stone-600">{subtitle}</p>
@@ -83,7 +87,7 @@ export default function RelatedApartments({
                   type="button"
                   onClick={() => scroll("left")}
                   disabled={!canScrollLeft}
-                  aria-label="Xem căn hộ trước"
+                  aria-label={isEn ? "Previous apartments" : "Xem căn hộ trước"}
                   className={cn(
                     "h-11 w-11 flex items-center justify-center rounded-full border border-stone-200 bg-white transition-all motion-reduce:transition-none shadow-sm",
                     canScrollLeft
@@ -97,7 +101,7 @@ export default function RelatedApartments({
                   type="button"
                   onClick={() => scroll("right")}
                   disabled={!canScrollRight}
-                  aria-label="Xem căn hộ tiếp theo"
+                  aria-label={isEn ? "Next apartments" : "Xem căn hộ tiếp theo"}
                   className={cn(
                     "h-11 w-11 flex items-center justify-center rounded-full border border-stone-200 bg-white transition-all motion-reduce:transition-none shadow-sm",
                     canScrollRight
@@ -112,14 +116,18 @@ export default function RelatedApartments({
                 href={viewAllHref}
                 className="inline-flex min-h-[44px] items-center gap-1.5 px-2 text-primary font-bold hover:underline text-sm md:text-base whitespace-nowrap"
               >
-                Xem tất cả <ArrowRight className="h-4 w-4" />
+                {isEn ? "View all" : "Xem tất cả"} <ArrowRight className="h-4 w-4" />
               </Link>
             </div>
           </div>
 
           <div className="md:hidden text-center text-xs font-medium text-stone-500 flex items-center justify-center gap-2 mb-3">
             <span aria-hidden="true">←</span>
-            <span>Vuốt ngang để xem thêm {related.length} căn</span>
+            <span>
+              {isEn
+                ? `Swipe to view ${related.length} more`
+                : `Vuốt ngang để xem thêm ${related.length} căn`}
+            </span>
             <span aria-hidden="true">→</span>
           </div>
 

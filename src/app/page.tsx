@@ -1,5 +1,3 @@
-import Link from "next/link";
-import { ArrowRight } from "lucide-react";
 import {
   getCachedFeaturedDistrictStats,
   getCachedFeaturedHomeApartments,
@@ -10,6 +8,11 @@ import { resolveActiveSeasonalTemplate } from "@/lib/seasonal-theme";
 import Header from "@/components/header";
 import Footer from "@/components/footer";
 import Hero from "@/components/hero";
+import {
+  HomeFeaturedCta,
+  HomeFeaturedEmpty,
+  HomeFeaturedHeading,
+} from "@/components/home-featured-copy";
 import HomeVerificationSection from "@/components/home-verification-section";
 import ApartmentCard from "@/components/apartment-card";
 import FeaturedDistricts from "@/components/featured-districts";
@@ -82,12 +85,7 @@ export default async function Home() {
           <div className="container mx-auto px-4 md:px-6">
             <div className="mb-8 flex flex-col items-center justify-between gap-4 border-b border-stone-200/80 pb-5 md:flex-row md:items-end">
               <div className="text-center md:text-left">
-                <h2
-                  id="latest-apartments-heading"
-                  className="font-headline text-2xl font-bold tracking-tight text-[#1E332A] md:text-3xl"
-                >
-                  Căn hộ nổi bật
-                </h2>
+                <HomeFeaturedHeading />
               </div>
 
               {/* <Link
@@ -113,27 +111,11 @@ export default async function Home() {
                 </div>
 
                 <div className="mt-10 flex justify-center">
-                  <Link
-                    href="/tim-kiem"
-                    className="inline-flex items-center gap-2.5 rounded-full bg-[#2D4A3E] px-8 py-3.5 text-sm font-bold text-white shadow-[0_10px_28px_rgba(45,74,62,0.22)] transition-all hover:-translate-y-0.5 hover:bg-[#233B31] active:scale-95"
-                  >
-                    <span>Xem tất cả căn hộ</span>
-                    <ArrowRight className="h-4 w-4 text-[#CDA533]" />
-                  </Link>
+                  <HomeFeaturedCta />
                 </div>
               </>
             ) : (
-              <div className="flex h-52 flex-col items-center justify-center rounded-2xl border border-dashed border-stone-300 bg-[#F7F8F5] text-center">
-                <p className="text-base font-bold text-[#1E332A]">
-                  Hiện đang cập nhật danh sách căn hộ nổi bật
-                </p>
-                <Link
-                  href="/tim-kiem"
-                  className="mt-3 text-sm font-semibold text-[#2D4A3E] underline hover:text-[#B89124]"
-                >
-                  Tìm toàn bộ căn hộ tại Hà Nội
-                </Link>
-              </div>
+              <HomeFeaturedEmpty />
             )}
           </div>
         </section>

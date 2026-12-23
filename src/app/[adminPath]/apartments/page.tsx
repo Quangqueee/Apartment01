@@ -30,6 +30,7 @@ import {
   AdminDataToolsModal,
   type AdminDataToolTab,
 } from "@/components/admin/admin-data-tools-modal";
+import { BatchSeoModal } from "@/components/admin/batch-seo-modal";
 import { Card, CardContent } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -60,18 +61,13 @@ import {
   LayoutGrid,
 } from "lucide-react";
 import Link from "next/link";
-import {
-  revalidateApartmentCacheAction,
-  generateSummariesBatchAction,
-} from "../../actions";
+import { revalidateApartmentCacheAction } from "../../actions";
 import {
   deleteApartmentClient,
   pushApartmentClient,
   pushApartmentsBatchClient,
   approveAndResolvePushClient,
   approveAndResolvePushBatchClient,
-  listUnmigratedAiApartmentsClient,
-  applyAiMigrationBatchClient,
   updateAdminApartmentStatusClient,
   updateAdminExpectedAvailableDateClient,
   updateApartmentsStatusBatchClient,
@@ -187,6 +183,7 @@ export default function ApartmentsPage() {
   // Tool chuẩn hóa chi phí SEO AI & Batch Geocode (chỉ admin/director)
   const [dataToolsOpen, setDataToolsOpen] = useState(false);
   const [dataToolsTab, setDataToolsTab] = useState<AdminDataToolTab>("fees");
+  const [batchSeoOpen, setBatchSeoOpen] = useState(false);
 
   // Tool đồng bộ mã HR-..., gán hạng mục CHDV & tự điền chi phí/điều kiện thuê cho dữ liệu cũ
   const [syncDialogOpen, setSyncDialogOpen] = useState(false);
@@ -1127,218 +1124,8 @@ export default function ApartmentsPage() {
     });
   };
 
-  const handleAiMigrate = async () => {
-    const confirmwindow = window.confirm(
-      "Tự động viết lại nội dung chuẩn SEO cho tất cả căn hộ cũ bằng AI? Quá trình này sẽ gọi AI và mất chút thời gian.",
-    );
-    if (!confirmwindow) return;
-
-    const { id, update } = toast({
-      title: "Đang quét căn hộ thiếu AI...",
-      description: "Đang kiểm tra dữ liệu cũ.",
-      duration: 100000,
-    });
-    const res = await listUnmigratedAiApartmentsClient();
-
-    if (res?.error || !res.data) {
-      update({
-        id,
-        variant: "destructive",
-        title: "Lỗi",
-        description: res.error,
-      });
-      return;
-    }
-
-    const unmigratedAi = res.data;
-    const totalAi = unmigratedAi.length;
-
-    if (totalAi === 0) {
-      update({
-        id,
-        title: "Hoàn tất!",
-        description: "Tất cả căn hộ đã có nội dung chuẩn SEO từ AI.",
-        duration: 3000,
-      });
-      return;
-    }
-
-    const BATCH_SIZE_AI = 6;
-    let processedAi = 0;
-    let succeededAi = 0;
-    let failedAi = 0;
-
-    const updateAiProgressToast = (current: number) => {
-      const percentage = Math.round((current / totalAi) * 100);
-      update({
-        id,
-        title: "AI đang tối ưu hóa nội dung SEO...",
-        description: (
-          <div className="space-y-2 mt-2 w-full pr-4">
-            <div className="flex justify-between text-xs font-medium text-gray-500">
-              <span>
-                Đã xử lý: {current} / {totalAi} căn
-              </span>
-              <span>{percentage}%</span>
-            </div>
-            <div className="w-full bg-gray-100 rounded-full h-2.5 overflow-hidden">
-              <div
-                className="bg-purple-600 h-2.5 rounded-full transition-all duration-300 ease-out"
-                style={{ width: `${percentage}%` }}
-              ></div>
-            </div>
-          </div>
-        ),
-        duration: 100000,
-      });
-    };
-
-    updateAiProgressToast(0);
-
-    // 1. Tái chế dữ liệu cũ (0 token AI, ghi gộp writeBatch)
-    const legacyItems: typeof unmigratedAi = [];
-    const aiItems: typeof unmigratedAi = [];
-    for (const item of unmigratedAi) {
-      const d = item.aptData as Record<string, unknown>;
-      if (d.listingSummary || d.seoTitle || d.seoDescription) {
-        legacyItems.push(item);
-      } else {
-        aiItems.push(item);
-      }
-    }
-
-    if (legacyItems.length > 0) {
-      for (let i = 0; i < legacyItems.length; i += 100) {
-        const chunk = legacyItems.slice(i, i + 100);
-        const writeRes = await applyAiMigrationBatchClient(
-          chunk.map((item) => {
-            const d = item.aptData as Record<string, unknown>;
-            const parsedHighlights: string[] = Array.isArray(d.highlights)
-              ? d.highlights.filter((h): h is string => typeof h === "string")
-              : typeof d.highlights === "string"
-                ? d.highlights.split("\n").filter((h) => h.trim())
-                : [];
-            return {
-              apartmentId: item.id,
-              aiContent: {
-                seoTitle:
-                  (typeof d.seoTitle === "string" ? d.seoTitle : "") ||
-                  (typeof d.title === "string" ? d.title : ""),
-                seoDescription:
-                  typeof d.seoDescription === "string" ? d.seoDescription : "",
-                description:
-                  typeof d.listingSummary === "string" ? d.listingSummary : "",
-                highlights: parsedHighlights,
-              },
-              clearLegacyRoot: true,
-            };
-          }),
-        );
-        if ("error" in writeRes && writeRes.error) {
-          failedAi += chunk.length;
-        } else {
-          succeededAi += chunk.length;
-        }
-        processedAi += chunk.length;
-        updateAiProgressToast(processedAi);
-      }
-    }
-
-    // 2. Tạo AI theo lô 6 căn / request + ghi Firestore theo batch
-    for (let i = 0; i < aiItems.length; i += BATCH_SIZE_AI) {
-      const batch = aiItems.slice(i, i + BATCH_SIZE_AI);
-      const batchToken = await auth.currentUser?.getIdToken();
-      if (!batchToken) {
-        failedAi += batch.length;
-        processedAi += batch.length;
-        updateAiProgressToast(processedAi);
-        continue;
-      }
-      const aiRes = await generateSummariesBatchAction(
-        batch.map((item) => {
-          const d = item.aptData;
-          return {
-            id: item.id,
-            title: d.title,
-            roomType: d.roomType,
-            district: d.district,
-            address: d.title ? "" : d.address,
-            price: Number(d.price) || 0,
-            area: Number(d.area) || 0,
-            detailedInformation: d.detailedInformation,
-            category: d.category,
-            tags: Array.isArray(d.tags) ? d.tags : [],
-            electricityFee: d.electricityFee,
-            waterFee: d.waterFee,
-            internetFee: d.internetFee,
-            serviceFees: d.serviceFees,
-            deposit: d.deposit,
-            minimumLease: d.minimumLease,
-          };
-        }),
-        batchToken,
-      );
-
-      const writeEntries: Array<{
-        apartmentId: string;
-        aiContent: {
-          seoTitle: string;
-          seoDescription: string;
-          description: string;
-          highlights: string[];
-        };
-      }> = [];
-
-      for (const item of batch) {
-        const ai = aiRes.results[item.id];
-        if (ai) {
-          writeEntries.push({
-            apartmentId: item.id,
-            aiContent: {
-              seoTitle: ai.seoTitle,
-              seoDescription: ai.seoDescription,
-              description: ai.description,
-              highlights: ai.highlights,
-            },
-          });
-        } else {
-          failedAi += 1;
-        }
-      }
-
-      if (writeEntries.length > 0) {
-        const writeRes = await applyAiMigrationBatchClient(writeEntries);
-        if ("error" in writeRes && writeRes.error) {
-          failedAi += writeEntries.length;
-        } else {
-          succeededAi += writeEntries.length;
-        }
-      }
-
-      processedAi += batch.length;
-      updateAiProgressToast(processedAi);
-    }
-
-    if (succeededAi > 0) {
-      await revalidateCacheWithAuth();
-      await refetchCurrent();
-    }
-
-    setTimeout(() => {
-      update({
-        id,
-        variant: failedAi > 0 && succeededAi === 0 ? "destructive" : "default",
-        title:
-          failedAi > 0
-            ? "Hoàn tất (có căn cần thử lại)"
-            : "Tối ưu AI hoàn tất! 🎉",
-        description:
-          failedAi > 0
-            ? `Đã tối ưu ${succeededAi}/${totalAi} căn hộ. Còn ${failedAi} căn gặp lỗi tạm thời, bấm chạy lại để bổ sung.`
-            : `Đã tạo nội dung chuẩn SEO cho ${succeededAi} căn hộ.`,
-        duration: 5000,
-      });
-    }, 400);
+  const handleAiMigrate = () => {
+    setBatchSeoOpen(true);
   };
   // -------------------------------------------------------------------
 
@@ -2514,6 +2301,15 @@ export default function ApartmentsPage() {
         onOpenChange={setDataToolsOpen}
         initialTab={dataToolsTab}
         onDataChanged={refetchCurrent}
+      />
+
+      <BatchSeoModal
+        open={batchSeoOpen}
+        onOpenChange={setBatchSeoOpen}
+        onCompleted={async () => {
+          await revalidateCacheWithAuth();
+          await refetchCurrent();
+        }}
       />
 
       <Dialog open={syncDialogOpen} onOpenChange={setSyncDialogOpen}>

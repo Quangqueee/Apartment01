@@ -35,6 +35,34 @@ export const HOME_FAQ_ITEMS: FaqItem[] = [
   },
 ];
 
+export const HOME_FAQ_ITEMS_EN: FaqItem[] = [
+  {
+    question: "Is there any brokerage fee when renting through Hanoi Residences?",
+    answer:
+      "Tenants pay zero brokerage fee and zero viewing fee. Our advisors shortlist apartments that match your budget, arrange back-to-back in-person viewings, and help review your lease at no cost. Commission is paid by the landlord or building operator under a separate agreement.",
+  },
+  {
+    question: "Do the photos and prices online match the actual apartments?",
+    answer:
+      "Listings prioritize real on-site photos and are reviewed before publishing. Monthly rent is clearly listed in VND (with optional USD estimate for reference) so you can compare budgets easily. Before every viewing, our team reconfirms availability, rent, and extra fees directly with the landlord.",
+  },
+  {
+    question: "What extra monthly costs should tenants expect beyond base rent?",
+    answer:
+      "Depending on the building, tenants may pay electricity, water, internet, motorbike parking, and shared service fees (elevator, cleaning, security). Some apartments already include certain utilities in the rent. All available fee details are clearly shown and confirmed before you place a deposit.",
+  },
+  {
+    question: "How do deposit, lease signing, and temporary residence registration work?",
+    answer:
+      "Once you choose a unit, you sign a deposit agreement directly with the landlord or authorized representative — typically equal to one month's rent. Long-term leases commonly run 6 to 12 months. Upon move-in, Hanoi Residences helps guide the required documents for temporary residence registration.",
+  },
+  {
+    question: "How can I quickly book viewings for specific criteria?",
+    answer:
+      "Filter directly by district, layout, budget, or quick needs such as pet-friendly or move-in ready right on the homepage. If you need a fast shortlist, message us on Zalo or call +84 81 2442 111 with your preferred district, budget, and move-in date to receive 5 available options within 15 minutes.",
+  },
+];
+
 export const FAQ_ITEMS: FaqItem[] = [
   {
     question: "Hanoi Residences là gì?",

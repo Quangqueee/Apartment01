@@ -7,18 +7,24 @@ import {
   ArrowLeft,
   BadgeCheck,
   Building2,
+  Car,
   Check,
   Clock,
+  Droplets,
   ExternalLink,
   FolderPlus,
+  Globe,
   MapPin,
   Maximize2,
   Plus,
+  ReceiptText,
   Scale,
   ShieldCheck,
   ShoppingBag,
   Trash2,
+  Wifi,
   X,
+  Zap,
 } from "lucide-react";
 import Header from "@/components/header";
 import Footer from "@/components/footer";
@@ -28,6 +34,7 @@ import {
   useCompare,
   type CompareApartmentSnapshot,
 } from "@/context/compare-context";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
 import { getApartmentById } from "@/lib/data-client";
 import { buildApartmentPath } from "@/lib/apartment-url";
 import {
@@ -37,23 +44,34 @@ import {
 import { getApartmentAvailabilityStatus } from "@/lib/apartment-availability";
 import { dedupeApartmentHighlights } from "@/lib/seo-content-cleaner";
 import { getDisplaySourceCode } from "@/lib/source-code";
-import { cn, formatPrice } from "@/lib/utils";
+import {
+  COMPARISON_COPY,
+  formatRentPrice,
+  formatVndAmount,
+  localizeAvailabilityText,
+  localizeCategoryLabel,
+  localizeRoomTypeLabel,
+  type Currency,
+  type Locale,
+} from "@/lib/i18n";
+import {
+  buildPublicFeeSummary,
+  formatLeaseTermText,
+} from "@/lib/public-fee-display";
+import { cn } from "@/lib/utils";
 import type { Apartment } from "@/lib/types";
 
-function formatMonthlyPrice(price: number | string) {
-  const num = typeof price === "number" ? price : Number(price);
-  if (Number.isFinite(num) && num > 0) {
-    return `₫${(num * 1000000).toLocaleString("vi-VN")}`;
-  }
-  return typeof price === "number" ? formatPrice(price) : String(price || "Liên hệ");
-}
-
-function formatPricePerSqm(price: number, area: number) {
+function formatPricePerSqm(
+  price: number,
+  area: number,
+  currency: Currency,
+  locale: Locale,
+) {
   if (!Number.isFinite(price) || !Number.isFinite(area) || area <= 0) {
-    return "Chưa cập nhật";
+    return COMPARISON_COPY[locale].notUpdated;
   }
   const vndPerSqm = Math.round((price * 1000000) / area);
-  return `${vndPerSqm.toLocaleString("vi-VN")}đ/m²`;
+  return `${formatVndAmount(vndPerSqm, currency, locale)}/m²`;
 }
 
 export default function ComparePageClient() {
@@ -68,6 +86,10 @@ export default function ComparePageClient() {
   } = useCompare();
   const [liveById, setLiveById] = useState<Record<string, Apartment>>({});
   const [proposalOpen, setProposalOpen] = useState(false);
+  const { locale, currency, setLocale: changeLocale, setCurrency: changeCurrency } =
+    useLocaleCurrency();
+
+  const copy = COMPARISON_COPY[locale];
 
   const handleBookAllFromCompare = () => {
     addManyToViewingCart(resolvedItems);
@@ -117,6 +139,19 @@ export default function ComparePageClient() {
     .filter((v) => v > 0);
   const maxArea = validAreas.length > 1 ? Math.max(...validAreas) : null;
 
+  const feeSummariesById = new Map(
+    resolvedItems.map((apt) => [
+      apt.id,
+      buildPublicFeeSummary(apt, locale, currency),
+    ]),
+  );
+  const hasAnyParking = resolvedItems.some((apt) =>
+    Boolean(feeSummariesById.get(apt.id)?.parkingHighlight),
+  );
+  const hasAnyOtherExtras = resolvedItems.some(
+    (apt) => (feeSummariesById.get(apt.id)?.otherExtraItems.length || 0) > 0,
+  );
+
   const rows: {
     key: string;
     label: string;
@@ -125,7 +160,7 @@ export default function ComparePageClient() {
   }[] = [
     {
       key: "status",
-      label: "Tình trạng phòng",
+      label: copy.status,
       icon: Clock,
       render: (apt) => {
         const availability = getApartmentAvailabilityStatus(apt);
@@ -149,25 +184,31 @@ export default function ComparePageClient() {
             )}
           >
             <span className={cn("h-1.5 w-1.5 rounded-full", dotClass)} />
-            {availability.label}
+            {localizeAvailabilityText(
+              availability.state,
+              availability.label,
+              locale,
+            )}
           </span>
         );
       },
     },
     {
       key: "price",
-      label: "Giá thuê / tháng",
+      label: copy.rentPrice,
       render: (apt) => {
         const isBest = minPrice !== null && apt.price === minPrice;
         return (
           <div className="space-y-1">
-            <p className="text-base font-bold text-stone-900">
-              {formatMonthlyPrice(apt.price)}
-              <span className="text-xs font-normal text-stone-500">/tháng</span>
+            <p className="text-base font-bold text-[#2D4A3E]">
+              {formatRentPrice(apt.price, currency, locale)}
+              <span className="text-xs font-normal text-stone-500">
+                {copy.perMonth}
+              </span>
             </p>
             {isBest && (
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
-                <Check className="h-3 w-3" /> Giá tốt nhất
+                <Check className="h-3 w-3" /> {copy.bestPrice}
               </span>
             )}
           </div>
@@ -176,43 +217,51 @@ export default function ComparePageClient() {
     },
     {
       key: "pricePerSqm",
-      label: "Đơn giá / m²",
+      label: copy.pricePerSqm,
       render: (apt) => (
         <span className="text-sm font-medium text-stone-700">
-          {formatPricePerSqm(apt.price, apt.area)}
+          {formatPricePerSqm(apt.price, apt.area, currency, locale)}
         </span>
       ),
     },
     {
       key: "category",
-      label: "Hạng mục",
+      label: copy.category,
       icon: Building2,
       render: (apt) => (
         <span className="inline-flex rounded-lg bg-[#f3efe7] px-2.5 py-1 text-xs font-semibold text-stone-800">
-          {getApartmentCategoryMeta(apt.category).label}
+          {localizeCategoryLabel(
+            apt.category,
+            getApartmentCategoryMeta(apt.category).label,
+            locale,
+          )}
         </span>
       ),
     },
     {
       key: "roomType",
-      label: "Loại phòng",
+      label: copy.roomType,
       render: (apt) =>
-        ROOM_TYPES.find((r) => r.value === apt.roomType)?.label || apt.roomType,
+        localizeRoomTypeLabel(
+          apt.roomType,
+          ROOM_TYPES.find((r) => r.value === apt.roomType)?.label || apt.roomType,
+          locale,
+        ),
     },
     {
       key: "area",
-      label: "Diện tích",
+      label: copy.area,
       icon: Maximize2,
       render: (apt) => {
         const isBest = maxArea !== null && apt.area === maxArea;
         return (
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-semibold text-stone-900">
-              {apt.area > 0 ? `${apt.area} m²` : "Chưa cập nhật"}
+              {apt.area > 0 ? `${apt.area} m²` : copy.notUpdated}
             </span>
             {isBest && (
               <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                Rộng nhất
+                {copy.largest}
               </span>
             )}
           </div>
@@ -221,19 +270,152 @@ export default function ComparePageClient() {
     },
     {
       key: "district",
-      label: "Khu vực",
+      label: copy.district,
       icon: MapPin,
       render: (apt) => (
         <span className="text-sm font-medium text-stone-800">
-          {apt.district ? `${apt.district}, Hà Nội` : "Hà Nội"}
+          {apt.district
+            ? locale === "en"
+              ? `${apt.district}, Hanoi`
+              : `${apt.district}, Hà Nội`
+            : locale === "en"
+              ? "Hanoi"
+              : "Hà Nội"}
         </span>
       ),
     },
+    {
+      key: "electricity",
+      label: copy.electricity,
+      icon: Zap,
+      render: (apt) => {
+        const val = feeSummariesById.get(apt.id)?.coreRows[0];
+        return (
+          <span
+            className={cn(
+              "text-xs font-medium md:text-sm",
+              val?.hasValue ? "text-stone-900" : "text-stone-400",
+            )}
+          >
+            {val?.value || copy.notUpdated}
+          </span>
+        );
+      },
+    },
+    {
+      key: "water",
+      label: copy.water,
+      icon: Droplets,
+      render: (apt) => {
+        const val = feeSummariesById.get(apt.id)?.coreRows[1];
+        return (
+          <span
+            className={cn(
+              "text-xs font-medium md:text-sm",
+              val?.hasValue ? "text-stone-900" : "text-stone-400",
+            )}
+          >
+            {val?.value || copy.notUpdated}
+          </span>
+        );
+      },
+    },
+    {
+      key: "internet",
+      label: copy.internet,
+      icon: Wifi,
+      render: (apt) => {
+        const val = feeSummariesById.get(apt.id)?.coreRows[2];
+        return (
+          <span
+            className={cn(
+              "text-xs font-medium md:text-sm",
+              val?.hasValue ? "text-stone-900" : "text-stone-400",
+            )}
+          >
+            {val?.value || copy.notUpdated}
+          </span>
+        );
+      },
+    },
+    {
+      key: "serviceFee",
+      label: copy.serviceFee,
+      icon: ReceiptText,
+      render: (apt) => {
+        const val = feeSummariesById.get(apt.id)?.coreRows[3];
+        return (
+          <span
+            className={cn(
+              "text-xs font-medium md:text-sm",
+              val?.hasValue ? "text-stone-900" : "text-stone-400",
+            )}
+          >
+            {val?.value || copy.notUpdated}
+          </span>
+        );
+      },
+    },
+    ...(hasAnyParking
+      ? [
+          {
+            key: "parking",
+            label: copy.parking,
+            icon: Car,
+            render: (apt: Apartment | CompareApartmentSnapshot) => {
+              const parking = feeSummariesById.get(apt.id)?.parkingHighlight;
+              return (
+                <span
+                  className={cn(
+                    "text-xs font-medium leading-relaxed",
+                    parking ? "text-stone-900" : "text-stone-400",
+                  )}
+                >
+                  {parking || copy.notUpdated}
+                </span>
+              );
+            },
+          },
+        ]
+      : []),
+    ...(hasAnyOtherExtras
+      ? [
+          {
+            key: "extraFees",
+            label: copy.extraFees,
+            icon: ReceiptText,
+            render: (apt: Apartment | CompareApartmentSnapshot) => {
+              const extras = feeSummariesById.get(apt.id)?.otherExtraItems || [];
+              if (extras.length === 0) {
+                return <span className="text-xs text-stone-400">—</span>;
+              }
+              return (
+                <ul className="space-y-1 text-xs text-stone-700">
+                  {extras.map((item, idx) => (
+                    <li key={`${item.label}-${idx}`} className="leading-snug">
+                      {item.label ? (
+                        <>
+                          <span className="font-medium text-stone-600">
+                            {item.label}:
+                          </span>{" "}
+                          <span className="text-stone-900">{item.display}</span>
+                        </>
+                      ) : (
+                        item.display
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              );
+            },
+          },
+        ]
+      : []),
     ...(isCollaborator
       ? [
           {
             key: "commission",
-            label: "Hoa hồng CTV",
+            label: copy.commission,
             icon: BadgeCheck,
             render: (apt: Apartment | CompareApartmentSnapshot) => (
               <span className="font-semibold text-emerald-700">
@@ -245,29 +427,35 @@ export default function ComparePageClient() {
       : [
           {
             key: "deposit",
-            label: "Tiền đặt cọc",
+            label: copy.deposit,
             icon: ShieldCheck,
             render: (apt: Apartment | CompareApartmentSnapshot) =>
-              apt.deposit?.trim() || "Chưa cập nhật",
+              formatLeaseTermText(apt.deposit, locale, copy.notUpdated),
           },
           {
             key: "minimumLease",
-            label: "Thời hạn tối thiểu",
+            label: copy.minLease,
             render: (apt: Apartment | CompareApartmentSnapshot) =>
-              apt.minimumLease?.trim() || "Chưa cập nhật",
+              formatLeaseTermText(apt.minimumLease, locale, copy.notUpdated),
           },
         ]),
     {
       key: "highlights",
-      label: "Tiện ích & Điểm nổi bật",
+      label: copy.highlights,
       render: (apt) => {
-        const list = dedupeApartmentHighlights(apt.aiContent?.highlights, {
+        const sourceHighlights =
+          locale === "en" && apt.aiContent?.en?.highlights?.length
+            ? apt.aiContent.en.highlights
+            : apt.aiContent?.highlights;
+        const list = dedupeApartmentHighlights(sourceHighlights, {
           tags: apt.tags,
-          includeTagLabels: true,
+          includeTagLabels: locale !== "en",
           maxItems: 5,
         });
         if (list.length === 0) {
-          return <span className="text-xs text-stone-400">Đang cập nhật</span>;
+          return (
+            <span className="text-xs text-stone-400">{copy.notUpdated}</span>
+          );
         }
         return (
           <ul className="space-y-1.5">
@@ -296,64 +484,106 @@ export default function ComparePageClient() {
               href="/tim-kiem"
               className="mb-3 inline-flex items-center gap-1.5 text-xs font-semibold text-stone-500 transition-colors hover:text-stone-900"
             >
-              <ArrowLeft className="h-3.5 w-3.5" /> Quay lại danh sách tìm kiếm
+              <ArrowLeft className="h-3.5 w-3.5" /> {copy.backToSearch}
             </Link>
             <h1 className="flex items-center gap-2.5 font-headline text-2xl font-bold tracking-tight text-stone-900 md:text-3xl">
               <Scale className="h-7 w-7 text-[#cda533]" />
-              So sánh bất động sản
+              {copy.compareTitle}
             </h1>
             <p className="mt-1.5 text-sm text-stone-600">
-              Đối chiếu trực tiếp giá thuê, diện tích, điều kiện thuê và tiện ích (tối đa{" "}
-              {maxItems} căn cùng lúc).
+              {copy.compareSubtitle(maxItems)}
             </p>
+            {currency === "USD" && (
+              <p className="mt-1 text-[11px] font-medium text-[#9b8052]">
+                {copy.usdEstimateNote}
+              </p>
+            )}
           </div>
 
-          {resolvedItems.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2">
-              {!isCollaborator && (
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Compact VI/EN & VND/USD toggles */}
+            <div className="inline-flex items-center gap-1 rounded-full border border-stone-200 bg-white p-0.5 text-[11px] font-bold shadow-2xs">
+              <Globe className="ml-2 h-3.5 w-3.5 text-stone-400" />
+              {(["vi", "en"] as const).map((lng) => (
                 <button
+                  key={lng}
                   type="button"
-                  onClick={handleBookAllFromCompare}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-stone-900 px-4 py-2 text-xs font-semibold text-[#f3d684] shadow-xs transition-colors hover:bg-stone-800"
+                  onClick={() => changeLocale(lng)}
+                  className={cn(
+                    "rounded-full px-2 py-1 uppercase transition-colors",
+                    locale === lng
+                      ? "bg-[#2D4A3E] text-white"
+                      : "text-stone-600 hover:text-stone-900",
+                  )}
                 >
-                  <ShoppingBag className="h-3.5 w-3.5" /> Đặt lịch xem nhanh (
-                  {resolvedItems.length} căn)
+                  {lng}
                 </button>
-              )}
-              {isCollaborator && (
+              ))}
+              <span className="h-3.5 w-px bg-stone-200" />
+              {(["VND", "USD"] as const).map((cur) => (
                 <button
+                  key={cur}
                   type="button"
-                  onClick={() => setProposalOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-stone-900 px-4 py-2 text-xs font-semibold text-[#f3d684] shadow-xs transition-colors hover:bg-stone-800"
+                  onClick={() => changeCurrency(cur)}
+                  className={cn(
+                    "rounded-full px-2 py-1 transition-colors",
+                    currency === cur
+                      ? "bg-[#CDA533] text-[#1A2D25]"
+                      : "text-stone-600 hover:text-stone-900",
+                  )}
                 >
-                  <FolderPlus className="h-3.5 w-3.5" /> Tạo giỏ đề xuất gửi khách
+                  {cur}
                 </button>
-              )}
-              {isCollaborator && (
-                <Link
-                  href="/profile/proposals"
-                  className="inline-flex items-center gap-1.5 rounded-full border border-stone-300 bg-white px-4 py-2 text-xs font-semibold text-stone-700 transition-colors hover:border-[#cda533] hover:text-stone-950"
-                >
-                  Link đã tạo
-                </Link>
-              )}
-              {resolvedItems.length < maxItems && (
-                <Link
-                  href="/tim-kiem"
-                  className="inline-flex items-center gap-1.5 rounded-full border border-stone-300 bg-white px-4 py-2 text-xs font-semibold text-stone-800 transition-colors hover:border-[#cda533] hover:bg-[#faf7f0]"
-                >
-                  <Plus className="h-3.5 w-3.5" /> Thêm căn so sánh
-                </Link>
-              )}
-              <button
-                type="button"
-                onClick={clearCompare}
-                className="inline-flex items-center gap-1.5 rounded-full border border-rose-200 bg-white px-4 py-2 text-xs font-semibold text-rose-600 transition-colors hover:bg-rose-50"
-              >
-                <Trash2 className="h-3.5 w-3.5" /> Xóa tất cả
-              </button>
+              ))}
             </div>
-          )}
+
+            {resolvedItems.length > 0 && (
+              <>
+                {!isCollaborator && (
+                  <button
+                    type="button"
+                    onClick={handleBookAllFromCompare}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-stone-900 px-4 py-2 text-xs font-semibold text-[#f3d684] shadow-xs transition-colors hover:bg-stone-800"
+                  >
+                    <ShoppingBag className="h-3.5 w-3.5" />{" "}
+                    {copy.bookAll(resolvedItems.length)}
+                  </button>
+                )}
+                {isCollaborator && (
+                  <button
+                    type="button"
+                    onClick={() => setProposalOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-stone-900 px-4 py-2 text-xs font-semibold text-[#f3d684] shadow-xs transition-colors hover:bg-stone-800"
+                  >
+                    <FolderPlus className="h-3.5 w-3.5" /> {copy.createProposal}
+                  </button>
+                )}
+                {isCollaborator && (
+                  <Link
+                    href="/profile/proposals"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-stone-300 bg-white px-4 py-2 text-xs font-semibold text-stone-700 transition-colors hover:border-[#cda533] hover:text-stone-950"
+                  >
+                    {copy.createdLinks}
+                  </Link>
+                )}
+                {resolvedItems.length < maxItems && (
+                  <Link
+                    href="/tim-kiem"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-stone-300 bg-white px-4 py-2 text-xs font-semibold text-stone-800 transition-colors hover:border-[#cda533] hover:bg-[#faf7f0]"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> {copy.addMore}
+                  </Link>
+                )}
+                <button
+                  type="button"
+                  onClick={clearCompare}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-rose-200 bg-white px-4 py-2 text-xs font-semibold text-rose-600 transition-colors hover:bg-rose-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> {copy.clearAll}
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
         {resolvedItems.length === 0 ? (
@@ -362,16 +592,16 @@ export default function ComparePageClient() {
               <Scale className="h-8 w-8" />
             </div>
             <h2 className="font-headline text-xl font-bold text-stone-900">
-              Chưa có bất động sản nào được chọn
+              {copy.emptyTitle}
             </h2>
             <p className="mt-2 text-sm leading-relaxed text-stone-500">
-              Tick vào nút <strong>So sánh</strong> trên từng thẻ căn hộ hoặc trang chi tiết để đặt tối đa {maxItems} căn cạnh nhau.
+              {copy.emptyDesc(maxItems)}
             </p>
             <Link
               href="/tim-kiem"
               className="mt-6 inline-flex items-center gap-2 rounded-full bg-stone-900 px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#cda533] hover:text-stone-950"
             >
-              Khám phá danh sách căn hộ
+              {copy.explore}
             </Link>
           </div>
         ) : (
@@ -380,7 +610,7 @@ export default function ComparePageClient() {
               <thead>
                 <tr className="border-b border-stone-200 bg-[#faf8f4]">
                   <th className="w-44 p-5 align-top text-xs font-bold uppercase tracking-wider text-stone-500 md:w-52">
-                    Tiêu chí so sánh
+                    {copy.criteria}
                   </th>
                   {resolvedItems.map((apt) => {
                     const code = getDisplaySourceCode(
@@ -389,6 +619,10 @@ export default function ComparePageClient() {
                       apt.id,
                       apt.publicNumber,
                     );
+                    const displayTitle =
+                      locale === "en" && apt.aiContent?.en?.seoTitle
+                        ? apt.aiContent.en.seoTitle
+                        : apt.title;
                     return (
                       <th
                         key={apt.id}
@@ -398,7 +632,7 @@ export default function ComparePageClient() {
                           <button
                             type="button"
                             onClick={() => removeCompare(apt.id)}
-                            aria-label={`Xóa ${apt.title} khỏi so sánh`}
+                            aria-label={`Remove ${displayTitle}`}
                             className="absolute right-2 top-2 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs transition-colors hover:bg-rose-600"
                           >
                             <X className="h-3.5 w-3.5" />
@@ -411,7 +645,7 @@ export default function ComparePageClient() {
                             {apt.imageUrls?.[0] ? (
                               <img
                                 src={apt.imageUrls[0]}
-                                alt={apt.title}
+                                alt={displayTitle}
                                 className="h-full w-full object-cover transition-transform duration-300 hover:scale-105"
                               />
                             ) : null}
@@ -419,14 +653,14 @@ export default function ComparePageClient() {
 
                           <div className="space-y-1">
                             <p className="text-[11px] font-semibold text-stone-500">
-                              {isCollaborator ? "Mã nguồn" : "Mã căn"}:{" "}
+                              {isCollaborator ? copy.codeInternal : copy.codePublic}:{" "}
                               <span className="text-stone-900">{code}</span>
                             </p>
                             <Link
                               href={buildApartmentPath(apt)}
                               className="line-clamp-2 text-sm font-bold leading-snug text-stone-900 hover:text-[#9b8052]"
                             >
-                              {apt.title}
+                              {displayTitle}
                             </Link>
                           </div>
 
@@ -434,7 +668,7 @@ export default function ComparePageClient() {
                             href={buildApartmentPath(apt)}
                             className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-stone-900 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#cda533] hover:text-stone-950"
                           >
-                            Xem chi tiết <ExternalLink className="h-3.5 w-3.5" />
+                            {copy.viewDetails} <ExternalLink className="h-3.5 w-3.5" />
                           </Link>
                         </div>
                       </th>

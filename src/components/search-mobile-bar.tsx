@@ -3,9 +3,13 @@
 import { Suspense, useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
+import { useAuth } from "@/context/auth-context";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
+import { localizeCategoryLabel } from "@/lib/i18n";
+import { canAccessInternalMap } from "@/lib/rbac";
 import { APARTMENT_CATEGORIES } from "@/lib/constants";
 import {
-  AVAILABILITY_FILTER_OPTIONS,
+  getAvailabilityFilterLabel,
   type AvailabilityFilterValue,
   normalizeAvailabilityFilter,
 } from "@/lib/apartment-availability";
@@ -32,6 +36,9 @@ export default function SearchMobileBar({
   initialQueryString?: string;
 } = {}) {
   const router = useRouter();
+  const { userData } = useAuth();
+  const { locale } = useLocaleCurrency();
+  const canUseMap = canAccessInternalMap(userData);
   const searchParams = useMemo(
     () => new URLSearchParams(initialQueryString),
     [initialQueryString],
@@ -53,9 +60,7 @@ export default function SearchMobileBar({
     searchParams.get("available"),
   );
   const hasAvailability = availability !== "any";
-  const availabilityChipLabel =
-    AVAILABILITY_FILTER_OPTIONS.find((item) => item.value === availability)
-      ?.shortLabel || "Đang trống";
+  const availabilityChipLabel = getAvailabilityFilterLabel(availability, locale);
   const priceParam = searchParams.get("price") || "";
   const urlPrice = parsePriceRange(priceParam);
   const hasPrice =
@@ -81,7 +86,9 @@ export default function SearchMobileBar({
         : availability;
     const rawView = searchParams.get("view");
     const currentView =
-      rawView === "split" || rawView === "map" ? rawView : undefined;
+      canUseMap && (rawView === "split" || rawView === "map")
+        ? rawView
+        : undefined;
     startTransition(() => {
       router.push(
         buildSearchHref({
@@ -123,12 +130,14 @@ export default function SearchMobileBar({
           }}
         >
           <label className="sr-only" htmlFor="mobile-search-query">
-            Tìm theo địa chỉ, dự án hoặc mã HR
+            {locale === "en"
+              ? "Search by street, building or HR code"
+              : "Tìm theo địa chỉ, dự án hoặc mã HR"}
           </label>
           <div className="relative min-w-0 flex-1">
             <button
               type="submit"
-              aria-label="Tìm kiếm"
+              aria-label={locale === "en" ? "Search" : "Tìm kiếm"}
               className="absolute left-1 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-stone-400 transition-colors hover:text-[#cda533]"
             >
               <Search className="h-4 w-4" />
@@ -138,7 +147,11 @@ export default function SearchMobileBar({
               type="search"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Tìm phố, dự án, mã HR-..."
+              placeholder={
+                locale === "en"
+                  ? "Street, building, HR- code..."
+                  : "Tìm phố, dự án, mã HR-..."
+              }
               enterKeyHint="search"
               autoComplete="off"
               className="h-10 w-full rounded-xl border border-stone-200 bg-stone-50 pl-9 pr-9 text-base font-medium text-stone-900 outline-none placeholder:text-stone-400 focus:border-[#cda533] focus:bg-white focus:ring-2 focus:ring-[#cda533]/20 [&::-webkit-search-cancel-button]:appearance-none"
@@ -148,11 +161,8 @@ export default function SearchMobileBar({
             ) : query ? (
               <button
                 type="button"
-                aria-label="Xóa từ khóa"
-                onClick={() => {
-                  setQuery("");
-                  navigateWith({ query: "" });
-                }}
+                aria-label={locale === "en" ? "Clear keyword" : "Xóa từ khóa"}
+                onClick={() => setQuery("")}
                 className="absolute right-1.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-stone-400 hover:bg-stone-200/70 hover:text-stone-700"
               >
                 <X className="h-3.5 w-3.5" />
@@ -163,7 +173,7 @@ export default function SearchMobileBar({
           <button
             type="button"
             onClick={() => setOpen(true)}
-            aria-label="Mở bộ lọc"
+            aria-label={locale === "en" ? "Open filters" : "Mở bộ lọc"}
             className={cn(
               "relative inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition-colors",
               filterCount > 0
@@ -172,7 +182,7 @@ export default function SearchMobileBar({
             )}
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
-            <span>Bộ lọc</span>
+            <span>{locale === "en" ? "Filters" : "Bộ lọc"}</span>
             {filterCount > 0 ? (
               <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-[#1c3326] px-1 text-[10px] font-bold leading-none text-white">
                 {filterCount}
@@ -193,7 +203,7 @@ export default function SearchMobileBar({
                 : "border-stone-200 bg-stone-50 text-stone-600",
             )}
           >
-            Tất cả
+            {locale === "en" ? "All" : "Tất cả"}
           </button>
           {APARTMENT_CATEGORIES.map((cat) => {
             const active = activeSingleCategory === cat.value;
@@ -212,7 +222,7 @@ export default function SearchMobileBar({
                     : "border-stone-200 bg-stone-50 text-stone-600",
                 )}
               >
-                <span>{cat.shortLabel}</span>
+                <span>{localizeCategoryLabel(cat.value, cat.shortLabel, locale)}</span>
                 {typeof count === "number" && (
                   <span
                     className={cn(
@@ -241,7 +251,11 @@ export default function SearchMobileBar({
                 : "border-stone-200 bg-stone-50 text-stone-600",
             )}
           >
-            {hasAvailability ? availabilityChipLabel : "Đang trống ngay"}
+            {hasAvailability
+              ? availabilityChipLabel
+              : locale === "en"
+                ? "Available now"
+                : "Đang trống ngay"}
           </button>
         </div>
       </div>
@@ -257,7 +271,9 @@ export default function SearchMobileBar({
           />
           <SheetHeader className="shrink-0 pb-2 pr-8 text-left">
             <div className="flex items-center justify-between gap-3">
-              <SheetTitle className="font-headline text-xl">Bộ lọc</SheetTitle>
+              <SheetTitle className="font-headline text-xl">
+                {locale === "en" ? "Filters" : "Bộ lọc"}
+              </SheetTitle>
               {filterCount > 0 ? (
                 <button
                   type="button"
@@ -265,7 +281,7 @@ export default function SearchMobileBar({
                   className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-widest text-red-600"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  Xóa bộ lọc
+                  {locale === "en" ? "Clear filters" : "Xóa bộ lọc"}
                 </button>
               ) : null}
             </div>

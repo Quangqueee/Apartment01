@@ -10,6 +10,7 @@ import React, {
   useState,
 } from "react";
 import type { Apartment } from "@/lib/types";
+import { sanitizePublicPricingBreakdown } from "@/lib/public-fee-display";
 import { useToast } from "@/hooks/use-toast";
 import { trackEvent } from "@/lib/analytics";
 
@@ -41,6 +42,7 @@ export type CompareApartmentSnapshot = Pick<
   | "waterFee"
   | "internetFee"
   | "serviceFees"
+  | "pricingBreakdown"
   | "deposit"
   | "minimumLease"
   | "availabilityCheckedAt"
@@ -72,6 +74,9 @@ function toSnapshot(
     waterFee: apartment.waterFee,
     internetFee: apartment.internetFee,
     serviceFees: apartment.serviceFees,
+    pricingBreakdown: sanitizePublicPricingBreakdown(apartment.pricingBreakdown) as
+      | Apartment["pricingBreakdown"]
+      | null,
     deposit: apartment.deposit,
     minimumLease: apartment.minimumLease,
     availabilityCheckedAt: apartment.availabilityCheckedAt,
@@ -79,6 +84,14 @@ function toSnapshot(
       ? {
           seoTitle: apartment.aiContent.seoTitle,
           highlights: apartment.aiContent.highlights?.slice(0, 6),
+          ...(apartment.aiContent.en
+            ? {
+                en: {
+                  seoTitle: apartment.aiContent.en.seoTitle,
+                  highlights: apartment.aiContent.en.highlights?.slice(0, 6),
+                },
+              }
+            : {}),
         }
       : null,
     createdAt: apartment.createdAt,

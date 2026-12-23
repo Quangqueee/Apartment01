@@ -1,52 +1,70 @@
+"use client";
+
 import Link from "next/link";
 import Image from "next/image";
 import {
   ArrowRight,
-  Map,
   Wallet,
   PawPrint,
   CheckCircle2,
   Users,
 } from "lucide-react";
 import { districtPath, getDistrictByName } from "@/lib/districts";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
+import { formatRentPrice, localizeDistrictName } from "@/lib/i18n";
 
 type DistrictStat = {
   name: string;
   count: number;
 };
 
-const QUICK_NEED_CARDS = [
-  {
-    title: "Dưới 8.000.000đ/tháng",
-    description: "Tối ưu ngân sách cho người đi làm và sinh viên",
-    href: "/tim-kiem?price=0-8",
-    icon: Wallet,
-  },
-  {
-    title: "Cho phép nuôi thú cưng",
-    description: "Danh sách căn hộ thân thiện với chó mèo",
-    href: "/tim-kiem?tags=pet_friendly",
-    icon: PawPrint,
-  },
-  {
-    title: "Đang trống, ở ngay",
-    description: "Căn đã xác nhận trống, sẵn sàng bàn giao chìa khóa",
-    href: "/tim-kiem?available=now",
-    icon: CheckCircle2,
-  },
-  {
-    title: "Căn 1–2 phòng ngủ",
-    description: "Không gian rộng rãi cho cặp đôi và gia đình trẻ",
-    href: "/tim-kiem?roomType=1n1k,2n1k",
-    icon: Users,
-  },
-] as const;
-
 export default function FeaturedDistricts({
   stats,
 }: {
   stats: DistrictStat[];
 }) {
+  const { locale, currency } = useLocaleCurrency();
+  const isEn = locale === "en";
+  const under8Label =
+    currency === "USD" || isEn
+      ? `${isEn ? "Under" : "Dưới"} ${formatRentPrice(8, currency, locale)}${isEn ? "/mo" : "/tháng"}`
+      : "Dưới 8.000.000đ/tháng";
+
+  const quickNeedCards = [
+    {
+      title: under8Label,
+      description: isEn
+        ? "Budget-friendly picks for professionals and students"
+        : "Tối ưu ngân sách cho người đi làm và sinh viên",
+      href: "/tim-kiem?price=0-8",
+      icon: Wallet,
+    },
+    {
+      title: isEn ? "Pet friendly" : "Cho phép nuôi thú cưng",
+      description: isEn
+        ? "Apartments that welcome cats and dogs"
+        : "Danh sách căn hộ thân thiện với chó mèo",
+      href: "/tim-kiem?tags=pet_friendly",
+      icon: PawPrint,
+    },
+    {
+      title: isEn ? "Available now" : "Đang trống, ở ngay",
+      description: isEn
+        ? "Confirmed vacant units ready for immediate move-in"
+        : "Căn đã xác nhận trống, sẵn sàng bàn giao chìa khóa",
+      href: "/tim-kiem?available=now",
+      icon: CheckCircle2,
+    },
+    {
+      title: isEn ? "1–2 bedroom units" : "Căn 1–2 phòng ngủ",
+      description: isEn
+        ? "Spacious layouts for couples and young families"
+        : "Không gian rộng rãi cho cặp đôi và gia đình trẻ",
+      href: "/tim-kiem?roomType=1n1k,2n1k",
+      icon: Users,
+    },
+  ] as const;
+
   return (
     <section className="space-y-10">
       {/* Tiêu đề & Lưới 8 Quận nội đô */}
@@ -54,17 +72,19 @@ export default function FeaturedDistricts({
         <div className="mb-8 flex flex-col gap-2 text-center md:flex-row md:items-end md:justify-between md:text-left">
           <div>
             <p className="text-xs font-bold uppercase tracking-wider text-[#B89124]">
-              Phủ khắp trung tâm Hà Nội
+              {isEn ? "Across central Hanoi" : "Phủ khắp trung tâm Hà Nội"}
             </p>
             <h2 className="mt-1 font-headline text-2xl font-bold tracking-tight text-[#1E332A] md:text-3xl">
-              Tìm căn hộ theo 8 quận nội đô
+              {isEn
+                ? "Explore apartments across 8 central districts"
+                : "Tìm căn hộ theo 8 quận nội đô"}
             </h2>
           </div>
           <Link
             href="/tim-kiem"
             className="inline-flex items-center justify-center gap-1.5 text-sm font-semibold text-[#2D4A3E] transition-colors hover:text-[#B89124]"
           >
-            <span>Xem toàn bộ quận</span>
+            <span>{isEn ? "View all districts" : "Xem toàn bộ quận"}</span>
             <ArrowRight className="h-4 w-4" />
           </Link>
         </div>
@@ -73,6 +93,7 @@ export default function FeaturedDistricts({
           {stats.map((district) => {
             const landing = getDistrictByName(district.name);
             const imageUrl = landing?.image || "";
+            const displayName = localizeDistrictName(district.name, locale);
 
             return (
               <Link
@@ -83,7 +104,11 @@ export default function FeaturedDistricts({
                 {imageUrl && (
                   <Image
                     src={imageUrl}
-                    alt={`Căn hộ cho thuê tại quận ${district.name}, Hà Nội`}
+                    alt={
+                      isEn
+                        ? `Apartments for rent in ${displayName}, Hanoi`
+                        : `Căn hộ cho thuê tại quận ${district.name}, Hà Nội`
+                    }
                     fill
                     quality={60}
                     sizes="(max-width: 640px) 50vw, (max-width: 1024px) 50vw, 25vw"
@@ -95,12 +120,14 @@ export default function FeaturedDistricts({
 
                 <div className="absolute inset-x-0 bottom-0 flex flex-col items-start gap-1.5 p-4 sm:p-5">
                   <span className="font-headline text-lg font-bold leading-tight text-white sm:text-xl">
-                    {district.name}
+                    {displayName}
                   </span>
                   <span className="inline-flex items-center rounded-full border border-[#CDA533]/50 bg-[#182922]/75 px-3 py-1 text-[11px] font-semibold tabular-nums text-[#F1D47E] backdrop-blur-sm transition-colors group-hover:border-[#CDA533] group-hover:bg-[#CDA533] group-hover:text-[#1A2D25]">
                     {district.count > 0
-                      ? `${district.count.toLocaleString("vi-VN")} căn hộ`
-                      : "Đang cập nhật"}
+                      ? `${district.count.toLocaleString(isEn ? "en-US" : "vi-VN")} ${isEn ? "apartments" : "căn hộ"}`
+                      : isEn
+                        ? "Updating"
+                        : "Đang cập nhật"}
                   </span>
                 </div>
               </Link>
@@ -111,11 +138,11 @@ export default function FeaturedDistricts({
 
       {/* 4 thẻ nhu cầu nhanh */}
       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
-        {QUICK_NEED_CARDS.map((card) => {
+        {quickNeedCards.map((card) => {
           const Icon = card.icon;
           return (
             <Link
-              key={card.title}
+              key={card.href}
               href={card.href}
               className="group flex items-start gap-3.5 rounded-2xl border border-stone-200 bg-white p-4 transition-all hover:-translate-y-0.5 hover:border-[#CDA533] hover:shadow-md"
             >

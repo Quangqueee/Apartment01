@@ -35,6 +35,7 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   ADMIN_PATH,
   APARTMENT_CATEGORIES,
@@ -58,6 +59,7 @@ import {
   generateSummaryAction,
   revalidateApartmentCacheAction,
 } from "@/app/actions";
+import type { SeoLanguageMode } from "@/ai/flows/generate-listing-summary";
 import {
   saveAdminApartmentClient,
   saveLandlordApartmentClient,
@@ -173,6 +175,10 @@ const formSchema = z
     seoTitle: z.string().optional(),
     seoDescription: z.string().optional(),
     highlights: z.string().optional(),
+    listingSummaryEn: z.string().optional(),
+    seoTitleEn: z.string().optional(),
+    seoDescriptionEn: z.string().optional(),
+    highlightsEn: z.string().optional(),
 
     imageUrls: z
       .array(z.string())
@@ -527,6 +533,9 @@ export default function ApartmentForm({
   const [isProcessingImages, setIsProcessingImages] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [isGeneratingAi, setIsGeneratingAi] = useState(false);
+  const [generatingAiMode, setGeneratingAiMode] =
+    useState<SeoLanguageMode | null>(null);
+  const [seoTab, setSeoTab] = useState<"vi" | "en">("vi");
   const [customAiPrompt, setCustomAiPrompt] = useState("");
   const [actualLandlordPhone, setActualLandlordPhone] = useState("");
   const [geoInput, setGeoInput] = useState<string>(() =>
@@ -567,7 +576,10 @@ export default function ApartmentForm({
   } | null>(null);
 
   const aiData = apartment?.aiContent || {};
-  const hasOldSeo = !!aiData?.description;
+  const aiEnData = aiData?.en || {};
+  const hasOldSeo = Boolean(
+    aiData?.description || aiEnData?.description || aiEnData?.seoTitle,
+  );
   const [isSeoEnabled, setIsSeoEnabled] = useState(!apartment || hasOldSeo);
 
   const initialSeed = apartment || initialDraft;
@@ -622,6 +634,14 @@ export default function ApartmentForm({
           ? aiData.highlights.join("\n")
           : aiData.highlights
         : "",
+      listingSummaryEn: aiEnData?.description || "",
+      seoTitleEn: aiEnData?.seoTitle || "",
+      seoDescriptionEn: aiEnData?.seoDescription || "",
+      highlightsEn: aiEnData?.highlights
+        ? Array.isArray(aiEnData.highlights)
+          ? aiEnData.highlights.join("\n")
+          : aiEnData.highlights
+        : "",
 
       address: initialSeed?.address || "",
       landlordPhoneNumber: initialSeed?.landlordPhoneNumber || "",
@@ -662,6 +682,7 @@ export default function ApartmentForm({
   useEffect(() => {
     if (apartment) {
       const currentAiData = apartment?.aiContent || {};
+      const currentAiEnData = currentAiData?.en || {};
       form.reset({
         formMode: mode,
         title: apartment.title || "",
@@ -684,6 +705,14 @@ export default function ApartmentForm({
           ? Array.isArray(currentAiData.highlights)
             ? currentAiData.highlights.join("\n")
             : currentAiData.highlights
+          : "",
+        listingSummaryEn: currentAiEnData.description || "",
+        seoTitleEn: currentAiEnData.seoTitle || "",
+        seoDescriptionEn: currentAiEnData.seoDescription || "",
+        highlightsEn: currentAiEnData.highlights
+          ? Array.isArray(currentAiEnData.highlights)
+            ? currentAiEnData.highlights.join("\n")
+            : currentAiEnData.highlights
           : "",
 
         address: apartment.address || "",
@@ -754,6 +783,10 @@ export default function ApartmentForm({
       seoTitle: "",
       seoDescription: "",
       highlights: "",
+      listingSummaryEn: "",
+      seoTitleEn: "",
+      seoDescriptionEn: "",
+      highlightsEn: "",
       address: initialDraft.address || "",
       landlordPhoneNumber: initialDraft.landlordPhoneNumber || "",
       status: initialDraft.status || "available",
@@ -1247,7 +1280,7 @@ export default function ApartmentForm({
     [updatePreviewItems],
   );
 
-  const handleGenerateAi = async () => {
+  const handleGenerateAi = async (mode: SeoLanguageMode = "vi_only") => {
     const title = form.getValues("title");
     const roomType = form.getValues("roomType");
     const district = form.getValues("district");
@@ -1256,17 +1289,29 @@ export default function ApartmentForm({
     const price = form.getValues("price");
     const details = form.getValues("details");
 
-    if (!details || details.length < 10) {
+    const currentViTitle = (form.getValues("seoTitle") || "").trim();
+    const currentViDesc = (form.getValues("listingSummary") || "").trim();
+    const currentViSeoDesc = (form.getValues("seoDescription") || "").trim();
+    const currentViHighlights = normalizeHighlights(form.getValues("highlights"));
+    const hasViForTranslation =
+      mode === "en_only" &&
+      (currentViDesc.length >= 20 || currentViTitle.length >= 10);
+
+    if (!hasViForTranslation && (!details || details.length < 10)) {
       toast({
         variant: "destructive",
         title: "Thiếu thông tin",
-        description: "Vui lòng nhập Thông tin căn hộ trước khi tạo AI.",
+        description:
+          mode === "en_only"
+            ? "Cần có bài SEO Tiếng Việt hoặc Thông tin căn hộ để tạo bản Tiếng Anh."
+            : "Vui lòng nhập Thông tin căn hộ trước khi tạo AI.",
       });
       return;
     }
 
     setIsSeoEnabled(true);
     setIsGeneratingAi(true);
+    setGeneratingAiMode(mode);
     try {
       const idToken = await auth.currentUser?.getIdToken();
       if (!idToken) {
@@ -1280,12 +1325,27 @@ export default function ApartmentForm({
           address: title ? "" : address || "",
           area: Number(area) || 0,
           price: Number(price) || 0,
-          detailedInformation: details,
+          detailedInformation: details || "",
           customPrompt: customAiPrompt.trim() || undefined,
           category: form.getValues("category") || undefined,
           tags: form.getValues("tags") || [],
+          electricityFee: form.getValues("electricityFee") || undefined,
+          waterFee: form.getValues("waterFee") || undefined,
+          internetFee: form.getValues("internetFee") || undefined,
+          serviceFees: form.getValues("serviceFees") || undefined,
           deposit: form.getValues("deposit") || undefined,
           minimumLease: form.getValues("minimumLease") || undefined,
+          mode,
+          ...(hasViForTranslation
+            ? {
+                existingVi: {
+                  seoTitle: currentViTitle,
+                  seoDescription: currentViSeoDesc,
+                  description: currentViDesc,
+                  highlights: currentViHighlights,
+                },
+              }
+            : {}),
         },
         idToken,
       );
@@ -1294,36 +1354,65 @@ export default function ApartmentForm({
         throw new Error(res.error);
       }
 
-      if (res.seoTitle) {
-        form.setValue("seoTitle", res.seoTitle, { shouldValidate: true });
-      }
-      if (res.seoDescription) {
-        form.setValue("seoDescription", res.seoDescription, {
-          shouldValidate: true,
-        });
+      let suggestedFees: string[] = [];
+      if (mode !== "en_only") {
+        if (res.seoTitle) {
+          form.setValue("seoTitle", res.seoTitle, { shouldValidate: true });
+        }
+        if (res.seoDescription) {
+          form.setValue("seoDescription", res.seoDescription, {
+            shouldValidate: true,
+          });
+        }
+        if (res.description) {
+          form.setValue("listingSummary", res.description, {
+            shouldValidate: true,
+          });
+        }
+        if (res.highlights) {
+          const highlightsStr = Array.isArray(res.highlights)
+            ? res.highlights.join("\n")
+            : res.highlights;
+          form.setValue("highlights", highlightsStr, { shouldValidate: true });
+        }
+        suggestedFees = fillFeesFromDescription(res.description);
       }
 
-      const generatedContent = res.description;
-      if (generatedContent) {
-        form.setValue("listingSummary", generatedContent, {
-          shouldValidate: true,
-        });
+      if ((mode === "en_only" || mode === "both") && res.en) {
+        if (res.en.seoTitle) {
+          form.setValue("seoTitleEn", res.en.seoTitle, { shouldValidate: true });
+        }
+        if (res.en.seoDescription) {
+          form.setValue("seoDescriptionEn", res.en.seoDescription, {
+            shouldValidate: true,
+          });
+        }
+        if (res.en.description) {
+          form.setValue("listingSummaryEn", res.en.description, {
+            shouldValidate: true,
+          });
+        }
+        if (res.en.highlights) {
+          const highlightsEnStr = Array.isArray(res.en.highlights)
+            ? res.en.highlights.join("\n")
+            : res.en.highlights;
+          form.setValue("highlightsEn", highlightsEnStr, { shouldValidate: true });
+        }
+        if (mode === "en_only") setSeoTab("en");
       }
 
-      if (res.highlights) {
-        const highlightsStr = Array.isArray(res.highlights)
-          ? res.highlights.join("\n")
-          : res.highlights;
-        form.setValue("highlights", highlightsStr, { shouldValidate: true });
-      }
-
-      const suggestedFees = fillFeesFromDescription(generatedContent);
+      const modeLabel =
+        mode === "en_only"
+          ? "AI đã tạo xong nội dung SEO Tiếng Anh (giữ nguyên bản Tiếng Việt)."
+          : mode === "both"
+            ? "AI đã tạo song ngữ SEO Tiếng Việt + Tiếng Anh trong 1 lần gọi."
+            : "AI đã tạo tiêu đề, mô tả và điểm nổi bật chuẩn SEO Tiếng Việt.";
 
       toast({
         title: "Thành công! ✨",
         description: suggestedFees.length
-          ? `Đã tạo nội dung và gợi ý ${suggestedFees.length} khoản phí/điều kiện còn trống. Vui lòng kiểm tra trước khi lưu.`
-          : "AI đã tạo tiêu đề, mô tả và điểm nổi bật chuẩn SEO.",
+          ? `${modeLabel} Gợi ý thêm ${suggestedFees.length} khoản phí còn trống.`
+          : modeLabel,
         className: "bg-purple-50 text-purple-900 border-purple-200",
       });
     } catch (error: unknown) {
@@ -1337,6 +1426,7 @@ export default function ApartmentForm({
       });
     } finally {
       setIsGeneratingAi(false);
+      setGeneratingAiMode(null);
     }
   };
 
@@ -1397,8 +1487,28 @@ export default function ApartmentForm({
       }
 
       const parsedHighlights = normalizeHighlights(values.highlights);
+      const parsedHighlightsEn = normalizeHighlights(values.highlightsEn);
 
       const currentAiContent = apartment?.aiContent || {};
+      const currentAiEn = currentAiContent.en || null;
+
+      const enContentData = isSeoEnabled
+        ? {
+            seoTitle: (values.seoTitleEn || "").trim(),
+            seoDescription: (values.seoDescriptionEn || "").trim(),
+            description: (values.listingSummaryEn || "").trim(),
+            highlights: parsedHighlightsEn,
+          }
+        : currentAiEn;
+
+      const hasAnyEnContent = Boolean(
+        enContentData &&
+          (enContentData.seoTitle ||
+            enContentData.seoDescription ||
+            enContentData.description ||
+            (Array.isArray(enContentData.highlights) &&
+              enContentData.highlights.length > 0)),
+      );
 
       const aiContentData = {
         seoTitle: isSeoEnabled
@@ -1414,6 +1524,18 @@ export default function ApartmentForm({
           isSeoEnabled && parsedHighlights.length > 0
             ? parsedHighlights
             : normalizeHighlights(currentAiContent.highlights),
+        ...(hasAnyEnContent && enContentData
+          ? {
+              en: {
+                seoTitle: enContentData.seoTitle || "",
+                seoDescription: enContentData.seoDescription || "",
+                description: enContentData.description || "",
+                highlights: Array.isArray(enContentData.highlights)
+                  ? enContentData.highlights
+                  : [],
+              },
+            }
+          : {}),
       };
 
       const normalizedFees = normalizeApartmentFeesForSave({
@@ -1729,6 +1851,20 @@ export default function ApartmentForm({
 
   const watchedSeoTitle = form.watch("seoTitle") || "";
   const watchedSeoDesc = form.watch("seoDescription") || "";
+  const watchedListingSummary = form.watch("listingSummary") || "";
+  const watchedSeoTitleEn = form.watch("seoTitleEn") || "";
+  const watchedSeoDescEn = form.watch("seoDescriptionEn") || "";
+  const watchedListingSummaryEn = form.watch("listingSummaryEn") || "";
+  const watchedHighlightsEn = form.watch("highlightsEn") || "";
+  const hasViDraft = Boolean(
+    watchedListingSummary.trim() || watchedSeoTitle.trim(),
+  );
+  const hasEnDraft = Boolean(
+    watchedListingSummaryEn.trim() ||
+      watchedSeoTitleEn.trim() ||
+      watchedSeoDescEn.trim() ||
+      watchedHighlightsEn.trim(),
+  );
 
   return (
     <Form {...form}>
@@ -2122,19 +2258,49 @@ export default function ApartmentForm({
                           <Button
                             type="button"
                             size="sm"
-                            onClick={handleGenerateAi}
+                            variant="outline"
+                            onClick={() => handleGenerateAi("vi_only")}
+                            disabled={isGeneratingAi}
+                            className="h-9 border-purple-300 bg-white text-purple-800 hover:bg-purple-50 font-semibold gap-1.5 px-3"
+                          >
+                            {generatingAiMode === "vi_only" ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Sparkles className="h-3.5 w-3.5" />
+                            )}
+                            Tạo SEO VI
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleGenerateAi("en_only")}
+                            disabled={isGeneratingAi}
+                            className="h-9 border-[#2D4A3E]/35 bg-white text-[#2D4A3E] hover:bg-[#2D4A3E]/5 font-semibold gap-1.5 px-3"
+                          >
+                            {generatingAiMode === "en_only" ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Sparkles className="h-3.5 w-3.5" />
+                            )}
+                            Tạo SEO EN
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() => handleGenerateAi("both")}
                             disabled={isGeneratingAi}
                             className="h-9 bg-purple-600 hover:bg-purple-700 text-white font-semibold gap-1.5 px-4 shadow-sm"
                           >
-                            {isGeneratingAi ? (
+                            {generatingAiMode === "both" ? (
                               <>
                                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                Đang viết bài bằng AI...
+                                Đang tạo VI + EN...
                               </>
                             ) : (
                               <>
                                 <Sparkles className="h-3.5 w-3.5" />
-                                Tạo nội dung bằng AI
+                                Tạo VI + EN
                               </>
                             )}
                           </Button>
@@ -2142,111 +2308,262 @@ export default function ApartmentForm({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 gap-4">
-                      <FormField
-                        control={form.control}
-                        name="seoTitle"
-                        render={({ field }) => (
-                          <FormItem>
-                            <div className="flex items-center justify-between gap-2">
-                              <FormLabel className="text-purple-900 font-semibold">
-                                Tiêu đề bài đăng (B2C / SEO Title)
-                              </FormLabel>
-                              <span
-                                className={cn(
-                                  "text-[11px] font-medium",
-                                  watchedSeoTitle.length > 65
-                                    ? "text-amber-600"
-                                    : "text-muted-foreground",
-                                )}
-                              >
-                                {watchedSeoTitle.length} / 65 ký tự
-                              </span>
-                            </div>
-                            <FormControl>
-                              <Input
-                                placeholder="VD: Cho thuê căn hộ Studio 40m² full đồ tại Tây Hồ..."
-                                className="bg-white font-medium"
-                                {...field}
-                              />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
+                    <Tabs
+                      value={seoTab}
+                      onValueChange={(v) => setSeoTab(v === "en" ? "en" : "vi")}
+                      className="space-y-4"
+                    >
+                      <TabsList className="grid w-full max-w-sm grid-cols-2 bg-stone-100 p-1">
+                        <TabsTrigger
+                          value="vi"
+                          className="gap-1.5 text-xs font-semibold data-[state=active]:bg-white data-[state=active]:text-purple-900"
+                        >
+                          Tiếng Việt
+                          <span
+                            className={cn(
+                              "rounded-full px-1.5 py-0.5 text-[10px] font-bold",
+                              hasViDraft
+                                ? "bg-emerald-100 text-emerald-700"
+                                : "bg-stone-200 text-stone-500",
+                            )}
+                          >
+                            {hasViDraft ? "Đã có" : "Trống"}
+                          </span>
+                        </TabsTrigger>
+                        <TabsTrigger
+                          value="en"
+                          className="gap-1.5 text-xs font-semibold data-[state=active]:bg-white data-[state=active]:text-[#2D4A3E]"
+                        >
+                          English
+                          <span
+                            className={cn(
+                              "rounded-full px-1.5 py-0.5 text-[10px] font-bold",
+                              hasEnDraft
+                                ? "bg-emerald-100 text-emerald-700"
+                                : "bg-amber-100 text-amber-800",
+                            )}
+                          >
+                            {hasEnDraft ? "Đã có" : "Chưa có"}
+                          </span>
+                        </TabsTrigger>
+                      </TabsList>
 
-                      <FormField
-                        control={form.control}
-                        name="seoDescription"
-                        render={({ field }) => (
-                          <FormItem>
-                            <div className="flex items-center justify-between gap-2">
-                              <FormLabel className="text-purple-900 font-semibold">
-                                Mô tả ngắn SEO (Meta Description)
-                              </FormLabel>
-                              <span
-                                className={cn(
-                                  "text-[11px] font-medium",
-                                  watchedSeoDesc.length > 160
-                                    ? "text-amber-600"
-                                    : "text-muted-foreground",
-                                )}
-                              >
-                                {watchedSeoDesc.length} / 160 ký tự
-                              </span>
-                            </div>
-                            <FormControl>
-                              <Textarea
-                                placeholder="Đoạn mô tả ngắn 2-3 câu hiển thị trên kết quả tìm kiếm..."
-                                className="bg-white min-h-[68px] text-sm"
-                                {...field}
-                              />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
+                      <TabsContent value="vi" className="mt-0 space-y-4">
+                        <div className="grid grid-cols-1 gap-4">
+                          <FormField
+                            control={form.control}
+                            name="seoTitle"
+                            render={({ field }) => (
+                              <FormItem>
+                                <div className="flex items-center justify-between gap-2">
+                                  <FormLabel className="text-purple-900 font-semibold">
+                                    Tiêu đề bài đăng (B2C / SEO Title)
+                                  </FormLabel>
+                                  <span
+                                    className={cn(
+                                      "text-[11px] font-medium",
+                                      watchedSeoTitle.length > 65
+                                        ? "text-amber-600"
+                                        : "text-muted-foreground",
+                                    )}
+                                  >
+                                    {watchedSeoTitle.length} / 65 ký tự
+                                  </span>
+                                </div>
+                                <FormControl>
+                                  <Input
+                                    placeholder="VD: Cho thuê căn hộ Studio 40m² full đồ tại Tây Hồ..."
+                                    className="bg-white font-medium"
+                                    {...field}
+                                  />
+                                </FormControl>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
 
-                      <FormField
-                        control={form.control}
-                        name="listingSummary"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel className="text-purple-900 font-semibold">
-                              Nội dung chi tiết bài đăng (Markdown)
-                            </FormLabel>
-                            <FormControl>
-                              <Textarea
-                                placeholder="Nội dung bài viết do AI tạo sẽ hiển thị tại đây. Bạn có thể tự do chỉnh sửa..."
-                                className="min-h-[240px] md:min-h-[280px] text-sm bg-white"
-                                {...field}
-                              />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
+                          <FormField
+                            control={form.control}
+                            name="seoDescription"
+                            render={({ field }) => (
+                              <FormItem>
+                                <div className="flex items-center justify-between gap-2">
+                                  <FormLabel className="text-purple-900 font-semibold">
+                                    Mô tả ngắn SEO (Meta Description)
+                                  </FormLabel>
+                                  <span
+                                    className={cn(
+                                      "text-[11px] font-medium",
+                                      watchedSeoDesc.length > 160
+                                        ? "text-amber-600"
+                                        : "text-muted-foreground",
+                                    )}
+                                  >
+                                    {watchedSeoDesc.length} / 160 ký tự
+                                  </span>
+                                </div>
+                                <FormControl>
+                                  <Textarea
+                                    placeholder="Đoạn mô tả ngắn 2-3 câu hiển thị trên kết quả tìm kiếm..."
+                                    className="bg-white min-h-[68px] text-sm"
+                                    {...field}
+                                  />
+                                </FormControl>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
 
-                      <FormField
-                        control={form.control}
-                        name="highlights"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel className="text-purple-900 font-semibold">
-                              Điểm nổi bật (mỗi dòng 1 ý)
-                            </FormLabel>
-                            <FormControl>
-                              <Textarea
-                                placeholder="Ban công thoáng sáng tự nhiên&#10;Full nội thất cao cấp vào ở ngay&#10;..."
-                                className="bg-white min-h-[100px] text-sm"
-                                {...field}
-                              />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                    </div>
+                          <FormField
+                            control={form.control}
+                            name="listingSummary"
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel className="text-purple-900 font-semibold">
+                                  Nội dung chi tiết bài đăng (Markdown)
+                                </FormLabel>
+                                <FormControl>
+                                  <Textarea
+                                    placeholder="Nội dung bài viết do AI tạo sẽ hiển thị tại đây. Bạn có thể tự do chỉnh sửa..."
+                                    className="min-h-[240px] md:min-h-[280px] text-sm bg-white"
+                                    {...field}
+                                  />
+                                </FormControl>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+
+                          <FormField
+                            control={form.control}
+                            name="highlights"
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel className="text-purple-900 font-semibold">
+                                  Điểm nổi bật (mỗi dòng 1 ý)
+                                </FormLabel>
+                                <FormControl>
+                                  <Textarea
+                                    placeholder="Ban công thoáng sáng tự nhiên&#10;Full nội thất cao cấp vào ở ngay&#10;..."
+                                    className="bg-white min-h-[100px] text-sm"
+                                    {...field}
+                                  />
+                                </FormControl>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+                        </div>
+                      </TabsContent>
+
+                      <TabsContent value="en" className="mt-0 space-y-4">
+                        <div className="grid grid-cols-1 gap-4">
+                          <FormField
+                            control={form.control}
+                            name="seoTitleEn"
+                            render={({ field }) => (
+                              <FormItem>
+                                <div className="flex items-center justify-between gap-2">
+                                  <FormLabel className="text-[#2D4A3E] font-semibold">
+                                    Listing Title (English SEO Title)
+                                  </FormLabel>
+                                  <span
+                                    className={cn(
+                                      "text-[11px] font-medium",
+                                      watchedSeoTitleEn.length > 68
+                                        ? "text-amber-600"
+                                        : "text-muted-foreground",
+                                    )}
+                                  >
+                                    {watchedSeoTitleEn.length} / 68 chars
+                                  </span>
+                                </div>
+                                <FormControl>
+                                  <Input
+                                    placeholder="e.g. Modern Studio for Rent in Tay Ho — 40m²..."
+                                    className="bg-white font-medium"
+                                    {...field}
+                                  />
+                                </FormControl>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+
+                          <FormField
+                            control={form.control}
+                            name="seoDescriptionEn"
+                            render={({ field }) => (
+                              <FormItem>
+                                <div className="flex items-center justify-between gap-2">
+                                  <FormLabel className="text-[#2D4A3E] font-semibold">
+                                    Meta Description (English)
+                                  </FormLabel>
+                                  <span
+                                    className={cn(
+                                      "text-[11px] font-medium",
+                                      watchedSeoDescEn.length > 160
+                                        ? "text-amber-600"
+                                        : "text-muted-foreground",
+                                    )}
+                                  >
+                                    {watchedSeoDescEn.length} / 160 chars
+                                  </span>
+                                </div>
+                                <FormControl>
+                                  <Textarea
+                                    placeholder="Short 2-sentence English SEO description for search results..."
+                                    className="bg-white min-h-[68px] text-sm"
+                                    {...field}
+                                  />
+                                </FormControl>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+
+                          <FormField
+                            control={form.control}
+                            name="listingSummaryEn"
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel className="text-[#2D4A3E] font-semibold">
+                                  Full Listing Description (English Markdown)
+                                </FormLabel>
+                                <FormControl>
+                                  <Textarea
+                                    placeholder="English listing description generated by AI will appear here. You can edit freely..."
+                                    className="min-h-[240px] md:min-h-[280px] text-sm bg-white"
+                                    {...field}
+                                  />
+                                </FormControl>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+
+                          <FormField
+                            control={form.control}
+                            name="highlightsEn"
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel className="text-[#2D4A3E] font-semibold">
+                                  Key Highlights (one per line)
+                                </FormLabel>
+                                <FormControl>
+                                  <Textarea
+                                    placeholder="Bright balcony with natural light&#10;Fully furnished, move-in ready&#10;..."
+                                    className="bg-white min-h-[100px] text-sm"
+                                    {...field}
+                                  />
+                                </FormControl>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+                        </div>
+                      </TabsContent>
+                    </Tabs>
                   </CardContent>
                 )}
               </Card>

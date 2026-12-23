@@ -1,45 +1,81 @@
+"use client";
+
 import {
   SearchCheck,
   CalendarClock,
   ClipboardCheck,
   FileSignature,
-  MapPin,
-  ExternalLink,
 } from "lucide-react";
-import { SITE } from "@/lib/site";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
 
-const RENT_PROCESS_STEPS = [
-  {
-    step: "Bước 1",
-    title: "Chọn căn theo nhu cầu",
-    description:
-      "Lọc trực tuyến theo quận, loại phòng, ngân sách VND tròn hoặc nhắn tiêu chí để chuyên viên đề xuất nhanh.",
-    icon: SearchCheck,
-  },
-  {
-    step: "Bước 2",
-    title: "Đặt lịch xem nhà miễn phí",
-    description:
-      "Sắp xếp khung giờ linh hoạt, hỗ trợ đi xem trực tiếp nhiều căn phù hợp trong cùng một buổi.",
-    icon: CalendarClock,
-  },
-  {
-    step: "Bước 3",
-    title: "Kiểm tra thực tế & bảng phí",
-    description:
-      "Đối chiếu thiết bị, an toàn PCCC, giá thuê cùng toàn bộ chi phí điện, nước, mạng, dịch vụ trước khi chốt.",
-    icon: ClipboardCheck,
-  },
-  {
-    step: "Bước 4",
-    title: "Ký hợp đồng & đăng ký tạm trú",
-    description:
-      "Ký trực tiếp với chủ nhà hoặc đơn vị quản lý, bàn giao chìa khóa và hỗ trợ hướng dẫn tạm trú đầy đủ.",
-    icon: FileSignature,
-  },
-] as const;
+const RENT_PROCESS_STEPS = {
+  vi: [
+    {
+      step: "Bước 1",
+      title: "Chọn căn theo nhu cầu",
+      description:
+        "Lọc trực tuyến theo quận, loại phòng, ngân sách VND tròn hoặc nhắn tiêu chí để chuyên viên đề xuất nhanh.",
+      icon: SearchCheck,
+    },
+    {
+      step: "Bước 2",
+      title: "Đặt lịch xem nhà miễn phí",
+      description:
+        "Sắp xếp khung giờ linh hoạt, hỗ trợ đi xem trực tiếp nhiều căn phù hợp trong cùng một buổi.",
+      icon: CalendarClock,
+    },
+    {
+      step: "Bước 3",
+      title: "Kiểm tra thực tế & bảng phí",
+      description:
+        "Đối chiếu thiết bị, an toàn PCCC, giá thuê cùng toàn bộ chi phí điện, nước, mạng, dịch vụ trước khi chốt.",
+      icon: ClipboardCheck,
+    },
+    {
+      step: "Bước 4",
+      title: "Ký hợp đồng & đăng ký tạm trú",
+      description:
+        "Ký trực tiếp với chủ nhà hoặc đơn vị quản lý, bàn giao chìa khóa và hỗ trợ hướng dẫn tạm trú đầy đủ.",
+      icon: FileSignature,
+    },
+  ],
+  en: [
+    {
+      step: "Step 1",
+      title: "Shortlist your favorites",
+      description:
+        "Filter online by district, layout, and budget, or send us your criteria for a curated shortlist.",
+      icon: SearchCheck,
+    },
+    {
+      step: "Step 2",
+      title: "Book free viewings",
+      description:
+        "Pick a flexible time slot and tour multiple matching apartments in one organized trip.",
+      icon: CalendarClock,
+    },
+    {
+      step: "Step 3",
+      title: "Inspect unit & fee sheet",
+      description:
+        "Verify appliances, basic fire safety, rent, and all utility/service fees before committing.",
+      icon: ClipboardCheck,
+    },
+    {
+      step: "Step 4",
+      title: "Sign lease & register stay",
+      description:
+        "Sign directly with the landlord or operator, receive keys, and get full guidance for temporary residence registration.",
+      icon: FileSignature,
+    },
+  ],
+} as const;
 
 export default function HomeProcessReviewsSection() {
+  const { locale } = useLocaleCurrency();
+  const isEn = locale === "en";
+  const steps = RENT_PROCESS_STEPS[locale];
+
   return (
     <section
       aria-labelledby="process-heading"
@@ -49,18 +85,20 @@ export default function HomeProcessReviewsSection() {
         <div>
           <div className="mx-auto mb-8 max-w-2xl text-center lg:mb-10">
             <p className="text-xs font-bold uppercase tracking-wider text-[#B89124]">
-              Đơn giản &amp; rõ ràng
+              {isEn ? "Simple & transparent" : "Đơn giản & rõ ràng"}
             </p>
             <h2
               id="process-heading"
               className="mt-1.5 font-headline text-2xl font-bold tracking-tight text-[#1E332A] md:text-3xl"
             >
-              Quy trình thuê nhà 4 bước minh bạch
+              {isEn
+                ? "A transparent 4-step rental process"
+                : "Quy trình thuê nhà 4 bước minh bạch"}
             </h2>
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 lg:gap-5">
-            {RENT_PROCESS_STEPS.map((item) => {
+            {steps.map((item) => {
               const Icon = item.icon;
               return (
                 <div

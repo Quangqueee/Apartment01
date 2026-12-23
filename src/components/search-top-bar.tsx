@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState, useTransition } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { Loader2, Search, X } from "lucide-react";
 import { useAuth } from "@/context/auth-context";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
 import { canAccessInternalMap } from "@/lib/rbac";
 import {
   buildSearchHref,
@@ -25,26 +26,29 @@ export default function SearchTopBar({
     [initialQueryString],
   );
   const { userData } = useAuth();
+  const { locale } = useLocaleCurrency();
+  const isEn = locale === "en";
   const canUseMap = canAccessInternalMap(userData);
   const [isPending, startTransition] = useTransition();
 
-  const [selectedDistricts, setSelectedDistricts] = useState<string[]>(() => {
+  const urlDistricts = useMemo(() => {
     const fromQuery = parseDistrictParam(searchParams.getAll("district"));
     const fromPath = districtFromPathname(pathname);
     return fromQuery.length > 0 ? fromQuery : fromPath ? [fromPath] : [];
-  });
-  const [queryText, setQueryText] = useState(
-    () => searchParams.get("query") || "",
-  );
+  }, [pathname, searchParams]);
+  const urlQuery = searchParams.get("query") || "";
+
+  const [selectedDistricts, setSelectedDistricts] = useState<string[]>(urlDistricts);
+  const [queryText, setQueryText] = useState(urlQuery);
 
   useEffect(() => {
-    const fromQuery = parseDistrictParam(searchParams.getAll("district"));
-    const fromPath = districtFromPathname(pathname);
-    setSelectedDistricts(
-      fromQuery.length > 0 ? fromQuery : fromPath ? [fromPath] : [],
-    );
-    setQueryText(searchParams.get("query") || "");
-  }, [pathname, searchParams]);
+    setSelectedDistricts(urlDistricts);
+    setQueryText(urlQuery);
+  }, [urlDistricts, urlQuery]);
+
+  const isDirty =
+    queryText.trim() !== urlQuery.trim() ||
+    [...selectedDistricts].sort().join(",") !== [...urlDistricts].sort().join(",");
 
   const navigateWith = (nextDistricts: string[], nextQuery: string) => {
     const available = normalizeAvailabilityFilter(searchParams.get("available"));
@@ -86,7 +90,6 @@ export default function SearchTopBar({
               value={selectedDistricts}
               onChange={(next) => {
                 setSelectedDistricts(next);
-                navigateWith(next, queryText);
               }}
             />
           </div>
@@ -106,18 +109,23 @@ export default function SearchTopBar({
               type="text"
               value={queryText}
               onChange={(e) => setQueryText(e.target.value)}
-              placeholder="Tìm theo phố, ngõ (VD: 285 Đội Cấn), tòa nhà, mã HR..."
-              aria-label="Tìm theo phố, ngõ, tòa nhà hoặc mã HR"
+              placeholder={
+                isEn
+                  ? "Search street, alley (e.g. 285 Doi Can), building, HR code..."
+                  : "Tìm theo phố, ngõ (VD: 285 Đội Cấn), tòa nhà, mã HR..."
+              }
+              aria-label={
+                isEn
+                  ? "Search by street, alley, building or HR code"
+                  : "Tìm theo phố, ngõ, tòa nhà hoặc mã HR"
+              }
               className="h-10 w-full bg-transparent pl-9 pr-9 text-sm text-stone-900 placeholder:text-stone-400 outline-none"
             />
             {queryText && (
               <button
                 type="button"
-                onClick={() => {
-                  setQueryText("");
-                  navigateWith(selectedDistricts, "");
-                }}
-                aria-label="Xóa từ khóa"
+                onClick={() => setQueryText("")}
+                aria-label={isEn ? "Clear keyword" : "Xóa từ khóa"}
                 className="absolute right-1.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-stone-400 transition-colors hover:bg-stone-100 hover:text-stone-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D4A3E]/50"
               >
                 <X className="h-3.5 w-3.5" />
@@ -128,14 +136,20 @@ export default function SearchTopBar({
           <button
             type="submit"
             disabled={isPending}
-            className="inline-flex h-10 shrink-0 items-center gap-2 rounded-full bg-[#2D4A3E] px-5 text-sm font-semibold text-white transition-all hover:bg-[#1E332A] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D4A3E]/50 focus-visible:ring-offset-1 disabled:opacity-60"
+            className="relative inline-flex h-10 shrink-0 items-center gap-2 rounded-full bg-[#2D4A3E] px-5 text-sm font-semibold text-white transition-all hover:bg-[#1E332A] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D4A3E]/50 focus-visible:ring-offset-1 disabled:opacity-60"
           >
             {isPending ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
               <Search className="h-4 w-4 text-[#CDA533]" />
             )}
-            <span>Tìm kiếm</span>
+            <span>{isEn ? "Search" : "Tìm kiếm"}</span>
+            {isDirty && (
+              <span
+                aria-hidden="true"
+                className="h-2 w-2 rounded-full bg-[#F1D47E]"
+              />
+            )}
           </button>
         </form>
       </div>

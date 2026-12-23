@@ -42,7 +42,22 @@ export function normalizeAvailabilityFilter(
 
 export function getAvailabilityFilterLabel(
   value: AvailabilityFilterValue,
+  locale: "vi" | "en" = "vi",
 ): string {
+  if (locale === "en") {
+    switch (value) {
+      case "now":
+        return "Available now";
+      case "1m":
+        return "Within 1 month";
+      case "2m":
+        return "Within 2 months";
+      case "3m":
+        return "Within 3 months";
+      default:
+        return "Any time";
+    }
+  }
   return (
     AVAILABILITY_FILTER_OPTIONS.find((item) => item.value === value)?.label ||
     "Bất kỳ lúc nào"
