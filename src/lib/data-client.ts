@@ -17,7 +17,7 @@ import {
 import { getFirestore } from "firebase/firestore";
 import { initializeFirebase } from "@/firebase";
 import { Apartment, UserProfile } from "./types";
-import { toApartment } from "./apartment-mapper";
+import { toApartment } from "./apartment-doc-mapper";
 import { mergeApartmentPrivateDocs } from "./apartment-pii";
 import { matchesApartmentSearch } from "./utils";
 import { isPriceInRange, parsePriceRange } from "./price-range";

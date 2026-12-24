@@ -1,4 +1,3 @@
-import type { DocumentData } from "firebase/firestore";
 import { maskPublicAddressInMultilineText } from "./apartment-pii";
 import { normalizeApartmentCategory } from "./constants";
 import { sanitizePublicDetails } from "./ctv-share-kit";
@@ -8,65 +7,10 @@ import {
   maskPublicAddressInText,
   stripSensitiveSeoText,
 } from "./seo-content-cleaner";
-import { toPublicApproximateGeo } from "./hanoi-geo";
+import { toServerPublicApproximateGeo } from "./public-geo-server";
 import type { Apartment } from "./types";
 
-/** Shared by public server listings and authenticated client lists. */
-export const toApartment = (docSnap: DocumentData): Apartment => {
-  const { actualLandlordPhone: _privatePhone, ownerPhone: _ownerPhone, ...data } = docSnap.data();
-
-  const toPlainTimestamp = (ts: unknown) => {
-    if (!ts || typeof ts !== "object") return { seconds: 0, nanoseconds: 0 };
-    const obj = ts as {
-      toMillis?: () => number;
-      toDate?: () => Date;
-      seconds?: number;
-      _seconds?: number;
-      nanoseconds?: number;
-      _nanoseconds?: number;
-    };
-    if (typeof obj.toMillis === "function") {
-      const ms = obj.toMillis();
-      return { seconds: Math.floor(ms / 1000), nanoseconds: (ms % 1000) * 1e6 };
-    }
-    if (typeof obj.toDate === "function" && typeof obj.seconds === "number") {
-      return { seconds: obj.seconds, nanoseconds: obj.nanoseconds ?? 0 };
-    }
-    const seconds = obj.seconds ?? obj._seconds;
-    if (typeof seconds === "number") {
-      return { seconds, nanoseconds: obj.nanoseconds ?? obj._nanoseconds ?? 0 };
-    }
-    return { seconds: 0, nanoseconds: 0 };
-  };
-
-  const createdAt = toPlainTimestamp(data.createdAt);
-  const updatedAt = toPlainTimestamp(data.updatedAt);
-  const normalizeTimestampIso = (ts: unknown) => {
-    const obj = ts as { toDate?: () => Date; seconds?: number; _seconds?: number } | null | undefined;
-    if (obj?.toDate) return obj.toDate().toISOString();
-    const sec = obj?.seconds ?? obj?._seconds;
-    if (typeof sec === "number") return new Date(sec * 1000).toISOString();
-    return ts ?? null;
-  };
-  const aiContent = data.aiContent
-    ? {
-        ...data.aiContent,
-        updatedAt: normalizeTimestampIso(data.aiContent.updatedAt),
-        ...(data.aiContent.en
-          ? {
-              en: {
-                ...data.aiContent.en,
-                updatedAt: normalizeTimestampIso(data.aiContent.en.updatedAt),
-              },
-            }
-          : {}),
-      }
-    : null;
-
-  return { ...data, id: docSnap.id, category: normalizeApartmentCategory(data.category),
-    createdAt, updatedAt, aiContent,
-    imageUrls: Array.isArray(data.imageUrls) ? data.imageUrls : [] } as Apartment;
-};
+export { toApartment } from "./apartment-doc-mapper";
 
 /**
  * Tạo bản ghi công khai an toàn cho SSR/RSC/JSON-LD:
@@ -87,9 +31,22 @@ export const toPublicApartment = (apt: Apartment): Apartment => {
     listingSummary: _listingSummary,
     actualLandlordPhone: _actualLandlordPhone,
     ownerPhone: _ownerPhone,
+    rawTitle: _rawTitle,
+    seoTitle: _seoTitle,
+    seoDescription: _seoDescription,
+    highlights: _highlights,
+    unitCode: _unitCode,
     geo: _rawGeo,
     ...rest
-  } = apt as Apartment & { actualLandlordPhone?: unknown; ownerPhone?: unknown };
+  } = apt as Apartment & {
+    actualLandlordPhone?: unknown;
+    ownerPhone?: unknown;
+    rawTitle?: unknown;
+    seoTitle?: unknown;
+    seoDescription?: unknown;
+    highlights?: unknown;
+    unitCode?: unknown;
+  };
 
   const publicTitle =
     maskPublicAddressInText(apt.title, apt.district, apt.address) ||
@@ -188,7 +145,7 @@ export const toPublicApartment = (apt: Apartment): Apartment => {
     ...rest,
     title: publicTitle,
     category: normalizeApartmentCategory(apt.category),
-    geo: toPublicApproximateGeo(apt),
+    geo: toServerPublicApproximateGeo(apt),
     imageUrls: Array.isArray(apt.imageUrls) ? apt.imageUrls : [],
     aiContent: publicAiContent,
     details: sanitizedAiDescription
@@ -205,8 +162,8 @@ export const toPublicApartment = (apt: Apartment): Apartment => {
 
 /**
  * Rút gọn payload cho thẻ danh sách / "Xem thêm căn hộ" trên mobile:
- * loại bỏ `details`, `aiContent.description` Markdown dài, `searchKeywords`, `address`, `sourceCode`, `commission`, SĐT nội bộ
- * -> giảm ~75-85% dung lượng JSON truyền qua mạng di động và không lộ thông tin nội bộ ra HTML công khai.
+ * loại bỏ `details`, `aiContent.description` Markdown dài, `searchKeywords`, `address`, `sourceCode`, `commission`, `geo`, SĐT nội bộ
+ * -> giảm ~75-85% dung lượng JSON truyền qua mạng di động và không lộ thông tin nội bộ hay tọa độ ra HTML công khai.
  */
 export const toApartmentCardPayload = (apt: Apartment): Apartment =>
   ({
@@ -230,7 +187,6 @@ export const toApartmentCardPayload = (apt: Apartment): Apartment =>
     expectedAvailableDate: apt.expectedAvailableDate,
     manualUnconfirmed: apt.manualUnconfirmed,
     isFeatured: Boolean(apt.isFeatured),
-    geo: toPublicApproximateGeo(apt),
     aiContent: apt.aiContent
       ? {
           seoTitle: cleanSeoTitle(

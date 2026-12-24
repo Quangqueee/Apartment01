@@ -529,6 +529,17 @@ export const PUBLIC_UI_COPY: Record<
       quickNavTerms: string;
       quickNavHighlights: string;
       quickNavOverview: string;
+      quickNavLocation: string;
+      locationEyebrow: string;
+      locationTitle: (district: string) => string;
+      locationRadiusNote: string;
+      locationDistrictFallbackNote: string;
+      locationMapLoading: string;
+      locationMapFallback: string;
+      locationScrollHint: string;
+      locationApproxBadge: string;
+      locationDistrictBadge: string;
+      locationAriaLabel: (district: string) => string;
       hanoi: string;
       similarHeading: string;
     };
@@ -666,6 +677,21 @@ export const PUBLIC_UI_COPY: Record<
       quickNavTerms: "Điều kiện thuê",
       quickNavHighlights: "Điểm nổi bật",
       quickNavOverview: "Tổng quan",
+      quickNavLocation: "Vị trí",
+      locationEyebrow: "Vị trí & Tiện ích quanh khu vực",
+      locationTitle: (district) => `Khu vực ${district}`,
+      locationRadiusNote:
+        "Vị trí tương đối trong vòng tròn bán kính ~200m nhằm bảo mật địa chỉ; chuyên viên sẽ gửi định vị điểm hẹn khi xác nhận lịch xem nhà.",
+      locationDistrictFallbackNote:
+        "Hiển thị khu vực ước lượng theo quận để bảo mật địa chỉ; chuyên viên sẽ gửi định vị cụ thể khi xác nhận lịch xem nhà.",
+      locationMapLoading: "Đang tải bản đồ khu vực...",
+      locationMapFallback:
+        "Bản đồ tương tác tạm thời không khả dụng — hiển thị khu vực ước lượng.",
+      locationScrollHint:
+        "Dùng 2 ngón tay (hoặc giữ Ctrl + cuộn) để khám phá bản đồ",
+      locationApproxBadge: "Khu vực ~200m",
+      locationDistrictBadge: "Khu vực quận",
+      locationAriaLabel: (district) => `Bản đồ khu vực tương đối tại ${district}`,
       hanoi: "Hà Nội",
       similarHeading: "Căn hộ tương tự",
     },
@@ -802,6 +828,21 @@ export const PUBLIC_UI_COPY: Record<
       quickNavTerms: "Lease Terms",
       quickNavHighlights: "Highlights",
       quickNavOverview: "Overview",
+      quickNavLocation: "Location",
+      locationEyebrow: "Location & Neighborhood",
+      locationTitle: (district) => `${district} Area`,
+      locationRadiusNote:
+        "Approximate location within a ~200m radius for address privacy; our advisor will share the exact meeting pin upon booking confirmation.",
+      locationDistrictFallbackNote:
+        "Showing approximate district area for address privacy; our advisor will share the exact meeting location upon booking confirmation.",
+      locationMapLoading: "Loading neighborhood map...",
+      locationMapFallback:
+        "Interactive map temporarily unavailable — showing approximate neighborhood.",
+      locationScrollHint:
+        "Use two fingers (or Ctrl + scroll) to explore the map",
+      locationApproxBadge: "~200m area",
+      locationDistrictBadge: "District area",
+      locationAriaLabel: (district) => `Approximate neighborhood map in ${district}`,
       hanoi: "Hanoi",
       similarHeading: "Similar Apartments",
     },

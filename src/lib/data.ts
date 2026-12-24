@@ -26,7 +26,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { unstable_cache } from "next/cache";
 import { firestore } from "@/firebase/server-init";
 import { adminDb } from "@/firebase/admin-init";
-import { Apartment, ApartmentCategory, Favorite, FeatureTag, MapApartmentPin, MapPinStatusTone, UserProfile } from "./types";
+import { Apartment, ApartmentCategory, Favorite, FeatureTag, MapApartmentPin, UserProfile } from "./types";
 import { buildApartmentSlug } from "./apartment-url";
 import { isPreciseInternalGeo } from "./hanoi-geo";
 import { getPublicListingCode } from "./source-code";
@@ -65,6 +65,7 @@ import {
   getAvailabilitySortRank,
   matchesAvailabilityFilter,
   normalizeAvailabilityFilter,
+  resolveMapPinStatus,
 } from "./apartment-availability";
 import { APARTMENT_CATEGORIES, normalizeApartmentCategory } from "./constants";
 import { computeDistrictRoomMedians, type DistrictRoomMedianStat } from "./district-median";
@@ -1439,24 +1440,23 @@ export async function getInternalMapPins(
       if (score <= 0) continue;
     }
 
-    const avail = getApartmentAvailabilityStatus(apt, nowMs);
-    let statusTone: MapPinStatusTone;
-    let statusLabel: string;
-    if (avail.state === "rented") {
-      if (avail.isFutureExpected) {
-        statusTone = "upcoming";
-        statusLabel = avail.shortLabel || "Sắp trống";
-      } else {
-        statusTone = "rented";
-        statusLabel = "Đã cho thuê";
-      }
-    } else if (avail.state === "available") {
-      statusTone = "available";
-      statusLabel = avail.shortLabel || "Đang trống";
-    } else {
-      statusTone = "unconfirmed";
-      statusLabel = avail.shortLabel || "Cần xác nhận";
-    }
+    const updatedAt = getApartmentRecencySeconds(apt) * 1000;
+    const createdAt = (apt.createdAt?.seconds ?? 0) * 1000 || undefined;
+    const availabilityCheckedAt = apt.availabilityCheckedAt || undefined;
+    const expectedAvailableDate = apt.expectedAvailableDate || undefined;
+    const manualUnconfirmed = apt.manualUnconfirmed ? true : undefined;
+    const status = apt.status || "available";
+    const resolvedStatus = resolveMapPinStatus(
+      {
+        status,
+        availabilityCheckedAt,
+        expectedAvailableDate,
+        manualUnconfirmed,
+        updatedAt,
+        createdAt,
+      },
+      nowMs,
+    );
 
     pins.push({
       id: apt.id,
@@ -1471,12 +1471,16 @@ export async function getInternalMapPins(
       area: Number.isFinite(apt.area) ? apt.area : 0,
       roomType: apt.roomType || "",
       category: apt.category || "serviced_apartment",
-      status: apt.status || "available",
-      statusLabel,
-      statusTone,
+      status,
+      availabilityCheckedAt,
+      expectedAvailableDate,
+      manualUnconfirmed,
+      createdAt,
+      statusLabel: resolvedStatus.statusLabel,
+      statusTone: resolvedStatus.statusTone,
       publicCode: getPublicListingCode(apt.id, apt.publicNumber),
       thumbnail: apt.imageUrls?.[0] || "",
-      updatedAt: getApartmentRecencySeconds(apt) * 1000,
+      updatedAt,
     });
   }
 
@@ -1527,6 +1531,23 @@ async function buildInternalMapPinsSnapshot(): Promise<InternalMapPinsSnapshot> 
     const updatedAt = getApartmentRecencySeconds(apt) * 1000;
     if (updatedAt > maxUpdatedAt) maxUpdatedAt = updatedAt;
 
+    const createdAt = (apt.createdAt?.seconds ?? 0) * 1000 || undefined;
+    const availabilityCheckedAt = apt.availabilityCheckedAt || undefined;
+    const expectedAvailableDate = apt.expectedAvailableDate || undefined;
+    const manualUnconfirmed = apt.manualUnconfirmed ? true : undefined;
+    const status = apt.status || "available";
+    const resolvedStatus = resolveMapPinStatus(
+      {
+        status,
+        availabilityCheckedAt,
+        expectedAvailableDate,
+        manualUnconfirmed,
+        updatedAt,
+        createdAt,
+      },
+      startedAt,
+    );
+
     pins.push({
       id: apt.id,
       slug: buildApartmentSlug(apt),
@@ -1536,7 +1557,7 @@ async function buildInternalMapPinsSnapshot(): Promise<InternalMapPinsSnapshot> 
       district: apt.district || "",
       roomType: apt.roomType || "",
       category: normalizeApartmentCategory(apt.category),
-      status: apt.status || "available",
+      status,
       area: Number.isFinite(apt.area) ? apt.area : 0,
       address: record.address || record.rawTitle || apt.title || "Căn hộ cho thuê",
       sourceCode: record.sourceCode || "",
@@ -1544,6 +1565,12 @@ async function buildInternalMapPinsSnapshot(): Promise<InternalMapPinsSnapshot> 
       publicCode: getPublicListingCode(apt.id, apt.publicNumber),
       thumbnail: apt.imageUrls?.[0] || "",
       updatedAt,
+      availabilityCheckedAt,
+      expectedAvailableDate,
+      manualUnconfirmed,
+      createdAt,
+      statusLabel: resolvedStatus.statusLabel,
+      statusTone: resolvedStatus.statusTone,
     });
   }
 
@@ -1586,7 +1613,7 @@ const getCachedInternalMapPinsGzipped = unstable_cache(
 
     if (gzipBase64Bytes >= UNSTABLE_CACHE_SAFE_MAX_BYTES) {
       console.warn(
-        `[hr-cache-load] internal-map-pins-v2 approaching/exceeding 1.8MB Data Cache limit (${gzipBase64Bytes} bytes)`,
+        `[hr-cache-load] internal-map-pins-v3 approaching/exceeding 1.8MB Data Cache limit (${gzipBase64Bytes} bytes)`,
       );
       if (genBefore === getApartmentSnapshotGeneration()) {
         globalInternalMapPinsStore.__hrInternalMapPinsRamFallback = {
@@ -1611,7 +1638,7 @@ const getCachedInternalMapPinsGzipped = unstable_cache(
       oversized: false,
     };
   },
-  ["internal-map-pins-v2"],
+  ["internal-map-pins-v3"],
   {
     revalidate: INTERNAL_MAP_PINS_REVALIDATE,
     tags: [MAP_PINS_CACHE_TAG],

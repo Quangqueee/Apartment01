@@ -1,14 +1,38 @@
-import type { Apartment, ApartmentGeo } from "@/lib/types";
+import type { Apartment, ApartmentGeo, PublicApartmentGeo } from "@/lib/types";
 
 export interface GeoPoint {
   lat: number;
   lng: number;
 }
 
+export type NearbyPoiCategory =
+  | "Trường học"
+  | "Bệnh viện"
+  | "Công viên"
+  | "Mua sắm"
+  | "Giao thông";
+
 export interface NearbyPoi {
   name: string;
-  category: "Trường học" | "Bệnh viện" | "Công viên" | "Mua sắm" | "Giao thông";
+  nameEn?: string;
+  category: NearbyPoiCategory;
   distanceHint: string;
+  distanceHintEn?: string;
+}
+
+const POI_CATEGORY_EN: Record<NearbyPoiCategory, string> = {
+  "Trường học": "Education",
+  "Bệnh viện": "Healthcare",
+  "Công viên": "Parks & Landmarks",
+  "Mua sắm": "Shopping",
+  "Giao thông": "Transit",
+};
+
+export function localizePoiCategory(
+  category: NearbyPoiCategory,
+  locale: "vi" | "en",
+): string {
+  return locale === "en" ? POI_CATEGORY_EN[category] || category : category;
 }
 
 export const DISTRICT_CENTERS: Record<string, GeoPoint> = {
@@ -30,54 +54,367 @@ export const HANOI_DEFAULT_CENTER: GeoPoint = { lat: 21.0245, lng: 105.8225 };
 
 export const DISTRICT_POIS: Record<string, NearbyPoi[]> = {
   "Đống Đa": [
-    { name: "Ga Cát Linh / Đường sắt trên cao", category: "Giao thông", distanceHint: "Khu trung tâm" },
-    { name: "Bệnh viện Bạch Mai & ĐH Y Hà Nội", category: "Bệnh viện", distanceHint: "Lân cận Trường Chinh" },
-    { name: "Trung tâm thương mại Vincom Phạm Ngọc Thạch", category: "Mua sắm", distanceHint: "Trung tâm quận" },
-    { name: "Văn Miếu – Quốc Tử Giám", category: "Công viên", distanceHint: "Di tích trung tâm" },
+    {
+      name: "Ga Cát Linh / Đường sắt trên cao",
+      nameEn: "Cat Linh Metro Station (Line 2A)",
+      category: "Giao thông",
+      distanceHint: "Khu trung tâm",
+      distanceHintEn: "Central district hub",
+    },
+    {
+      name: "Bệnh viện Bạch Mai & ĐH Y Hà Nội",
+      nameEn: "Bach Mai Hospital & Hanoi Medical Univ.",
+      category: "Bệnh viện",
+      distanceHint: "Lân cận Trường Chinh",
+      distanceHintEn: "Near Truong Chinh St.",
+    },
+    {
+      name: "Trung tâm thương mại Vincom Phạm Ngọc Thạch",
+      nameEn: "Vincom Center Pham Ngoc Thach",
+      category: "Mua sắm",
+      distanceHint: "Trung tâm quận",
+      distanceHintEn: "District center",
+    },
+    {
+      name: "Văn Miếu – Quốc Tử Giám",
+      nameEn: "Temple of Literature",
+      category: "Công viên",
+      distanceHint: "Di tích trung tâm",
+      distanceHintEn: "Historic landmark",
+    },
   ],
   "Thanh Xuân": [
-    { name: "Trung tâm thương mại Royal City", category: "Mua sắm", distanceHint: "Khu Ngã Tư Sở" },
-    { name: "Ga Thượng Đình / Nguyễn Trãi", category: "Giao thông", distanceHint: "Trục Nguyễn Trãi" },
-    { name: "Đại học Khoa học Tự nhiên & Nhân văn", category: "Trường học", distanceHint: "Khu Thanh Xuân Trung" },
-    { name: "Công viên Thanh Xuân", category: "Công viên", distanceHint: "Khu Trung Hòa – Nhân Chính" },
+    {
+      name: "Trung tâm thương mại Royal City",
+      nameEn: "Vincom Mega Mall Royal City",
+      category: "Mua sắm",
+      distanceHint: "Khu Ngã Tư Sở",
+      distanceHintEn: "Nga Tu So area",
+    },
+    {
+      name: "Ga Thượng Đình / Nguyễn Trãi",
+      nameEn: "Thuong Dinh Metro Station",
+      category: "Giao thông",
+      distanceHint: "Trục Nguyễn Trãi",
+      distanceHintEn: "Nguyen Trai corridor",
+    },
+    {
+      name: "Đại học Khoa học Tự nhiên & Nhân văn",
+      nameEn: "VNU University of Science & Humanities",
+      category: "Trường học",
+      distanceHint: "Khu Thanh Xuân Trung",
+      distanceHintEn: "Thanh Xuan Trung area",
+    },
+    {
+      name: "Công viên Thanh Xuân",
+      nameEn: "Thanh Xuan Park",
+      category: "Công viên",
+      distanceHint: "Khu Trung Hòa – Nhân Chính",
+      distanceHintEn: "Trung Hoa – Nhan Chinh area",
+    },
   ],
   "Ba Đình": [
-    { name: "Tòa nhà Lotte Center & Metropolis Liễu Giai", category: "Mua sắm", distanceHint: "Trục Liễu Giai" },
-    { name: "Công viên Thủ Lệ", category: "Công viên", distanceHint: "Khu Cầu Giấy – Kim Mã" },
-    { name: "Bệnh viện Nhi Trung ương", category: "Bệnh viện", distanceHint: "Khu La Thành" },
-    { name: "Quảng trường Ba Đình", category: "Công viên", distanceHint: "Trung tâm hành chính" },
+    {
+      name: "Tòa nhà Lotte Center & Metropolis Liễu Giai",
+      nameEn: "Lotte Center & Vinhomes Metropolis",
+      category: "Mua sắm",
+      distanceHint: "Trục Liễu Giai",
+      distanceHintEn: "Lieu Giai corridor",
+    },
+    {
+      name: "Công viên Thủ Lệ",
+      nameEn: "Thu Le Park & Zoo",
+      category: "Công viên",
+      distanceHint: "Khu Cầu Giấy – Kim Mã",
+      distanceHintEn: "Cau Giay – Kim Ma area",
+    },
+    {
+      name: "Bệnh viện Nhi Trung ương",
+      nameEn: "National Children's Hospital",
+      category: "Bệnh viện",
+      distanceHint: "Khu La Thành",
+      distanceHintEn: "La Thanh area",
+    },
+    {
+      name: "Quảng trường Ba Đình",
+      nameEn: "Ba Dinh Square",
+      category: "Công viên",
+      distanceHint: "Trung tâm hành chính",
+      distanceHintEn: "Civic center",
+    },
   ],
   "Cầu Giấy": [
-    { name: "Công viên Cầu Giấy", category: "Công viên", distanceHint: "Khu Dịch Vọng" },
-    { name: "Đại học Quốc gia Hà Nội", category: "Trường học", distanceHint: "Trục Xuân Thủy" },
-    { name: "Ga Cầu Giấy (tuyến Nhổn)", category: "Giao thông", distanceHint: "Nút giao Cầu Giấy" },
-    { name: "Khu văn phòng Duy Tân – Keangnam", category: "Mua sắm", distanceHint: "Trục Phạm Hùng" },
+    {
+      name: "Công viên Cầu Giấy",
+      nameEn: "Cau Giay Park",
+      category: "Công viên",
+      distanceHint: "Khu Dịch Vọng",
+      distanceHintEn: "Dich Vong area",
+    },
+    {
+      name: "Đại học Quốc gia Hà Nội",
+      nameEn: "Vietnam National University, Hanoi",
+      category: "Trường học",
+      distanceHint: "Trục Xuân Thủy",
+      distanceHintEn: "Xuan Thuy corridor",
+    },
+    {
+      name: "Ga Cầu Giấy (tuyến Nhổn)",
+      nameEn: "Cau Giay Metro Station (Line 3)",
+      category: "Giao thông",
+      distanceHint: "Nút giao Cầu Giấy",
+      distanceHintEn: "Cau Giay interchange",
+    },
+    {
+      name: "Khu văn phòng Duy Tân – Keangnam",
+      nameEn: "Duy Tan – Keangnam Business District",
+      category: "Mua sắm",
+      distanceHint: "Trục Phạm Hùng",
+      distanceHintEn: "Pham Hung corridor",
+    },
   ],
   "Hai Bà Trưng": [
-    { name: "Công viên Thống Nhất", category: "Công viên", distanceHint: "Trục Lê Duẩn – Đại Cồ Việt" },
-    { name: "Đại học Bách Khoa & Kinh tế Quốc dân", category: "Trường học", distanceHint: "Khu Bạch Mai" },
-    { name: "Trung tâm thương mại Vincom Bà Triệu", category: "Mua sắm", distanceHint: "Trục Bà Triệu" },
-    { name: "Trung tâm thương mại Times City", category: "Mua sắm", distanceHint: "Trục Minh Khai" },
+    {
+      name: "Công viên Thống Nhất",
+      nameEn: "Thong Nhat Park",
+      category: "Công viên",
+      distanceHint: "Trục Lê Duẩn – Đại Cồ Việt",
+      distanceHintEn: "Le Duan – Dai Co Viet",
+    },
+    {
+      name: "Đại học Bách Khoa & Kinh tế Quốc dân",
+      nameEn: "HUST & National Economics University",
+      category: "Trường học",
+      distanceHint: "Khu Bạch Mai",
+      distanceHintEn: "Bach Mai area",
+    },
+    {
+      name: "Trung tâm thương mại Vincom Bà Triệu",
+      nameEn: "Vincom Center Ba Trieu",
+      category: "Mua sắm",
+      distanceHint: "Trục Bà Triệu",
+      distanceHintEn: "Ba Trieu St.",
+    },
+    {
+      name: "Trung tâm thương mại Times City",
+      nameEn: "Vincom Mega Mall Times City",
+      category: "Mua sắm",
+      distanceHint: "Trục Minh Khai",
+      distanceHintEn: "Minh Khai corridor",
+    },
   ],
   "Tây Hồ": [
-    { name: "Hồ Tây & Đường ven hồ", category: "Công viên", distanceHint: "Trung tâm quận" },
-    { name: "Trung tâm thương mại Lotte Mall Tây Hồ", category: "Mua sắm", distanceHint: "Trục Võ Chí Công" },
-    { name: "Công viên nước Hồ Tây", category: "Công viên", distanceHint: "Khu Lạc Long Quân" },
-    { name: "Khu ngoại giao đoàn Xuân La", category: "Giao thông", distanceHint: "Kết nối sân bay Nội Bài" },
+    {
+      name: "Hồ Tây & Đường ven hồ",
+      nameEn: "West Lake & Lakeside Promenade",
+      category: "Công viên",
+      distanceHint: "Trung tâm quận",
+      distanceHintEn: "Heart of Tay Ho",
+    },
+    {
+      name: "Trung tâm thương mại Lotte Mall Tây Hồ",
+      nameEn: "Lotte Mall West Lake Hanoi",
+      category: "Mua sắm",
+      distanceHint: "Trục Võ Chí Công",
+      distanceHintEn: "Vo Chi Cong corridor",
+    },
+    {
+      name: "Công viên nước Hồ Tây",
+      nameEn: "Ho Tay Water Park",
+      category: "Công viên",
+      distanceHint: "Khu Lạc Long Quân",
+      distanceHintEn: "Lac Long Quan area",
+    },
+    {
+      name: "Khu ngoại giao đoàn Xuân La",
+      nameEn: "Xuan La Diplomatic Quarter",
+      category: "Giao thông",
+      distanceHint: "Kết nối sân bay Nội Bài",
+      distanceHintEn: "Direct Noi Bai Airport access",
+    },
   ],
   "Hoàn Kiếm": [
-    { name: "Hồ Hoàn Kiếm & Phố đi bộ", category: "Công viên", distanceHint: "Trái tim Thủ đô" },
-    { name: "Tràng Tiền Plaza", category: "Mua sắm", distanceHint: "Trung tâm quận" },
-    { name: "Bệnh viện Hữu nghị Việt Đức", category: "Bệnh viện", distanceHint: "Trục Tràng Thi" },
-    { name: "Ga Hà Nội", category: "Giao thông", distanceHint: "Trục Lê Duẩn" },
+    {
+      name: "Hồ Hoàn Kiếm & Phố đi bộ",
+      nameEn: "Hoan Kiem Lake & Walking Street",
+      category: "Công viên",
+      distanceHint: "Trái tim Thủ đô",
+      distanceHintEn: "Heart of Hanoi",
+    },
+    {
+      name: "Tràng Tiền Plaza",
+      nameEn: "Trang Tien Plaza",
+      category: "Mua sắm",
+      distanceHint: "Trung tâm quận",
+      distanceHintEn: "Central district",
+    },
+    {
+      name: "Bệnh viện Hữu nghị Việt Đức",
+      nameEn: "Viet Duc University Hospital",
+      category: "Bệnh viện",
+      distanceHint: "Trục Tràng Thi",
+      distanceHintEn: "Trang Thi St.",
+    },
+    {
+      name: "Ga Hà Nội",
+      nameEn: "Hanoi Railway Station",
+      category: "Giao thông",
+      distanceHint: "Trục Lê Duẩn",
+      distanceHintEn: "Le Duan St.",
+    },
   ],
   "Nam Từ Liêm": [
-    { name: "Tòa nhà Keangnam Landmark 72", category: "Mua sắm", distanceHint: "Trục Phạm Hùng" },
-    { name: "Bến xe Mỹ Đình", category: "Giao thông", distanceHint: "Trung tâm Mỹ Đình" },
-    { name: "Sân vận động Quốc gia Mỹ Đình", category: "Công viên", distanceHint: "Khu Lê Đức Thọ" },
-    { name: "Trung tâm thương mại The Garden", category: "Mua sắm", distanceHint: "Khu Mễ Trì" },
+    {
+      name: "Tòa nhà Keangnam Landmark 72",
+      nameEn: "Keangnam Hanoi Landmark Tower 72",
+      category: "Mua sắm",
+      distanceHint: "Trục Phạm Hùng",
+      distanceHintEn: "Pham Hung corridor",
+    },
+    {
+      name: "Bến xe Mỹ Đình",
+      nameEn: "My Dinh Bus Station",
+      category: "Giao thông",
+      distanceHint: "Trung tâm Mỹ Đình",
+      distanceHintEn: "Central My Dinh",
+    },
+    {
+      name: "Sân vận động Quốc gia Mỹ Đình",
+      nameEn: "My Dinh National Stadium",
+      category: "Công viên",
+      distanceHint: "Khu Lê Đức Thọ",
+      distanceHintEn: "Le Duc Tho area",
+    },
+    {
+      name: "Trung tâm thương mại The Garden",
+      nameEn: "The Garden Shopping Center",
+      category: "Mua sắm",
+      distanceHint: "Khu Mễ Trì",
+      distanceHintEn: "Me Tri area",
+    },
+  ],
+  "Hoàng Mai": [
+    {
+      name: "Công viên Yên Sở",
+      nameEn: "Yen So Park",
+      category: "Công viên",
+      distanceHint: "Khu nút giao Pháp Vân",
+      distanceHintEn: "Phap Van interchange area",
+    },
+    {
+      name: "Khu đô thị & Hồ Linh Đàm",
+      nameEn: "Linh Dam Lake & Urban Area",
+      category: "Công viên",
+      distanceHint: "Trung tâm Tây Nam quận",
+      distanceHintEn: "Southwest district hub",
+    },
+    {
+      name: "Bến xe Giáp Bát & Nước Ngầm",
+      nameEn: "Giap Bat & Nuoc Ngam Bus Terminals",
+      category: "Giao thông",
+      distanceHint: "Trục Giải Phóng",
+      distanceHintEn: "Giai Phong corridor",
+    },
+    {
+      name: "Bệnh viện Bưu Điện",
+      nameEn: "Vietnam Post Hospital",
+      category: "Bệnh viện",
+      distanceHint: "Khu Định Công",
+      distanceHintEn: "Dinh Cong area",
+    },
+  ],
+  "Long Biên": [
+    {
+      name: "Trung tâm thương mại AEON Mall Long Biên",
+      nameEn: "AEON Mall Long Bien",
+      category: "Mua sắm",
+      distanceHint: "Trục Cổ Linh",
+      distanceHintEn: "Co Linh corridor",
+    },
+    {
+      name: "Cầu Chương Dương & Cầu Vĩnh Tuy",
+      nameEn: "Chuong Duong & Vinh Tuy Bridges",
+      category: "Giao thông",
+      distanceHint: "Kết nối nhanh nội đô",
+      distanceHintEn: "Direct inner-city bridge access",
+    },
+    {
+      name: "Khu đô thị Vinhomes Riverside",
+      nameEn: "Vinhomes Riverside Urban Area",
+      category: "Công viên",
+      distanceHint: "Khu Việt Hưng – Phúc Lợi",
+      distanceHintEn: "Viet Hung – Phuc Loi area",
+    },
+    {
+      name: "Bệnh viện Đa khoa Đức Giang",
+      nameEn: "Duc Giang General Hospital",
+      category: "Bệnh viện",
+      distanceHint: "Khu Đức Giang",
+      distanceHintEn: "Duc Giang area",
+    },
+  ],
+  "Bắc Từ Liêm": [
+    {
+      name: "Công viên Hòa Bình",
+      nameEn: "Hoa Binh Peace Park",
+      category: "Công viên",
+      distanceHint: "Trục Phạm Văn Đồng",
+      distanceHintEn: "Pham Van Dong corridor",
+    },
+    {
+      name: "Đại học Mỏ – Địa chất & Học viện Tài chính",
+      nameEn: "HUMG & Academy of Finance",
+      category: "Trường học",
+      distanceHint: "Khu Đức Thắng – Cổ Nhuế",
+      distanceHintEn: "Duc Thang – Co Nhue area",
+    },
+    {
+      name: "Khu đô thị Ciputra & Ngoại Giao Đoàn",
+      nameEn: "Ciputra & Diplomatic Corps Area",
+      category: "Công viên",
+      distanceHint: "Khu Xuân Đỉnh – Đông Ngạc",
+      distanceHintEn: "Xuan Dinh – Dong Ngac area",
+    },
+    {
+      name: "Siêu thị Mega Market Thăng Long",
+      nameEn: "MM Mega Market Thang Long",
+      category: "Mua sắm",
+      distanceHint: "Trục Phạm Văn Đồng",
+      distanceHintEn: "Pham Van Dong corridor",
+    },
+  ],
+  "Hà Đông": [
+    {
+      name: "Trung tâm thương mại AEON Mall Hà Đông",
+      nameEn: "AEON Mall Ha Dong",
+      category: "Mua sắm",
+      distanceHint: "Khu Dương Nội",
+      distanceHintEn: "Duong Noi area",
+    },
+    {
+      name: "Ga Metro Hà Đông & La Khê (Tuyến 2A)",
+      nameEn: "Ha Dong & La Khe Metro Stations (Line 2A)",
+      category: "Giao thông",
+      distanceHint: "Trục Quang Trung",
+      distanceHintEn: "Quang Trung corridor",
+    },
+    {
+      name: "Hồ Văn Quán & Khu đô thị Văn Quán",
+      nameEn: "Van Quan Lake & Urban Area",
+      category: "Công viên",
+      distanceHint: "Trung tâm quận Hà Đông",
+      distanceHintEn: "Central Ha Dong",
+    },
+    {
+      name: "Bệnh viện Quân y 103 & Học viện An ninh",
+      nameEn: "103 Military Hospital & Security Academy",
+      category: "Bệnh viện",
+      distanceHint: "Khu Phúc La – Nguyễn Trãi",
+      distanceHintEn: "Phuc La – Nguyen Trai area",
+    },
   ],
 };
+
 
 function stableHash(input: string): number {
   let hash = 2166136261;
@@ -168,9 +505,11 @@ export function normalizeDistrictKey(district?: string | null): string {
     .replace(/đ/g, "d")
     .replace(/Đ/g, "d")
     .toLowerCase()
+    .replace(/[-_]+/g, " ")
     .trim()
-    .replace(/^(?:quan|huyen|thi\s+xa|tx\.?|q\.?)\s+/, "")
-    .replace(/\s+/g, " ");
+    .replace(/^(?:(?:quan|huyen|thi\s+xa)\s+|(?:tx|q)(?:\.\s*|\s+))/, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 /**
@@ -374,85 +713,38 @@ export function isPreciseInternalGeo(
   return diagnoseInternalGeo(rawGeo, district).valid;
 }
 
-function applyStableOffset(
-  baseLat: number,
-  baseLng: number,
-  seed: string,
-  minMeters: number,
-  maxMeters: number,
-): GeoPoint {
-  const hAngle = stableHash(`${seed}:angle`);
-  const hDist = stableHash(`${seed}:dist`);
-  const angle = ((hAngle % 3600) / 3600) * Math.PI * 2;
-  const distMeters = minMeters + ((hDist % 1000) / 1000) * (maxMeters - minMeters);
-  // 1 độ vĩ ~ 111.320m; tại vĩ độ Hà Nội (21°), 1 độ kinh ~ 103.900m
-  const latDelta = (Math.cos(angle) * distMeters) / 111320;
-  const lngDelta = (Math.sin(angle) * distMeters) / 103900;
-  return {
-    lat: Number((baseLat + latDelta).toFixed(5)),
-    lng: Number((baseLng + lngDelta).toFixed(5)),
-  };
-}
+const NORMALIZED_DISTRICT_CENTERS: Record<string, GeoPoint> = Object.fromEntries(
+  Object.entries(DISTRICT_CENTERS).map(([name, point]) => [
+    normalizeDistrictKey(name),
+    point,
+  ]),
+);
+
+const NORMALIZED_DISTRICT_POIS: Record<string, NearbyPoi[]> = Object.fromEntries(
+  Object.entries(DISTRICT_POIS).map(([name, pois]) => [
+    normalizeDistrictKey(name),
+    pois,
+  ]),
+);
 
 /**
- * Chuyển đổi `geo` nội bộ (tọa độ thật từ DB) thành tọa độ công khai đã bảo vệ riêng tư:
- * - Bỏ `queryUsed` và `geocodedAt` để không lộ số nhà / địa chỉ gốc.
- * - Với `exact`: lệch ổn định bán kính ~100–180m theo ID căn hộ.
- * - Với `sub_alley` / `alley` / `street` / `district`: chỉ jitter nhẹ ~25–40m để tránh chồng ghim.
- * - Nếu đã `publicOffsetApplied === true`, trả nguyên không lệch thêm lần 2.
+ * Deterministic district-center fallback coordinate (±500m around `DISTRICT_CENTERS`)
+ * used ONLY when no server-offset `publicGeo` exists. Never inspects raw exact coords.
  */
-export function toPublicApproximateGeo(
-  apartment: Pick<Apartment, "id" | "district" | "geo">,
-): ApartmentGeo | null {
-  const geo = apartment.geo;
-  if (!geo || !isValidHanoiCoords(geo.lat, geo.lng)) {
-    return null;
-  }
-
-  if (geo.publicOffsetApplied) {
-    return {
-      lat: geo.lat,
-      lng: geo.lng,
-      precision: geo.precision,
-      publicOffsetApplied: true,
-    };
-  }
-
-  const isExact = geo.precision === "exact";
-  const offsetPoint = applyStableOffset(
-    geo.lat,
-    geo.lng,
-    apartment.id || geo.precision,
-    isExact ? 100 : 25,
-    isExact ? 180 : 40,
-  );
-
-  return {
-    lat: offsetPoint.lat,
-    lng: offsetPoint.lng,
-    precision: geo.precision,
-    publicOffsetApplied: true,
-  };
-}
-
-/**
- * Tọa độ hiển thị bản đồ bán kính 200m & ghim giá Split-View:
- * - Ưu tiên `geo` thật từ DB (đã làm lệch bảo vệ quyền riêng tư qua `toPublicApproximateGeo`).
- * - Chỉ fallback về tâm quận (`DISTRICT_CENTERS`) ±500m khi căn hộ chưa được geocode.
- */
-export function getPublicApproximateCoords(
-  apartment: Pick<Apartment, "id" | "district" | "geo">,
+export function getPublicDistrictFallbackCoords(
+  id: string,
+  district?: string | null,
 ): GeoPoint {
-  const publicGeo = toPublicApproximateGeo(apartment);
-  if (publicGeo) {
-    return { lat: publicGeo.lat, lng: publicGeo.lng };
-  }
+  const trimmed = district?.trim() || "";
+  const normalized = normalizeDistrictKey(trimmed);
+  const center =
+    DISTRICT_CENTERS[trimmed] ||
+    (normalized ? NORMALIZED_DISTRICT_CENTERS[normalized] : undefined) ||
+    HANOI_DEFAULT_CENTER;
 
-  const district = apartment.district?.trim() || "";
-  const center = DISTRICT_CENTERS[district] || HANOI_DEFAULT_CENTER;
-  const h1 = stableHash(`${apartment.id}:lat`);
-  const h2 = stableHash(`${apartment.id}:lng`);
-  // Độ lệch ổn định ±0.0045 độ (~±500m) theo từng ID căn hộ
+  const h1 = stableHash(`${id}:lat`);
+  const h2 = stableHash(`${id}:lng`);
+  // Độ lệch ổn định ±0.0045 độ (~±500m) theo từng ID căn hộ quanh tâm quận
   const latOffset = ((h1 % 1000) / 1000 - 0.5) * 0.009;
   const lngOffset = ((h2 % 1000) / 1000 - 0.5) * 0.009;
   return {
@@ -461,7 +753,92 @@ export function getPublicApproximateCoords(
   };
 }
 
+/**
+ * Client-safe sanitizer for already server-offset public coordinates.
+ * NEVER computes an offset from raw exact coordinates on the client:
+ * - Returns stripped `{ lat, lng, publicOffsetApplied: true }` ONLY when
+ *   `geo.publicOffsetApplied === true` and coordinates are valid Hanoi coords.
+ * - Otherwise returns `null` (server obfuscation lives exclusively in `public-geo-server.ts`).
+ */
+export function toPublicApproximateGeo(
+  apartment: Pick<Apartment, "id" | "district" | "geo">,
+): PublicApartmentGeo | null {
+  const geo = apartment.geo;
+  if (
+    !geo ||
+    geo.publicOffsetApplied !== true ||
+    !isValidHanoiCoords(geo.lat, geo.lng)
+  ) {
+    return null;
+  }
+
+  return {
+    lat: Number(geo.lat.toFixed(5)),
+    lng: Number(geo.lng.toFixed(5)),
+    publicOffsetApplied: true,
+  };
+}
+
+export interface ResolvedPdpPublicCoords extends GeoPoint {
+  isDistrictFallback: boolean;
+}
+
+/**
+ * Resolves safe public PDP map coordinates:
+ * - Uses `publicGeo` (when explicitly passed, isolating staff Firestore hydration)
+ *   or `apartment.geo` ONLY when `publicOffsetApplied === true` and within Hanoi.
+ * - Otherwise falls back safely to `getPublicDistrictFallbackCoords(id, district)`.
+ * Zero risk of ever rendering raw un-offset coordinates on a public PDP.
+ */
+export function resolvePdpPublicCoords(
+  apartment: Pick<Apartment, "id" | "district" | "geo">,
+  publicGeo?: PublicApartmentGeo | ApartmentGeo | null,
+): ResolvedPdpPublicCoords {
+  const candidate = publicGeo !== undefined ? publicGeo : apartment.geo;
+  if (
+    candidate &&
+    candidate.publicOffsetApplied === true &&
+    isValidHanoiCoords(candidate.lat, candidate.lng)
+  ) {
+    return {
+      lat: Number(candidate.lat.toFixed(5)),
+      lng: Number(candidate.lng.toFixed(5)),
+      isDistrictFallback: false,
+    };
+  }
+
+  const fallback = getPublicDistrictFallbackCoords(
+    apartment.id,
+    apartment.district,
+  );
+  return {
+    lat: fallback.lat,
+    lng: fallback.lng,
+    isDistrictFallback: true,
+  };
+}
+
+/**
+ * Tọa độ công khai hiển thị vòng tròn khu vực tương đối trên PDP:
+ * - Chỉ nhận tọa độ đã được server HMAC làm lệch (`publicOffsetApplied === true`).
+ * - Fallback an toàn về tâm quận (`getPublicDistrictFallbackCoords`) nếu chưa có.
+ */
+export function getPublicApproximateCoords(
+  apartment: Pick<Apartment, "id" | "district" | "geo">,
+): GeoPoint {
+  const resolved = resolvePdpPublicCoords(apartment);
+  return { lat: resolved.lat, lng: resolved.lng };
+}
+
 export function getDistrictPois(district?: string | null): NearbyPoi[] {
   const key = district?.trim() || "";
-  return DISTRICT_POIS[key] || DISTRICT_POIS["Đống Đa"];
+  if (key && DISTRICT_POIS[key]) {
+    return DISTRICT_POIS[key];
+  }
+  const normalized = normalizeDistrictKey(key);
+  if (normalized && NORMALIZED_DISTRICT_POIS[normalized]) {
+    return NORMALIZED_DISTRICT_POIS[normalized];
+  }
+  return DISTRICT_POIS["Đống Đa"];
 }
+

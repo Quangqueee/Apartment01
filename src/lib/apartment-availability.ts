@@ -1,4 +1,4 @@
-import type { Apartment } from "@/lib/types";
+import type { Apartment, MapApartmentPin, MapPinStatusTone } from "@/lib/types";
 
 export const AVAILABILITY_FRESH_WINDOW_DAYS = 20;
 export const AVAILABILITY_FRESH_WINDOW_MS =
@@ -359,5 +359,107 @@ export function getApartmentAvailabilityStatus(
     expectedAvailableDate,
     expectedAvailableShort,
     isFutureExpected: false,
+  };
+}
+
+export type MapPinVisualTone = "green" | "yellow" | "gray";
+
+export interface ResolvedMapPinStatus {
+  statusTone: MapPinStatusTone;
+  visualTone: MapPinVisualTone;
+  statusLabel: string;
+}
+
+export type MapPinAvailabilityInput = Pick<
+  MapApartmentPin,
+  | "status"
+  | "availabilityCheckedAt"
+  | "expectedAvailableDate"
+  | "manualUnconfirmed"
+  | "updatedAt"
+  | "createdAt"
+  | "statusTone"
+  | "statusLabel"
+>;
+
+function msToTimestampLike(ms?: number): { seconds: number; nanoseconds: number } {
+  if (typeof ms === "number" && Number.isFinite(ms) && ms > 0) {
+    return { seconds: Math.floor(ms / 1000), nanoseconds: 0 };
+  }
+  return { seconds: 0, nanoseconds: 0 };
+}
+
+export function mapPinToAvailabilityInput(
+  pin: MapPinAvailabilityInput,
+): Pick<
+  Apartment,
+  | "status"
+  | "availabilityCheckedAt"
+  | "expectedAvailableDate"
+  | "manualUnconfirmed"
+  | "updatedAt"
+  | "createdAt"
+> {
+  return {
+    status: pin.status === "rented" ? "rented" : "available",
+    availabilityCheckedAt: pin.availabilityCheckedAt,
+    expectedAvailableDate: pin.expectedAvailableDate,
+    manualUnconfirmed: pin.manualUnconfirmed,
+    updatedAt: msToTimestampLike(pin.updatedAt),
+    createdAt: msToTimestampLike(pin.createdAt ?? pin.updatedAt),
+  };
+}
+
+/**
+ * Single source of truth for internal map single-node color & badge status (Gate 0):
+ * - Green: `available` ("Đang trống")
+ * - Yellow: `upcoming` ("Dự kiến trống DD/MM") AND `unconfirmed` ("Cần xác nhận")
+ * - Gray: `rented` ("Đã cho thuê") AND `hidden` ("Tạm ẩn")
+ */
+export function resolveMapPinStatus(
+  pin: MapPinAvailabilityInput,
+  nowMs: number = Date.now(),
+): ResolvedMapPinStatus {
+  if (String(pin.status) === "hidden") {
+    return {
+      statusTone: "rented",
+      visualTone: "gray",
+      statusLabel: "Tạm ẩn",
+    };
+  }
+
+  const avail = getApartmentAvailabilityStatus(
+    mapPinToAvailabilityInput(pin),
+    nowMs,
+  );
+
+  if (avail.state === "available") {
+    return {
+      statusTone: "available",
+      visualTone: "green",
+      statusLabel: avail.shortLabel || "Đang trống",
+    };
+  }
+
+  if (avail.state === "rented" && avail.isFutureExpected) {
+    return {
+      statusTone: "upcoming",
+      visualTone: "yellow",
+      statusLabel: avail.shortLabel || "Sắp trống",
+    };
+  }
+
+  if (avail.state === "unconfirmed") {
+    return {
+      statusTone: "unconfirmed",
+      visualTone: "yellow",
+      statusLabel: avail.shortLabel || "Cần xác nhận",
+    };
+  }
+
+  return {
+    statusTone: "rented",
+    visualTone: "gray",
+    statusLabel: "Đã cho thuê",
   };
 }

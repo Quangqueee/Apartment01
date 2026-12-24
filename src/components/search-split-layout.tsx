@@ -21,6 +21,12 @@ import {
   serializeDistrictParam,
   type SearchViewMode,
 } from "@/lib/districts";
+import {
+  DEFAULT_INTERNAL_MAP_PREFS,
+  loadInternalMapPrefs,
+  saveInternalMapPrefs,
+  type InternalMapViewPrefs,
+} from "@/lib/leaflet-openfreemap-layer";
 import { cn } from "@/lib/utils";
 
 const SearchSplitMap = dynamic(() => import("@/components/search-split-map"), {
@@ -99,6 +105,9 @@ export default function SearchSplitLayout({
   const [allMapPins, setAllMapPins] = useState<MapApartmentPin[]>([]);
   const [mapSyncedAt, setMapSyncedAt] = useState<number | null>(null);
   const [mapSyncing, setMapSyncing] = useState(false);
+  const [mapPrefs, setMapPrefs] = useState<InternalMapViewPrefs>(
+    DEFAULT_INTERNAL_MAP_PREFS,
+  );
   const mapVersionRef = useRef<string | null>(null);
   const mapSyncAbortRef = useRef<AbortController | null>(null);
   const mapHydratedRef = useRef(false);
@@ -106,6 +115,15 @@ export default function SearchSplitLayout({
   const cardRefs = useRef<globalThis.Map<string, HTMLDivElement>>(
     new globalThis.Map(),
   );
+
+  useEffect(() => {
+    setMapPrefs(loadInternalMapPrefs());
+  }, []);
+
+  const handleMapPrefsChange = useCallback((next: InternalMapViewPrefs) => {
+    setMapPrefs(next);
+    saveInternalMapPrefs(next);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -505,6 +523,9 @@ export default function SearchSplitLayout({
                   onPinClick={handleMapPinClick}
                   onPinCoordsUpdated={handlePinCoordsUpdated}
                   onAreaFilterChange={setAreaFilteredIds}
+                  selectedDistricts={selectedDistricts}
+                  mapPrefs={mapPrefs}
+                  onMapPrefsChange={handleMapPrefsChange}
                 />
               </div>
             </aside>
@@ -567,6 +588,9 @@ export default function SearchSplitLayout({
               onPinClick={handleMapPinClick}
               onPinCoordsUpdated={handlePinCoordsUpdated}
               onAreaFilterChange={setAreaFilteredIds}
+              selectedDistricts={selectedDistricts}
+              mapPrefs={mapPrefs}
+              onMapPrefsChange={handleMapPrefsChange}
             />
           </div>
         )}

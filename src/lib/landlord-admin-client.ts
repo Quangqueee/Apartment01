@@ -16,7 +16,7 @@ import {
 } from "firebase/firestore";
 import { customerAccessApi, accessApi } from "@/lib/access-client";
 import { auth, db } from "@/firebase";
-import { toApartment } from "@/lib/apartment-mapper";
+import { toApartment } from "@/lib/apartment-doc-mapper";
 import {
   mergeApartmentPrivateDocs,
   splitApartmentWritePayload,

@@ -1,3 +1,8 @@
+import {
+  mapPinToAvailabilityInput,
+  matchesAvailabilityFilter,
+  resolveMapPinStatus,
+} from "@/lib/apartment-availability";
 import { normalizeApartmentCategory } from "@/lib/constants";
 import { parseDistrictParam } from "@/lib/districts";
 import { isPriceInRange, parsePriceRange } from "@/lib/price-range";
@@ -6,7 +11,7 @@ import type { MapApartmentPin } from "@/lib/types";
 const DB_NAME = "hr_internal_map_cache";
 const DB_VERSION = 1;
 const STORE_NAME = "snapshots";
-const CACHE_KEY = "internal_map_pins_v1";
+const CACHE_KEY = "internal_map_pins_v2";
 
 export interface MapPinsCacheSnapshot {
   version: string;
@@ -131,7 +136,17 @@ function splitFilterValues(raw?: string): string[] {
     .filter((item) => item && item !== "all");
 }
 
-function normalizeStatusFilter(raw?: string): "any" | "available" | "rented" {
+type NormalizedPinStatusFilter =
+  | "any"
+  | "now"
+  | "1m"
+  | "2m"
+  | "3m"
+  | "rented"
+  | "upcoming"
+  | "unconfirmed";
+
+function normalizeStatusFilter(raw?: string): NormalizedPinStatusFilter {
   if (!raw) return "any";
   const value = raw.trim().toLowerCase();
   if (
@@ -140,15 +155,44 @@ function normalizeStatusFilter(raw?: string): "any" | "available" | "rented" {
     value === "1" ||
     value === "true"
   ) {
-    return "available";
+    return "now";
+  }
+  if (value === "1m" || value === "2m" || value === "3m") {
+    return value;
   }
   if (value === "rented") return "rented";
+  if (value === "upcoming") return "upcoming";
+  if (value === "unconfirmed") return "unconfirmed";
   return "any";
+}
+
+function matchesPinStatusFilter(
+  pin: MapApartmentPin,
+  statusFilter: NormalizedPinStatusFilter,
+  nowMs: number,
+): boolean {
+  if (statusFilter === "any") return true;
+  if (
+    statusFilter === "now" ||
+    statusFilter === "1m" ||
+    statusFilter === "2m" ||
+    statusFilter === "3m"
+  ) {
+    if (String(pin.status) === "hidden") return false;
+    return matchesAvailabilityFilter(
+      mapPinToAvailabilityInput(pin),
+      statusFilter,
+      nowMs,
+    );
+  }
+  const resolved = resolveMapPinStatus(pin, nowMs);
+  return resolved.statusTone === statusFilter;
 }
 
 export function filterMapPinsInMemory(
   pins: MapApartmentPin[],
   filters: MapPinsClientFilter,
+  nowMs: number = Date.now(),
 ): MapApartmentPin[] {
   const districts = parseDistrictParam([
     ...(filters.districts ?? []),
@@ -204,7 +248,7 @@ export function filterMapPinsInMemory(
     if (parsedPriceRange && !isPriceInRange(pin.price, parsedPriceRange)) {
       continue;
     }
-    if (statusFilter !== "any" && pin.status !== statusFilter) {
+    if (!matchesPinStatusFilter(pin, statusFilter, nowMs)) {
       continue;
     }
 
