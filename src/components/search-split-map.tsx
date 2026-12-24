@@ -41,7 +41,7 @@ import { resolveMapPinStatus } from "@/lib/apartment-availability";
 import { HANOI_DEFAULT_CENTER } from "@/lib/hanoi-geo";
 import { parseGoogleMapsCoords } from "@/lib/parse-google-maps-coords";
 import { isAdmin, type UserRole } from "@/lib/rbac";
-import { formatRelativeTime } from "@/lib/utils";
+import { formatCardTitleUppercase, formatRelativeTime } from "@/lib/utils";
 import { ADMIN_PATH, ROOM_TYPES, getApartmentCategoryMeta } from "@/lib/constants";
 import { useAuth } from "@/context/auth-context";
 import { useLocaleCurrency } from "@/context/locale-currency-context";
@@ -427,7 +427,9 @@ function renderMapPopupCardHtml(
     ROOM_TYPES.find((r) => r.value === pin.roomType)?.label ||
     pin.roomType ||
     "";
-  const displayAddress = escapeHtml(pin.address?.trim() || "Căn hộ cho thuê");
+  const displayAddress = escapeHtml(
+    formatCardTitleUppercase(pin.address?.trim() || "Căn hộ cho thuê"),
+  );
   const areaText = Number.isFinite(pin.area) && pin.area > 0 ? `${pin.area}m²` : "";
   const specsParts = [roomLabel, areaText].filter(Boolean);
   const specsText = specsParts.join(" · ");

@@ -5,6 +5,17 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
+/**
+ * Chuẩn hóa tiêu đề / địa chỉ hiển thị trên thẻ căn hộ sang VIẾT HOA TOÀN BỘ
+ * chỉ ở lớp giao diện (hỗ trợ chuẩn đầy đủ dấu tiếng Việt, không thay đổi dữ liệu gốc trong DB).
+ */
+export function formatCardTitleUppercase(
+  value: string | null | undefined,
+): string {
+  if (!value) return "";
+  return value.trim().normalize("NFC").toLocaleUpperCase("vi-VN");
+}
+
 export function formatPrice(price: number) {
   return new Intl.NumberFormat("vi-VN", {
     style: "currency",

@@ -8,6 +8,7 @@ import { useCompare } from "@/context/compare-context";
 import { useAuth } from "@/context/auth-context";
 import CreateProposalDialog from "@/components/create-proposal-dialog";
 import { ADMIN_PATH } from "@/lib/constants";
+import { formatCardTitleUppercase } from "@/lib/utils";
 
 type BarMode = "proposal" | "viewing" | "compare";
 
@@ -155,8 +156,11 @@ export default function CompareBar() {
                         />
                       ) : null}
                     </div>
-                    <span className="hidden max-w-[96px] truncate text-xs font-medium text-stone-200 md:inline">
-                      {item.title}
+                    <span
+                      className="hidden max-w-[96px] truncate text-xs font-medium uppercase text-stone-200 md:inline"
+                      title={formatCardTitleUppercase(item.title)}
+                    >
+                      {formatCardTitleUppercase(item.title)}
                     </span>
                     <button
                       type="button"

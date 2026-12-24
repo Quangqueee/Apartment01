@@ -34,6 +34,10 @@ const APPROX_ZONE_SOURCE_ID = "pdp-approx-zone";
 const APPROX_ZONE_FILL_LAYER_ID = "pdp-approx-zone-fill";
 const APPROX_ZONE_GLOW_LAYER_ID = "pdp-approx-zone-glow";
 const APPROX_ZONE_STROKE_LAYER_ID = "pdp-approx-zone-stroke";
+const APPROX_DOT_SOURCE_ID = "pdp-approx-dot";
+const APPROX_DOT_HALO_LAYER_ID = "pdp-approx-dot-halo";
+const APPROX_DOT_CORE_LAYER_ID = "pdp-approx-dot-core";
+const APPROX_DOT_CENTER_LAYER_ID = "pdp-approx-dot-center";
 
 function isWebGLSupported(): boolean {
   if (typeof window === "undefined" || typeof document === "undefined") {
@@ -55,7 +59,8 @@ function isWebGLSupported(): boolean {
 
 /**
  * Generates a closed 64-vertex geodesic GeoJSON Polygon circle around `(centerLat, centerLng)`.
- * Used exclusively to render an approximate neighborhood zone (~200m / ~350m) with NO pinpoint marker.
+ * Coordinates MUST already be server-offset approximate coords (`publicOffsetApplied === true`)
+ * or deterministic district fallback coords — never exact house coordinates.
  */
 function createGeodesicCircleGeoJson(
   centerLat: number,
@@ -86,6 +91,28 @@ function createGeodesicCircleGeoJson(
     geometry: {
       type: "Polygon",
       coordinates: [ring],
+    },
+  };
+}
+
+/**
+ * Generates a GeoJSON Point feature for the approximate neighborhood dot at the
+ * server-offset coordinates `(centerLat, centerLng)` (consistent on every reload,
+ * strictly offset from the real house number).
+ */
+export function createApproxLocationDotGeoJson(
+  centerLat: number,
+  centerLng: number,
+): GeoJSON.Feature<GeoJSON.Point> {
+  return {
+    type: "Feature",
+    properties: { approximate: true },
+    geometry: {
+      type: "Point",
+      coordinates: [
+        Number(centerLng.toFixed(6)),
+        Number(centerLat.toFixed(6)),
+      ],
     },
   };
 }
@@ -153,6 +180,7 @@ export default function PdpLocationMapCanvas({
     const abortController = new AbortController();
     const radiusMeters = isDistrictFallback ? 350 : 200;
     const circleFeature = createGeodesicCircleGeoJson(lat, lng, radiusMeters, 64);
+    const dotFeature = createApproxLocationDotGeoJson(lat, lng);
 
     const clearTimers = () => {
       if (fetchTimeoutId) {
@@ -231,6 +259,56 @@ export default function PdpLocationMapCanvas({
               "line-color": "#2D4A3E",
               "line-opacity": 0.65,
               "line-width": 2,
+            },
+          });
+        }
+        // Dấu chấm vị trí tương đối đặt tại tọa độ đã làm lệch sẵn từ phía máy chủ
+        // (phối màu xanh rừng #2D4A3E + viền trắng + tâm vàng đồng #E5C564, hài hòa cả nền Sáng dịu & OSM dự phòng)
+        if (!targetMap.getSource(APPROX_DOT_SOURCE_ID)) {
+          targetMap.addSource(APPROX_DOT_SOURCE_ID, {
+            type: "geojson",
+            data: dotFeature,
+          });
+        }
+        if (!targetMap.getLayer(APPROX_DOT_HALO_LAYER_ID)) {
+          targetMap.addLayer({
+            id: APPROX_DOT_HALO_LAYER_ID,
+            type: "circle",
+            source: APPROX_DOT_SOURCE_ID,
+            paint: {
+              "circle-radius": 14,
+              "circle-color": "#2D4A3E",
+              "circle-opacity": 0.16,
+              "circle-stroke-width": 1,
+              "circle-stroke-color": "#CDA533",
+              "circle-stroke-opacity": 0.45,
+            },
+          });
+        }
+        if (!targetMap.getLayer(APPROX_DOT_CORE_LAYER_ID)) {
+          targetMap.addLayer({
+            id: APPROX_DOT_CORE_LAYER_ID,
+            type: "circle",
+            source: APPROX_DOT_SOURCE_ID,
+            paint: {
+              "circle-radius": 6.5,
+              "circle-color": "#2D4A3E",
+              "circle-opacity": 0.96,
+              "circle-stroke-width": 2.5,
+              "circle-stroke-color": "#FFFFFF",
+              "circle-stroke-opacity": 1,
+            },
+          });
+        }
+        if (!targetMap.getLayer(APPROX_DOT_CENTER_LAYER_ID)) {
+          targetMap.addLayer({
+            id: APPROX_DOT_CENTER_LAYER_ID,
+            type: "circle",
+            source: APPROX_DOT_SOURCE_ID,
+            paint: {
+              "circle-radius": 2,
+              "circle-color": "#E5C564",
+              "circle-opacity": 0.95,
             },
           });
         }

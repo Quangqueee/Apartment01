@@ -23,6 +23,13 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/context/auth-context";
 import { cn } from "@/lib/utils";
+import {
+  GEOCODE_BATCH_SIZE_OPTIONS,
+  GEOCODE_CHUNK_MAX_DISTINCT_KEYS,
+  GEOCODE_CHUNK_MAX_ITEMS,
+  planGeocodeDryRunChunks,
+  type GeocodeBatchSizeOption,
+} from "@/lib/geocode-batch";
 
 async function fetchJsonWithTimeout(
   url: string,
@@ -57,7 +64,6 @@ async function fetchJsonWithTimeout(
   }
 }
 
-const GEO_CHUNK_SIZE = 10;
 const GEO_CHUNK_TIMEOUT_MS = 75_000;
 
 export type AdminDataToolTab = "fees" | "geocode";
@@ -278,7 +284,7 @@ export function AdminDataToolsModal({
   const [geoDistrict, setGeoDistrict] = useState<string>("");
   const [geoListTab, setGeoListTab] = useState<"missing" | "existing">("missing");
   const [geoMode, setGeoMode] = useState<"missing_only" | "bad_only" | "regeocode_all">("missing_only");
-  const [geoBatchSize, setGeoBatchSize] = useState<10 | 25 | 50>(25);
+  const [geoBatchSize, setGeoBatchSize] = useState<GeocodeBatchSizeOption>(25);
   const [geoLoading, setGeoLoading] = useState(false);
   const [geoRunning, setGeoRunning] = useState(false);
   const [geoProgress, setGeoProgress] = useState<{ done: number; total: number } | null>(null);
@@ -480,32 +486,45 @@ export function AdminDataToolsModal({
         Authorization: `Bearer ${token}`,
       };
 
-      // Danh sách căn ứng viên lấy từ Bước 1 (0 credit) → chia lô nhỏ để có tiến độ thật
-      // và mỗi lô luôn trả kết quả trong vài chục giây (server giới hạn 45s/lô).
+      // Danh sách căn ứng viên lấy từ Bước 1 (0 credit) → gom nhóm theo địa chỉ chuẩn hóa
+      // rồi chia lô nhỏ giới hạn số địa chỉ duy nhất/lô để có tiến độ thực tế, gom trùng tối đa
+      // và mỗi lô luôn phản hồi nhanh (không chạm timeout máy chủ 90s / ngân sách 45s).
       const missingList = geoStats?.missingItems ?? [];
       const existingList = geoStats?.existingItems ?? [];
       const candidatePool =
         geoMode === "missing_only"
-          ? missingList.map((i) => ({ id: i.id, addr: i.addressPreview }))
+          ? missingList.map((i) => ({
+              id: i.id,
+              address: i.addressPreview,
+              primaryQuery: i.primaryQuery,
+            }))
           : geoMode === "bad_only"
             ? existingList
                 .filter((i) => i.status === "bad")
-                .map((i) => ({ id: i.id, addr: i.addressPreview }))
+                .map((i) => ({
+                  id: i.id,
+                  address: i.addressPreview,
+                }))
             : [
-                ...missingList.map((i) => ({ id: i.id, addr: i.addressPreview })),
+                ...missingList.map((i) => ({
+                  id: i.id,
+                  address: i.addressPreview,
+                  primaryQuery: i.primaryQuery,
+                })),
                 ...existingList
                   .filter((i) => i.status !== "manual")
-                  .map((i) => ({ id: i.id, addr: i.addressPreview })),
+                  .map((i) => ({
+                    id: i.id,
+                    address: i.addressPreview,
+                  })),
               ];
-      // Gom nhóm theo địa chỉ chuẩn hóa để các căn cùng tòa nhà rơi vào cùng 1 lô và tái dùng 1 lượt tra cứu.
-      const targetIds = candidatePool
-        .slice(0, geoBatchSize)
-        .sort((a, b) =>
-          (a.addr || "").toLowerCase().localeCompare((b.addr || "").toLowerCase()),
-        )
-        .map((i) => i.id);
 
-      if (geoStats && targetIds.length === 0) {
+      const planned = planGeocodeDryRunChunks(candidatePool, geoBatchSize, {
+        maxDistinctKeysPerChunk: GEOCODE_CHUNK_MAX_DISTINCT_KEYS,
+        maxItemsPerChunk: GEOCODE_CHUNK_MAX_ITEMS,
+      });
+
+      if (geoStats && planned.targetIds.length === 0) {
         toast({
           title: "Không có căn nào cần xử lý",
           description: "Không có căn phù hợp với chế độ đã chọn trong quận này.",
@@ -513,15 +532,9 @@ export function AdminDataToolsModal({
         return;
       }
 
-      const chunks: Array<string[] | undefined> = [];
-      if (targetIds.length === 0) {
-        chunks.push(undefined);
-      } else {
-        for (let i = 0; i < targetIds.length; i += GEO_CHUNK_SIZE) {
-          chunks.push(targetIds.slice(i, i + GEO_CHUNK_SIZE));
-        }
-      }
-      const total = targetIds.length || geoBatchSize;
+      const chunks: Array<string[] | undefined> =
+        planned.chunks.length > 0 ? planned.chunks : [undefined];
+      const total = planned.targetIds.length || geoBatchSize;
       setGeoProgress({ done: 0, total });
 
       const allItems: GeocodeDryRunItem[] = [];
@@ -564,9 +577,26 @@ export function AdminDataToolsModal({
             ? (result.data.items as GeocodeDryRunItem[])
             : [];
           allItems.push(...items);
-          totalSpent += Number(result.data.creditsSpentThisRun ?? 0);
+          totalSpent += Number(
+            result.data.apiCallsThisRun ?? result.data.creditsSpentThisRun ?? 0,
+          );
+          setGeoStats((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  dateKey: String(result.data.dateKey ?? prev.dateKey),
+                  usedCreditsToday: Number(
+                    result.data.usedCreditsToday ?? prev.usedCreditsToday,
+                  ),
+                  dailyLimit: Number(result.data.dailyLimit ?? prev.dailyLimit),
+                  remainingCredits: Number(
+                    result.data.remainingCredits ?? prev.remainingCredits,
+                  ),
+                }
+              : prev,
+          );
           if (result.data.stoppedByLimit === true) {
-            stopReason = "Đã chạm hạn mức credit an toàn trong ngày — dừng sớm.";
+            stopReason = "Đã chạm hạn mức lượt gọi an toàn trong ngày — dừng sớm.";
           }
         } else {
           // Luôn hiển thị lý do cụ thể cho từng căn của lô lỗi thay vì thất bại trắng trơn
@@ -1291,7 +1321,7 @@ export function AdminDataToolsModal({
                     <option value="regeocode_all">Cắm lại cả quận (trừ ghim tay)</option>
                   </select>
                   <div className="flex items-center gap-1">
-                    {([10, 25, 50] as const).map((sz) => (
+                    {GEOCODE_BATCH_SIZE_OPTIONS.map((sz) => (
                       <button
                         key={sz}
                         type="button"
@@ -1342,7 +1372,7 @@ export function AdminDataToolsModal({
                       %)
                     </span>
                     <span className="tabular-nums text-stone-600">
-                      Đã tốn {geoLastSpent} credits
+                      Đã dùng {geoLastSpent} lượt gọi API
                     </span>
                   </div>
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-stone-200">

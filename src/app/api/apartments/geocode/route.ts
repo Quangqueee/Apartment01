@@ -32,12 +32,13 @@ import {
   normalizeDistrictKey,
 } from "@/lib/hanoi-geo";
 import { buildGeocodeQueries } from "@/lib/vietnamese-address-parser";
+import { GEOCODE_MAX_BATCH_SIZE } from "@/lib/geocode-batch";
 import type { ApartmentGeo } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const MAX_BATCH_SIZE = 50;
+const MAX_BATCH_SIZE = GEOCODE_MAX_BATCH_SIZE;
 export const maxDuration = 90;
 
 /** Ngân sách tổng cho 1 lượt dry-run (luôn trả kết quả trước mốc này, không bao giờ chờ tới 180s). */
@@ -473,7 +474,7 @@ export async function POST(request: NextRequest) {
       if (updatedIds.length > 0) {
         await batch.commit();
         await revalidateApartmentListings(
-          updatedIds.length <= 50 ? updatedIds : undefined,
+          updatedIds.length <= MAX_BATCH_SIZE ? updatedIds : undefined,
           { scope: "map_pins" },
         );
       }

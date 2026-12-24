@@ -36,8 +36,10 @@ interface PdpLocationMapProps {
  * - Zero-CLS fixed-height container (`h-[260px] sm:h-[300px]`).
  * - Defers MapLibre GL JS + OpenFreeMap loading until the user scrolls within
  *   250px of `#vi-tri` via `IntersectionObserver` + `next/dynamic({ ssr: false })`.
- * - Renders ONLY an approximate ~200m (or ~350m district fallback) zone circle —
- *   never a house pinpoint marker — plus 4 verified district landmarks.
+ * - Renders ONLY an approximate ~200m (or ~350m district fallback) zone circle
+ *   plus a subtle approximate location dot positioned at the server-offset
+ *   coordinates (`publicOffsetApplied === true`) — never raw house coordinates —
+ *   alongside 4 verified district landmarks.
  */
 export default function PdpLocationMap({
   apartment,
