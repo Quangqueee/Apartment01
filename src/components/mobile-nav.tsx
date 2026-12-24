@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/context/auth-context";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
 import { useNavProgress } from "@/components/navigation-progress";
 import { ADMIN_PATH } from "@/lib/constants";
 import { isAdmin, isAgent, isCollaborator } from "@/lib/rbac";
@@ -82,6 +83,8 @@ function isNavActive(id: NavId, pathname: string): boolean {
 export default function MobileNav() {
   const pathname = usePathname();
   const { user, userData, loading: authLoading } = useAuth();
+  const { locale } = useLocaleCurrency();
+  const isEn = locale === "en";
   const { pendingPath } = useNavProgress();
   const [mounted, setMounted] = useState(false);
 
@@ -129,8 +132,10 @@ export default function MobileNav() {
 
   return (
     <nav
-      aria-label="Điều hướng nhanh trên di động"
-      className="fixed inset-x-0 bottom-0 z-[65] border-t border-stone-200/80 bg-white/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden"
+      aria-label={
+        isEn ? "Mobile quick navigation" : "Điều hướng nhanh trên di động"
+      }
+      className="fixed inset-x-0 bottom-0 z-[65] border-t border-stone-200/80 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden"
     >
       <div className="flex h-[56px] w-full items-stretch justify-around px-1">
         {navItems.map((item) => {
@@ -142,19 +147,33 @@ export default function MobileNav() {
                 ? item.guestHref
                 : item.href;
 
-          const label = !authReady
-            ? item.id === "schedule"
-              ? "Lịch xem"
-              : item.label
-            : item.id === "account"
-              ? user
-                ? "Tài khoản"
-                : "Đăng nhập"
-              : item.id === "schedule"
-                ? user && isStaffRole
-                  ? "Lịch dẫn"
-                  : "Lịch xem"
-                : item.label;
+          const label = isEn
+            ? item.id === "home"
+              ? "Home"
+              : item.id === "search"
+                ? "Search"
+                : item.id === "favorites"
+                  ? "Saved"
+                  : item.id === "schedule"
+                    ? authReady && user && isStaffRole
+                      ? "Tours"
+                      : "Viewings"
+                    : authReady && !user
+                      ? "Sign in"
+                      : "Account"
+            : !authReady
+              ? item.id === "schedule"
+                ? "Lịch xem"
+                : item.label
+              : item.id === "account"
+                ? user
+                  ? "Tài khoản"
+                  : "Đăng nhập"
+                : item.id === "schedule"
+                  ? user && isStaffRole
+                    ? "Lịch dẫn"
+                    : "Lịch xem"
+                  : item.label;
 
           const isHighlighted = activeNavId === item.id;
           const isPending = Boolean(

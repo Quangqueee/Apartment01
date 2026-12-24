@@ -47,7 +47,6 @@ import {
   getPublicListingCode,
 } from "@/lib/source-code";
 import { ADMIN_PATH, ROOM_TYPES, getApartmentCategoryMeta } from "@/lib/constants";
-import { canViewMap } from "@/lib/rbac";
 import {
   getApartmentAvailabilityStatus,
   todayVietnamIso,
@@ -1335,6 +1334,7 @@ export default function ApartmentDetailsPageClient({
 
               <ApartmentInformation
                 apartment={apartment}
+                publicGeo={initialApartment.geo ?? null}
                 displayCode={displaySourceCode}
                 internalCode={internalSourceCode}
                 publicCode={publicListingCode}
@@ -1343,7 +1343,6 @@ export default function ApartmentDetailsPageClient({
                 isCollaborator={isCollaborator}
                 isAdmin={isAdmin}
                 isDirector={userData?.role === "director"}
-                canViewLocationMap={canViewMap(userData)}
                 commissionLabel={formatCommission(apartment.commission)}
                 onCopyInternalInfo={handleCopyInternalInfo}
                 onCopyField={copyQuickField}

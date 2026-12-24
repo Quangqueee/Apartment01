@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, useEffect, Suspense } from "react";
+import { useState, useEffect, Suspense, useTransition } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { ArrowUpDown } from "lucide-react";
+import { ArrowUpDown, Loader2 } from "lucide-react";
 import {
   Select,
   SelectContent,
@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/select";
 import { SORT_OPTIONS } from "@/lib/constants";
 import { useLocaleCurrency } from "@/context/locale-currency-context";
+import { useSearchDraft } from "@/components/search-draft-context";
 
 const SORT_LABELS_EN: Record<string, string> = {
   newest: "Newest",
@@ -30,18 +31,27 @@ function SortControlsInner() {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const sharedDraft = useSearchDraft();
   const { locale } = useLocaleCurrency();
   const isEn = locale === "en";
 
   const [isMounted, setIsMounted] = useState(false);
+  const [localPending, startLocalTransition] = useTransition();
+  const urlSort = searchParams.get("sort") || "newest";
+  const [optimisticSort, setOptimisticSort] = useState(urlSort);
 
   useEffect(() => {
     setIsMounted(true);
   }, []);
 
-  const currentSort = searchParams.get("sort") || "newest";
+  useEffect(() => {
+    setOptimisticSort(urlSort);
+  }, [urlSort]);
 
-  const handleSortChange = (value: string) => {
+  const currentSort = sharedDraft ? sharedDraft.activeSort : optimisticSort;
+  const isPending = sharedDraft ? sharedDraft.isSortPending : localPending;
+
+  const buildStandaloneHref = (value: string) => {
     const params = new URLSearchParams(searchParams.toString());
     params.delete("page");
     params.delete("cursor");
@@ -56,7 +66,32 @@ function SortControlsInner() {
     // Keep `/` static: sort changes go to the search page.
     const targetPath = pathname === "/" ? "/tim-kiem" : pathname;
     const query = params.toString();
-    router.push(query ? `${targetPath}?${query}` : targetPath, { scroll: false });
+    return query ? `${targetPath}?${query}` : targetPath;
+  };
+
+  const handleOpenChange = (open: boolean) => {
+    if (!open) return;
+    if (sharedDraft) {
+      sharedDraft.prefetchSortOptions();
+      return;
+    }
+    for (const opt of SORT_OPTIONS) {
+      if (opt.value === currentSort) continue;
+      router.prefetch(buildStandaloneHref(opt.value));
+    }
+  };
+
+  const handleSortChange = (value: string) => {
+    if (value === currentSort) return;
+    if (sharedDraft) {
+      sharedDraft.applySort(value);
+      return;
+    }
+    setOptimisticSort(value);
+    const href = buildStandaloneHref(value);
+    startLocalTransition(() => {
+      router.push(href, { scroll: false });
+    });
   };
 
   if (!isMounted) {
@@ -64,17 +99,29 @@ function SortControlsInner() {
   }
 
   return (
-    <Select value={currentSort} onValueChange={handleSortChange}>
+    <Select
+      value={currentSort}
+      onValueChange={handleSortChange}
+      onOpenChange={handleOpenChange}
+    >
       <SelectTrigger
         id="sort-by"
         aria-label={isEn ? "Sort results" : "Sắp xếp kết quả"}
+        aria-busy={isPending}
         className="h-10 w-auto min-w-[205px] gap-2 rounded-full border-stone-200/90 bg-white px-4 text-sm text-stone-800 shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-colors hover:border-stone-300 hover:bg-stone-50/70 focus:ring-[#1B3A2F]/20"
       >
         <div className="flex items-center gap-1.5 truncate">
-          <ArrowUpDown
-            aria-hidden="true"
-            className="h-3.5 w-3.5 shrink-0 text-stone-500"
-          />
+          {isPending ? (
+            <Loader2
+              aria-hidden="true"
+              className="h-3.5 w-3.5 shrink-0 animate-spin text-[#2D4A3E]"
+            />
+          ) : (
+            <ArrowUpDown
+              aria-hidden="true"
+              className="h-3.5 w-3.5 shrink-0 text-stone-500"
+            />
+          )}
           <span className="text-stone-500">{isEn ? "Sort:" : "Sắp xếp:"}</span>
           <span className="truncate font-semibold text-stone-900">
             <SelectValue placeholder={isEn ? "Newest" : "Mới nhất"} />

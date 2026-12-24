@@ -58,7 +58,7 @@ import {
   buildPublicFeeSummary,
   formatLeaseTermText,
 } from "@/lib/public-fee-display";
-import { cn } from "@/lib/utils";
+import { cn, formatCardTitleUppercase } from "@/lib/utils";
 import type { Apartment } from "@/lib/types";
 
 function formatPricePerSqm(
@@ -619,10 +619,11 @@ export default function ComparePageClient() {
                       apt.id,
                       apt.publicNumber,
                     );
-                    const displayTitle =
+                    const displayTitle = formatCardTitleUppercase(
                       locale === "en" && apt.aiContent?.en?.seoTitle
                         ? apt.aiContent.en.seoTitle
-                        : apt.title;
+                        : apt.title,
+                    );
                     return (
                       <th
                         key={apt.id}
@@ -658,7 +659,8 @@ export default function ComparePageClient() {
                             </p>
                             <Link
                               href={buildApartmentPath(apt)}
-                              className="line-clamp-2 text-sm font-bold leading-snug text-stone-900 hover:text-[#9b8052]"
+                              title={displayTitle}
+                              className="line-clamp-2 text-[13.5px] font-bold uppercase leading-[1.4] tracking-[0.005em] text-stone-900 hover:text-[#9b8052]"
                             >
                               {displayTitle}
                             </Link>

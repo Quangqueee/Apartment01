@@ -2,6 +2,7 @@ import {
   buildGeocodeQueries,
   findCanonicalDistrict,
   parseVietnameseAddress,
+  type GeocodeQueryCandidate,
 } from "./vietnamese-address-parser";
 import {
   haversineDistanceMeters,
@@ -30,7 +31,7 @@ const COARSE_GEOAPIFY_MATCH_TYPES = new Set([
   "match_by_postcode",
 ]);
 
-function isWithinHanoiBounds(lat: unknown, lng: unknown): boolean {
+export function isWithinHanoiBounds(lat: unknown, lng: unknown): boolean {
   return (
     typeof lat === "number" &&
     typeof lng === "number" &&
@@ -82,6 +83,8 @@ export interface GeocodeFallbackResult {
   creditsSpent: number;
   stoppedByLimit: boolean;
   error?: string;
+  /** Có ít nhất 1 truy vấn bị quá thời gian chờ. */
+  timedOut?: boolean;
 }
 
 /**
@@ -147,6 +150,76 @@ function checkAdminDistrictMatch(
   return { ok: false, matchedDistrict: "" };
 }
 
+/**
+ * Chọn danh sách truy vấn tối ưu theo thứ tự hạ cấp hợp lý:
+ * chi tiết (exact) → ngách (sub_alley) → đầu ngõ (alley) → phố sạch (street).
+ * Đảm bảo KHÔNG bao giờ bỏ qua bậc đầu ngõ để nhảy thẳng xuống tâm đường khi bị cắt bởi `maxQueries`.
+ */
+export function selectPrioritizedQueries(
+  queries: ReadonlyArray<GeocodeQueryCandidate>,
+  maxQueries: number,
+): GeocodeQueryCandidate[] {
+  const cap = Math.max(1, maxQueries);
+  if (queries.length <= cap) return [...queries];
+
+  const picked: GeocodeQueryCandidate[] = [];
+  const pickedKeys = new Set<string>();
+  const addCandidate = (c: GeocodeQueryCandidate | undefined) => {
+    if (!c) return;
+    const key = c.query.trim().toLowerCase();
+    if (pickedKeys.has(key)) return;
+    pickedKeys.add(key);
+    picked.push(c);
+  };
+
+  // 1. Lấy 1 truy vấn đại diện cho từng bậc (ưu tiên đầu ngõ trước tâm đường)
+  const firstExact = queries.find((q) => q.precision === "exact");
+  const firstSubAlley = queries.find((q) => q.precision === "sub_alley");
+  const firstAlley = queries.find((q) => q.precision === "alley");
+  // Phố sạch thường nằm ở cuối danh sách (không thừa "Việt Nam" hoặc đã lọc gọn)
+  const lastStreet = [...queries].reverse().find((q) => q.precision === "street");
+
+  addCandidate(firstExact);
+  addCandidate(firstSubAlley);
+  addCandidate(firstAlley);
+  addCandidate(lastStreet);
+
+  // Nếu đã vượt cap, giữ theo thứ tự ưu tiên: exact -> alley (hoặc sub_alley) -> street
+  if (picked.length > cap) {
+    const essential: GeocodeQueryCandidate[] = [];
+    const pushEssential = (c: GeocodeQueryCandidate | undefined) => {
+      if (!c) return;
+      if (essential.some((e) => e.query.toLowerCase() === c.query.toLowerCase())) return;
+      essential.push(c);
+    };
+    pushEssential(firstExact);
+    pushEssential(firstAlley ?? firstSubAlley);
+    pushEssential(lastStreet);
+    return essential.slice(0, cap);
+  }
+
+  // Nếu còn slot, bổ sung các biến thể còn lại theo thứ tự gốc (ưu tiên trước street)
+  for (const candidate of queries) {
+    if (picked.length >= cap) break;
+    if (candidate.precision === "street") continue;
+    addCandidate(candidate);
+  }
+  for (const candidate of queries) {
+    if (picked.length >= cap) break;
+    addCandidate(candidate);
+  }
+
+  // Sắp xếp lại đúng thứ tự chi tiết → ngách → đầu ngõ → phố
+  const rank: Record<ApartmentGeoPrecision, number> = {
+    exact: 0,
+    sub_alley: 1,
+    alley: 2,
+    street: 3,
+    district: 4,
+  };
+  return picked.sort((a, b) => rank[a.precision] - rank[b.precision]);
+}
+
 export async function geocodeAddressWithFallback(params: {
   rawAddress: string;
   district?: string | null;
@@ -154,9 +227,18 @@ export async function geocodeAddressWithFallback(params: {
   maxCredits: number;
   blockedClusterPoints?: Array<{ lat: number; lng: number }>;
   fetchImpl?: typeof fetch;
+  /** Số truy vấn tối đa cho 1 địa chỉ (mặc định 4) để tiết kiệm credit. */
+  maxQueries?: number;
+  /** Timeout cho từng request Geoapify (mặc định 6s). */
+  requestTimeoutMs?: number;
+  /** Mốc thời gian tuyệt đối (epoch ms) phải dừng tra cứu địa chỉ này. */
+  deadlineAt?: number;
 }): Promise<GeocodeFallbackResult> {
   const { rawAddress, district, apiKey, maxCredits, blockedClusterPoints } = params;
   const fetchFn = params.fetchImpl ?? fetch;
+  const maxQueries = Math.max(1, params.maxQueries ?? 4);
+  const requestTimeoutMs = Math.max(500, params.requestTimeoutMs ?? 6000);
+  const deadlineAt = params.deadlineAt ?? Date.now() + 20000;
 
   if (!apiKey) {
     return {
@@ -199,7 +281,19 @@ export async function geocodeAddressWithFallback(params: {
 
   let creditsSpent = 0;
 
-  for (const candidate of queries) {
+  let timedOut = false;
+  let okResponses = 0;
+  let lastFailure = "";
+
+  // Giữ bậc đầu ngõ trước khi hạ về phố sạch trong giới hạn `maxQueries`.
+  const limitedQueries = selectPrioritizedQueries(queries, maxQueries);
+
+  for (const candidate of limitedQueries) {
+    if (Date.now() >= deadlineAt) {
+      timedOut = true;
+      lastFailure = lastFailure || "Quá thời gian tra cứu địa chỉ này.";
+      break;
+    }
     if (creditsSpent >= maxCredits) {
       return {
         found: false,
@@ -223,9 +317,13 @@ export async function geocodeAddressWithFallback(params: {
         method: "GET",
         headers: { Accept: "application/json" },
         cache: "no-store",
+        signal: AbortSignal.timeout(
+          Math.max(500, Math.min(requestTimeoutMs, deadlineAt - Date.now())),
+        ),
       });
 
       if (!response.ok) {
+        lastFailure = `Geoapify trả về HTTP ${response.status}`;
         if (response.status === 401 || response.status === 403 || response.status === 429) {
           return {
             found: false,
@@ -238,6 +336,7 @@ export async function geocodeAddressWithFallback(params: {
         continue;
       }
 
+      okResponses += 1;
       const payload = (await response.json()) as {
         features?: Array<{
           geometry?: { coordinates?: [number, number] };
@@ -332,6 +431,14 @@ export async function geocodeAddressWithFallback(params: {
         };
       }
     } catch (err) {
+      if (
+        err instanceof Error &&
+        (err.name === "TimeoutError" || err.name === "AbortError")
+      ) {
+        timedOut = true;
+        lastFailure = "Geoapify phản hồi quá chậm (timeout).";
+        continue;
+      }
       return {
         found: false,
         geo: null,
@@ -347,5 +454,7 @@ export async function geocodeAddressWithFallback(params: {
     geo: null,
     creditsSpent,
     stoppedByLimit: false,
+    ...(timedOut ? { timedOut: true } : {}),
+    ...(okResponses === 0 && lastFailure ? { error: lastFailure } : {}),
   };
 }

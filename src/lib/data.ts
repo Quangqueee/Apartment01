@@ -26,7 +26,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { unstable_cache } from "next/cache";
 import { firestore } from "@/firebase/server-init";
 import { adminDb } from "@/firebase/admin-init";
-import { Apartment, ApartmentCategory, Favorite, FeatureTag, MapApartmentPin, MapPinStatusTone, UserProfile } from "./types";
+import { Apartment, ApartmentCategory, Favorite, FeatureTag, MapApartmentPin, UserProfile } from "./types";
 import { buildApartmentSlug } from "./apartment-url";
 import { isPreciseInternalGeo } from "./hanoi-geo";
 import { getPublicListingCode } from "./source-code";
@@ -63,8 +63,11 @@ import {
 import {
   getApartmentAvailabilityStatus,
   getAvailabilitySortRank,
+  getAvailabilitySortRankWithToday,
+  getVietnamTodayStartMs,
   matchesAvailabilityFilter,
   normalizeAvailabilityFilter,
+  resolveMapPinStatus,
 } from "./apartment-availability";
 import { APARTMENT_CATEGORIES, normalizeApartmentCategory } from "./constants";
 import { computeDistrictRoomMedians, type DistrictRoomMedianStat } from "./district-median";
@@ -140,6 +143,66 @@ type PublicSearchPoolEntry = {
   commission?: number | string;
 };
 
+type PublicPoolSortKey =
+  | "newest"
+  | "recency"
+  | "available"
+  | "price-asc"
+  | "price-desc";
+
+function sortApartmentsSchwartzian(
+  list: Apartment[],
+  sortKey: PublicPoolSortKey,
+  nowMs: number,
+): Apartment[] {
+  if (sortKey === "available") {
+    const todayStartMs = getVietnamTodayStartMs(nowMs);
+    const keyed = list.map((apt) => {
+      const rank = getAvailabilitySortRankWithToday(apt, nowMs, todayStartMs);
+      return {
+        apt,
+        tier: rank.tier,
+        dateMs: rank.dateMs,
+        recency: getApartmentRecencySeconds(apt),
+      };
+    });
+    keyed.sort(
+      (a, b) =>
+        a.tier - b.tier || a.dateMs - b.dateMs || b.recency - a.recency,
+    );
+    return keyed.map((item) => item.apt);
+  }
+  const out = [...list];
+  if (sortKey === "price-asc") {
+    out.sort(
+      (a, b) =>
+        (a.price || 0) - (b.price || 0) ||
+        getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
+    );
+    return out;
+  }
+  if (sortKey === "price-desc") {
+    out.sort(
+      (a, b) =>
+        (b.price || 0) - (a.price || 0) ||
+        getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
+    );
+    return out;
+  }
+  if (sortKey === "recency") {
+    out.sort(
+      (a, b) => getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
+    );
+    return out;
+  }
+  out.sort(
+    (a, b) =>
+      (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0) ||
+      getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
+  );
+  return out;
+}
+
 const PUBLIC_SEARCH_POOL_TTL_MS = BASE_SNAPSHOT_TTL_MS; // 30 phút
 // SINGLE-INSTANCE ONLY (maxInstances: 1)
 const globalSearchPoolStore = globalThis as typeof globalThis & {
@@ -148,8 +211,45 @@ const globalSearchPoolStore = globalThis as typeof globalThis & {
     snapshotFetchedAt: number;
     overlayVersion: number;
     items: PublicSearchPoolEntry[];
+    sortedByKey?: Partial<
+      Record<PublicPoolSortKey, { dayStartMs: number; items: Apartment[] }>
+    >;
   } | null;
 };
+
+async function getSortedPublicApartmentsFromPool(
+  sortKey: PublicPoolSortKey,
+  nowMs: number,
+): Promise<Apartment[]> {
+  const items = await getCachedPublicSearchPool();
+  const cached = globalSearchPoolStore.__hrPublicSearchPool;
+  const todayStartMs =
+    sortKey === "available" ? getVietnamTodayStartMs(nowMs) : 0;
+
+  if (cached && cached.items === items) {
+    const existing = cached.sortedByKey?.[sortKey];
+    if (
+      existing &&
+      (sortKey !== "available" || existing.dayStartMs === todayStartMs)
+    ) {
+      return existing.items;
+    }
+    const sorted = sortApartmentsSchwartzian(
+      items.map((entry) => entry.apt),
+      sortKey,
+      nowMs,
+    );
+    if (!cached.sortedByKey) cached.sortedByKey = {};
+    cached.sortedByKey[sortKey] = { dayStartMs: todayStartMs, items: sorted };
+    return sorted;
+  }
+
+  return sortApartmentsSchwartzian(
+    items.map((entry) => entry.apt),
+    sortKey,
+    nowMs,
+  );
+}
 
 // Cache danh sách tìm kiếm trên RAM server (30 phút, dùng chung Base Snapshot + Overlay an toàn):
 // đối chiếu ngầm với rawTitle + address thật giống Admin (hỗ trợ địa chỉ "/" như 285/53/19 Đội Cấn)
@@ -528,7 +628,17 @@ export async function getApartments(
   if (searchPlan) {
     try {
       const pool = await getCachedPublicSearchPool();
-      const scored: Array<{ apt: Apartment; score: number }> = [];
+      const todayStartMs = sortByAvailabilityDate
+        ? getVietnamTodayStartMs(nowMs)
+        : 0;
+      const scored: Array<{
+        apt: Apartment;
+        score: number;
+        tier: number;
+        availTier: number;
+        availDateMs: number;
+        recency: number;
+      }> = [];
 
       for (const entry of pool) {
         if (!matchesAllFiltersInMemory(entry.apt)) continue;
@@ -547,32 +657,41 @@ export async function getApartments(
           searchPlan.normalizedPhrase,
           searchPlan.rawQuery,
         );
-        if (score > 0) scored.push({ apt: entry.apt, score });
+        if (score > 0) {
+          const rank = sortByAvailabilityDate
+            ? getAvailabilitySortRankWithToday(entry.apt, nowMs, todayStartMs)
+            : null;
+          scored.push({
+            apt: entry.apt,
+            score,
+            tier: getSearchRelevanceTier(score),
+            availTier: rank ? rank.tier : 0,
+            availDateMs: rank ? rank.dateMs : 0,
+            recency: getApartmentRecencySeconds(entry.apt),
+          });
+        }
       }
 
       scored.sort((a, b) => {
         if (sortBy === "price-asc") {
           return (
-            (a.apt.price || 0) - (b.apt.price || 0) ||
-            getApartmentRecencySeconds(b.apt) - getApartmentRecencySeconds(a.apt)
+            (a.apt.price || 0) - (b.apt.price || 0) || b.recency - a.recency
           );
         }
         if (sortBy === "price-desc") {
           return (
-            (b.apt.price || 0) - (a.apt.price || 0) ||
-            getApartmentRecencySeconds(b.apt) - getApartmentRecencySeconds(a.apt)
+            (b.apt.price || 0) - (a.apt.price || 0) || b.recency - a.recency
           );
         }
-        const tierDiff =
-          getSearchRelevanceTier(b.score) - getSearchRelevanceTier(a.score);
+        const tierDiff = b.tier - a.tier;
         if (tierDiff !== 0) return tierDiff;
         if (sortByAvailabilityDate) {
-          const availDiff = compareApartmentsBySort(a.apt, b.apt, "available", nowMs);
-          if (availDiff !== 0) return availDiff;
+          if (a.availTier !== b.availTier) return a.availTier - b.availTier;
+          if (a.availDateMs !== b.availDateMs) {
+            return a.availDateMs - b.availDateMs;
+          }
         }
-        const recencyDiff =
-          getApartmentRecencySeconds(b.apt) - getApartmentRecencySeconds(a.apt);
-        if (recencyDiff !== 0) return recencyDiff;
+        if (b.recency !== a.recency) return b.recency - a.recency;
         return b.score - a.score;
       });
 
@@ -590,32 +709,30 @@ export async function getApartments(
   }
 
   // Phục vụ toàn bộ truy vấn lọc công khai từ RAM pool dùng chung (0ms I/O, không gọi Client Web SDK Firestore).
-  // Chỉ rơi về truy vấn Firestore bên dưới nếu snapshot RAM gặp lỗi.
+  // Dùng danh sách đã sắp xếp sẵn theo sortKey trên RAM để lọc & đổi Sắp xếp phản hồi tức thì (< 1ms).
   try {
-    const pool = await getCachedPublicSearchPool();
-    const matched = pool
-      .map((entry) => entry.apt)
-      .filter(matchesAllFiltersInMemory);
-    if (
+    const poolSortKey: PublicPoolSortKey =
       effectiveSort === "price-asc" ||
       effectiveSort === "price-desc" ||
       effectiveSort === "available"
-    ) {
-      matched.sort((a, b) =>
-        compareApartmentsBySort(a, b, effectiveSort, nowMs),
-      );
-    } else if (isFilteringPrice) {
-      matched.sort(
-        (a, b) =>
-          getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
-      );
-    } else {
-      matched.sort(
-        (a, b) =>
-          (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0) ||
-          getApartmentRecencySeconds(b) - getApartmentRecencySeconds(a),
-      );
-    }
+        ? effectiveSort
+        : isFilteringPrice
+          ? "recency"
+          : "newest";
+    const sortedPool = await getSortedPublicApartmentsFromPool(
+      poolSortKey,
+      nowMs,
+    );
+    const hasAnyFilter =
+      Boolean(districtSet) ||
+      roomTypeArray.length > 0 ||
+      categoryArray.length > 0 ||
+      Boolean(parsedPriceRange) ||
+      isFilteringAvailability ||
+      tagsArray.length > 0;
+    const matched = hasAnyFilter
+      ? sortedPool.filter(matchesAllFiltersInMemory)
+      : sortedPool;
     return paginateSlice(matched, matched.length);
   } catch (error) {
     console.error("Public search pool failed, falling back to Firestore:", error);
@@ -1439,24 +1556,23 @@ export async function getInternalMapPins(
       if (score <= 0) continue;
     }
 
-    const avail = getApartmentAvailabilityStatus(apt, nowMs);
-    let statusTone: MapPinStatusTone;
-    let statusLabel: string;
-    if (avail.state === "rented") {
-      if (avail.isFutureExpected) {
-        statusTone = "upcoming";
-        statusLabel = avail.shortLabel || "Sắp trống";
-      } else {
-        statusTone = "rented";
-        statusLabel = "Đã cho thuê";
-      }
-    } else if (avail.state === "available") {
-      statusTone = "available";
-      statusLabel = avail.shortLabel || "Đang trống";
-    } else {
-      statusTone = "unconfirmed";
-      statusLabel = avail.shortLabel || "Cần xác nhận";
-    }
+    const updatedAt = getApartmentRecencySeconds(apt) * 1000;
+    const createdAt = (apt.createdAt?.seconds ?? 0) * 1000 || undefined;
+    const availabilityCheckedAt = apt.availabilityCheckedAt || undefined;
+    const expectedAvailableDate = apt.expectedAvailableDate || undefined;
+    const manualUnconfirmed = apt.manualUnconfirmed ? true : undefined;
+    const status = apt.status || "available";
+    const resolvedStatus = resolveMapPinStatus(
+      {
+        status,
+        availabilityCheckedAt,
+        expectedAvailableDate,
+        manualUnconfirmed,
+        updatedAt,
+        createdAt,
+      },
+      nowMs,
+    );
 
     pins.push({
       id: apt.id,
@@ -1471,12 +1587,16 @@ export async function getInternalMapPins(
       area: Number.isFinite(apt.area) ? apt.area : 0,
       roomType: apt.roomType || "",
       category: apt.category || "serviced_apartment",
-      status: apt.status || "available",
-      statusLabel,
-      statusTone,
+      status,
+      availabilityCheckedAt,
+      expectedAvailableDate,
+      manualUnconfirmed,
+      createdAt,
+      statusLabel: resolvedStatus.statusLabel,
+      statusTone: resolvedStatus.statusTone,
       publicCode: getPublicListingCode(apt.id, apt.publicNumber),
       thumbnail: apt.imageUrls?.[0] || "",
-      updatedAt: getApartmentRecencySeconds(apt) * 1000,
+      updatedAt,
     });
   }
 
@@ -1527,6 +1647,23 @@ async function buildInternalMapPinsSnapshot(): Promise<InternalMapPinsSnapshot> 
     const updatedAt = getApartmentRecencySeconds(apt) * 1000;
     if (updatedAt > maxUpdatedAt) maxUpdatedAt = updatedAt;
 
+    const createdAt = (apt.createdAt?.seconds ?? 0) * 1000 || undefined;
+    const availabilityCheckedAt = apt.availabilityCheckedAt || undefined;
+    const expectedAvailableDate = apt.expectedAvailableDate || undefined;
+    const manualUnconfirmed = apt.manualUnconfirmed ? true : undefined;
+    const status = apt.status || "available";
+    const resolvedStatus = resolveMapPinStatus(
+      {
+        status,
+        availabilityCheckedAt,
+        expectedAvailableDate,
+        manualUnconfirmed,
+        updatedAt,
+        createdAt,
+      },
+      startedAt,
+    );
+
     pins.push({
       id: apt.id,
       slug: buildApartmentSlug(apt),
@@ -1536,7 +1673,7 @@ async function buildInternalMapPinsSnapshot(): Promise<InternalMapPinsSnapshot> 
       district: apt.district || "",
       roomType: apt.roomType || "",
       category: normalizeApartmentCategory(apt.category),
-      status: apt.status || "available",
+      status,
       area: Number.isFinite(apt.area) ? apt.area : 0,
       address: record.address || record.rawTitle || apt.title || "Căn hộ cho thuê",
       sourceCode: record.sourceCode || "",
@@ -1544,6 +1681,12 @@ async function buildInternalMapPinsSnapshot(): Promise<InternalMapPinsSnapshot> 
       publicCode: getPublicListingCode(apt.id, apt.publicNumber),
       thumbnail: apt.imageUrls?.[0] || "",
       updatedAt,
+      availabilityCheckedAt,
+      expectedAvailableDate,
+      manualUnconfirmed,
+      createdAt,
+      statusLabel: resolvedStatus.statusLabel,
+      statusTone: resolvedStatus.statusTone,
     });
   }
 
@@ -1586,7 +1729,7 @@ const getCachedInternalMapPinsGzipped = unstable_cache(
 
     if (gzipBase64Bytes >= UNSTABLE_CACHE_SAFE_MAX_BYTES) {
       console.warn(
-        `[hr-cache-load] internal-map-pins-v2 approaching/exceeding 1.8MB Data Cache limit (${gzipBase64Bytes} bytes)`,
+        `[hr-cache-load] internal-map-pins-v3 approaching/exceeding 1.8MB Data Cache limit (${gzipBase64Bytes} bytes)`,
       );
       if (genBefore === getApartmentSnapshotGeneration()) {
         globalInternalMapPinsStore.__hrInternalMapPinsRamFallback = {
@@ -1611,7 +1754,7 @@ const getCachedInternalMapPinsGzipped = unstable_cache(
       oversized: false,
     };
   },
-  ["internal-map-pins-v2"],
+  ["internal-map-pins-v3"],
   {
     revalidate: INTERNAL_MAP_PINS_REVALIDATE,
     tags: [MAP_PINS_CACHE_TAG],

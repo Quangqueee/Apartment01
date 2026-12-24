@@ -13,6 +13,7 @@ import {
 } from "@/lib/districts";
 import { normalizeAvailabilityFilter } from "@/lib/apartment-availability";
 import DistrictMultiSelect from "@/components/district-multi-select";
+import { useSearchDraft } from "@/components/search-draft-context";
 
 export default function SearchTopBar({
   initialQueryString = "",
@@ -21,6 +22,7 @@ export default function SearchTopBar({
 } = {}) {
   const router = useRouter();
   const pathname = usePathname();
+  const sharedDraft = useSearchDraft();
   const searchParams = useMemo(
     () => new URLSearchParams(initialQueryString),
     [initialQueryString],
@@ -29,7 +31,7 @@ export default function SearchTopBar({
   const { locale } = useLocaleCurrency();
   const isEn = locale === "en";
   const canUseMap = canAccessInternalMap(userData);
-  const [isPending, startTransition] = useTransition();
+  const [localPending, startLocalTransition] = useTransition();
 
   const urlDistricts = useMemo(() => {
     const fromQuery = parseDistrictParam(searchParams.getAll("district"));
@@ -38,19 +40,32 @@ export default function SearchTopBar({
   }, [pathname, searchParams]);
   const urlQuery = searchParams.get("query") || "";
 
-  const [selectedDistricts, setSelectedDistricts] = useState<string[]>(urlDistricts);
-  const [queryText, setQueryText] = useState(urlQuery);
+  const [localDistricts, setLocalDistricts] = useState<string[]>(urlDistricts);
+  const [localQuery, setLocalQuery] = useState(urlQuery);
 
   useEffect(() => {
-    setSelectedDistricts(urlDistricts);
-    setQueryText(urlQuery);
-  }, [urlDistricts, urlQuery]);
+    if (sharedDraft) return;
+    setLocalDistricts(urlDistricts);
+    setLocalQuery(urlQuery);
+  }, [sharedDraft, urlDistricts, urlQuery]);
 
-  const isDirty =
-    queryText.trim() !== urlQuery.trim() ||
-    [...selectedDistricts].sort().join(",") !== [...urlDistricts].sort().join(",");
+  const selectedDistricts = sharedDraft
+    ? sharedDraft.draft.districts
+    : localDistricts;
+  const queryText = sharedDraft ? sharedDraft.draft.query : localQuery;
+  const isPending = sharedDraft ? sharedDraft.isPending : localPending;
 
-  const navigateWith = (nextDistricts: string[], nextQuery: string) => {
+  const isDirty = sharedDraft
+    ? sharedDraft.hasPendingChanges
+    : queryText.trim() !== urlQuery.trim() ||
+      [...selectedDistricts].sort().join(",") !==
+        [...urlDistricts].sort().join(",");
+
+  const handleSubmit = () => {
+    if (sharedDraft) {
+      sharedDraft.applyAll();
+      return;
+    }
     const available = normalizeAvailabilityFilter(searchParams.get("available"));
     const rawView = searchParams.get("view");
     const currentView =
@@ -58,8 +73,8 @@ export default function SearchTopBar({
         ? rawView
         : undefined;
     const href = buildSearchHref({
-      query: nextQuery.trim() || undefined,
-      districts: nextDistricts,
+      query: queryText.trim() || undefined,
+      districts: selectedDistricts,
       category: searchParams.get("category") || undefined,
       price: searchParams.get("price") || undefined,
       roomType: searchParams.get("roomType") || undefined,
@@ -68,7 +83,7 @@ export default function SearchTopBar({
       sort: searchParams.get("sort") || undefined,
       view: currentView,
     });
-    startTransition(() => {
+    startLocalTransition(() => {
       router.push(href, { scroll: false });
     });
   };
@@ -79,7 +94,7 @@ export default function SearchTopBar({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            navigateWith(selectedDistricts, queryText);
+            handleSubmit();
           }}
           className="mx-auto flex w-full max-w-4xl items-center rounded-full border border-stone-200/90 bg-white p-1.5 shadow-[0_2px_10px_rgba(24,24,27,0.05)] transition-all focus-within:border-stone-400 focus-within:shadow-[0_4px_16px_rgba(27,58,47,0.08)]"
         >
@@ -89,7 +104,11 @@ export default function SearchTopBar({
               variant="topbar"
               value={selectedDistricts}
               onChange={(next) => {
-                setSelectedDistricts(next);
+                if (sharedDraft) {
+                  sharedDraft.setDistricts(next);
+                } else {
+                  setLocalDistricts(next);
+                }
               }}
             />
           </div>
@@ -99,7 +118,7 @@ export default function SearchTopBar({
             className="mx-1 h-6 w-px shrink-0 bg-stone-200"
           />
 
-          {/* Ô tìm kiếm từ khóa */}
+          {/* Ô tìm kiếm từ khóa — chỉ cập nhật bản nháp khi gõ, chỉ kích hoạt khi bấm Enter / Tìm kiếm / Áp dụng bộ lọc */}
           <div className="relative min-w-0 flex-1">
             <Search
               aria-hidden="true"
@@ -108,7 +127,14 @@ export default function SearchTopBar({
             <input
               type="text"
               value={queryText}
-              onChange={(e) => setQueryText(e.target.value)}
+              onChange={(e) => {
+                const nextVal = e.target.value;
+                if (sharedDraft) {
+                  sharedDraft.setQuery(nextVal);
+                } else {
+                  setLocalQuery(nextVal);
+                }
+              }}
               placeholder={
                 isEn
                   ? "Search street, alley (e.g. 285 Doi Can), building, HR code..."
@@ -124,7 +150,13 @@ export default function SearchTopBar({
             {queryText && (
               <button
                 type="button"
-                onClick={() => setQueryText("")}
+                onClick={() => {
+                  if (sharedDraft) {
+                    sharedDraft.setQuery("");
+                  } else {
+                    setLocalQuery("");
+                  }
+                }}
                 aria-label={isEn ? "Clear keyword" : "Xóa từ khóa"}
                 className="absolute right-1.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-stone-400 transition-colors hover:bg-stone-100 hover:text-stone-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D4A3E]/50"
               >

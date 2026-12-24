@@ -39,7 +39,7 @@ import {
   validViewingPhone,
   validateViewingSlots,
 } from "@/lib/viewing-booking";
-import { cn } from "@/lib/utils";
+import { cn, formatCardTitleUppercase } from "@/lib/utils";
 import { trackEvent } from "@/lib/analytics";
 import {
   getAttributionPayload,
@@ -558,9 +558,14 @@ export default function ViewingCartPageClient() {
                           <Link
                             href={buildApartmentPath(apt)}
                             onClick={(e) => e.stopPropagation()}
-                            className="block line-clamp-1 text-sm sm:text-base font-bold text-stone-900 hover:text-[#9b8052]"
+                            title={formatCardTitleUppercase(
+                              apt.aiContent?.seoTitle || apt.title,
+                            )}
+                            className="block line-clamp-1 text-sm sm:text-[15px] font-bold uppercase leading-[1.4] tracking-[0.005em] text-stone-900 hover:text-[#9b8052]"
                           >
-                            {apt.aiContent?.seoTitle || apt.title}
+                            {formatCardTitleUppercase(
+                              apt.aiContent?.seoTitle || apt.title,
+                            )}
                           </Link>
                           <p className="inline-flex items-center gap-1 text-xs text-stone-500">
                             <MapPin className="h-3.5 w-3.5 shrink-0" />

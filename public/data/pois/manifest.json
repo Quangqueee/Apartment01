@@ -1,0 +1,53 @@
+{
+  "version": "2026-12-24",
+  "generatedAt": "2026-12-24T05:38:23.876Z",
+  "source": "OpenStreetMap (ODbL) + geoBoundaries VNM ADM2 (CC BY 3.0 IGO)",
+  "districtsFile": "/data/hanoi-districts-12.json",
+  "layers": {
+    "hospitals": {
+      "file": "/data/pois/hospitals.json",
+      "count": 253,
+      "bytes": 49933
+    },
+    "local_schools": {
+      "file": "/data/pois/local_schools.json",
+      "count": 923,
+      "bytes": 188790
+    },
+    "international_schools": {
+      "file": "/data/pois/international_schools.json",
+      "count": 41,
+      "bytes": 8619
+    },
+    "convenience": {
+      "file": "/data/pois/convenience.json",
+      "count": 1060,
+      "bytes": 196462
+    },
+    "supermarkets": {
+      "file": "/data/pois/supermarkets.json",
+      "count": 287,
+      "bytes": 53066
+    },
+    "parking": {
+      "file": "/data/pois/parking.json",
+      "count": 383,
+      "bytes": 54765
+    },
+    "metro": {
+      "file": "/data/pois/metro.json",
+      "count": 41,
+      "bytes": 6411
+    },
+    "parks": {
+      "file": "/data/pois/parks.json",
+      "count": 190,
+      "bytes": 27540
+    },
+    "embassies": {
+      "file": "/data/pois/embassies.json",
+      "count": 74,
+      "bytes": 15586
+    }
+  }
+}

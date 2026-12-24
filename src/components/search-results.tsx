@@ -13,6 +13,7 @@ import SearchFilterTags from "@/components/search-filter-tags";
 import SearchPagination from "@/components/search-pagination";
 import DesktopScrollTop from "@/components/desktop-scroll-top";
 import SearchSplitLayout from "@/components/search-split-layout";
+import { SearchDraftProvider } from "@/components/search-draft-context";
 import CustomRequestForm from "@/components/custom-request-form";
 import {
   SearchEmptyState,
@@ -126,87 +127,81 @@ export default async function SearchResults({
   return (
     <div className="flex min-h-screen flex-col overflow-x-clip bg-white">
       <Header />
-      <SearchMobileBar
-        categoryCounts={categoryCounts}
-        initialQueryString={initialQueryString}
-      />
-      <SearchTopBar initialQueryString={initialQueryString} />
+      <SearchDraftProvider initialQueryString={initialQueryString}>
+        <SearchMobileBar
+          categoryCounts={categoryCounts}
+          initialQueryString={initialQueryString}
+        />
+        <SearchTopBar initialQueryString={initialQueryString} />
 
-      <main className="flex-1 overflow-x-clip">
-        <section className="mx-auto w-full max-w-[1920px] overflow-x-clip px-4 py-5 lg:px-8 md:py-6">
-          <SearchSplitLayout
-            apartments={apartments}
-            initialViewMode={initialViewMode}
-            initialQueryString={initialQueryString}
-            sidebarNode={
-              <Suspense
-                key="search-sidebar"
-                fallback={<div className="min-h-[420px]" />}
-              >
-                <SearchSidebar
-                  hideTopQuery
-                  hideDistricts
-                  className="min-h-0"
-                  categoryCounts={categoryCounts}
+        <main className="flex-1 overflow-x-clip">
+          <section className="mx-auto w-full max-w-[1920px] overflow-x-clip px-4 py-5 lg:px-8 md:py-6">
+            <SearchSplitLayout
+              apartments={apartments}
+              initialViewMode={initialViewMode}
+              initialQueryString={initialQueryString}
+              sidebarNode={
+                <Suspense
+                  key="search-sidebar"
+                  fallback={<div className="min-h-[420px]" />}
+                >
+                  <SearchSidebar
+                    hideTopQuery
+                    hideDistricts
+                    className="min-h-0"
+                    categoryCounts={categoryCounts}
+                  />
+                </Suspense>
+              }
+              headingNode={
+                <SearchResultsHeading
+                  key="search-heading"
+                  selectedCategories={selectedCategories}
+                  selectedDistricts={selectedDistricts}
+                  totalResults={totalResults}
+                  shownStart={shownStart}
+                  shownEnd={shownEnd}
                 />
-              </Suspense>
-            }
-            headingNode={
-              <SearchResultsHeading
-                key="search-heading"
-                selectedCategories={selectedCategories}
-                selectedDistricts={selectedDistricts}
-                totalResults={totalResults}
-                shownStart={shownStart}
-                shownEnd={shownEnd}
-              />
-            }
-            filterTagsNode={
-              <SearchFilterTags
-                key="search-filter-tags"
-                initialQueryString={initialQueryString}
-              />
-            }
-            emptyNode={<SearchEmptyState key="search-empty" />}
+              }
+              filterTagsNode={
+                <SearchFilterTags
+                  key="search-filter-tags"
+                  initialQueryString={initialQueryString}
+                />
+              }
+              emptyNode={<SearchEmptyState key="search-empty" />}
+              paginationNode={
+                <SearchPagination
+                  key="search-pagination"
+                  placement="bottom"
+                  currentPage={currentPage}
+                  totalPages={totalPages}
+                  nextCursor={nextCursor}
+                  prevAnchor={apartments[0]?.id ?? null}
+                  query={query}
+                  district={district}
+                  category={category}
+                  price={price}
+                  roomType={roomType}
+                  available={availableParam}
+                  tags={tags}
+                  sort={sort}
+                  view={initialViewMode}
+                />
+              }
               afterContentNode={
                 <div key="search-after-content">
-                  {apartments.length <= 3 && (
-                    <CustomRequestForm
-                      variant="prominent"
-                      defaultDistrict={selectedDistricts[0] || ""}
-                      className="mt-6"
-                    />
-                  )}
-
-                  <SearchPagination
-                    placement="bottom"
-                    currentPage={currentPage}
-                    totalPages={totalPages}
-                    nextCursor={nextCursor}
-                    prevAnchor={apartments[0]?.id ?? null}
-                    query={query}
-                    district={district}
-                    category={category}
-                    price={price}
-                    roomType={roomType}
-                    available={availableParam}
-                    tags={tags}
-                    sort={sort}
-                    view={initialViewMode}
+                  <CustomRequestForm
+                    variant={apartments.length <= 3 ? "prominent" : "compact"}
+                    defaultDistrict={selectedDistricts[0] || ""}
+                    className={apartments.length <= 3 ? "mt-6" : "mt-8"}
                   />
-
-                  {apartments.length > 3 && (
-                    <CustomRequestForm
-                      variant="compact"
-                      defaultDistrict={selectedDistricts[0] || ""}
-                      className="mt-8"
-                    />
-                  )}
                 </div>
-            }
-          />
-        </section>
-      </main>
+              }
+            />
+          </section>
+        </main>
+      </SearchDraftProvider>
 
       <DesktopScrollTop />
       <Footer />

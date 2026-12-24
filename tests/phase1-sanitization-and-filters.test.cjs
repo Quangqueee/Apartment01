@@ -205,7 +205,7 @@ test('toPublicApartment and toApartmentCardPayload strip all PII/internal fields
   assert.match(pubNoAi.details, /Phòng 45m² full đồ/);
 
   const card = toApartmentCardPayload(apt);
-  for (const key of ['sourceCode', 'commission', 'address', 'landlordPhoneNumber', 'contactPhone', 'adminNotes', 'details', 'searchKeywords']) {
+  for (const key of ['sourceCode', 'commission', 'address', 'landlordPhoneNumber', 'contactPhone', 'adminNotes', 'details', 'searchKeywords', 'geo']) {
     assert.ok(!(key in card), `toApartmentCardPayload must omit ${key}`);
   }
   assert.ok(!card.title.includes('213'), `Card title must mask alley: ${card.title}`);

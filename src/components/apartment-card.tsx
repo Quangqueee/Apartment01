@@ -35,7 +35,12 @@ import {
   Maximize2,
   Check,
 } from "lucide-react";
-import { formatRelativeTime, cn, timestampSeconds } from "@/lib/utils";
+import {
+  formatCardTitleUppercase,
+  formatRelativeTime,
+  cn,
+  timestampSeconds,
+} from "@/lib/utils";
 import { ROOM_TYPES, getApartmentCategoryMeta } from "@/lib/constants";
 import { getApartmentAvailabilityStatus } from "@/lib/apartment-availability";
 import { buildApartmentPath } from "@/lib/apartment-url";
@@ -541,11 +546,13 @@ export default memo(function ApartmentCard({
     publicListingCode !== "Chưa cấp mã";
 
   // Với Giám đốc / Admin: thay dòng địa chỉ hiển thị bằng địa chỉ thật (fallback về tiêu đề nếu trống)
-  const displayTitle = isAdminOrDirector
+  // Đồng bộ VIẾT HOA TOÀN BỘ ở lớp hiển thị giao diện (không thay đổi dữ liệu gốc trong DB).
+  const rawDisplayTitle = isAdminOrDirector
     ? cardApt.address?.trim() || cardApt.title
     : locale === "en" && cardApt.aiContent?.en?.seoTitle?.trim()
       ? cardApt.aiContent.en.seoTitle.trim()
       : cardApt.title;
+  const displayTitle = formatCardTitleUppercase(rawDisplayTitle);
 
   return (
     <>
@@ -757,18 +764,26 @@ export default memo(function ApartmentCard({
 
           {imageUrls.length > 1 && (
             <>
-              <div
+              <button
+                type="button"
+                aria-label={locale === "en" ? "Previous photo" : "Ảnh trước"}
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseEnter={() => preloadNeighborSlides(currentImageIndex)}
                 onClick={handlePrevImage}
-                className="absolute left-2 top-1/2 z-20 flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-white/90 text-gray-800 shadow hover:bg-white hover:scale-110 transition-all duration-300 opacity-0 md:group-hover/slider:opacity-100"
+                className="absolute left-2 top-1/2 z-20 flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-white/90 text-gray-800 shadow hover:bg-white hover:scale-110 transition-all duration-300 opacity-0 focus-visible:opacity-100 md:group-hover/slider:opacity-100"
               >
                 <ChevronLeft className="h-5 w-5" />
-              </div>
-              <div
+              </button>
+              <button
+                type="button"
+                aria-label={locale === "en" ? "Next photo" : "Ảnh tiếp theo"}
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseEnter={() => preloadNeighborSlides(currentImageIndex)}
                 onClick={handleNextImage}
-                className="absolute right-2 top-1/2 z-20 flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-white/90 text-gray-800 shadow hover:bg-white hover:scale-110 transition-all duration-300 opacity-0 md:group-hover/slider:opacity-100"
+                className="absolute right-2 top-1/2 z-20 flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-white/90 text-gray-800 shadow hover:bg-white hover:scale-110 transition-all duration-300 opacity-0 focus-visible:opacity-100 md:group-hover/slider:opacity-100"
               >
                 <ChevronRight className="h-5 w-5" />
-              </div>
+              </button>
             </>
           )}
 
@@ -937,8 +952,8 @@ export default memo(function ApartmentCard({
               role="heading"
               aria-level={3}
               className={cn(
-                "mt-2 font-body line-clamp-2 font-semibold leading-snug tracking-tight text-stone-900",
-                isCompact ? "text-[13.5px]" : "text-[14.5px]",
+                "mt-2 font-body line-clamp-2 font-semibold uppercase leading-[1.4] tracking-[0.005em] text-stone-900",
+                isCompact ? "text-[13px]" : "text-[14px]",
               )}
               title={displayTitle}
             >

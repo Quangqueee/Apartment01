@@ -1,4 +1,5 @@
 import { adminDb } from "@/firebase/admin-init";
+import { resolveMapPinStatus } from "./apartment-availability";
 import { toApartment } from "./apartment-mapper";
 import { fetchApartmentPrivateMapsServer } from "./apartment-pii-server";
 import type { Apartment, MapApartmentPin } from "./types";
@@ -237,14 +238,35 @@ export function sanitizePublicApartmentFromRecord(apt: Apartment): Apartment {
   return safe as Apartment;
 }
 
+function extractOverlayTimestampMs(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return value;
+  }
+  if (typeof value === "object" && value !== null) {
+    const obj = value as { seconds?: number; _seconds?: number; toMillis?: () => number };
+    if (typeof obj.toMillis === "function") {
+      const ms = obj.toMillis();
+      if (Number.isFinite(ms) && ms > 0) return ms;
+    }
+    const sec = obj.seconds ?? obj._seconds;
+    if (typeof sec === "number" && Number.isFinite(sec) && sec > 0) {
+      return sec * 1000;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Áp runtime overlay lên mảng `MapApartmentPin` (shallow copy, không mutate snapshot gốc).
+ * Căn chuyển sang `rented` vẫn được giữ lại trên bản đồ nội bộ (nốt Xám) để Admin/CTV theo dõi;
+ * chỉ loại bỏ căn bị xóa (`deleted`), không còn `published`, hoặc bị ẩn (`hidden`).
  */
 export function applyOverlayToMapPins(
   pins: MapApartmentPin[],
   overlayMap: ReadonlyMap<string, RuntimeOverlayEntry>,
 ): MapApartmentPin[] {
   if (overlayMap.size === 0) return pins;
+  const nowMs = Date.now();
   const out: MapApartmentPin[] = [];
   for (const pin of pins) {
     const ov = overlayMap.get(pin.id);
@@ -253,34 +275,78 @@ export function applyOverlayToMapPins(
       continue;
     }
     if (ov.deleted) continue;
-    const nextStatus = ov.aptPatch?.status ?? pin.status;
-    const nextSub = String(ov.aptPatch?.submissionStatus ?? "published");
-    if (
-      nextSub !== "published" ||
-      String(nextStatus) === "hidden" ||
-      ov.aptPatch?.status === "rented"
-    ) {
+    const aptPatch = ov.aptPatch;
+    const nextStatus = aptPatch?.status ?? pin.status;
+    const nextSub = String(aptPatch?.submissionStatus ?? "published");
+    if (nextSub !== "published" || String(nextStatus) === "hidden") {
       continue;
     }
-    const geo = ov.aptPatch?.geo;
-    out.push({
+
+    const geo = aptPatch?.geo;
+    const patchedUpdatedAt = extractOverlayTimestampMs(aptPatch?.updatedAt);
+    const nextUpdatedAt =
+      patchedUpdatedAt !== undefined
+        ? patchedUpdatedAt
+        : typeof aptPatch?.status === "string"
+          ? Math.max(pin.updatedAt || 0, ov.patchedAt)
+          : pin.updatedAt;
+
+    const nextAvailabilityCheckedAt =
+      aptPatch && "availabilityCheckedAt" in aptPatch
+        ? aptPatch.availabilityCheckedAt || undefined
+        : pin.availabilityCheckedAt;
+
+    const nextExpectedAvailableDate =
+      aptPatch && "expectedAvailableDate" in aptPatch
+        ? aptPatch.expectedAvailableDate || undefined
+        : pin.expectedAvailableDate;
+
+    const nextManualUnconfirmed =
+      typeof aptPatch?.manualUnconfirmed === "boolean"
+        ? aptPatch.manualUnconfirmed
+        : pin.manualUnconfirmed;
+
+    const nextSourceCode =
+      typeof ov.privatePatch?.sourceCode === "string"
+        ? ov.privatePatch.sourceCode
+        : typeof aptPatch?.sourceCode === "string"
+          ? aptPatch.sourceCode
+          : pin.sourceCode;
+
+    const nextCommission =
+      ov.privatePatch && "commission" in ov.privatePatch
+        ? (ov.privatePatch.commission ?? null)
+        : aptPatch && "commission" in aptPatch
+          ? (aptPatch.commission ?? null)
+          : pin.commission;
+
+    const nextPin: MapApartmentPin = {
       ...pin,
       ...(geo && typeof geo.lat === "number" && typeof geo.lng === "number"
         ? { lat: geo.lat, lng: geo.lng }
         : {}),
-      ...(typeof ov.aptPatch?.price === "number"
-        ? { price: ov.aptPatch.price }
+      ...(typeof aptPatch?.price === "number" ? { price: aptPatch.price } : {}),
+      ...(typeof aptPatch?.district === "string"
+        ? { district: aptPatch.district }
         : {}),
-      ...(typeof ov.aptPatch?.district === "string"
-        ? { district: ov.aptPatch.district }
-        : {}),
-      ...(typeof ov.aptPatch?.status === "string"
-        ? { status: ov.aptPatch.status }
-        : {}),
-      ...(typeof ov.privatePatch?.address === "string" && ov.privatePatch.address.trim()
+      status: String(nextStatus),
+      ...(typeof ov.privatePatch?.address === "string" &&
+      ov.privatePatch.address.trim()
         ? { address: ov.privatePatch.address.trim() }
         : {}),
-    });
+      sourceCode: nextSourceCode,
+      commission: nextCommission,
+      updatedAt: nextUpdatedAt,
+      availabilityCheckedAt: nextAvailabilityCheckedAt,
+      expectedAvailableDate: nextExpectedAvailableDate,
+      manualUnconfirmed: nextManualUnconfirmed,
+    };
+
+    const resolved = resolveMapPinStatus(nextPin, nowMs);
+    nextPin.statusTone = resolved.statusTone;
+    nextPin.statusLabel = resolved.statusLabel;
+
+    out.push(nextPin);
   }
   return out;
 }

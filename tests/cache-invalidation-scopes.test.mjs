@@ -311,7 +311,7 @@ test("4. Overlay race-safety, immutability, TTL and max-1000 pruning", async () 
   assert.equal(snapMod.getRuntimeOverlaySnapshot().has("cap-1049"), true);
 });
 
-test("5. Patch null / rented / hidden removes listing from PublicSearchPool and InternalMapPins, bumps version", () => {
+test("5. Patch null / rented / hidden removes from PublicSearchPool; InternalMapPins retains rented (Gray) & applies Telesale availability patches", () => {
   const snapMod = makeSnapshotMod();
   snapMod.clearBaseSnapshotForTests();
 
@@ -331,7 +331,7 @@ test("5. Patch null / rented / hidden removes listing from PublicSearchPool and 
     sourceCode: r.sourceCode,
     publicCode: r.id,
     thumbnail: "",
-    updatedAt: 1,
+    updatedAt: Date.now(),
   }));
 
   const v0 = snapMod.getOverlayVersion();
@@ -349,9 +349,64 @@ test("5. Patch null / rented / hidden removes listing from PublicSearchPool and 
   assert.deepEqual(publicResolved.map((r) => r.id), ["a4"]);
   assert.equal(publicResolved[0].apt.district, "Tây Hồ");
 
+  // InternalMapPins keeps newly rented (a2) as Gray, while dropping deleted (a1) & hidden (a3)
   const pinsResolved = snapMod.applyOverlayToMapPins(basePins, ovMap);
-  assert.deepEqual(pinsResolved.map((p) => p.id), ["a4"]);
-  assert.equal(pinsResolved[0].district, "Tây Hồ");
+  assert.deepEqual(pinsResolved.map((p) => p.id), ["a2", "a4"]);
+  const a2Pin = pinsResolved.find((p) => p.id === "a2");
+  const a4Pin = pinsResolved.find((p) => p.id === "a4");
+  assert.equal(a2Pin.status, "rented");
+  assert.equal(a2Pin.statusTone, "rented");
+  assert.equal(a4Pin.district, "Tây Hồ");
+
+  // Telesale overlay patches: manualUnconfirmed, future expectedAvailableDate, clearing expectedAvailableDate
+  const futureDate = new Date(Date.now() + 15 * 24 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10);
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  snapMod.clearBaseSnapshotForTests();
+  snapMod.patchApartmentRuntimeOverlay("a2", {
+    aptPatch: {
+      manualUnconfirmed: true,
+      updatedAt: { seconds: nowSec, nanoseconds: 0 },
+    },
+  });
+  snapMod.patchApartmentRuntimeOverlay("a4", {
+    aptPatch: {
+      status: "rented",
+      expectedAvailableDate: futureDate,
+      updatedAt: { seconds: nowSec, nanoseconds: 0 },
+    },
+  });
+  const telesalePins = snapMod.applyOverlayToMapPins(
+    basePins,
+    snapMod.getRuntimeOverlaySnapshot(),
+  );
+  const a2Unconfirmed = telesalePins.find((p) => p.id === "a2");
+  const a4Upcoming = telesalePins.find((p) => p.id === "a4");
+  assert.equal(a2Unconfirmed.manualUnconfirmed, true);
+  assert.equal(a2Unconfirmed.statusTone, "unconfirmed");
+  assert.equal(a2Unconfirmed.updatedAt, nowSec * 1000);
+  assert.equal(a4Upcoming.expectedAvailableDate, futureDate);
+  assert.equal(a4Upcoming.statusTone, "upcoming");
+
+  // Clearing expectedAvailableDate with "" reverts upcoming rented pin back to plain rented (Gray)
+  snapMod.patchApartmentRuntimeOverlay("a4", {
+    aptPatch: {
+      status: "rented",
+      expectedAvailableDate: "",
+      updatedAt: { seconds: nowSec + 10, nanoseconds: 0 },
+    },
+  });
+  const clearedPins = snapMod.applyOverlayToMapPins(
+    basePins,
+    snapMod.getRuntimeOverlaySnapshot(),
+  );
+  const a4Cleared = clearedPins.find((p) => p.id === "a4");
+  assert.equal(a4Cleared.expectedAvailableDate, undefined);
+  assert.equal(a4Cleared.status, "rented");
+  assert.equal(a4Cleared.statusTone, "rented");
+  assert.equal(a4Cleared.updatedAt, (nowSec + 10) * 1000);
 });
 
 test("6. getApartments filter branches use getCachedPublicSearchPool instead of uncached getDocs", () => {

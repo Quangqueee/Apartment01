@@ -82,11 +82,17 @@ export type ApartmentGeoPrecision =
   | "street"
   | "district";
 
+export interface PublicApartmentGeo {
+  lat: number;
+  lng: number;
+  publicOffsetApplied: true;
+}
+
 export interface ApartmentGeo {
   lat: number;
   lng: number;
-  precision: ApartmentGeoPrecision;
-  source?: "manual" | "geoapify" | string;
+  precision?: ApartmentGeoPrecision;
+  source?: "manual" | "internal_inherit" | "goong" | "geoapify" | string;
   updatedAt?: string;
   queryUsed?: string;
   geocodedAt?: string;
@@ -343,6 +349,10 @@ export interface MapApartmentPin {
   publicCode: string;
   thumbnail: string;
   updatedAt: number;
+  availabilityCheckedAt?: string;
+  expectedAvailableDate?: string;
+  manualUnconfirmed?: boolean;
+  createdAt?: number;
   statusLabel?: string;
   statusTone?: MapPinStatusTone;
 }

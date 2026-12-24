@@ -21,6 +21,7 @@ import {
   PRICE_FILTER_MIN,
 } from "@/lib/price-range";
 import SearchSidebar from "@/components/search-sidebar";
+import { useSearchDraft } from "@/components/search-draft-context";
 import {
   Sheet,
   SheetContent,
@@ -36,6 +37,7 @@ export default function SearchMobileBar({
   initialQueryString?: string;
 } = {}) {
   const router = useRouter();
+  const sharedDraft = useSearchDraft();
   const { userData } = useAuth();
   const { locale } = useLocaleCurrency();
   const canUseMap = canAccessInternalMap(userData);
@@ -44,12 +46,19 @@ export default function SearchMobileBar({
     [initialQueryString],
   );
   const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState(() => searchParams.get("query") || "");
-  const [isPending, startTransition] = useTransition();
+  const [localQuery, setLocalQuery] = useState(
+    () => searchParams.get("query") || "",
+  );
+  const [localPending, startLocalTransition] = useTransition();
 
   useEffect(() => {
-    setQuery(searchParams.get("query") || "");
-  }, [searchParams]);
+    if (sharedDraft) return;
+    setLocalQuery(searchParams.get("query") || "");
+  }, [sharedDraft, searchParams]);
+
+  const query = sharedDraft ? sharedDraft.draft.query : localQuery;
+  const setQuery = sharedDraft ? sharedDraft.setQuery : setLocalQuery;
+  const isPending = sharedDraft ? sharedDraft.isPending : localPending;
 
   const categories =
     searchParams.get("category")?.split(",").filter(Boolean) || [];
@@ -79,6 +88,25 @@ export default function SearchMobileBar({
     available?: AvailabilityFilterValue;
     clearAllFilters?: boolean;
   }) => {
+    if (sharedDraft) {
+      if (next.clearAllFilters) {
+        sharedDraft.resetFilters({ keepQuery: true, keepDistricts: false });
+        return;
+      }
+      sharedDraft.applyAll({
+        ...(next.query !== undefined ? { query: next.query } : {}),
+        ...(next.category !== undefined
+          ? {
+              categories: next.category
+                ? next.category.split(",").filter(Boolean)
+                : [],
+            }
+          : {}),
+        ...(next.available !== undefined ? { availability: next.available } : {}),
+      });
+      return;
+    }
+
     const nextAvailable = next.clearAllFilters
       ? "any"
       : next.available !== undefined
@@ -89,7 +117,7 @@ export default function SearchMobileBar({
       canUseMap && (rawView === "split" || rawView === "map")
         ? rawView
         : undefined;
-    startTransition(() => {
+    startLocalTransition(() => {
       router.push(
         buildSearchHref({
           query: next.query !== undefined ? next.query : query.trim(),
@@ -109,7 +137,13 @@ export default function SearchMobileBar({
     });
   };
 
-  const submitQuery = () => navigateWith({ query: query.trim() });
+  const submitQuery = () => {
+    if (sharedDraft) {
+      sharedDraft.applyAll();
+      return;
+    }
+    navigateWith({ query: query.trim() });
+  };
 
   const clearFilters = () => {
     navigateWith({ clearAllFilters: true });

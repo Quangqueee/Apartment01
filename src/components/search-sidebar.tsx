@@ -33,8 +33,10 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import FloatingPriceInput from "@/components/floating-price-input";
+import { useSearchSidebarHide } from "@/components/search-sidebar-context";
+import { useSearchDraft } from "@/components/search-draft-context";
 import { cn } from "@/lib/utils";
-import { Loader2, RotateCcw, Search } from "lucide-react";
+import { Loader2, RotateCcw, Search, SlidersHorizontal } from "lucide-react";
 
 const toggleValue = (list: string[], value: string) =>
   list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
@@ -69,6 +71,7 @@ export default function SearchSidebar({
   autoApply = false,
   categoryCounts,
   basePath = "/tim-kiem",
+  onHideSidebar,
 }: {
   className?: string;
   onApplied?: () => void;
@@ -78,7 +81,12 @@ export default function SearchSidebar({
   autoApply?: boolean;
   categoryCounts?: Partial<Record<ApartmentCategory, number>>;
   basePath?: string;
+  onHideSidebar?: () => void;
 }) {
+  const contextHideSidebar = useSearchSidebarHide();
+  const handleHideSidebar = onHideSidebar ?? contextHideSidebar;
+  const rawSharedDraft = useSearchDraft();
+  const sharedDraft = basePath === "/tim-kiem" ? rawSharedDraft : null;
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -87,7 +95,7 @@ export default function SearchSidebar({
   const isEn = locale === "en";
   const isUsd = currency === "USD";
   const canUseMap = canAccessInternalMap(userData);
-  const [isPending, startTransition] = useTransition();
+  const [localPending, startTransition] = useTransition();
   const prevCurrencyRef = useRef(currency);
 
   const millionsToDisplayInput = (millions: number | null | undefined, useUsd: boolean) => {
@@ -105,48 +113,82 @@ export default function SearchSidebar({
     return parsed;
   };
 
-  const [query, setQuery] = useState("");
-  const [categories, setCategories] = useState<string[]>([]);
-  const [districts, setDistricts] = useState<string[]>([]);
-  const [roomTypes, setRoomTypes] = useState<string[]>([]);
-  const [availability, setAvailability] = useState<AvailabilityFilterValue>("any");
-  const [priceMinInput, setPriceMinInput] = useState("");
-  const [priceMaxInput, setPriceMaxInput] = useState("");
+  const [localQuery, setLocalQuery] = useState("");
+  const [localCategories, setLocalCategories] = useState<string[]>([]);
+  const [localDistricts, setLocalDistricts] = useState<string[]>([]);
+  const [localRoomTypes, setLocalRoomTypes] = useState<string[]>([]);
+  const [localAvailability, setLocalAvailability] = useState<AvailabilityFilterValue>("any");
+  const [localPriceMinInput, setLocalPriceMinInput] = useState("");
+  const [localPriceMaxInput, setLocalPriceMaxInput] = useState("");
 
   useEffect(() => {
+    if (sharedDraft) return;
     const urlPriceRange = parsePriceRange(searchParams.get("price") || "");
     const isDefaultMin = urlPriceRange.min === PRICE_FILTER_MIN;
     const isDefaultMax = urlPriceRange.max === null;
 
-    setQuery(searchParams.get("query") || "");
-    setCategories(searchParams.get("category")?.split(",").filter(Boolean) || []);
+    setLocalQuery(searchParams.get("query") || "");
+    setLocalCategories(searchParams.get("category")?.split(",").filter(Boolean) || []);
     const fromQuery = parseDistrictParam(searchParams.getAll("district"));
     const fromPath = districtFromPathname(pathname);
-    setDistricts(
+    setLocalDistricts(
       fromQuery.length > 0 ? fromQuery : fromPath ? [fromPath] : [],
     );
-    setRoomTypes(searchParams.get("roomType")?.split(",").filter(Boolean) || []);
-    setAvailability(normalizeAvailabilityFilter(searchParams.get("available")));
-    setPriceMinInput(isDefaultMin ? "" : millionsToDisplayInput(urlPriceRange.min, isUsd));
-    setPriceMaxInput(isDefaultMax ? "" : millionsToDisplayInput(urlPriceRange.max, isUsd));
+    setLocalRoomTypes(searchParams.get("roomType")?.split(",").filter(Boolean) || []);
+    setLocalAvailability(normalizeAvailabilityFilter(searchParams.get("available")));
+    setLocalPriceMinInput(isDefaultMin ? "" : millionsToDisplayInput(urlPriceRange.min, isUsd));
+    setLocalPriceMaxInput(isDefaultMax ? "" : millionsToDisplayInput(urlPriceRange.max, isUsd));
     prevCurrencyRef.current = currency;
-  }, [pathname, searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sharedDraft, pathname, searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
+    if (sharedDraft) return;
     const prevCurrency = prevCurrencyRef.current;
     if (prevCurrency === currency) return;
     const prevUsd = prevCurrency === "USD";
     const nextUsd = currency === "USD";
-    setPriceMinInput((cur) =>
+    setLocalPriceMinInput((cur) =>
       cur.trim() ? millionsToDisplayInput(displayInputToMillions(cur, prevUsd), nextUsd) : "",
     );
-    setPriceMaxInput((cur) =>
+    setLocalPriceMaxInput((cur) =>
       cur.trim() ? millionsToDisplayInput(displayInputToMillions(cur, prevUsd), nextUsd) : "",
     );
     prevCurrencyRef.current = currency;
-  }, [currency]);
+  }, [sharedDraft, currency]);
+
+  const query = sharedDraft ? sharedDraft.draft.query : localQuery;
+  const categories = sharedDraft ? sharedDraft.draft.categories : localCategories;
+  const districts = sharedDraft ? sharedDraft.draft.districts : localDistricts;
+  const roomTypes = sharedDraft ? sharedDraft.draft.roomTypes : localRoomTypes;
+  const availability = sharedDraft ? sharedDraft.draft.availability : localAvailability;
+  const priceMinInput = sharedDraft ? sharedDraft.draft.priceMinInput : localPriceMinInput;
+  const priceMaxInput = sharedDraft ? sharedDraft.draft.priceMaxInput : localPriceMaxInput;
+  const isPending = sharedDraft ? sharedDraft.isPending : localPending;
+
+  const setQuery = sharedDraft ? sharedDraft.setQuery : setLocalQuery;
+  const setCategories = sharedDraft ? sharedDraft.setCategories : setLocalCategories;
+  const setDistricts = sharedDraft ? sharedDraft.setDistricts : setLocalDistricts;
+  const setRoomTypes = sharedDraft ? sharedDraft.setRoomTypes : setLocalRoomTypes;
+  const setAvailability = sharedDraft ? sharedDraft.setAvailability : setLocalAvailability;
+  const setPriceMinInput = sharedDraft ? sharedDraft.setPriceMinInput : setLocalPriceMinInput;
+  const setPriceMaxInput = sharedDraft ? sharedDraft.setPriceMaxInput : setLocalPriceMaxInput;
 
   const navigateWith = (next: FilterSnapshot) => {
+    if (sharedDraft) {
+      sharedDraft.applyAll(
+        {
+          query: next.query,
+          categories: next.categories,
+          districts: next.districts,
+          roomTypes: next.roomTypes,
+          availability: next.availability,
+          priceMinInput: next.priceMinInput,
+          priceMaxInput: next.priceMaxInput,
+        },
+        { onDone: onApplied },
+      );
+      return;
+    }
     const currentSort = searchParams.get("sort");
     const rawView = searchParams.get("view");
     const currentView =
@@ -219,9 +261,23 @@ export default function SearchSidebar({
     priceMaxInput,
   });
 
-  const applyFilters = () => navigateWith(currentSnapshot());
+  const applyFilters = () => {
+    if (sharedDraft) {
+      sharedDraft.applyAll(undefined, { onDone: onApplied });
+      return;
+    }
+    navigateWith(currentSnapshot());
+  };
 
   const resetFilters = () => {
+    if (sharedDraft) {
+      sharedDraft.resetFilters({
+        keepQuery: hideQuery || hideTopQuery,
+        keepDistricts: hideDistricts,
+        onDone: onApplied,
+      });
+      return;
+    }
     const currentSort = searchParams.get("sort");
     const rawView = searchParams.get("view");
     const currentView =
@@ -244,13 +300,13 @@ export default function SearchSidebar({
           : []
       : [];
 
-    if (!hideQuery && !hideTopQuery) setQuery("");
-    setCategories([]);
-    if (!hideDistricts) setDistricts([]);
-    setRoomTypes([]);
-    setAvailability("any");
-    setPriceMinInput("");
-    setPriceMaxInput("");
+    if (!hideQuery && !hideTopQuery) setLocalQuery("");
+    setLocalCategories([]);
+    if (!hideDistricts) setLocalDistricts([]);
+    setLocalRoomTypes([]);
+    setLocalAvailability("any");
+    setLocalPriceMinInput("");
+    setLocalPriceMaxInput("");
     const searchHref = buildSearchHref({
       query: keptQuery || undefined,
       districts: keptDistricts,
@@ -273,14 +329,6 @@ export default function SearchSidebar({
     });
   };
 
-  const hasSidebarActiveFilters =
-    categories.length > 0 ||
-    (!hideDistricts && districts.length > 0) ||
-    roomTypes.length > 0 ||
-    availability !== "any" ||
-    priceMinInput.trim() !== "" ||
-    priceMaxInput.trim() !== "";
-
   const urlPriceStr = searchParams.get("price") || "";
   const urlPriceParsed = parsePriceRange(urlPriceStr);
   const urlMinStr =
@@ -291,7 +339,7 @@ export default function SearchSidebar({
     urlPriceParsed.max === null
       ? ""
       : millionsToDisplayInput(urlPriceParsed.max, isUsd);
-  const isPriceDirty =
+  const localPriceDirty =
     priceMinInput.trim() !== urlMinStr || priceMaxInput.trim() !== urlMaxStr;
 
   const urlCategoriesSorted = (searchParams.get("category")?.split(",").filter(Boolean) || []).sort().join(",");
@@ -302,13 +350,18 @@ export default function SearchSidebar({
   const urlDistrictsSorted = (
     urlFromQuery.length > 0 ? urlFromQuery : urlFromPath ? [urlFromPath] : []
   ).sort().join(",");
-  const hasPendingChanges =
+  const localPendingChanges =
     (!hideQuery && !hideTopQuery && query.trim() !== (searchParams.get("query") || "").trim()) ||
     [...categories].sort().join(",") !== urlCategoriesSorted ||
     (!hideDistricts && [...districts].sort().join(",") !== urlDistrictsSorted) ||
     [...roomTypes].sort().join(",") !== urlRoomTypesSorted ||
     availability !== urlAvailability ||
-    isPriceDirty;
+    localPriceDirty;
+
+  const isPriceDirty = sharedDraft ? sharedDraft.isPriceDirty : localPriceDirty;
+  const hasPendingChanges = sharedDraft
+    ? sharedDraft.hasPendingChanges
+    : localPendingChanges;
 
   const handleCategoryToggle = (value: string) => {
     const next = toggleValue(categories, value);
@@ -645,32 +698,44 @@ export default function SearchSidebar({
       }}
     >
       {!hideQuery && (
-        <div className="mb-3.5 flex shrink-0 items-center justify-between border-b border-stone-200/80 pb-3">
-          <div className="flex items-center gap-2">
-            <h2 className="font-body text-base font-bold tracking-tight text-stone-900">
-              {isEn ? "Filters" : "Bộ lọc"}
-            </h2>
-            {hasPendingChanges && !isPending && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                {isEn ? "Unapplied" : "Chưa áp dụng"}
-              </span>
-            )}
-            {isPending && (
-              <Loader2
-                aria-label={isEn ? "Filtering" : "Đang lọc"}
-                className="h-3.5 w-3.5 animate-spin text-[#1B3A2F]"
-              />
+        <div className="mb-3.5 shrink-0 border-b border-stone-200/80 pb-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <h2 className="truncate font-body text-base font-bold tracking-tight text-stone-900">
+                {isEn ? "Filters" : "Bộ lọc"}
+              </h2>
+              {isPending && (
+                <Loader2
+                  aria-label={isEn ? "Filtering" : "Đang lọc"}
+                  className="h-3.5 w-3.5 shrink-0 animate-spin text-[#1B3A2F]"
+                />
+              )}
+            </div>
+            {handleHideSidebar && (
+              <button
+                type="button"
+                onClick={handleHideSidebar}
+                className="hidden lg:inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[#2D4A3E]/25 bg-[#F3F6F4] px-2.5 py-1 text-xs font-semibold text-[#2D4A3E] transition-colors hover:bg-[#e7efe9]"
+              >
+                <SlidersHorizontal className="h-3 w-3 shrink-0" />
+                <span>{isEn ? "Hide filters" : "Ẩn bộ lọc"}</span>
+              </button>
             )}
           </div>
-          {hasSidebarActiveFilters && (
-            <button
-              type="button"
-              onClick={resetFilters}
-              className="text-xs font-semibold text-stone-600 underline underline-offset-4 transition-colors hover:text-stone-950"
+          {hasPendingChanges && !isPending && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="mt-2 flex items-center gap-1.5 rounded-lg border border-amber-200/90 bg-amber-50/90 px-2.5 py-1.5 text-[11px] font-medium leading-snug text-amber-800"
             >
-              {isEn ? "Clear filters" : "Xóa lọc"}
-            </button>
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"
+              />
+              <span>
+                {isEn ? "Unapplied filter changes" : "Có thay đổi chưa áp dụng"}
+              </span>
+            </div>
           )}
         </div>
       )}

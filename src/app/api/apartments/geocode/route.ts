@@ -7,12 +7,23 @@ import { revalidateApartmentListings } from "@/lib/apartment-cache";
 import { loadApartmentBaseSnapshotSingleflight } from "@/lib/apartment-snapshot";
 import { fetchApartmentPrivateMapsByIdsServer } from "@/lib/apartment-pii-server";
 import {
-  geocodeAddressWithFallback,
   getGeoapifyApiKey,
   getGeocodeDailyLimit,
   getVietnamDateKey,
   hasValidApartmentGeo,
 } from "@/lib/geoapify-geocoder";
+import {
+  GOONG_DEFAULT_RATE_LIMIT_RPS,
+  GOONG_DEFAULT_REQUEST_TIMEOUT_MS,
+  buildInternalGeoIndex,
+  buildNormalizedAddressKeys,
+  createRateLimiter,
+  geocodeAddress3Tier,
+  getGoongApiKey,
+  lookupInternalInheritedGeo,
+  type GeocodeProviderName,
+  type ThreeTierGeocodeResult,
+} from "@/lib/goong-geocoder";
 import {
   detectSuspectCoordClusters,
   diagnoseInternalGeo,
@@ -21,12 +32,60 @@ import {
   normalizeDistrictKey,
 } from "@/lib/hanoi-geo";
 import { buildGeocodeQueries } from "@/lib/vietnamese-address-parser";
+import { GEOCODE_MAX_BATCH_SIZE } from "@/lib/geocode-batch";
 import type { ApartmentGeo } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const MAX_BATCH_SIZE = 50;
+const MAX_BATCH_SIZE = GEOCODE_MAX_BATCH_SIZE;
+export const maxDuration = 90;
+
+/** Ngân sách tổng cho 1 lượt dry-run (luôn trả kết quả trước mốc này, không bao giờ chờ tới 180s). */
+const DRY_RUN_BUDGET_MS = 45_000;
+const PER_ADDRESS_BUDGET_MS = 14_000;
+const GEOCODE_REQUEST_TIMEOUT_MS = 5_500;
+const GEOCODE_CONCURRENCY = 4;
+const GOONG_MAX_QUERIES_PER_ADDRESS = 3;
+const MAX_QUERIES_PER_ADDRESS = 4;
+const PRIVATE_LOOKUP_TIMEOUT_MS = 12_000;
+const ALLOWED_APPLY_SOURCES = new Set<GeocodeProviderName>([
+  "internal_inherit",
+  "goong",
+  "geoapify",
+]);
+
+interface GeocodePreviewItem {
+  id: string;
+  publicNumber: number | null;
+  district: string;
+  addressPreview: string;
+  status: "ready" | "not_found" | "stopped_limit" | "error";
+  provider: GeocodeProviderName | null;
+  oldGeo: { lat: number; lng: number; precision: string } | null;
+  newGeo: ApartmentGeo | null;
+  distanceMeters: number | null;
+  lowConfidence: boolean;
+  apiCalls: number;
+  creditsSpent: number;
+  error?: string;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(null);
+      },
+    );
+  });
+}
 
 const geoSchema = z.object({
   lat: z.number().finite(),
@@ -293,6 +352,14 @@ export async function GET(request: NextRequest) {
         }
       : null;
 
+    const hasGoongApiKey = Boolean(getGoongApiKey());
+    const hasGeoapifyApiKey = Boolean(getGeoapifyApiKey());
+    const primaryProvider = hasGoongApiKey
+      ? "goong"
+      : hasGeoapifyApiKey
+        ? "geoapify"
+        : "internal_only";
+
     return NextResponse.json({
       totalApartments: baseSnapshot.items.length,
       geocodedCount: totalGeocoded,
@@ -304,7 +371,10 @@ export async function GET(request: NextRequest) {
       usedCreditsToday: quota.usedCredits,
       dailyLimit: quota.dailyLimit,
       remainingCredits: quota.remainingCredits,
-      hasApiKey: Boolean(getGeoapifyApiKey()),
+      hasApiKey: hasGoongApiKey || hasGeoapifyApiKey,
+      hasGoongApiKey,
+      hasGeoapifyApiKey,
+      primaryProvider,
       districts,
       selectedDistrict: selectedDistrict || null,
       selectedSummary,
@@ -363,11 +433,20 @@ export async function POST(request: NextRequest) {
           continue;
         }
         const district = typeof data.district === "string" ? data.district : parsed.district || "";
+        const rawSource =
+          typeof entry.geo.source === "string"
+            ? entry.geo.source.trim().toLowerCase()
+            : "";
+        const verifiedSource: GeocodeProviderName = ALLOWED_APPLY_SOURCES.has(
+          rawSource as GeocodeProviderName,
+        )
+          ? (rawSource as GeocodeProviderName)
+          : "geoapify";
         const candidateGeo: ApartmentGeo = {
           lat: Number(entry.geo.lat.toFixed(6)),
           lng: Number(entry.geo.lng.toFixed(6)),
           precision: entry.geo.precision,
-          source: "geoapify",
+          source: verifiedSource,
           updatedAt: new Date().toISOString(),
           ...(entry.geo.queryUsed ? { queryUsed: entry.geo.queryUsed } : {}),
           ...(entry.geo.geocodedAt ? { geocodedAt: entry.geo.geocodedAt } : {}),
@@ -395,7 +474,7 @@ export async function POST(request: NextRequest) {
       if (updatedIds.length > 0) {
         await batch.commit();
         await revalidateApartmentListings(
-          updatedIds.length <= 50 ? updatedIds : undefined,
+          updatedIds.length <= MAX_BATCH_SIZE ? updatedIds : undefined,
           { scope: "map_pins" },
         );
       }
@@ -410,38 +489,21 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // === BƯỚC 2: CHẠY THỬ DRY-RUN GỌI GEOAPIFY THẬT (KHÔNG GHI FIRESTORE) ===
+    // === BƯỚC 2: CHẠY THỬ DRY-RUN 3 TẦNG (KẾ THỪA NỘI BỘ → GOONG → GEOAPIFY, KHÔNG GHI FIRESTORE) ===
     const { district = "", mode, batchSize, ids } = dryRunSchema.parse(rawBody);
-    const apiKey = getGeoapifyApiKey();
-    if (!apiKey) {
-      return NextResponse.json(
-        {
-          error:
-            "Chưa cấu hình GEOAPIFY_API_KEY hoặc NEXT_PUBLIC_GEOAPIFY_API_KEY trên server.",
-        },
-        { status: 400 },
-      );
-    }
+    const goongApiKey = getGoongApiKey();
+    const geoapifyApiKey = getGeoapifyApiKey();
+    const primaryProvider = goongApiKey
+      ? "goong"
+      : geoapifyApiKey
+        ? "geoapify"
+        : "internal_only";
 
     const dateKey = getVietnamDateKey();
     const [baseSnapshot, quota] = await Promise.all([
       loadApartmentBaseSnapshotSingleflight({ reason: "admin_geocode_dry_run" }),
       getQuotaState(dateKey),
     ]);
-
-    if (quota.remainingCredits <= 0) {
-      return NextResponse.json(
-        {
-          error: `Đã chạm hạn mức an toàn ${quota.dailyLimit.toLocaleString("vi-VN")} credits trong ngày ${dateKey}.`,
-          dateKey,
-          usedCreditsToday: quota.usedCredits,
-          dailyLimit: quota.dailyLimit,
-          remainingCredits: 0,
-          stoppedByLimit: true,
-        },
-        { status: 429 },
-      );
-    }
 
     // Xây dựng danh sách điểm dồn cụm động toàn DB để chặn kết quả mới rơi trùng cụm xấu
     const allCoordEntries: Array<{ id: string; lat: number; lng: number; address: string }> = [];
@@ -469,6 +531,21 @@ export async function POST(request: NextRequest) {
       for (const id of c.docIds) clusterDocIds.add(id);
     }
 
+    // Tầng 0: Chỉ mục kế thừa nội bộ (0 lượt gọi API) ưu tiên căn ghim tay & căn đã định vị chuẩn.
+    const internalGeoIndex = buildInternalGeoIndex(
+      baseSnapshot.items.map((record) => ({
+        id: record.id,
+        publicNumber:
+          typeof record.apt.publicNumber === "number"
+            ? record.apt.publicNumber
+            : null,
+        district: record.apt.district || "",
+        address: record.address || record.apt.address || "",
+        geo: record.apt.geo,
+      })),
+      clusterDocIds,
+    );
+
     const idFilterSet = ids && ids.length > 0 ? new Set(ids) : null;
     const candidates = baseSnapshot.items.filter((record) => {
       if (idFilterSet && !idFilterSet.has(record.id)) return false;
@@ -489,45 +566,43 @@ export async function POST(request: NextRequest) {
     });
 
     const targetRecords = candidates.slice(0, batchSize);
-    const { contactMap } =
+    const emptyContactMap = new Map<string, Record<string, unknown>>();
+    const privateMaps =
       targetRecords.length > 0
-        ? await fetchApartmentPrivateMapsByIdsServer(
-            targetRecords.map((r) => r.id),
-            "apartments",
+        ? await withTimeout(
+            fetchApartmentPrivateMapsByIdsServer(
+              targetRecords.map((r) => r.id),
+              "apartments",
+            ),
+            PRIVATE_LOOKUP_TIMEOUT_MS,
           )
-        : { contactMap: new Map<string, Record<string, unknown>>() };
+        : null;
+    const contactMap = privateMaps?.contactMap ?? emptyContactMap;
 
+    // === Chạy song song có giới hạn + điều tiết tốc độ Goong (~5 req/s) + gom trùng địa chỉ chuẩn hóa ===
+    const startedAt = Date.now();
+    const deadlineAt = startedAt + DRY_RUN_BUDGET_MS;
+    const goongRateLimiter = createRateLimiter(GOONG_DEFAULT_RATE_LIMIT_RPS);
+    let goongDisabled = !goongApiKey;
+    let goongFallbackTriggered = false;
     let remaining = quota.remainingCredits;
+    let reserved = 0;
     let creditsSpentThisRun = 0;
-    let readyCount = 0;
-    let notFoundCount = 0;
     let stoppedByLimit = false;
+    let dedupedCount = 0;
+    let timedOutCount = 0;
 
-    const previewItems: Array<{
-      id: string;
-      publicNumber: number | null;
-      district: string;
-      addressPreview: string;
-      status: "ready" | "not_found" | "stopped_limit" | "error";
-      oldGeo: { lat: number; lng: number; precision: string } | null;
-      newGeo: ApartmentGeo | null;
-      distanceMeters: number | null;
-      lowConfidence: boolean;
-      creditsSpent: number;
-      error?: string;
-    }> = [];
+    const inflight = new Map<string, Promise<ThreeTierGeocodeResult>>();
+    const results: GeocodePreviewItem[] = new Array(targetRecords.length);
 
-    for (const record of targetRecords) {
-      if (remaining <= 0) {
-        stoppedByLimit = true;
-        break;
-      }
+    const processRecord = async (record: (typeof targetRecords)[number]): Promise<GeocodePreviewItem> => {
       const contact = contactMap.get(record.id);
-      const rawAddress =
+      const rawAddress = (
         (typeof contact?.address === "string" && contact.address.trim()) ||
         record.address ||
         record.apt.address ||
-        "";
+        ""
+      ).trim();
       const distName = (record.apt.district || "").trim();
       const oldGeo =
         record.apt.geo && hasValidApartmentGeo(record.apt.geo)
@@ -537,87 +612,224 @@ export async function POST(request: NextRequest) {
               precision: record.apt.geo.precision || "",
             }
           : null;
+      const base = {
+        id: record.id,
+        publicNumber:
+          typeof record.apt.publicNumber === "number" ? record.apt.publicNumber : null,
+        district: distName,
+        addressPreview: rawAddress,
+        provider: null as GeocodeProviderName | null,
+        oldGeo,
+        newGeo: null as ApartmentGeo | null,
+        distanceMeters: null as number | null,
+        lowConfidence: false,
+        apiCalls: 0,
+        creditsSpent: 0,
+      };
 
-      const outcome = await geocodeAddressWithFallback({
+      if (!rawAddress) {
+        return { ...base, status: "error", error: "Căn hộ chưa có địa chỉ để tra cứu." };
+      }
+
+      // Tầng 0: Kế thừa trực tiếp từ căn hộ đã có tọa độ chuẩn / ghim tay cùng tòa/số nhà (0đ)
+      const inheritedGeo = lookupInternalInheritedGeo({
+        apartmentId: record.id,
         rawAddress,
         district: distName,
-        apiKey,
-        maxCredits: remaining,
-        blockedClusterPoints,
+        index: internalGeoIndex,
       });
+      if (inheritedGeo) {
+        const distanceMeters = oldGeo
+          ? haversineDistanceMeters(oldGeo.lat, oldGeo.lng, inheritedGeo.lat, inheritedGeo.lng)
+          : null;
+        return {
+          ...base,
+          status: "ready",
+          provider: "internal_inherit",
+          newGeo: inheritedGeo,
+          distanceMeters,
+          lowConfidence: false,
+          apiCalls: 0,
+          creditsSpent: 0,
+        };
+      }
 
-      creditsSpentThisRun += outcome.creditsSpent;
-      remaining = Math.max(0, remaining - outcome.creditsSpent);
+      if (Date.now() >= deadlineAt) {
+        timedOutCount += 1;
+        return {
+          ...base,
+          status: "error",
+          error: "Hết thời gian xử lý lượt này nên chưa tra cứu — hãy chạy lại căn này.",
+        };
+      }
+
+      const { dedupeKey } = buildNormalizedAddressKeys(rawAddress, distName);
+      let outcome: ThreeTierGeocodeResult;
+      let isDuplicate = false;
+      const existing = inflight.get(dedupeKey);
+      if (existing) {
+        isDuplicate = true;
+        dedupedCount += 1;
+        outcome = await existing;
+      } else {
+        if (!goongApiKey && !geoapifyApiKey) {
+          return {
+            ...base,
+            status: "error",
+            error:
+              "Không tìm thấy căn trùng để kế thừa nội bộ và chưa cấu hình GOONG_API_KEY hay GEOAPIFY_API_KEY.",
+          };
+        }
+        const maxPerAddress =
+          (goongApiKey && !goongDisabled ? GOONG_MAX_QUERIES_PER_ADDRESS : 0) +
+          (geoapifyApiKey ? MAX_QUERIES_PER_ADDRESS : 0);
+        const allowance = Math.min(remaining - reserved, Math.max(1, maxPerAddress));
+        if (allowance <= 0) {
+          stoppedByLimit = true;
+          return {
+            ...base,
+            status: "stopped_limit",
+            error: "Đã chạm hạn mức lượt gọi an toàn trong ngày.",
+          };
+        }
+        reserved += allowance;
+        const promise = geocodeAddress3Tier({
+          apartmentId: record.id,
+          rawAddress,
+          district: distName,
+          goongApiKey,
+          geoapifyApiKey,
+          goongDisabled,
+          maxCredits: allowance,
+          blockedClusterPoints,
+          goongRateLimiter,
+          goongMaxQueries: GOONG_MAX_QUERIES_PER_ADDRESS,
+          geoapifyMaxQueries: MAX_QUERIES_PER_ADDRESS,
+          goongTimeoutMs: GOONG_DEFAULT_REQUEST_TIMEOUT_MS,
+          geoapifyTimeoutMs: GEOCODE_REQUEST_TIMEOUT_MS,
+          deadlineAt: Math.min(Date.now() + PER_ADDRESS_BUDGET_MS, deadlineAt),
+        }).catch(
+          (err): ThreeTierGeocodeResult => ({
+            found: false,
+            geo: null,
+            provider: null,
+            apiCalls: 0,
+            creditsSpent: 0,
+            stoppedByLimit: false,
+            error: err instanceof Error ? err.message : "Lỗi không xác định khi tra cứu.",
+          }),
+        );
+        inflight.set(dedupeKey, promise);
+        outcome = await promise;
+        reserved -= allowance;
+        remaining = Math.max(0, remaining - outcome.apiCalls);
+        creditsSpentThisRun += outcome.apiCalls;
+        if (outcome.goongDisabledForBatch) {
+          goongDisabled = true;
+        }
+        if (outcome.usedFallbackFromGoong) {
+          goongFallbackTriggered = true;
+        }
+      }
+
+      const spent = isDuplicate ? 0 : outcome.apiCalls;
+      if (outcome.timedOut) timedOutCount += 1;
 
       if (outcome.found && outcome.geo) {
-        readyCount += 1;
         const distanceMeters = oldGeo
           ? haversineDistanceMeters(oldGeo.lat, oldGeo.lng, outcome.geo.lat, outcome.geo.lng)
           : null;
         const lowConfidence =
-          typeof outcome.geo.confidence === "number" && outcome.geo.confidence < 0.5;
-        previewItems.push({
-          id: record.id,
-          publicNumber:
-            typeof record.apt.publicNumber === "number" ? record.apt.publicNumber : null,
-          district: distName,
-          addressPreview: rawAddress,
+          outcome.geo.precision === "street" ||
+          outcome.geo.precision === "district" ||
+          (typeof outcome.geo.confidence === "number" && outcome.geo.confidence < 0.5);
+        return {
+          ...base,
           status: "ready",
-          oldGeo,
+          provider: outcome.provider,
           newGeo: outcome.geo,
           distanceMeters,
           lowConfidence,
-          creditsSpent: outcome.creditsSpent,
-        });
-      } else if (outcome.stoppedByLimit) {
-        stoppedByLimit = true;
-        previewItems.push({
-          id: record.id,
-          publicNumber:
-            typeof record.apt.publicNumber === "number" ? record.apt.publicNumber : null,
-          district: distName,
-          addressPreview: rawAddress,
-          status: "stopped_limit",
-          oldGeo,
-          newGeo: null,
-          distanceMeters: null,
-          lowConfidence: false,
-          creditsSpent: outcome.creditsSpent,
-          error: outcome.error,
-        });
-        break;
-      } else if (outcome.error) {
-        previewItems.push({
-          id: record.id,
-          publicNumber:
-            typeof record.apt.publicNumber === "number" ? record.apt.publicNumber : null,
-          district: distName,
-          addressPreview: rawAddress,
-          status: "error",
-          oldGeo,
-          newGeo: null,
-          distanceMeters: null,
-          lowConfidence: false,
-          creditsSpent: outcome.creditsSpent,
-          error: outcome.error,
-        });
-      } else {
-        notFoundCount += 1;
-        previewItems.push({
-          id: record.id,
-          publicNumber:
-            typeof record.apt.publicNumber === "number" ? record.apt.publicNumber : null,
-          district: distName,
-          addressPreview: rawAddress,
-          status: "not_found",
-          oldGeo,
-          newGeo: null,
-          distanceMeters: null,
-          lowConfidence: false,
-          creditsSpent: outcome.creditsSpent,
-        });
+          apiCalls: spent,
+          creditsSpent: spent,
+        };
       }
-    }
+      if (outcome.stoppedByLimit) {
+        stoppedByLimit = true;
+        return {
+          ...base,
+          status: "stopped_limit",
+          apiCalls: spent,
+          creditsSpent: spent,
+          error: outcome.error || "Đã chạm hạn mức lượt gọi an toàn trong ngày.",
+        };
+      }
+      if (outcome.error) {
+        return {
+          ...base,
+          status: "error",
+          apiCalls: spent,
+          creditsSpent: spent,
+          error: outcome.error,
+        };
+      }
+      return {
+        ...base,
+        status: "not_found",
+        apiCalls: spent,
+        creditsSpent: spent,
+      };
+    };
+
+    let cursor = 0;
+    const worker = async () => {
+      for (;;) {
+        const idx = cursor;
+        cursor += 1;
+        if (idx >= targetRecords.length) return;
+        const record = targetRecords[idx];
+        try {
+          results[idx] = await processRecord(record);
+        } catch (err) {
+          results[idx] = {
+            id: record.id,
+            publicNumber:
+              typeof record.apt.publicNumber === "number" ? record.apt.publicNumber : null,
+            district: (record.apt.district || "").trim(),
+            addressPreview: record.address || record.apt.address || "",
+            status: "error",
+            provider: null,
+            oldGeo: null,
+            newGeo: null,
+            distanceMeters: null,
+            lowConfidence: false,
+            apiCalls: 0,
+            creditsSpent: 0,
+            error: err instanceof Error ? err.message : "Lỗi không xác định khi xử lý căn này.",
+          };
+        }
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(GEOCODE_CONCURRENCY, targetRecords.length) }, worker),
+    );
+
+    const previewItems = results.filter(Boolean);
+    const readyCount = previewItems.filter((i) => i.status === "ready").length;
+    const notFoundCount = previewItems.filter((i) => i.status === "not_found").length;
+    const errorCount = previewItems.filter((i) => i.status === "error").length;
+    const inheritedCount = previewItems.filter(
+      (i) => i.status === "ready" && i.provider === "internal_inherit",
+    ).length;
+    const goongCount = previewItems.filter(
+      (i) => i.status === "ready" && i.provider === "goong",
+    ).length;
+    const geoapifyCount = previewItems.filter(
+      (i) => i.status === "ready" && i.provider === "geoapify",
+    ).length;
+    const lowConfidenceCount = previewItems.filter(
+      (i) => i.status === "ready" && i.lowConfidence,
+    ).length;
 
     if (creditsSpentThisRun > 0) {
       await quota.ref.set(
@@ -638,10 +850,22 @@ export async function POST(request: NextRequest) {
       action: "dry_run",
       district: district || null,
       mode,
+      primaryProvider,
       candidateCount: candidates.length,
       readyCount,
       notFoundCount,
       stoppedByLimit,
+      errorCount,
+      inheritedCount,
+      goongCount,
+      geoapifyCount,
+      lowConfidenceCount,
+      goongFallbackTriggered,
+      processedCount: previewItems.length,
+      dedupedCount,
+      timedOutCount,
+      durationMs: Date.now() - startedAt,
+      apiCallsThisRun: creditsSpentThisRun,
       creditsSpentThisRun,
       dateKey,
       usedCreditsToday: nextUsedCredits,

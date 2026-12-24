@@ -29,6 +29,7 @@ import {
   ChevronDown,
   Map,
   Scale,
+  Search,
   BriefcaseBusiness,
   FileText,
   ShieldCheck,
@@ -60,11 +61,14 @@ export function HeaderDropdown({
   items,
   variant = "default",
   align = "left",
+  compactBelow2xl = false,
 }: {
   label: string;
   items: DropdownItem[];
   variant?: "default" | "workspace";
   align?: "left" | "right";
+  /** Chỉ hiện icon dưới 2xl để header luôn gọn 1 hàng trên laptop 1280–1366px. */
+  compactBelow2xl?: boolean;
 }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
@@ -109,6 +113,7 @@ export function HeaderDropdown({
         type="button"
         aria-expanded={open}
         aria-haspopup="menu"
+        aria-label={label}
         onClick={() => {
           if (open && Date.now() - hoverOpenedAtRef.current < 350) {
             return;
@@ -118,15 +123,16 @@ export function HeaderDropdown({
         className={cn(
           variant === "workspace"
             ? cn(
-                "inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-all whitespace-nowrap",
+                "inline-flex h-8 items-center justify-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-all whitespace-nowrap",
+                compactBelow2xl && "w-8 px-0 2xl:w-auto 2xl:px-3",
                 open || isAnyActive
                   ? "border-[#CDA533] bg-[#CDA533] text-[#1A2D25]"
                   : "border-[#CDA533]/70 bg-[#CDA533]/15 text-[#F1D47E] hover:border-[#CDA533] hover:bg-[#CDA533]/25",
               )
             : cn(
-                "flex items-center gap-1 text-sm font-medium transition-colors whitespace-nowrap",
+                "flex items-center gap-1 py-1.5 text-sm font-medium transition-colors whitespace-nowrap",
                 open || isAnyActive
-                  ? "text-white"
+                  ? "font-semibold text-[#F1D47E]"
                   : "text-stone-100 hover:text-[#F1D47E]",
               ),
         )}
@@ -134,11 +140,12 @@ export function HeaderDropdown({
         {variant === "workspace" && (
           <BriefcaseBusiness className="h-3.5 w-3.5 shrink-0" />
         )}
-        {label}
+        <span className={cn(compactBelow2xl && "hidden 2xl:inline")}>{label}</span>
         <ChevronDown
           className={cn(
             "h-3.5 w-3.5 transition-transform",
             open && "rotate-180",
+            compactBelow2xl && "hidden 2xl:block",
           )}
         />
       </button>
@@ -221,31 +228,30 @@ function LocaleCurrencySwitches({
       : "border-stone-300 bg-white text-[#1E332A] hover:border-[#2D4A3E]";
 
   return (
-    <div className="inline-flex shrink-0 items-center gap-1.5">
+    <div
+      className={cn(
+        "relative inline-flex h-7 shrink-0 items-center rounded-full border text-[10.5px] font-bold tracking-wide sm:h-8 sm:text-[11px]",
+        btnClass,
+      )}
+    >
       <button
         type="button"
         onClick={toggleLocale}
         aria-label={`${h.language}: ${locale.toUpperCase()}`}
         title={locale === "vi" ? "Switch to English" : "Chuyển sang tiếng Việt"}
-        className={cn(
-          "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border text-[11px] font-bold uppercase tracking-wide transition-colors",
-          btnClass,
-        )}
+        className="inline-flex h-full items-center rounded-l-full pl-2 pr-0.5 uppercase transition-colors hover:text-[#F1D47E] sm:pl-2.5 sm:pr-1"
       >
         {locale.toUpperCase()}
       </button>
-
-      <div ref={currencyRef} className="relative">
+      <span aria-hidden="true" className="opacity-60">·</span>
+      <div ref={currencyRef} className="relative h-full">
         <button
           type="button"
           onClick={() => setCurrencyOpen((v) => !v)}
           aria-expanded={currencyOpen}
           aria-haspopup="listbox"
           aria-label={`${h.currency}: ${currency}`}
-          className={cn(
-            "inline-flex h-8 shrink-0 items-center gap-0.5 rounded-full border px-2.5 text-[11px] font-bold tracking-wide transition-colors",
-            btnClass,
-          )}
+          className="inline-flex h-full items-center gap-0.5 rounded-r-full pl-0.5 pr-1.5 transition-colors hover:text-[#F1D47E] sm:pl-1 sm:pr-2"
         >
           <span>{currency}</span>
           <ChevronDown
@@ -376,19 +382,36 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
     },
   ];
 
+  const categoryPills = [
+    { category: "serviced_apartment", label: h.pillServiced },
+    { category: "condo", label: h.pillCondo },
+    { category: "whole_house", label: h.pillHouse },
+  ];
+
+  const serviceItems: DropdownItem[] = [
+    {
+      label: h.officeFloor,
+      href: `${SITE_PATHS.search}?category=office`,
+      description: h.officeFloorDesc,
+    },
+    {
+      label: h.shortStay,
+      href: SITE_PATHS.shortTerm,
+      description: h.shortStayDesc,
+    },
+    { label: h.allProperties, href: SITE_PATHS.search },
+  ];
+
+  const helpItems: DropdownItem[] = [
+    { label: h.guide, href: "/cam-nang" },
+    { label: h.about, href: SITE_PATHS.about },
+    { label: h.faqLink, href: SITE_PATHS.faq },
+    { label: h.terms, href: SITE_PATHS.terms },
+    { label: h.privacy, href: SITE_PATHS.privacy },
+  ];
+
   const iconBtn =
     "relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/20 bg-white/10 text-white transition-all hover:border-[#CDA533]/70 hover:bg-white/15 hover:text-[#F1D47E]";
-
-  const navLinkClass = (href: string) => {
-    const active = pathname === href;
-    return cn(
-      "relative py-1.5 text-sm font-medium whitespace-nowrap transition-colors duration-200",
-      "after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:origin-left after:rounded-full after:bg-[#F1D47E] after:transition-transform after:duration-200 after:ease-out",
-      active
-        ? "font-semibold text-[#F1D47E] after:scale-x-100"
-        : "text-stone-100 hover:text-[#F1D47E] after:scale-x-0 hover:after:scale-x-100",
-    );
-  };
 
   return (
     <>
@@ -412,15 +435,15 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
             !topBanner && "pt-[var(--safe-top)]",
           )}
         >
-          <div className="relative z-40 mx-auto flex h-16 w-full max-w-[1440px] items-center justify-between gap-3 px-4 md:h-[72px] md:px-6">
+          <div className="relative z-40 mx-auto flex h-16 w-full max-w-[1440px] items-center justify-between gap-2 px-3 sm:gap-3 sm:px-4 md:h-[72px] md:px-6">
             {/* Trái: Logo thương hiệu */}
             <Link
               href="/"
-              className="group flex shrink-0 items-center gap-2"
+              className="group flex min-w-0 shrink items-center gap-1.5 sm:shrink-0 sm:gap-2"
               onClick={() => setIsMobileMenuOpen(false)}
             >
               <svg
-                className="h-7 w-7 shrink-0 text-[#CDA533] transition-transform duration-300 group-hover:scale-105 md:h-8 md:w-8"
+                className="h-6 w-6 shrink-0 text-[#CDA533] transition-transform duration-300 group-hover:scale-105 sm:h-7 sm:w-7 md:h-8 md:w-8"
                 viewBox="0 0 24 24"
                 fill="none"
                 xmlns="http://www.w3.org/2000/svg"
@@ -462,37 +485,37 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                   strokeLinejoin="round"
                 />
               </svg>
-              <span className="font-serif whitespace-nowrap text-[19px] font-semibold tracking-[0.025em] text-white transition-colors group-hover:text-[#F1D47E] xl:text-[21px]">
+              <span className="truncate font-serif text-[15px] font-semibold tracking-[0.01em] text-white transition-colors group-hover:text-[#F1D47E] sm:whitespace-nowrap sm:text-[18px] sm:tracking-[0.02em] lg:text-[19px] 2xl:text-[21px]">
                 Hanoi Residences
               </span>
             </Link>
 
-            {/* Giữa: Navigation trực tiếp trên nền header với gạch chân mượt (Desktop) */}
+            {/* Giữa: pill loại hình + 3 menu thả xuống (Dịch vụ / Khu vực / Trợ giúp) */}
             <nav
               aria-label={locale === "en" ? "Primary navigation" : "Điều hướng chính"}
-              className="hidden shrink-0 items-center gap-6 xl:gap-7 lg:flex"
+              className="hidden min-w-0 shrink items-center gap-3 lg:flex xl:gap-4"
             >
-              <Link href={SITE_PATHS.search} className={navLinkClass(SITE_PATHS.search)}>
-                {h.apartments}
-              </Link>
-              {canViewInternalMap && (
-                <Link
-                  href="/tim-kiem?view=map"
-                  className={cn(
-                    "relative py-1.5 text-sm font-medium whitespace-nowrap text-stone-100 transition-colors duration-200 hover:text-[#F1D47E]",
-                    "after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:origin-left after:scale-x-0 after:rounded-full after:bg-[#F1D47E] after:transition-transform after:duration-200 after:ease-out hover:after:scale-x-100",
-                  )}
-                >
-                  {h.map}
-                </Link>
-              )}
-              <DistrictNav label={h.districts} tone="light" />
-              <Link href="/cam-nang" className={navLinkClass("/cam-nang")}>
-                {h.guide}
-              </Link>
+              <div
+                role="group"
+                aria-label={h.categoryNav}
+                className="hidden shrink-0 items-center gap-0.5 rounded-full border border-white/15 bg-white/5 p-0.5 xl:flex"
+              >
+                {categoryPills.map((pill) => (
+                  <Link
+                    key={pill.category}
+                    href={`${SITE_PATHS.search}?category=${pill.category}`}
+                    className="whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold text-stone-100 transition-colors hover:bg-[#CDA533] hover:text-[#1A2D25]"
+                  >
+                    {pill.label}
+                  </Link>
+                ))}
+              </div>
+              <HeaderDropdown label={h.services} items={serviceItems} />
+              <DistrictNav label={h.area} tone="light" />
+              <HeaderDropdown label={h.help} items={helpItems} />
             </nav>
 
-            {/* Phải: Ký gửi, VI|EN, VND|USD, Yêu thích, Tài khoản (+ công cụ nội bộ khi đăng nhập) */}
+            {/* Phải: Ký gửi, icon So sánh/Yêu thích/Tìm kiếm, VI · VND, tài khoản (+ công cụ nội bộ) */}
             <div className="hidden shrink-0 items-center gap-2 lg:flex">
               <Link
                 href="/submit-apartment"
@@ -506,29 +529,63 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                 {h.listProperty}
               </Link>
 
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Link
+                  href="/so-sanh"
+                  aria-label={`${h.compare} (${compareItems.length})`}
+                  title={h.compare}
+                  className={cn(iconBtn, "h-8 w-8")}
+                >
+                  <Scale className="h-3.5 w-3.5" />
+                  {compareItems.length > 0 && (
+                    <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#CDA533] px-1 text-[10px] font-bold text-[#1A2D25]">
+                      {compareItems.length}
+                    </span>
+                  )}
+                </Link>
+                <Link
+                  href="/favorites"
+                  aria-label={`${h.favorites} (${savedCount})`}
+                  title={h.favorites}
+                  className={cn(iconBtn, "h-8 w-8 hover:text-rose-200")}
+                >
+                  <Heart className="h-3.5 w-3.5" />
+                  {savedCount > 0 && (
+                    <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#CDA533] px-1 text-[10px] font-bold text-[#1A2D25]">
+                      {savedCount}
+                    </span>
+                  )}
+                </Link>
+                <Link
+                  href={SITE_PATHS.search}
+                  aria-label={h.search}
+                  title={h.search}
+                  className={cn(iconBtn, "h-8 w-8")}
+                >
+                  <Search className="h-3.5 w-3.5" />
+                </Link>
+                {canViewInternalMap && (
+                  <Link
+                    href="/tim-kiem?view=map"
+                    aria-label={h.map}
+                    title={h.map}
+                    className={cn(iconBtn, "h-8 w-8")}
+                  >
+                    <Map className="h-3.5 w-3.5" />
+                  </Link>
+                )}
+              </div>
+
               <LocaleCurrencySwitches compact />
 
-              <Link
-                href="/favorites"
-                aria-label={`${h.favorites} (${savedCount})`}
-                title={h.favorites}
-                className={cn(iconBtn, "h-8 w-8 hover:text-rose-200")}
-              >
-                <Heart className="h-3.5 w-3.5" />
-                {savedCount > 0 && (
-                  <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#CDA533] px-1 text-[10px] font-bold text-[#1A2D25]">
-                    {savedCount}
-                  </span>
-                )}
-              </Link>
-
               {user && canSeeCollaboratorGuide && (
-                <div className="flex items-center gap-1.5 border-l border-white/15 pl-2">
+                <div className="flex shrink-0 items-center gap-1.5 border-l border-white/15 pl-2">
                   <HeaderDropdown
                     label={isAdminOrDirector ? h.adminWorkspace : h.workspace}
                     items={workspaceMenuItems}
                     variant="workspace"
                     align="right"
+                    compactBelow2xl
                   />
                   <NotificationBell
                     userId={user.uid}
@@ -539,7 +596,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
               )}
 
               {user && !canSeeCollaboratorGuide && (
-                <div className="flex items-center gap-1.5 border-l border-white/15 pl-2">
+                <div className="flex shrink-0 items-center gap-1.5 border-l border-white/15 pl-2">
                   <UserNav />
                 </div>
               )}
@@ -554,13 +611,13 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
               )}
             </div>
 
-            {/* Mobile right actions (gọn 1 hàng trên 375px) */}
-            <div className="flex shrink-0 items-center gap-1.5 lg:hidden">
+            {/* Mobile right actions (gọn 1 hàng trên 360px–375px, không tràn ngang) */}
+            <div className="flex shrink-0 items-center gap-1 sm:gap-1.5 lg:hidden">
               <LocaleCurrencySwitches />
               <Link
                 href="/favorites"
                 aria-label={`${h.favorites} (${savedCount})`}
-                className={cn(iconBtn, "h-8 w-8")}
+                className={cn(iconBtn, "h-7 w-7 sm:h-8 sm:w-8")}
               >
                 <Heart className="h-3.5 w-3.5" />
                 {savedCount > 0 && (
@@ -573,7 +630,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                 href={HOTLINE_TEL_HREF}
                 aria-label={`${h.call} ${SITE.telephoneDisplay}`}
                 onClick={() => trackEvent("click_call", { placement: "header_mobile" })}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#CDA533] text-[#1A2D25] shadow-sm transition-colors hover:bg-[#B89124]"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#CDA533] text-[#1A2D25] shadow-sm transition-colors hover:bg-[#B89124] sm:h-8 sm:w-8"
               >
                 <Phone className="h-3.5 w-3.5" />
               </a>
@@ -581,9 +638,9 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                 type="button"
                 onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
                 aria-label={isMobileMenuOpen ? h.closeMenu : h.openMenu}
-                className={cn(iconBtn, "h-8 w-8")}
+                className={cn(iconBtn, "h-7 w-7 sm:h-8 sm:w-8")}
               >
-                {isMobileMenuOpen ? <X size={18} /> : <Menu size={18} />}
+                {isMobileMenuOpen ? <X size={16} /> : <Menu size={16} />}
               </button>
             </div>
           </div>
@@ -645,8 +702,29 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                     onClick={() => setIsMobileMenuOpen(false)}
                   />
                 )}
+                {categoryPills.map((pill) => (
+                  <MobileNavLink
+                    key={pill.category}
+                    href={`${SITE_PATHS.search}?category=${pill.category}`}
+                    icon={Building}
+                    label={pill.label}
+                    onClick={() => setIsMobileMenuOpen(false)}
+                  />
+                ))}
+                <MobileNavLink
+                  href={`${SITE_PATHS.search}?category=office`}
+                  icon={BriefcaseBusiness}
+                  label={h.officeFloor}
+                  onClick={() => setIsMobileMenuOpen(false)}
+                />
+                <MobileNavLink
+                  href={SITE_PATHS.shortTerm}
+                  icon={CalendarDays}
+                  label={h.shortStay}
+                  onClick={() => setIsMobileMenuOpen(false)}
+                />
                 <DistrictNav
-                  label={h.districts}
+                  label={h.area}
                   variant="mobile"
                   onNavigate={() => setIsMobileMenuOpen(false)}
                 />
@@ -769,6 +847,12 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                     href={SITE_PATHS.about}
                     icon={Info}
                     label={h.about}
+                    onClick={() => setIsMobileMenuOpen(false)}
+                  />
+                  <MobileNavLink
+                    href={SITE_PATHS.faq}
+                    icon={CircleHelp}
+                    label={h.faqLink}
                     onClick={() => setIsMobileMenuOpen(false)}
                   />
                   <MobileNavLink

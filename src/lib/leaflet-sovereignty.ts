@@ -15,7 +15,11 @@ const VIETNAM_ARCHIPELAGO_LABELS: Array<{
 export function addVietnamArchipelagoLabels(
   L: typeof import("leaflet"),
   map: LeafletMap,
+  pane?: string,
 ): void {
+  const requestedPane = pane ?? "sovereigntyPane";
+  const resolvedPane = map.getPane(requestedPane) ? requestedPane : undefined;
+
   for (const item of VIETNAM_ARCHIPELAGO_LABELS) {
     const icon = L.divIcon({
       className: "hr-sovereignty-label-wrapper",
@@ -29,6 +33,7 @@ export function addVietnamArchipelagoLabels(
       interactive: false,
       keyboard: false,
       zIndexOffset: -500,
+      ...(resolvedPane ? { pane: resolvedPane } : {}),
     }).addTo(map);
   }
 }

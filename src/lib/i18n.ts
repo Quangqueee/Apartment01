@@ -164,8 +164,12 @@ export function localizeAvailabilityText(
   switch (state) {
     case "available":
       return "Available";
-    case "rented":
-      return "Rented";
+    case "rented": {
+      const expectedMatch = viLabel.match(/Dự kiến trống\s+(\d{2}\/\d{2}(?:\/\d{4})?)/i);
+      return expectedMatch
+        ? `Rented · Expected available ${expectedMatch[1]}`
+        : "Rented";
+    }
     case "upcoming":
       return "Upcoming";
     default:
@@ -430,6 +434,20 @@ export const PUBLIC_UI_COPY: Record<
       member: string;
       openMenu: string;
       closeMenu: string;
+      pillServiced: string;
+      pillCondo: string;
+      pillHouse: string;
+      services: string;
+      area: string;
+      help: string;
+      officeFloor: string;
+      officeFloorDesc: string;
+      shortStay: string;
+      shortStayDesc: string;
+      allProperties: string;
+      faqLink: string;
+      search: string;
+      categoryNav: string;
     };
     footer: {
       tagline: string;
@@ -529,6 +547,17 @@ export const PUBLIC_UI_COPY: Record<
       quickNavTerms: string;
       quickNavHighlights: string;
       quickNavOverview: string;
+      quickNavLocation: string;
+      locationEyebrow: string;
+      locationTitle: (district: string) => string;
+      locationRadiusNote: string;
+      locationDistrictFallbackNote: string;
+      locationMapLoading: string;
+      locationMapFallback: string;
+      locationScrollHint: string;
+      locationApproxBadge: string;
+      locationDistrictBadge: string;
+      locationAriaLabel: (district: string) => string;
       hanoi: string;
       similarHeading: string;
     };
@@ -564,6 +593,20 @@ export const PUBLIC_UI_COPY: Record<
       member: "Thành viên",
       openMenu: "Mở danh mục di động",
       closeMenu: "Đóng danh mục",
+      pillServiced: "CHDV",
+      pillCondo: "Chung cư",
+      pillHouse: "Nhà nguyên căn",
+      services: "Dịch vụ",
+      area: "Khu vực",
+      help: "Trợ giúp",
+      officeFloor: "Sàn văn phòng",
+      officeFloorDesc: "Mặt bằng & văn phòng cho thuê",
+      shortStay: "Căn hộ ngắn hạn",
+      shortStayDesc: "Thuê theo giờ, ngày, tuần",
+      allProperties: "Tất cả bất động sản",
+      faqLink: "Hỏi đáp (FAQ)",
+      search: "Tìm kiếm",
+      categoryNav: "Loại hình cho thuê",
     },
     footer: {
       tagline:
@@ -666,6 +709,21 @@ export const PUBLIC_UI_COPY: Record<
       quickNavTerms: "Điều kiện thuê",
       quickNavHighlights: "Điểm nổi bật",
       quickNavOverview: "Tổng quan",
+      quickNavLocation: "Vị trí",
+      locationEyebrow: "Vị trí & Tiện ích quanh khu vực",
+      locationTitle: (district) => `Khu vực ${district}`,
+      locationRadiusNote:
+        "Vị trí tương đối trong vòng tròn bán kính ~200m nhằm bảo mật địa chỉ; chuyên viên sẽ gửi định vị điểm hẹn khi xác nhận lịch xem nhà.",
+      locationDistrictFallbackNote:
+        "Hiển thị khu vực ước lượng theo quận để bảo mật địa chỉ; chuyên viên sẽ gửi định vị cụ thể khi xác nhận lịch xem nhà.",
+      locationMapLoading: "Đang tải bản đồ khu vực...",
+      locationMapFallback:
+        "Bản đồ tương tác tạm thời không khả dụng — hiển thị khu vực ước lượng.",
+      locationScrollHint:
+        "Dùng 2 ngón tay (hoặc giữ Ctrl + cuộn) để khám phá bản đồ",
+      locationApproxBadge: "Khu vực ~200m",
+      locationDistrictBadge: "Khu vực quận",
+      locationAriaLabel: (district) => `Bản đồ khu vực tương đối tại ${district}`,
       hanoi: "Hà Nội",
       similarHeading: "Căn hộ tương tự",
     },
@@ -700,6 +758,20 @@ export const PUBLIC_UI_COPY: Record<
       member: "Member",
       openMenu: "Open menu",
       closeMenu: "Close menu",
+      pillServiced: "Serviced",
+      pillCondo: "Condo",
+      pillHouse: "Whole house",
+      services: "Services",
+      area: "Areas",
+      help: "Help",
+      officeFloor: "Office space",
+      officeFloorDesc: "Offices & commercial space for rent",
+      shortStay: "Short-stay apartments",
+      shortStayDesc: "Rent by the hour, day or week",
+      allProperties: "All properties",
+      faqLink: "FAQ",
+      search: "Search",
+      categoryNav: "Property types",
     },
     footer: {
       tagline:
@@ -802,6 +874,21 @@ export const PUBLIC_UI_COPY: Record<
       quickNavTerms: "Lease Terms",
       quickNavHighlights: "Highlights",
       quickNavOverview: "Overview",
+      quickNavLocation: "Location",
+      locationEyebrow: "Location & Neighborhood",
+      locationTitle: (district) => `${district} Area`,
+      locationRadiusNote:
+        "Approximate location within a ~200m radius for address privacy; our advisor will share the exact meeting pin upon booking confirmation.",
+      locationDistrictFallbackNote:
+        "Showing approximate district area for address privacy; our advisor will share the exact meeting location upon booking confirmation.",
+      locationMapLoading: "Loading neighborhood map...",
+      locationMapFallback:
+        "Interactive map temporarily unavailable — showing approximate neighborhood.",
+      locationScrollHint:
+        "Use two fingers (or Ctrl + scroll) to explore the map",
+      locationApproxBadge: "~200m area",
+      locationDistrictBadge: "District area",
+      locationAriaLabel: (district) => `Approximate neighborhood map in ${district}`,
       hanoi: "Hanoi",
       similarHeading: "Similar Apartments",
     },

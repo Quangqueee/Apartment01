@@ -49,10 +49,15 @@ import {
   dedupeApartmentHighlights,
   stripSensitiveSeoText,
 } from "@/lib/seo-content-cleaner";
-import type { Apartment } from "@/lib/types";
+import type {
+  Apartment,
+  ApartmentGeo,
+  PublicApartmentGeo,
+} from "@/lib/types";
 
 interface ApartmentInformationProps {
   apartment: Apartment;
+  publicGeo?: PublicApartmentGeo | ApartmentGeo | null;
   displayCode: string;
   internalCode?: string;
   publicCode?: string;
@@ -61,7 +66,6 @@ interface ApartmentInformationProps {
   isCollaborator: boolean;
   isAdmin: boolean;
   isDirector?: boolean;
-  canViewLocationMap?: boolean;
   commissionLabel: string;
   onCopyInternalInfo: () => void;
   onCopyField?: (value: string, label: string) => void;
@@ -87,13 +91,12 @@ function localizeMarkdownHeadings(text: string, locale: "vi" | "en"): string {
 }
 
 const knownValue = (value?: string | null) => value?.trim() || "Chưa cập nhật";
-// Tạm ẩn khối Khu vực / Vị trí căn hộ cho đến khi tích hợp bản đồ (Map View)
-const SHOW_LOCATION_SECTION = false;
 // Tạm ẩn mục Tiện nghi căn hộ (2 cột Có ghi nhận / Chưa ghi nhận) chờ hoàn thiện dữ liệu
 const SHOW_AMENITIES_SECTION = false;
 
 export default function ApartmentInformation({
   apartment,
+  publicGeo,
   displayCode,
   internalCode,
   publicCode,
@@ -102,7 +105,6 @@ export default function ApartmentInformation({
   isCollaborator,
   isAdmin,
   isDirector = false,
-  canViewLocationMap = false,
   commissionLabel,
   onCopyInternalInfo,
   onCopyField,
@@ -206,7 +208,7 @@ export default function ApartmentInformation({
         ...(uniqueHighlights.length > 0
           ? [{ href: "#diem-noi-bat", label: p.quickNavHighlights }]
           : []),
-        ...(SHOW_LOCATION_SECTION ? [{ href: "#vi-tri", label: locale === "en" ? "Location" : "Vị trí" }] : []),
+        { href: "#vi-tri", label: p.quickNavLocation },
       ]
     : [
         { href: "#chi-phi", label: p.quickNavTerms },
@@ -214,7 +216,7 @@ export default function ApartmentInformation({
           ? [{ href: "#diem-noi-bat", label: p.quickNavHighlights }]
           : []),
         { href: "#tong-quan", label: p.quickNavOverview },
-        ...(SHOW_LOCATION_SECTION ? [{ href: "#vi-tri", label: locale === "en" ? "Location" : "Vị trí" }] : []),
+        { href: "#vi-tri", label: p.quickNavLocation },
       ];
 
   const resolvedInternalCode =
@@ -690,9 +692,8 @@ export default function ApartmentInformation({
                   availability.label,
                   locale,
                 );
-                return availability.state === "available" && availability.checkedDate
-                  ? `${availLabel} (${availability.checkedDate})`
-                  : availLabel;
+                // Khách chỉ cần thấy "Đang trống"; ngày xác nhận chỉ hiện ở khu vực quản trị.
+                return availLabel;
               })()}
             </dd>
           </div>
@@ -842,6 +843,7 @@ export default function ApartmentInformation({
         <>
           {overviewSection}
           {highlightsSection}
+          <PdpLocationMap apartment={apartment} publicGeo={publicGeo} />
         </>
       ) : (
         <>
@@ -907,8 +909,8 @@ export default function ApartmentInformation({
           {highlightsSection}
           {overviewSection}
 
-          {/* Bản đồ ước lượng bán kính 200m (ẩn số nhà) + POI thực — tạm ẩn với public qua PUBLIC_MAP_ENABLED */}
-          {canViewLocationMap && <PdpLocationMap apartment={apartment} />}
+          {/* Bản đồ nhỏ khu vực tương đối ~200m (MapLibre + OpenFreeMap 0đ, không lộ số nhà) */}
+          <PdpLocationMap apartment={apartment} publicGeo={publicGeo} />
 
           {/* Thẻ quy trình thuê 4 bước gọn gàng */}
           <section className="rounded-2xl border border-[#CDA533]/35 bg-[#F7F8F5] p-5">
@@ -947,38 +949,6 @@ export default function ApartmentInformation({
             </div>
           </section>
         </>
-      )}
-
-      {/* Vị trí & quy trình xem nhà — tạm ẩn chờ tích hợp Map View */}
-      {SHOW_LOCATION_SECTION && (
-        <section id="vi-tri" aria-labelledby="vi-tri-title" className="scroll-mt-28 pb-2">
-          <p className="mb-2 text-xs font-semibold uppercase tracking-[0.18em] text-[#9b8052]">
-            Khu vực
-          </p>
-          <h2
-            id="vi-tri-title"
-            className="mb-4 font-airbnb text-2xl font-semibold tracking-tight text-stone-900 md:text-[28px]"
-          >
-            Vị trí căn hộ
-          </h2>
-          <div className="flex items-start gap-3.5 rounded-2xl border border-stone-200 bg-[#faf9f6] p-5">
-            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-stone-200 bg-white text-[#9b8052]">
-              <MapPin aria-hidden="true" className="h-5 w-5" />
-            </div>
-            <div>
-              <p className="font-semibold text-stone-900">
-                {isCollaborator && apartment.address?.trim()
-                  ? apartment.address
-                  : location}
-              </p>
-              <p className="mt-1 text-sm leading-6 text-stone-600">
-                {isCollaborator
-                  ? "Địa chỉ chính xác trong hệ thống; xác nhận lại tình trạng phòng với quản lý trước khi dẫn khách."
-                  : "Nhân viên Hanoi Residences sẽ gửi định vị điểm hẹn và dẫn xem căn hộ trực tiếp hoàn toàn miễn phí."}
-              </p>
-            </div>
-          </div>
-        </section>
       )}
     </div>
   );

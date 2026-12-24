@@ -4,10 +4,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import "leaflet/dist/leaflet.css";
 import Supercluster from "supercluster";
 import type {
+  Canvas as LeafletCanvas,
   Map as LeafletMap,
+  Layer as LeafletLayer,
   LayerGroup,
   Marker,
   GeoJSON as LeafletGeoJSON,
+  PathOptions,
   Polygon,
   Polyline,
   Rectangle,
@@ -16,7 +19,10 @@ import type {
   LatLngBounds,
 } from "leaflet";
 import {
+  AlertTriangle,
   Check,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   Layers,
   Loader2,
@@ -28,23 +34,60 @@ import {
   Square,
   Trash2,
   X,
+  ZoomIn,
 } from "lucide-react";
 import type { MapApartmentPin } from "@/lib/types";
+import { resolveMapPinStatus } from "@/lib/apartment-availability";
 import { HANOI_DEFAULT_CENTER } from "@/lib/hanoi-geo";
 import { parseGoogleMapsCoords } from "@/lib/parse-google-maps-coords";
 import { isAdmin, type UserRole } from "@/lib/rbac";
-import { formatRelativeTime } from "@/lib/utils";
+import { formatCardTitleUppercase, formatRelativeTime } from "@/lib/utils";
 import { ADMIN_PATH, ROOM_TYPES, getApartmentCategoryMeta } from "@/lib/constants";
 import { useAuth } from "@/context/auth-context";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
 import { addVietnamArchipelagoLabels } from "@/lib/leaflet-sovereignty";
-import { HANOI_DISTRICTS_GEOJSON } from "@/data/hanoi-districts-geo";
 import {
-  fetchOverpassPlaces,
+  HANOI_POI_LAYERS,
+  HANOI_POI_LAYER_BY_ID,
+  fetchHanoiDistrictsGeoJson,
+  fetchHanoiPoiLayer,
+  filterVisiblePoisInBounds,
+  getPoiDirectionsLabel,
   isPointInPolygon,
-  OVERPASS_LAYERS,
-  type OverpassLayerId,
-} from "@/lib/overpass-places";
+  localizePoiLayerLabel,
+  localizePoiLayerShortLabel,
+  localizePoiSubtype,
+  type HanoiDistrictGeoCollection,
+  type HanoiPoiItem,
+  type HanoiPoiLayerConfig,
+  type HanoiPoiLayerId,
+} from "@/lib/hanoi-poi-layers";
+import {
+  DEFAULT_INTERNAL_MAP_PREFS,
+  createLeafletOpenFreeMapLayer,
+  loadInternalMapPrefs,
+  saveInternalMapPrefs,
+  type InternalBasemapMode,
+  type InternalMapViewPrefs,
+  type LeafletOpenFreeMapLayerInstance,
+} from "@/lib/leaflet-openfreemap-layer";
 import { cn } from "@/lib/utils";
+
+export {
+  DEFAULT_INTERNAL_MAP_PREFS,
+  loadInternalMapPrefs,
+  saveInternalMapPrefs,
+  type InternalBasemapMode,
+  type InternalMapViewPrefs,
+};
+
+export interface MapViewportBounds {
+  south: number;
+  west: number;
+  north: number;
+  east: number;
+  zoom: number;
+}
 
 interface SearchSplitMapProps {
   pins: MapApartmentPin[];
@@ -60,6 +103,13 @@ interface SearchSplitMapProps {
   onPinCoordsUpdated?: (apartmentId: string, lat: number, lng: number) => void;
   onAreaFilterChange?: (ids: string[] | null) => void;
   borderless?: boolean;
+  selectedDistricts?: string[];
+  mapPrefs?: InternalMapViewPrefs;
+  onMapPrefsChange?: (next: InternalMapViewPrefs) => void;
+  /** Phát khung nhìn bản đồ hiện tại sau mỗi lần kéo/zoom (dùng đồng bộ danh sách Split View). */
+  onViewportChange?: (viewport: MapViewportBounds) => void;
+  /** Ẩn nút "Tìm trong khu vực này" khi Split View đã tự đồng bộ theo khung nhìn. */
+  hideSearchInAreaPill?: boolean;
 }
 
 interface PinClusterProps {
@@ -67,6 +117,51 @@ interface PinClusterProps {
 }
 
 type DrawMode = "none" | "polygon" | "rectangle";
+
+type ActiveBasemapTier =
+  | "openfreemap"
+  | "osm_muted"
+  | "osm_hot"
+  | "osm_de"
+  | "static_grid";
+
+const RASTER_BASEMAP_TIERS: Record<
+  "osm_muted" | "osm_hot" | "osm_de",
+  {
+    url: string;
+    maxZoom: number;
+    subdomains?: string;
+    attribution: string;
+    nextTier: ActiveBasemapTier;
+    label: string;
+  }
+> = {
+  osm_muted: {
+    url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    maxZoom: 19,
+    attribution:
+      '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors',
+    nextTier: "osm_hot",
+    label: "OSM Nhạt",
+  },
+  osm_hot: {
+    url: "https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png",
+    subdomains: "abc",
+    maxZoom: 19,
+    attribution:
+      '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors · Humanitarian OSM',
+    nextTier: "osm_de",
+    label: "OSM HOT Nhạt",
+  },
+  osm_de: {
+    url: "https://tile.openstreetmap.de/{z}/{x}/{y}.png",
+    maxZoom: 18,
+    attribution:
+      '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors',
+    nextTier: "static_grid",
+    label: "OSM DE Nhạt",
+  },
+};
 
 function formatRelativeSyncTime(
   syncedAt: number | null | undefined,
@@ -81,8 +176,8 @@ function formatRelativeSyncTime(
   return `${diffHour} giờ trước`;
 }
 
-const CLUSTER_X_PX = 52;
-const CLUSTER_Y_PX = 30;
+const CLUSTER_X_PX = 26;
+const CLUSTER_Y_PX = 26;
 const UNCLUSTER_ZOOM = 15;
 const SPIDERFY_ZOOM = 16;
 const MAX_SPIDERFY_COUNT = 15;
@@ -90,18 +185,8 @@ const COLOCATED_METERS = 15;
 const COLOCATED_GRID_DEG = 0.00015;
 const MAX_UNCLUSTERED_DOM_MARKERS = 250;
 const CLUSTER_LIST_PAGE_SIZE = 30;
-const GEOAPIFY_API_KEY = process.env.NEXT_PUBLIC_GEOAPIFY_API_KEY?.trim() || "";
-const USE_GEOAPIFY_TILES =
-  process.env.NEXT_PUBLIC_USE_GEOAPIFY_TILES === "true" &&
-  Boolean(GEOAPIFY_API_KEY);
 const TOOL_FOCUS_CLASS =
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D4A3E]/50 focus-visible:ring-offset-1";
-
-function formatPinPrice(priceInMillion: number): string {
-  if (!Number.isFinite(priceInMillion) || priceInMillion <= 0) return "LH";
-  const rounded = Number(priceInMillion.toFixed(1));
-  return `${String(rounded).replace(".", ",")}tr`;
-}
 
 function escapeHtml(value: string): string {
   return value
@@ -129,27 +214,22 @@ function getPopupStatusMeta(pin: MapApartmentPin): {
   label: string;
   modifier: string;
 } {
-  if (pin.statusTone === "upcoming") {
+  const resolved = resolveMapPinStatus(pin);
+  if (resolved.visualTone === "green") {
     return {
-      label: pin.statusLabel || "Sắp trống",
-      modifier: "hr-map-card-status--upcoming",
-    };
-  }
-  if (pin.statusTone === "rented" || pin.status === "rented") {
-    return {
-      label: pin.statusLabel || "Tạm hết",
-      modifier: "hr-map-card-status--rented",
-    };
-  }
-  if (pin.statusTone === "available" || pin.status === "available") {
-    return {
-      label: pin.statusLabel || "Đang trống",
+      label: resolved.statusLabel,
       modifier: "hr-map-card-status--available",
     };
   }
+  if (resolved.visualTone === "yellow") {
+    return {
+      label: resolved.statusLabel,
+      modifier: "hr-map-card-status--upcoming",
+    };
+  }
   return {
-    label: pin.statusLabel || "Cần xác nhận",
-    modifier: "hr-map-card-status--upcoming",
+    label: resolved.statusLabel,
+    modifier: "hr-map-card-status--rented",
   };
 }
 
@@ -169,19 +249,128 @@ function formatCommissionValue(
   return String(commissionValue).trim() || null;
 }
 
-function buildPricePinHtml(pin: MapApartmentPin, isActive: boolean): string {
-  const isUpcoming = pin.statusTone === "upcoming";
+function buildApartmentDotHtml(
+  pin: MapApartmentPin,
+  isActive: boolean,
+  nowMs: number,
+): string {
+  const resolved = resolveMapPinStatus(pin, nowMs);
   const classes = [
-    "hr-price-pin",
-    isUpcoming ? "hr-price-pin--upcoming" : "",
-    isActive ? "hr-price-pin--active" : "",
+    "hr-apt-dot",
+    `hr-apt-dot--${resolved.visualTone}`,
+    isActive ? "hr-apt-dot--active" : "",
   ]
     .filter(Boolean)
     .join(" ");
-  const dot = isUpcoming
-    ? `<span class="hr-price-pin-dot" aria-hidden="true"></span>`
-    : "";
-  return `<button type="button" class="${classes}">${dot}${formatPinPrice(pin.price)}</button>`;
+  const titleText = escapeHtml(
+    `${pin.address?.trim() || "Căn hộ"} · ${resolved.statusLabel}`,
+  );
+  return `<button type="button" class="${classes}" aria-label="${titleText}" title="${titleText}"></button>`;
+}
+
+function buildPoiChipHtml(
+  item: HanoiPoiItem,
+  cfg: HanoiPoiLayerConfig,
+  locale: "vi" | "en" = "vi",
+): string {
+  const safeLabel = escapeHtml(`${item.name} (${localizePoiLayerLabel(cfg, locale)})`);
+  return `<button type="button" class="hr-poi-chip" style="--poi-bg:${cfg.bgColor};--poi-border:${cfg.borderColor};--poi-stroke:${cfg.strokeColor}" aria-label="${safeLabel}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${cfg.svgPaths}</svg></button>`;
+}
+
+function buildPoiPopupHtml(
+  item: HanoiPoiItem,
+  cfg: HanoiPoiLayerConfig,
+  locale: "vi" | "en" = "vi",
+): string {
+  const safeName = escapeHtml(item.name);
+  const safeCategory = escapeHtml(localizePoiLayerLabel(cfg, locale));
+  const localizedSubtype = localizePoiSubtype(item.subtype, locale, cfg.id);
+  const metaParts: string[] = [];
+  if (localizedSubtype) {
+    metaParts.push(localizedSubtype);
+  }
+  if (item.address && item.address.trim()) {
+    metaParts.push(item.address.trim());
+  }
+  const metaHtml =
+    metaParts.length > 0
+      ? `<p class="hr-poi-popup-meta">${escapeHtml(metaParts.join(" · "))}</p>`
+      : "";
+  const directionsUrl = escapeHtml(
+    `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${item.lat},${item.lng}`)}`,
+  );
+  const directionsLabel = escapeHtml(getPoiDirectionsLabel(locale));
+  return `
+    <div class="hr-poi-popup">
+      <div class="hr-poi-popup-head">
+        <span class="hr-poi-popup-badge" style="--poi-bg:${cfg.bgColor};--poi-border:${cfg.borderColor};--poi-stroke:${cfg.strokeColor}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${cfg.svgPaths}</svg>
+          <span>${safeCategory}</span>
+        </span>
+      </div>
+      <div class="hr-poi-popup-title">${safeName}</div>
+      ${metaHtml}
+      <div class="hr-poi-popup-foot">
+        <a href="${directionsUrl}" target="_blank" rel="noopener noreferrer" class="hr-poi-popup-dir">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg>
+          <span>${directionsLabel}</span>
+        </a>
+      </div>
+    </div>
+  `;
+}
+
+function computeDistrictGeoBounds(
+  L: typeof import("leaflet"),
+  geojson: HanoiDistrictGeoCollection,
+  districtNames: string[],
+): LatLngBounds | null {
+  if (districtNames.length === 0) return null;
+  const selectedSet = new Set(districtNames);
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLng = Infinity;
+  let maxLng = -Infinity;
+
+  const visitRing = (ring: number[][]) => {
+    for (let i = 0; i < ring.length; i++) {
+      const lng = ring[i][0];
+      const lat = ring[i][1];
+      if (lat < minLat) minLat = lat;
+      if (lat > maxLat) maxLat = lat;
+      if (lng < minLng) minLng = lng;
+      if (lng > maxLng) maxLng = lng;
+    }
+  };
+
+  for (const feature of geojson.features) {
+    if (!selectedSet.has(feature.properties.name)) continue;
+    if (feature.geometry.type === "Polygon") {
+      for (const ring of feature.geometry.coordinates) {
+        visitRing(ring);
+      }
+    } else if (feature.geometry.type === "MultiPolygon") {
+      for (const poly of feature.geometry.coordinates) {
+        for (const ring of poly) {
+          visitRing(ring);
+        }
+      }
+    }
+  }
+
+  if (
+    !Number.isFinite(minLat) ||
+    !Number.isFinite(maxLat) ||
+    !Number.isFinite(minLng) ||
+    !Number.isFinite(maxLng)
+  ) {
+    return null;
+  }
+
+  return L.latLngBounds([
+    [minLat, minLng],
+    [maxLat, maxLng],
+  ]);
 }
 
 const POPUP_PHONE_ICON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>`;
@@ -208,14 +397,18 @@ function buildOwnerPhoneBarHtml(
       const dial = toDialPhone(phone);
       const safeDisplay = escapeHtml(phone);
       const safeDial = escapeHtml(dial);
+      const callBtnHtml =
+        dial.length >= 6
+          ? `<a href="tel:${safeDial}" class="hr-map-card-phone-btn hr-map-card-phone-btn--call" data-action="dial-owner" title="Gọi ${safeDisplay}">
+              ${POPUP_PHONE_ICON_SVG}<span>Gọi</span>
+            </a>`
+          : "";
       return `
         <div class="hr-map-card-phone-item">
           <span class="hr-map-card-phone-num" title="${safeDisplay}">${safeDisplay}</span>
           <div class="hr-map-card-phone-btns">
-            <a href="tel:${safeDial}" class="hr-map-card-phone-btn hr-map-card-phone-btn--call" data-action="dial-owner" title="Gọi ${safeDisplay}">
-              ${POPUP_PHONE_ICON_SVG}<span>Gọi</span>
-            </a>
-            <button type="button" class="hr-map-card-phone-btn hr-map-card-phone-btn--copy" data-action="copy-owner-phone" data-phone="${safeDial}" title="Copy ${safeDisplay}">Copy</button>
+            ${callBtnHtml}
+            <button type="button" class="hr-map-card-phone-btn hr-map-card-phone-btn--copy" data-action="copy-owner-phone" data-phone="${safeDial || safeDisplay}" title="Copy ${safeDisplay}">Copy</button>
           </div>
         </div>`;
     })
@@ -225,7 +418,7 @@ function buildOwnerPhoneBarHtml(
 
 function renderMapPopupCardHtml(
   pin: MapApartmentPin,
-  opts: { index?: number; isAdminOrManager: boolean },
+  opts: { index?: number; isAdminOrManager: boolean; closeable?: boolean },
 ): string {
   const categoryLabel = getApartmentCategoryMeta(
     pin.category as never,
@@ -234,7 +427,9 @@ function renderMapPopupCardHtml(
     ROOM_TYPES.find((r) => r.value === pin.roomType)?.label ||
     pin.roomType ||
     "";
-  const displayAddress = escapeHtml(pin.address?.trim() || "Căn hộ cho thuê");
+  const displayAddress = escapeHtml(
+    formatCardTitleUppercase(pin.address?.trim() || "Căn hộ cho thuê"),
+  );
   const areaText = Number.isFinite(pin.area) && pin.area > 0 ? `${pin.area}m²` : "";
   const specsParts = [roomLabel, areaText].filter(Boolean);
   const specsText = specsParts.join(" · ");
@@ -291,7 +486,7 @@ function renderMapPopupCardHtml(
     : "";
 
   return `
-    <div class="hr-map-card" data-card-pin-id="${escapeHtml(pin.id)}">
+    <div class="hr-map-card${opts.closeable ? " hr-map-card--closeable" : ""}" data-card-pin-id="${escapeHtml(pin.id)}">${opts.closeable ? `<button type="button" class="hr-map-card-close" data-action="close-popup" aria-label="Đóng" title="Đóng">×</button>` : ""}
       <div class="hr-map-card-main">
         <div class="hr-map-card-media">
           <a href="${detailHref}" target="_blank" rel="noopener noreferrer" class="hr-map-card-media-link" title="Xem chi tiết căn hộ">
@@ -398,9 +593,11 @@ function buildClusterListPopupHtml(
   `;
 }
 
+const EMPTY_DISTRICTS: string[] = [];
+
 function getSpiderOffsets(count: number): Array<{ dx: number; dy: number }> {
   if (count <= 8) {
-    const radius = Math.max(54, Math.min(82, count * 12));
+    const radius = Math.max(36, Math.min(62, count * 9));
     return Array.from({ length: count }, (_, i) => {
       const angle = (Math.PI * 2 * i) / count - Math.PI / 2;
       return {
@@ -409,17 +606,17 @@ function getSpiderOffsets(count: number): Array<{ dx: number; dy: number }> {
       };
     });
   }
-  // Spiral layout when > 8 listings overlap — thoáng hơn để pill giá không đè nhau
+  // Spiral layout when > 8 listings overlap — thoáng hơn để các nốt tròn không đè nhau
   const results: Array<{ dx: number; dy: number }> = [];
   let angle = -Math.PI / 2;
-  let radius = 52;
+  let radius = 38;
   for (let i = 0; i < count; i++) {
     results.push({
       dx: Math.cos(angle) * radius,
       dy: Math.sin(angle) * radius,
     });
-    angle += 58 / radius;
-    radius += 5.2;
+    angle += 38 / radius;
+    radius += 4.2;
   }
   return results;
 }
@@ -438,8 +635,16 @@ export default function SearchSplitMap({
   onPinCoordsUpdated,
   onAreaFilterChange,
   borderless = false,
+  selectedDistricts = EMPTY_DISTRICTS,
+  mapPrefs,
+  onMapPrefsChange,
+  onViewportChange,
+  hideSearchInAreaPill = false,
 }: SearchSplitMapProps) {
   const { user, userData } = useAuth();
+  const { locale } = useLocaleCurrency();
+  const localeRef = useRef<"vi" | "en">(locale);
+  localeRef.current = locale;
   const userRef = useRef(user);
   userRef.current = user;
   const userRoleRef = useRef<string | undefined>(userData?.role);
@@ -455,7 +660,11 @@ export default function SearchSplitMap({
   const toolbarRef = useRef<HTMLDivElement>(null);
   const toolbarHeightRef = useRef<number>(64);
   const [mapHeight, setMapHeight] = useState<number>(600);
+  const [mapReady, setMapReady] = useState(false);
   const mapRef = useRef<LeafletMap | null>(null);
+  const basemapLayerRef = useRef<LeafletLayer | null>(null);
+  const openFreeMapLayerRef = useRef<LeafletOpenFreeMapLayerInstance | null>(null);
+  const districtRendererRef = useRef<LeafletCanvas | null>(null);
   const markersLayerRef = useRef<LayerGroup | null>(null);
   const spiderLayerRef = useRef<LayerGroup | null>(null);
   const districtsLayerRef = useRef<LeafletGeoJSON | null>(null);
@@ -464,17 +673,26 @@ export default function SearchSplitMap({
   const leafletRef = useRef<typeof import("leaflet") | null>(null);
 
   const lastDataKeyRef = useRef<string>("");
+  const lastAutoFitDistrictKeyRef = useRef<string>("");
   const lastRenderedBoundsRef = useRef<LatLngBounds | null>(null);
   const lastRenderedZoomRef = useRef<number | null>(null);
   const drawRafRef = useRef<number | null>(null);
+  const poiRafRef = useRef<number | null>(null);
   const programmaticMoveRef = useRef<boolean>(false);
+  const popupAutoPanRef = useRef<boolean>(false);
+  const popupAutoPanTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
   const activeIdRef = useRef<string | null>(activeId);
   const hoveredIdRef = useRef<string | null>(hoveredId);
   const pinsRef = useRef<MapApartmentPin[]>(pins);
+  const selectedDistrictsRef = useRef<string[]>(selectedDistricts);
+  const hoveredDistrictRef = useRef<string | null>(null);
   const onSelectRef = useRef(onSelectApartment);
   const onPinClickRef = useRef(onPinClick);
   const onPinCoordsUpdatedRef = useRef(onPinCoordsUpdated);
   const onAreaFilterChangeRef = useRef(onAreaFilterChange);
+  const onViewportChangeRef = useRef(onViewportChange);
   const markersByIdRef = useRef<
     globalThis.Map<string, { marker: Marker; pin: MapApartmentPin }>
   >(new globalThis.Map());
@@ -498,8 +716,11 @@ export default function SearchSplitMap({
     renderedCount: number;
     isAdminOrManager: boolean;
   } | null>(null);
+  const poiDataCacheRef = useRef<Partial<Record<HanoiPoiLayerId, HanoiPoiItem[]>>>(
+    {},
+  );
+  const poiInflightRef = useRef<Set<HanoiPoiLayerId>>(new Set());
   const poiAbortRef = useRef<AbortController | null>(null);
-  const poiDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Area filter state
   const drawnPolygonRef = useRef<Array<[number, number]> | null>(null);
@@ -510,11 +731,49 @@ export default function SearchSplitMap({
   const drawnShapeRef = useRef<Polygon | Rectangle | null>(null);
   const drawModeRef = useRef<DrawMode>("none");
 
+  // Controlled/uncontrolled preserved map view preferences
+  const [internalPrefs, setInternalPrefs] = useState<InternalMapViewPrefs>(() =>
+    loadInternalMapPrefs(),
+  );
+  const effectivePrefs = mapPrefs ?? internalPrefs;
+  const { showDistricts, enabledPoiLayers, basemapMode } = effectivePrefs;
+  const effectivePrefsRef = useRef<InternalMapViewPrefs>(effectivePrefs);
+  effectivePrefsRef.current = effectivePrefs;
+  const onMapPrefsChangeRef = useRef(onMapPrefsChange);
+  onMapPrefsChangeRef.current = onMapPrefsChange;
+
+  const updateMapPrefs = (
+    updater: (prev: InternalMapViewPrefs) => InternalMapViewPrefs,
+  ) => {
+    const next = updater(effectivePrefsRef.current);
+    setInternalPrefs(next);
+    saveInternalMapPrefs(next);
+    onMapPrefsChangeRef.current?.(next);
+  };
+
+  const [activeBasemapTier, setActiveBasemapTier] =
+    useState<ActiveBasemapTier>(basemapMode);
+  const activeBasemapTierRef = useRef<ActiveBasemapTier>(activeBasemapTier);
+  activeBasemapTierRef.current = activeBasemapTier;
+  const [basemapFallbackReason, setBasemapFallbackReason] = useState<
+    string | null
+  >(null);
+  const [basemapRetryNonce, setBasemapRetryNonce] = useState(0);
+  const [districtsGeoJson, setDistrictsGeoJson] =
+    useState<HanoiDistrictGeoCollection | null>(null);
+  const districtsGeoJsonRef = useRef<HanoiDistrictGeoCollection | null>(null);
+  districtsGeoJsonRef.current = districtsGeoJson;
+
   const [layersMenuOpen, setLayersMenuOpen] = useState(false);
   const [drawMenuOpen, setDrawMenuOpen] = useState(false);
-  const [showDistricts, setShowDistricts] = useState(false);
-  const [enabledPoiLayers, setEnabledPoiLayers] = useState<OverpassLayerId[]>([]);
-  const [loadingPois, setLoadingPois] = useState(false);
+  const [legendCollapsed, setLegendCollapsed] = useState(false);
+  const [loadingPoiLayers, setLoadingPoiLayers] = useState<HanoiPoiLayerId[]>([]);
+  const [visiblePoiCounts, setVisiblePoiCounts] = useState<
+    Partial<Record<HanoiPoiLayerId, number>>
+  >({});
+  const [zoomGatedLayers, setZoomGatedLayers] = useState<
+    Array<{ id: HanoiPoiLayerId; shortLabel: string; requiredZoom: number }>
+  >([]);
   const [drawMode, setDrawMode] = useState<DrawMode>("none");
   const [drawingPointCount, setDrawingPointCount] = useState(0);
   const [hasDrawnArea, setHasDrawnArea] = useState(false);
@@ -527,6 +786,22 @@ export default function SearchSplitMap({
   const [geoInput, setGeoInput] = useState("");
   const [geoSaving, setGeoSaving] = useState(false);
   const [geoSaveError, setGeoSaveError] = useState<string | null>(null);
+
+  // Sync mobile legend default collapse state once mounted
+  useEffect(() => {
+    if (
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(max-width: 639px)").matches
+    ) {
+      setLegendCollapsed(true);
+    }
+  }, []);
+
+  // Sync user-selected basemap mode into active tier
+  useEffect(() => {
+    setActiveBasemapTier(basemapMode);
+    setBasemapFallbackReason(null);
+  }, [basemapMode]);
 
   const parsedGeoPreview = useMemo(
     () => (geoInput.trim() ? parseGoogleMapsCoords(geoInput) : null),
@@ -583,8 +858,11 @@ export default function SearchSplitMap({
     return () => window.clearInterval(timer);
   }, [lastSyncedAt]);
 
-  const enabledPoiLayersRef = useRef<OverpassLayerId[]>(enabledPoiLayers);
+  const enabledPoiLayersRef = useRef<HanoiPoiLayerId[]>(enabledPoiLayers);
   enabledPoiLayersRef.current = enabledPoiLayers;
+  const showDistrictsRef = useRef<boolean>(showDistricts);
+  showDistrictsRef.current = showDistricts;
+  selectedDistrictsRef.current = selectedDistricts;
   activeIdRef.current = activeId;
   hoveredIdRef.current = hoveredId;
   pinsRef.current = pins;
@@ -592,9 +870,29 @@ export default function SearchSplitMap({
   onPinClickRef.current = onPinClick;
   onPinCoordsUpdatedRef.current = onPinCoordsUpdated;
   onAreaFilterChangeRef.current = onAreaFilterChange;
+  onViewportChangeRef.current = onViewportChange;
   drawModeRef.current = drawMode;
 
+  const isPoiPopupOpen = (): boolean => {
+    const activePopup = (
+      mapRef.current as
+        | (LeafletMap & { _popup?: import("leaflet").Popup })
+        | null
+    )?._popup;
+    return Boolean(
+      activePopup?.isOpen() &&
+        typeof activePopup.options?.className === "string" &&
+        activePopup.options.className.includes("hr-poi-popup-shell"),
+    );
+  };
+
   const isAnyPopupOpen = (): boolean => {
+    const activePopup = (
+      mapRef.current as
+        | (LeafletMap & { _popup?: import("leaflet").Popup })
+        | null
+    )?._popup;
+    if (activePopup?.isOpen()) return true;
     if (clusterListPopupRef.current?.isOpen()) return true;
     for (const entry of markersByIdRef.current.values()) {
       if (entry.marker.isPopupOpen()) return true;
@@ -613,7 +911,7 @@ export default function SearchSplitMap({
       const isHighlighted = id === currentActiveId || id === currentHoveredId;
       const btn = entry.marker.getElement()?.querySelector("button");
       if (btn) {
-        btn.classList.toggle("hr-price-pin--active", isHighlighted);
+        btn.classList.toggle("hr-apt-dot--active", isHighlighted);
       }
       entry.marker.setZIndexOffset(isHighlighted ? 10000 : 0);
     }
@@ -622,7 +920,7 @@ export default function SearchSplitMap({
       const isHighlighted = id === currentActiveId || id === currentHoveredId;
       const btn = entry.marker.getElement()?.querySelector("button");
       if (btn) {
-        btn.classList.toggle("hr-price-pin--active", isHighlighted);
+        btn.classList.toggle("hr-apt-dot--active", isHighlighted);
       }
       entry.marker.setZIndexOffset(isHighlighted ? 10000 : 1200);
     }
@@ -728,7 +1026,10 @@ export default function SearchSplitMap({
 
   const ensureLazyPopup = (marker: Marker, pin: MapApartmentPin) => {
     const isAdminOrManager = isAdmin(userRoleRef.current as UserRole | undefined);
-    const html = renderMapPopupCardHtml(pin, { isAdminOrManager });
+    const html = renderMapPopupCardHtml(pin, {
+      isAdminOrManager,
+      closeable: true,
+    });
     const { topPad, bottomPad, sidePad } = getDynamicMapInsets();
     const { maxWidth, minWidth } = getDynamicPopupWidths(420);
     // Cộng thêm 12px vùng an toàn cho nút đóng × nổi phía trên card đơn
@@ -745,11 +1046,11 @@ export default function SearchSplitMap({
     marker.bindPopup(html, {
       maxWidth,
       minWidth,
-      closeButton: true,
+      closeButton: false,
       autoPan: true,
       autoPanPaddingTopLeft: [sidePad, singleTopPad],
       autoPanPaddingBottomRight: [sidePad, bottomPad],
-      offset: [0, -14],
+      offset: [0, -10],
       className: "hr-map-popup hr-map-popup--single",
     });
   };
@@ -901,6 +1202,7 @@ export default function SearchSplitMap({
     if (el) {
       L.DomEvent.disableClickPropagation(el);
       L.DomEvent.disableScrollPropagation(el);
+      L.DomEvent.on(el, "pointerdown", L.DomEvent.stopPropagation);
     }
     clusterListPopupRef.current = popup;
     popup.on("remove", () => {
@@ -925,15 +1227,16 @@ export default function SearchSplitMap({
     clearSpider();
     spiderClusterKeyRef.current = clusterKey;
 
+    const nowMs = Date.now();
     const centerPoint = map.latLngToLayerPoint([centerLat, centerLng]);
     const offsets = getSpiderOffsets(members.length);
 
-    // Translucent center circle
+    // Translucent purple center anchor matching purple cluster node
     const centerCircle: CircleMarker = L.circleMarker([centerLat, centerLng], {
-      radius: 10,
-      color: "#2D4A3E",
+      radius: 8,
+      color: "#7C3AED",
       weight: 1.5,
-      fillColor: "#2D4A3E",
+      fillColor: "#7C3AED",
       fillOpacity: 0.22,
       interactive: false,
       className: "hr-spider-center",
@@ -947,9 +1250,9 @@ export default function SearchSplitMap({
       );
 
       L.polyline([[centerLat, centerLng], legLatLng], {
-        color: "#2D4A3E",
+        color: "#7C3AED",
         weight: 1.5,
-        opacity: 0.65,
+        opacity: 0.55,
         dashArray: "3 3",
         interactive: false,
       }).addTo(spiderLayer);
@@ -957,8 +1260,8 @@ export default function SearchSplitMap({
       const isHighlighted =
         pin.id === activeIdRef.current || pin.id === hoveredIdRef.current;
       const icon = L.divIcon({
-        className: "hr-price-pin-wrapper",
-        html: buildPricePinHtml(pin, isHighlighted),
+        className: "hr-apt-node-wrapper",
+        html: buildApartmentDotHtml(pin, isHighlighted, nowMs),
         iconSize: [0, 0],
         iconAnchor: [0, 0],
       });
@@ -967,6 +1270,16 @@ export default function SearchSplitMap({
         icon,
         zIndexOffset: isHighlighted ? 10000 : 1200,
       }).addTo(spiderLayer);
+
+      legMarker.on("mouseover", () => {
+        legMarker.setZIndexOffset(10000);
+      });
+
+      legMarker.on("mouseout", () => {
+        const stillHighlighted =
+          pin.id === activeIdRef.current || pin.id === hoveredIdRef.current;
+        legMarker.setZIndexOffset(stillHighlighted ? 10000 : 1200);
+      });
 
       legMarker.on("click", (e) => {
         L.DomEvent.stopPropagation(e);
@@ -1018,6 +1331,7 @@ export default function SearchSplitMap({
     markersByIdRef.current.clear();
     clusterMarkersRef.current = [];
 
+    const nowMs = Date.now();
     const paddedBounds = map.getBounds().pad(0.2);
     const bbox: [number, number, number, number] = [
       paddedBounds.getWest(),
@@ -1046,8 +1360,8 @@ export default function SearchSplitMap({
         (currentActiveId !== null && lead.id === currentActiveId) ||
         (currentHoveredId !== null && lead.id === currentHoveredId);
       const icon = L.divIcon({
-        className: "hr-price-pin-wrapper",
-        html: buildPricePinHtml(lead, isHighlighted),
+        className: "hr-apt-node-wrapper",
+        html: buildApartmentDotHtml(lead, isHighlighted, nowMs),
         iconSize: [0, 0],
         iconAnchor: [0, 0],
       });
@@ -1055,6 +1369,16 @@ export default function SearchSplitMap({
         icon,
         zIndexOffset: isHighlighted ? 10000 : 0,
       }).addTo(layer);
+
+      marker.on("mouseover", () => {
+        marker.setZIndexOffset(10000);
+      });
+
+      marker.on("mouseout", () => {
+        const stillHighlighted =
+          lead.id === activeIdRef.current || lead.id === hoveredIdRef.current;
+        marker.setZIndexOffset(stillHighlighted ? 10000 : 0);
+      });
 
       marker.on("click", (e) => {
         L.DomEvent.stopPropagation(e);
@@ -1084,9 +1408,15 @@ export default function SearchSplitMap({
       memberIds: Set<string>,
       onClusterClick: () => void,
     ) => {
+      const sizeClass =
+        count >= 50
+          ? " hr-cluster-pin--lg"
+          : count >= 10
+            ? " hr-cluster-pin--md"
+            : "";
       const icon = L.divIcon({
-        className: "hr-price-pin-wrapper",
-        html: `<button type="button" class="hr-cluster-pin${count >= 6 ? " hr-cluster-pin--large" : ""}${isHighlighted ? " hr-cluster-pin--highlight" : ""}" aria-label="Mở cụm ${count} căn hộ">+${count}</button>`,
+        className: "hr-apt-node-wrapper",
+        html: `<button type="button" class="hr-cluster-pin${sizeClass}${isHighlighted ? " hr-cluster-pin--highlight" : ""}" aria-label="Mở cụm ${count} căn hộ">${count}</button>`,
         iconSize: [0, 0],
         iconAnchor: [0, 0],
       });
@@ -1340,146 +1670,493 @@ export default function SearchSplitMap({
     }
   };
 
-  const loadPoiLayers = () => {
+  // Synchronous <5ms viewport filter & marker renderer for all 9 local-first POI layers
+  const renderVisiblePois = () => {
     const L = leafletRef.current;
     const map = mapRef.current;
     const poiLayer = poiLayerRef.current;
     if (!L || !map || !poiLayer) return;
 
     const activeIds = enabledPoiLayersRef.current;
-    poiAbortRef.current?.abort();
+    poiLayer.clearLayers();
 
     if (activeIds.length === 0) {
-      poiLayer.clearLayers();
-      setLoadingPois(false);
+      setVisiblePoiCounts({});
+      setZoomGatedLayers([]);
       return;
     }
 
-    const b = map.getBounds();
+    const zoom = map.getZoom();
+    const padded = map.getBounds().pad(0.08);
     const bounds = {
-      south: b.getSouth(),
-      west: b.getWest(),
-      north: b.getNorth(),
-      east: b.getEast(),
+      south: padded.getSouth(),
+      west: padded.getWest(),
+      north: padded.getNorth(),
+      east: padded.getEast(),
     };
+    const projectFn = (lat: number, lng: number) =>
+      map.latLngToContainerPoint([lat, lng]);
 
-    const controller = new AbortController();
-    poiAbortRef.current = controller;
-    setLoadingPois(true);
+    const nextCounts: Partial<Record<HanoiPoiLayerId, number>> = {};
+    const nextGated: Array<{
+      id: HanoiPoiLayerId;
+      shortLabel: string;
+      requiredZoom: number;
+    }> = [];
 
-    void Promise.all(
-      activeIds.map((id) => fetchOverpassPlaces(id, bounds, controller.signal)),
-    )
-      .then((results) => {
-        if (controller.signal.aborted || !poiLayerRef.current) return;
-        poiLayerRef.current.clearLayers();
-        results.forEach((places, idx) => {
-          const cfg = OVERPASS_LAYERS.find((l) => l.id === activeIds[idx]);
-          if (!cfg) return;
-          const targetLayer = poiLayerRef.current;
-          if (!targetLayer) return;
-          for (const place of places) {
-            const icon = L.divIcon({
-              className: "hr-poi-pin-wrapper",
-              html: `<span class="hr-poi-pin" style="background:${cfg.color}" title="${escapeHtml(place.name)}">${escapeHtml(cfg.shortLabel)}</span>`,
-              iconSize: [22, 22],
-              iconAnchor: [11, 11],
-            });
-            L.marker([place.lat, place.lng], {
-              icon,
-              interactive: true,
-              zIndexOffset: -200,
-            })
-              .bindTooltip(`${place.name} (${cfg.label})`, {
-                direction: "top",
-                offset: [0, -10],
-              })
-              .addTo(targetLayer);
-          }
+    for (const layerId of activeIds) {
+      const cfg = HANOI_POI_LAYER_BY_ID[layerId];
+      if (!cfg) continue;
+
+      if (zoom < cfg.tier1MinZoom) {
+        nextCounts[layerId] = 0;
+        nextGated.push({
+          id: layerId,
+          shortLabel: localizePoiLayerShortLabel(cfg, localeRef.current),
+          requiredZoom: cfg.tier1MinZoom,
         });
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setLoadingPois(false);
-        }
-      });
+        continue;
+      }
+
+      const cachedItems = poiDataCacheRef.current[layerId];
+      if (!cachedItems) {
+        nextCounts[layerId] = 0;
+        continue;
+      }
+
+      const visibleItems = filterVisiblePoisInBounds(
+        cachedItems,
+        cfg,
+        bounds,
+        zoom,
+        projectFn,
+      );
+      nextCounts[layerId] = visibleItems.length;
+
+      const currentLocale = localeRef.current;
+      const localizedLayerLabel = localizePoiLayerLabel(cfg, currentLocale);
+
+      for (const item of visibleItems) {
+        const icon = L.divIcon({
+          className: "hr-poi-chip-wrapper",
+          html: buildPoiChipHtml(item, cfg, currentLocale),
+          iconSize: [22, 22],
+          iconAnchor: [11, 11],
+        });
+        const marker = L.marker([item.lat, item.lng], {
+          icon,
+          pane: "poiPane",
+          interactive: true,
+        });
+
+        marker.bindTooltip(
+          `<span class="hr-poi-tooltip-name">${escapeHtml(item.name)}</span><span class="hr-poi-tooltip-cat">${escapeHtml(localizedLayerLabel)}</span>`,
+          {
+            direction: "top",
+            offset: [0, -12],
+            className: "hr-poi-tooltip",
+          },
+        );
+
+        marker.on("click", (e) => {
+          L.DomEvent.stopPropagation(e);
+          e.originalEvent?.stopPropagation();
+          marker.closeTooltip();
+          const popupHtml = buildPoiPopupHtml(item, cfg, localeRef.current);
+          if (!marker.getPopup()) {
+            const { topPad, bottomPad, sidePad } = getDynamicMapInsets();
+            marker.bindPopup(popupHtml, {
+              pane: "popupPane",
+              maxWidth: 280,
+              minWidth: 210,
+              closeButton: true,
+              autoPan: true,
+              autoPanPaddingTopLeft: [sidePad, topPad + 10],
+              autoPanPaddingBottomRight: [sidePad, bottomPad],
+              offset: [0, -10],
+              className: "hr-poi-popup-shell",
+            });
+          } else {
+            marker.setPopupContent(popupHtml);
+          }
+          marker.openPopup();
+        });
+
+        marker.addTo(poiLayer);
+      }
+    }
+
+    setVisiblePoiCounts(nextCounts);
+    setZoomGatedLayers(nextGated);
   };
 
-  const schedulePoiRefresh = () => {
+  const schedulePoiRender = () => {
     if (enabledPoiLayersRef.current.length === 0) return;
-    if (poiDebounceRef.current) clearTimeout(poiDebounceRef.current);
-    poiDebounceRef.current = setTimeout(() => {
-      loadPoiLayers();
-    }, 600);
+    if (poiRafRef.current !== null) return;
+    poiRafRef.current = window.requestAnimationFrame(() => {
+      poiRafRef.current = null;
+      renderVisiblePois();
+    });
   };
 
-  // Toggle districts GeoJSON layer
+  // Lazy-fetch each enabled POI layer ONCE (RAM + IndexedDB cached; 0 Overpass calls)
+  useEffect(() => {
+    if (!mapReady) return;
+    const inflight = poiInflightRef.current;
+    if (enabledPoiLayers.length === 0) {
+      poiLayerRef.current?.clearLayers();
+      setVisiblePoiCounts({});
+      setZoomGatedLayers([]);
+      return;
+    }
+
+    const toFetch = enabledPoiLayers.filter(
+      (id) => !poiDataCacheRef.current[id] && !inflight.has(id),
+    );
+
+    renderVisiblePois();
+
+    if (toFetch.length === 0) return;
+
+    for (const id of toFetch) {
+      inflight.add(id);
+    }
+    setLoadingPoiLayers((prev) => Array.from(new Set([...prev, ...toFetch])));
+
+    for (const layerId of toFetch) {
+      void (async () => {
+        try {
+          const items = await fetchHanoiPoiLayer(layerId);
+          if (!mapRef.current) return;
+          poiDataCacheRef.current[layerId] = items;
+          renderVisiblePois();
+        } catch {
+          // Transient fetch error — leave uncached so re-toggling retries cleanly.
+        } finally {
+          inflight.delete(layerId);
+          if (mapRef.current) {
+            setLoadingPoiLayers((prev) => prev.filter((id) => id !== layerId));
+          }
+        }
+      })();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapReady, enabledPoiLayers, locale]);
+
+  // Lazy-load accurate 12-district GeoJSON when districts overlay, static fallback, or district filter is active
+  const needDistrictsGeoJson =
+    showDistricts ||
+    activeBasemapTier === "static_grid" ||
+    selectedDistricts.length > 0;
+
+  useEffect(() => {
+    if (!needDistrictsGeoJson || districtsGeoJson) return;
+    const controller = new AbortController();
+    void fetchHanoiDistrictsGeoJson(controller.signal).then((collection) => {
+      if (!controller.signal.aborted && collection?.features?.length > 0) {
+        setDistrictsGeoJson(collection);
+      }
+    });
+    return () => controller.abort();
+  }, [needDistrictsGeoJson, districtsGeoJson]);
+
+  // Manage 4-tier commercially free 0đ basemap layer + automatic failover chain
   useEffect(() => {
     const L = leafletRef.current;
     const map = mapRef.current;
-    if (!L || !map) return;
+    if (!mapReady || !L || !map) return;
 
-    if (showDistricts) {
-      if (!districtsLayerRef.current) {
-        districtsLayerRef.current = L.geoJSON(HANOI_DISTRICTS_GEOJSON as never, {
-          style: () => ({
-            color: "#2D4A3E",
-            weight: 1.5,
-            opacity: 0.75,
-            fillColor: "#2D4A3E",
-            fillOpacity: 0.06,
-          }),
-          onEachFeature: (feature, layer) => {
-            const name = String(feature.properties?.name || "");
-            if (name) {
-              layer.bindTooltip(`Quận ${name}`, {
-                sticky: true,
-                direction: "top",
-              });
-            }
-            layer.on({
-              mouseover: (e) => {
-                if (drawModeRef.current !== "none") return;
-                e.target.setStyle({
-                  weight: 2.5,
-                  color: "#CDA533",
-                  fillColor: "#CDA533",
-                  fillOpacity: 0.16,
-                });
-              },
-              mouseout: (e) => {
-                districtsLayerRef.current?.resetStyle(e.target);
-              },
-              click: (e) => {
-                if (drawModeRef.current !== "none") return;
-                L.DomEvent.stopPropagation(e);
-                const bounds = e.target.getBounds?.();
-                if (bounds) {
-                  const { topPad, bottomPad, sidePad } = getDynamicMapInsets();
-                  map.fitBounds(bounds, {
-                    paddingTopLeft: [sidePad, topPad],
-                    paddingBottomRight: [sidePad, bottomPad],
-                    maxZoom: 14,
-                  });
-                }
-              },
-            });
-          },
-        });
-      }
-      districtsLayerRef.current.addTo(map);
-      districtsLayerRef.current.bringToBack();
-    } else if (districtsLayerRef.current) {
-      map.removeLayer(districtsLayerRef.current);
+    if (basemapLayerRef.current) {
+      map.removeLayer(basemapLayerRef.current);
+      basemapLayerRef.current = null;
     }
-  }, [showDistricts]);
+    openFreeMapLayerRef.current = null;
 
-  // Refresh POIs when active layers change
+    if (activeBasemapTier === "static_grid") {
+      return;
+    }
+
+    let cancelled = false;
+
+    if (activeBasemapTier === "openfreemap") {
+      const glLayer = createLeafletOpenFreeMapLayer(L, {
+        pane: "tilePane",
+        loadTimeoutMs: 6000,
+        maxFatalErrors: 3,
+        onFallbackRequired: (reason) => {
+          if (cancelled) return;
+          setBasemapFallbackReason(reason);
+          setActiveBasemapTier("osm_muted");
+        },
+      });
+      glLayer.setDistrictsState({
+        geojson: districtsGeoJsonRef.current,
+        visible: showDistrictsRef.current,
+        selectedDistricts: selectedDistrictsRef.current,
+        hoveredDistrict: hoveredDistrictRef.current,
+      });
+      glLayer.addTo(map);
+      basemapLayerRef.current = glLayer;
+      openFreeMapLayerRef.current = glLayer;
+
+      return () => {
+        cancelled = true;
+        if (basemapLayerRef.current === glLayer) {
+          map.removeLayer(glLayer);
+          basemapLayerRef.current = null;
+        }
+        if (openFreeMapLayerRef.current === glLayer) {
+          openFreeMapLayerRef.current = null;
+        }
+      };
+    }
+
+    const tierCfg = RASTER_BASEMAP_TIERS[activeBasemapTier];
+    const tileLayer = L.tileLayer(tierCfg.url, {
+      maxZoom: tierCfg.maxZoom,
+      attribution: tierCfg.attribution,
+      ...(tierCfg.subdomains ? { subdomains: tierCfg.subdomains } : {}),
+    });
+
+    let consecutiveErrors = 0;
+    let hasLoadedAnyTile = false;
+    let switched = false;
+
+    tileLayer.on("tileload", () => {
+      hasLoadedAnyTile = true;
+      consecutiveErrors = 0;
+    });
+
+    tileLayer.on("tileerror", () => {
+      if (cancelled || switched) return;
+      consecutiveErrors += 1;
+      const threshold = hasLoadedAnyTile ? 12 : 6;
+      if (consecutiveErrors >= threshold) {
+        switched = true;
+        setBasemapFallbackReason(`${activeBasemapTier}-tile-error`);
+        setActiveBasemapTier(tierCfg.nextTier);
+      }
+    });
+
+    tileLayer.addTo(map);
+    basemapLayerRef.current = tileLayer;
+
+    return () => {
+      cancelled = true;
+      if (basemapLayerRef.current === tileLayer) {
+        map.removeLayer(tileLayer);
+        basemapLayerRef.current = null;
+      }
+    };
+  }, [mapReady, activeBasemapTier, basemapRetryNonce]);
+
+  // Compute Leaflet district polygon style (invisible hit-target on vector primary; pastel multiply on raster/static_grid)
+  const getLeafletDistrictStyle = (
+    feature: GeoJSON.Feature | undefined,
+  ): PathOptions => {
+    const renderer = districtRendererRef.current ?? undefined;
+    const props = (feature?.properties || {}) as {
+      name?: string;
+      fillColor?: string;
+      strokeColor?: string;
+    };
+    const isVectorPrimary = activeBasemapTierRef.current === "openfreemap";
+    if (isVectorPrimary) {
+      return {
+        renderer,
+        fill: true,
+        fillOpacity: 0,
+        stroke: false,
+        opacity: 0,
+        weight: 0,
+      };
+    }
+    const name = String(props.name || "");
+    const fillColor = props.fillColor || "#CBD5E1";
+    const strokeColor = props.strokeColor || "#475569";
+    const selected = selectedDistrictsRef.current;
+    if (selected.length === 0) {
+      return {
+        renderer,
+        fill: true,
+        stroke: true,
+        color: strokeColor,
+        weight: 1.25,
+        opacity: 0.55,
+        fillColor,
+        fillOpacity: 0.12,
+      };
+    }
+    const isSelected = selected.includes(name);
+    if (isSelected) {
+      return {
+        renderer,
+        fill: true,
+        stroke: true,
+        color: strokeColor,
+        weight: 2.2,
+        opacity: 0.85,
+        fillColor,
+        fillOpacity: 0.2,
+      };
+    }
+    return {
+      renderer,
+      fill: true,
+      stroke: true,
+      color: strokeColor,
+      weight: 1,
+      opacity: 0.25,
+      fillColor,
+      fillOpacity: 0.04,
+    };
+  };
+
+  // Sync 12-district polygons across BOTH MapLibre pre-symbol layer (vector) & Leaflet districtPane (hit-target + raster fallback)
+  const districtsVisible = showDistricts || activeBasemapTier === "static_grid";
+
   useEffect(() => {
-    if (!mapRef.current) return;
-    loadPoiLayers();
+    const L = leafletRef.current;
+    const map = mapRef.current;
+    if (!mapReady || !L || !map) return;
+
+    // 1. Sync MapLibre pre-symbol district fill/line layers (renders strictly BEFORE all street/place symbols)
+    openFreeMapLayerRef.current?.setDistrictsState({
+      geojson: districtsGeoJson,
+      visible: districtsVisible,
+      selectedDistricts,
+      hoveredDistrict: hoveredDistrictRef.current,
+    });
+
+    // 2. Sync Leaflet districtPane (explicit L.canvas({ pane: "districtPane" }) renderer!)
+    if (!districtsVisible || !districtsGeoJson) {
+      if (districtsLayerRef.current) {
+        map.removeLayer(districtsLayerRef.current);
+      }
+      hoveredDistrictRef.current = null;
+      return;
+    }
+
+    if (!districtsLayerRef.current) {
+      const districtRenderer =
+        districtRendererRef.current ?? L.canvas({ pane: "districtPane" });
+      districtRendererRef.current = districtRenderer;
+
+      const geoJsonOptions: import("leaflet").GeoJSONOptions & {
+        renderer?: LeafletCanvas;
+      } = {
+        pane: "districtPane",
+        renderer: districtRenderer,
+        style: (feature) => getLeafletDistrictStyle(feature),
+        onEachFeature: (feature, layer) => {
+          const name = String(feature.properties?.name || "");
+          if (name) {
+            layer.bindTooltip(`Quận ${name}`, {
+              sticky: true,
+              direction: "top",
+            });
+          }
+          layer.on({
+            mouseover: (e) => {
+              if (drawModeRef.current !== "none") return;
+              hoveredDistrictRef.current = name || null;
+              if (activeBasemapTierRef.current === "openfreemap") {
+                openFreeMapLayerRef.current?.setDistrictsState({
+                  geojson: districtsGeoJsonRef.current,
+                  visible: showDistrictsRef.current,
+                  selectedDistricts: selectedDistrictsRef.current,
+                  hoveredDistrict: hoveredDistrictRef.current,
+                });
+              } else {
+                const props = (feature.properties || {}) as {
+                  fillColor?: string;
+                  strokeColor?: string;
+                };
+                const isSelected = selectedDistrictsRef.current.includes(name);
+                e.target.setStyle({
+                  fill: true,
+                  stroke: true,
+                  color: props.strokeColor || "#475569",
+                  weight: 2.2,
+                  opacity: 0.85,
+                  fillColor: props.fillColor || "#CBD5E1",
+                  fillOpacity: isSelected ? 0.24 : 0.2,
+                });
+              }
+            },
+            mouseout: (e) => {
+              hoveredDistrictRef.current = null;
+              if (activeBasemapTierRef.current === "openfreemap") {
+                openFreeMapLayerRef.current?.setDistrictsState({
+                  geojson: districtsGeoJsonRef.current,
+                  visible: showDistrictsRef.current,
+                  selectedDistricts: selectedDistrictsRef.current,
+                  hoveredDistrict: null,
+                });
+              } else {
+                districtsLayerRef.current?.resetStyle(e.target);
+              }
+            },
+            click: (e) => {
+              if (drawModeRef.current !== "none") return;
+              L.DomEvent.stopPropagation(e);
+              const bounds = e.target.getBounds?.();
+              if (bounds) {
+                const { topPad, bottomPad, sidePad } = getDynamicMapInsets();
+                programmaticMoveRef.current = true;
+                map.fitBounds(bounds, {
+                  paddingTopLeft: [sidePad, topPad],
+                  paddingBottomRight: [sidePad, bottomPad],
+                  maxZoom: 14,
+                });
+              }
+            },
+          });
+        },
+      };
+
+      districtsLayerRef.current = L.geoJSON(
+        districtsGeoJson as unknown as GeoJSON.GeoJsonObject,
+        geoJsonOptions,
+      );
+    } else {
+      districtsLayerRef.current.setStyle((feature) =>
+        getLeafletDistrictStyle(feature),
+      );
+    }
+
+    if (!map.hasLayer(districtsLayerRef.current)) {
+      districtsLayerRef.current.addTo(map);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabledPoiLayers]);
+  }, [mapReady, districtsVisible, districtsGeoJson, selectedDistricts, activeBasemapTier]);
+
+  // Gently fitBounds to selectedDistricts when filter yields 0 pins
+  useEffect(() => {
+    const L = leafletRef.current;
+    const map = mapRef.current;
+    if (!mapReady || !L || !map) return;
+    if (selectedDistricts.length === 0 || pins.length > 0 || !districtsGeoJson) {
+      if (selectedDistricts.length === 0 || pins.length > 0) {
+        lastAutoFitDistrictKeyRef.current = "";
+      }
+      return;
+    }
+    const key = [...selectedDistricts].sort().join("|");
+    if (key === lastAutoFitDistrictKeyRef.current) return;
+    const bounds = computeDistrictGeoBounds(L, districtsGeoJson, selectedDistricts);
+    if (!bounds || !bounds.isValid()) return;
+    lastAutoFitDistrictKeyRef.current = key;
+    const { topPad, bottomPad, sidePad } = getDynamicMapInsets();
+    programmaticMoveRef.current = true;
+    map.fitBounds(bounds, {
+      paddingTopLeft: [sidePad, topPad],
+      paddingBottomRight: [sidePad, bottomPad],
+      maxZoom: 14,
+      animate: true,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapReady, selectedDistricts, pins.length, districtsGeoJson]);
 
   // Init & update map and apartment pins
   useEffect(() => {
@@ -1500,24 +2177,29 @@ export default function SearchSplitMap({
           preferCanvas: true,
         });
 
-        if (USE_GEOAPIFY_TILES) {
-          L.tileLayer(
-            `https://maps.geoapify.com/v1/tile/positron/{z}/{x}/{y}.png?apiKey=${encodeURIComponent(GEOAPIFY_API_KEY)}`,
-            {
-              maxZoom: 20,
-              attribution:
-                'Powered by <a href="https://www.geoapify.com/" target="_blank" rel="noopener noreferrer">Geoapify</a> | &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors',
-            },
-          ).addTo(map);
-        } else {
-          L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-            maxZoom: 19,
-            attribution:
-              '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors',
-          }).addTo(map);
-        }
+        // Strict 8-tier Leaflet pane z-order:
+        // 1. tilePane (200, built-in)
+        // 2. districtPane (320) + explicit dedicated Canvas renderer (prevents preferCanvas overlayPane bleed)
+        const districtPane = map.createPane("districtPane");
+        districtPane.style.zIndex = "320";
+        districtRendererRef.current = L.canvas({ pane: "districtPane" });
 
-        addVietnamArchipelagoLabels(L, map);
+        // 3. sovereigntyPane (380) — Hoàng Sa & Trường Sa labels above all basemap/district layers
+        const sovereigntyPane = map.createPane("sovereigntyPane");
+        sovereigntyPane.style.zIndex = "380";
+        sovereigntyPane.style.pointerEvents = "none";
+
+        // 4. overlayPane (400, built-in) — drawn area polygons & spiderfy legs
+
+        // 5. poiPane (520) — all 9 utility POI markers strictly below markerPane (600)
+        const poiPane = map.createPane("poiPane");
+        poiPane.style.zIndex = "520";
+
+        // 6. markerPane (600, built-in) — 4-color circular apartment single nodes & purple clusters
+        // 7. tooltipPane (650, built-in)
+        // 8. popupPane (700, built-in)
+
+        addVietnamArchipelagoLabels(L, map, "sovereigntyPane");
 
         drawLayerRef.current = L.layerGroup().addTo(map);
         poiLayerRef.current = L.layerGroup().addTo(map);
@@ -1605,25 +2287,72 @@ export default function SearchSplitMap({
         });
 
         map.on("popupopen", (e) => {
+          popupAutoPanRef.current = true;
+          if (popupAutoPanTimerRef.current) {
+            clearTimeout(popupAutoPanTimerRef.current);
+          }
+          popupAutoPanTimerRef.current = setTimeout(() => {
+            popupAutoPanRef.current = false;
+            popupAutoPanTimerRef.current = null;
+          }, 450);
           const el = e.popup.getElement();
           if (el) {
             L.DomEvent.disableClickPropagation(el);
             L.DomEvent.disableScrollPropagation(el);
+            L.DomEvent.on(el, "pointerdown", L.DomEvent.stopPropagation);
+          }
+        });
+
+        map.on("dragstart", () => {
+          popupAutoPanRef.current = false;
+          if (popupAutoPanTimerRef.current) {
+            clearTimeout(popupAutoPanTimerRef.current);
+            popupAutoPanTimerRef.current = null;
           }
         });
 
         map.on("zoomstart", () => {
+          popupAutoPanRef.current = false;
+          if (popupAutoPanTimerRef.current) {
+            clearTimeout(popupAutoPanTimerRef.current);
+            popupAutoPanTimerRef.current = null;
+          }
           clearSpider();
         });
 
         map.on("zoomend", () => {
           scheduleDrawMarkers();
-          schedulePoiRefresh();
+          schedulePoiRender();
         });
 
+        const emitViewport = () => {
+          const cb = onViewportChangeRef.current;
+          if (!cb) return;
+          const vb = map.getBounds();
+          cb({
+            south: vb.getSouth(),
+            west: vb.getWest(),
+            north: vb.getNorth(),
+            east: vb.getEast(),
+            zoom: map.getZoom(),
+          });
+        };
+        map.whenReady(emitViewport);
+        map.on("resize", emitViewport);
+
         map.on("moveend", () => {
-          const isUserMove = !programmaticMoveRef.current;
+          const isPopupAutoPan = popupAutoPanRef.current;
+          popupAutoPanRef.current = false;
+          if (popupAutoPanTimerRef.current) {
+            clearTimeout(popupAutoPanTimerRef.current);
+            popupAutoPanTimerRef.current = null;
+          }
+          const isUserMove = !programmaticMoveRef.current && !isPopupAutoPan;
           programmaticMoveRef.current = false;
+
+          if (!isPopupAutoPan) {
+            emitViewport();
+          }
 
           const sameZoomAndContained =
             lastRenderedZoomRef.current === map.getZoom() &&
@@ -1646,10 +2375,14 @@ export default function SearchSplitMap({
             setShowSearchInArea(true);
           }
 
-          schedulePoiRefresh();
+          const keepOpenPoiPopup = isPoiPopupOpen() && sameZoomAndContained;
+          if (!keepOpenPoiPopup) {
+            schedulePoiRender();
+          }
         });
 
         mapRef.current = map;
+        setMapReady(true);
       }
 
       const map = mapRef.current;
@@ -1706,26 +2439,12 @@ export default function SearchSplitMap({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pins, filterKey]);
 
-  // Đồng bộ highlight 2 chiều mà KHÔNG gọi drawMarkers() hay clearSpider()
+  // Đồng bộ highlight 2 chiều mà KHÔNG tự kéo bản đồ, KHÔNG gọi drawMarkers() hay clearSpider()
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
     updatePinVisuals();
-
-    if (hoveredId && !isAnyPopupOpen()) {
-      const targetPin = pinByIdRef.current.get(hoveredId);
-      if (targetPin) {
-        const innerBounds = map.getBounds().pad(-0.08);
-        if (!innerBounds.contains([targetPin.lat, targetPin.lng])) {
-          programmaticMoveRef.current = true;
-          map.panTo([targetPin.lat, targetPin.lng], {
-            animate: true,
-            duration: 0.35,
-          });
-        }
-      }
-    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeId, hoveredId]);
 
@@ -1744,13 +2463,23 @@ export default function SearchSplitMap({
       map.invalidateSize();
       const activePopup = (map as LeafletMap & { _popup?: import("leaflet").Popup })._popup;
       if (activePopup && activePopup.isOpen()) {
-        const isList = activePopup === clusterListPopupRef.current;
-        const { maxWidth, minWidth } = getDynamicPopupWidths(isList ? 444 : 420);
+        const isPoiPopup =
+          typeof activePopup.options?.className === "string" &&
+          activePopup.options.className.includes("hr-poi-popup-shell");
         const { topPad, bottomPad, sidePad } = getDynamicMapInsets();
-        activePopup.options.maxWidth = maxWidth;
-        activePopup.options.minWidth = minWidth;
-        activePopup.options.autoPanPaddingTopLeft = [sidePad, isList ? topPad : topPad + 12];
-        activePopup.options.autoPanPaddingBottomRight = [sidePad, bottomPad];
+        if (isPoiPopup) {
+          activePopup.options.maxWidth = 280;
+          activePopup.options.minWidth = 200;
+          activePopup.options.autoPanPaddingTopLeft = [sidePad, topPad + 10];
+          activePopup.options.autoPanPaddingBottomRight = [sidePad, bottomPad];
+        } else {
+          const isList = activePopup === clusterListPopupRef.current;
+          const { maxWidth, minWidth } = getDynamicPopupWidths(isList ? 444 : 420);
+          activePopup.options.maxWidth = maxWidth;
+          activePopup.options.minWidth = minWidth;
+          activePopup.options.autoPanPaddingTopLeft = [sidePad, isList ? topPad : topPad + 12];
+          activePopup.options.autoPanPaddingBottomRight = [sidePad, bottomPad];
+        }
         activePopup.update();
       }
     };
@@ -1771,6 +2500,16 @@ export default function SearchSplitMap({
     if (!container) return;
     const handleDelegatedClick = (event: MouseEvent) => {
       const target = event.target as Element | null;
+
+      const closePopupBtn = target?.closest?.(
+        '[data-action="close-popup"]',
+      ) as HTMLElement | null;
+      if (closePopupBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        mapRef.current?.closePopup();
+        return;
+      }
 
       const closeClusterBtn = target?.closest?.(
         '[data-action="close-cluster-popup"]',
@@ -1820,6 +2559,14 @@ export default function SearchSplitMap({
 
       const dialLink = target?.closest?.('[data-action="dial-owner"]') as HTMLElement | null;
       if (dialLink) {
+        // Mở trình quay số trực tiếp trong cử chỉ chạm — không bị kéo bản đồ hay trình duyệt di động nuốt sự kiện.
+        const telHref = dialLink.getAttribute("href") || "";
+        if (/^tel:\+?\d{6,16}$/.test(telHref)) {
+          event.preventDefault();
+          event.stopPropagation();
+          window.location.assign(telHref);
+          return;
+        }
         event.stopPropagation();
         return;
       }
@@ -2058,16 +2805,28 @@ export default function SearchSplitMap({
   useEffect(() => {
     const markersById = markersByIdRef.current;
     const spiderMarkersById = spiderMarkersByIdRef.current;
+    const poiInflight = poiInflightRef.current;
     return () => {
       if (drawRafRef.current !== null) {
         window.cancelAnimationFrame(drawRafRef.current);
         drawRafRef.current = null;
       }
+      if (poiRafRef.current !== null) {
+        window.cancelAnimationFrame(poiRafRef.current);
+        poiRafRef.current = null;
+      }
+      if (popupAutoPanTimerRef.current) {
+        clearTimeout(popupAutoPanTimerRef.current);
+        popupAutoPanTimerRef.current = null;
+      }
       poiAbortRef.current?.abort();
-      if (poiDebounceRef.current) clearTimeout(poiDebounceRef.current);
+      poiInflight.clear();
       if (mapRef.current) {
         mapRef.current.remove();
         mapRef.current = null;
+        basemapLayerRef.current = null;
+        openFreeMapLayerRef.current = null;
+        districtRendererRef.current = null;
         markersLayerRef.current = null;
         spiderLayerRef.current = null;
         districtsLayerRef.current = null;
@@ -2078,26 +2837,80 @@ export default function SearchSplitMap({
         clusterMarkersRef.current = [];
         clusterListPopupRef.current = null;
         lastDataKeyRef.current = "";
+        lastAutoFitDistrictKeyRef.current = "";
         lastRenderedBoundsRef.current = null;
         lastRenderedZoomRef.current = null;
+        setMapReady(false);
       }
     };
   }, []);
 
-  const togglePoiLayer = (layerId: OverpassLayerId) => {
-    setEnabledPoiLayers((prev) =>
-      prev.includes(layerId)
-        ? prev.filter((id) => id !== layerId)
-        : [...prev, layerId],
-    );
+  const setShowDistrictsPref = (checked: boolean) => {
+    updateMapPrefs((prev) => ({ ...prev, showDistricts: checked }));
   };
 
+  const setBasemapModePref = (mode: InternalBasemapMode) => {
+    updateMapPrefs((prev) => ({ ...prev, basemapMode: mode }));
+    setActiveBasemapTier(mode);
+    setBasemapFallbackReason(null);
+  };
+
+  const togglePoiLayer = (layerId: HanoiPoiLayerId) => {
+    updateMapPrefs((prev) => ({
+      ...prev,
+      enabledPoiLayers: prev.enabledPoiLayers.includes(layerId)
+        ? prev.enabledPoiLayers.filter((id) => id !== layerId)
+        : [...prev.enabledPoiLayers, layerId],
+    }));
+  };
+
+  const clearAllPoiLayers = () => {
+    updateMapPrefs((prev) => ({ ...prev, enabledPoiLayers: [] }));
+  };
+
+  const handleRetryBasemap = () => {
+    setBasemapFallbackReason(null);
+    setActiveBasemapTier(basemapMode);
+    setBasemapRetryNonce((n) => n + 1);
+  };
+
+  const handleZoomToGatedPois = (targetZoom: number) => {
+    const map = mapRef.current;
+    if (!map) return;
+    programmaticMoveRef.current = true;
+    map.setZoom(targetZoom);
+  };
+
+  const loadingPois = loadingPoiLayers.length > 0;
   const activeLayerCount = (showDistricts ? 1 : 0) + enabledPoiLayers.length;
+  const isOsmRasterTier =
+    activeBasemapTier === "osm_muted" ||
+    activeBasemapTier === "osm_hot" ||
+    activeBasemapTier === "osm_de";
+
+  const requiredPoiZoom =
+    zoomGatedLayers.length > 0
+      ? Math.max(...zoomGatedLayers.map((l) => l.requiredZoom))
+      : null;
+  const zoomGatedSummary =
+    zoomGatedLayers.length <= 2
+      ? zoomGatedLayers.map((l) => l.shortLabel).join(", ")
+      : `${zoomGatedLayers
+          .slice(0, 2)
+          .map((l) => l.shortLabel)
+          .join(", ")} +${zoomGatedLayers.length - 2}`;
+
+  const activeTierDisplayName =
+    activeBasemapTier === "openfreemap"
+      ? "Sáng dịu (Vector 0đ)"
+      : activeBasemapTier === "static_grid"
+        ? "Lưới tĩnh + 12 quận"
+        : RASTER_BASEMAP_TIERS[activeBasemapTier].label;
 
   return (
     <div
       className={cn(
-        "hr-map-shell relative z-10 isolate h-full w-full overflow-hidden bg-[#F7F8F5]",
+        "hr-map-shell relative z-10 isolate h-full w-full overflow-hidden bg-[#F4F5F2]",
         borderless
           ? "rounded-none border-0 shadow-none"
           : "rounded-2xl border border-stone-200 shadow-sm",
@@ -2105,11 +2918,15 @@ export default function SearchSplitMap({
     >
       <div
         ref={containerRef}
-        className={`h-full min-h-[340px] w-full${GEOAPIFY_API_KEY ? "" : " hr-map-osm-muted"}`}
-        aria-label="Bản đồ ghim giá căn hộ cho thuê tại Hà Nội"
+        className={cn(
+          "h-full min-h-[340px] w-full",
+          isOsmRasterTier && "hr-map-osm-muted",
+          activeBasemapTier === "static_grid" && "hr-map-static-grid",
+        )}
+        aria-label="Bản đồ nội bộ căn hộ cho thuê tại Hà Nội"
       />
 
-      {/* Cột overlay duy nhất: Thanh công cụ (z-20) + Pill "Tìm trong khu vực này" (z-10) */}
+      {/* Cột overlay duy nhất: Thanh công cụ (z-20) + Pill "Tìm trong khu vực này" / Gợi ý phóng gần / Cảnh báo nền (z-10) */}
       <div className="pointer-events-none absolute left-14 right-3 top-3 z-[500] flex flex-col gap-2">
         {/* Thanh công cụ nội bộ: Lớp bản đồ, Khoanh vùng, Căn vừa ghim, Đồng bộ & Badge số căn */}
         <div
@@ -2124,6 +2941,7 @@ export default function SearchSplitMap({
                 setLayersMenuOpen((v) => !v);
                 setDrawMenuOpen(false);
               }}
+              aria-expanded={layersMenuOpen}
               className={cn(
                 "inline-flex h-9 items-center gap-1.5 rounded-xl border bg-white/95 px-3 text-xs font-semibold shadow-sm backdrop-blur transition-colors",
                 TOOL_FOCUS_CLASS,
@@ -2147,8 +2965,8 @@ export default function SearchSplitMap({
 
             {layersMenuOpen && (
               <div
-                style={{ maxHeight: Math.max(160, mapHeight - 80) }}
-                className="absolute left-0 top-11 w-64 max-w-[calc(100vw-80px)] overflow-y-auto overscroll-contain rounded-2xl border border-stone-200 bg-white p-3 shadow-xl"
+                style={{ maxHeight: Math.max(180, mapHeight - 80) }}
+                className="absolute left-0 top-11 w-72 max-w-[calc(100vw-80px)] overflow-y-auto overscroll-contain rounded-2xl border border-stone-200 bg-white p-3 shadow-xl"
               >
                 <div className="mb-2 flex items-center justify-between">
                   <span className="text-xs font-bold text-stone-900">
@@ -2167,50 +2985,163 @@ export default function SearchSplitMap({
                   </button>
                 </div>
 
-                <label className="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-xs font-semibold text-stone-800 hover:bg-stone-50">
-                  <span>Ranh giới quận (12 quận)</span>
-                  <input
-                    type="checkbox"
-                    checked={showDistricts}
-                    onChange={(e) => setShowDistricts(e.target.checked)}
-                    className="h-3.5 w-3.5 rounded border-stone-300 accent-[#2D4A3E]"
-                  />
+                {/* Chọn nền bản đồ 0đ */}
+                <p className="mb-1.5 px-1 text-[10.5px] font-semibold uppercase tracking-wide text-stone-500">
+                  Nền bản đồ (0đ)
+                </p>
+                <div className="mb-2 grid grid-cols-2 gap-1 rounded-xl bg-stone-100/90 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setBasemapModePref("openfreemap")}
+                    aria-pressed={basemapMode === "openfreemap"}
+                    className={cn(
+                      "rounded-lg px-2 py-1.5 text-center text-[11px] font-semibold transition-colors",
+                      TOOL_FOCUS_CLASS,
+                      basemapMode === "openfreemap"
+                        ? "bg-white text-[#1E332A] shadow-sm"
+                        : "text-stone-600 hover:text-stone-900",
+                    )}
+                  >
+                    Sáng dịu (Vector 0đ)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBasemapModePref("osm_muted")}
+                    aria-pressed={basemapMode === "osm_muted"}
+                    className={cn(
+                      "rounded-lg px-2 py-1.5 text-center text-[11px] font-semibold transition-colors",
+                      TOOL_FOCUS_CLASS,
+                      basemapMode === "osm_muted"
+                        ? "bg-white text-[#1E332A] shadow-sm"
+                        : "text-stone-600 hover:text-stone-900",
+                    )}
+                  >
+                    OSM Nhạt (Chi tiết 0đ)
+                  </button>
+                </div>
+
+                {basemapFallbackReason && activeBasemapTier !== basemapMode && (
+                  <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/90 px-2 py-1 text-[10.5px] text-amber-800">
+                    <span className="truncate">
+                      Dự phòng: <strong>{activeTierDisplayName}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleRetryBasemap}
+                      className="shrink-0 font-bold text-amber-900 underline underline-offset-2 hover:text-amber-700"
+                    >
+                      Thử lại
+                    </button>
+                  </div>
+                )}
+
+                <div className="my-2 border-t border-stone-100" />
+
+                <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-1.5 py-1.5 text-xs font-semibold text-stone-800 hover:bg-stone-50">
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      className="inline-block h-3.5 w-3.5 shrink-0 rounded-[4px] border border-[#0F766E]/60 bg-[#5EEAD4]/35"
+                    />
+                    <span className="truncate">Ranh giới quận (12 quận)</span>
+                  </span>
+                  <span className="flex shrink-0 items-center gap-1.5">
+                    {selectedDistricts.length > 0 && showDistricts && (
+                      <span className="rounded-full bg-[#F3F6F4] px-1.5 py-0.5 text-[10px] font-bold text-[#2D4A3E]">
+                        {selectedDistricts.length} lọc
+                      </span>
+                    )}
+                    <input
+                      type="checkbox"
+                      checked={showDistricts}
+                      onChange={(e) => setShowDistrictsPref(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-stone-300 accent-[#2D4A3E]"
+                    />
+                  </span>
                 </label>
 
                 <div className="my-2 border-t border-stone-100" />
-                <p className="mb-1 px-2 text-[11px] font-semibold uppercase tracking-wide text-stone-500">
-                  Địa điểm xung quanh
-                </p>
+                <div className="mb-1 flex items-center justify-between px-1">
+                  <p className="text-[10.5px] font-semibold uppercase tracking-wide text-stone-500">
+                    Tiện ích xung quanh (9 lớp)
+                  </p>
+                  {enabledPoiLayers.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearAllPoiLayers}
+                      className="text-[10.5px] font-semibold text-rose-600 hover:underline"
+                    >
+                      Tắt hết
+                    </button>
+                  )}
+                </div>
 
                 <div className="space-y-0.5">
-                  {OVERPASS_LAYERS.map((layer) => {
+                  {HANOI_POI_LAYERS.map((layer) => {
                     const checked = enabledPoiLayers.includes(layer.id);
+                    const isLayerLoading = loadingPoiLayers.includes(layer.id);
+                    const count = visiblePoiCounts[layer.id];
+                    const isGated = zoomGatedLayers.some(
+                      (g) => g.id === layer.id,
+                    );
                     return (
                       <label
                         key={layer.id}
-                        className="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-xs text-stone-700 hover:bg-stone-50"
+                        className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-1.5 py-1.5 text-xs text-stone-700 hover:bg-stone-50"
                       >
-                        <span className="flex items-center gap-2">
+                        <span className="flex min-w-0 items-center gap-2">
                           <span
                             aria-hidden="true"
-                            className="inline-block h-2.5 w-2.5 rounded-full"
-                            style={{ background: layer.color }}
-                          />
-                          {layer.label}
+                            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] border"
+                            style={{
+                              backgroundColor: layer.bgColor,
+                              borderColor: layer.borderColor,
+                              color: layer.strokeColor,
+                            }}
+                          >
+                            <svg
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2.1"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              className="h-3 w-3"
+                              dangerouslySetInnerHTML={{
+                                __html: layer.svgPaths,
+                              }}
+                            />
+                          </span>
+                          <span className="truncate font-medium">
+                            {localizePoiLayerLabel(layer, locale)}
+                          </span>
                         </span>
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => togglePoiLayer(layer.id)}
-                          className="h-3.5 w-3.5 rounded border-stone-300 accent-[#2D4A3E]"
-                        />
+                        <span className="flex shrink-0 items-center gap-1.5">
+                          {isLayerLoading ? (
+                            <Loader2 className="h-3 w-3 animate-spin text-stone-400" />
+                          ) : checked && isGated ? (
+                            <span className="rounded bg-amber-50 px-1 py-0.5 text-[9.5px] font-semibold text-amber-700 tabular-nums">
+                              z{layer.tier1MinZoom}+
+                            </span>
+                          ) : checked && typeof count === "number" ? (
+                            <span className="rounded bg-stone-100 px-1.5 py-0.5 text-[10px] font-semibold text-stone-600 tabular-nums">
+                              {count}
+                            </span>
+                          ) : null}
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => togglePoiLayer(layer.id)}
+                            className="h-3.5 w-3.5 rounded border-stone-300 accent-[#2D4A3E]"
+                          />
+                        </span>
                       </label>
                     );
                   })}
                 </div>
 
                 <p className="mt-2 border-t border-stone-100 pt-2 text-[10.5px] text-stone-500">
-                  Dữ liệu từ OpenStreetMap
+                  Dữ liệu tĩnh 0đ · OpenStreetMap &amp; geoBoundaries
                 </p>
               </div>
             )}
@@ -2368,9 +3299,9 @@ export default function SearchSplitMap({
         </div>
 
         {/* Pill nổi "Tìm trong khu vực này" hoặc "Bỏ lọc vùng" */}
-        {(showSearchInArea || boundsFilterActive) && drawMode === "none" && (
+        {((showSearchInArea && !hideSearchInAreaPill) || boundsFilterActive) && drawMode === "none" && (
           <div className="hr-map-area-pill-row pointer-events-none relative z-10 flex flex-wrap items-center justify-center gap-1.5">
-            {showSearchInArea && (
+            {showSearchInArea && !hideSearchInAreaPill && (
               <button
                 type="button"
                 onClick={searchInCurrentBounds}
@@ -2400,7 +3331,129 @@ export default function SearchSplitMap({
             )}
           </div>
         )}
+
+        {/* Gợi ý phóng gần nhẹ nhàng khi có lớp tiện ích đang chờ mức zoom cao hơn */}
+        {requiredPoiZoom !== null && drawMode === "none" && (
+          <div className="hr-map-area-pill-row pointer-events-none relative z-10 flex justify-center">
+            <button
+              type="button"
+              onClick={() => handleZoomToGatedPois(requiredPoiZoom)}
+              className={cn(
+                "pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-stone-200/90 bg-white/95 px-3 py-1 text-[11px] font-medium text-stone-700 shadow-sm backdrop-blur transition-colors hover:border-[#2D4A3E]/40 hover:bg-[#F3F6F4] hover:text-[#1E332A]",
+                TOOL_FOCUS_CLASS,
+              )}
+            >
+              <ZoomIn className="h-3.5 w-3.5 shrink-0 text-[#2D4A3E]" />
+              <span>
+                Phóng gần mức {requiredPoiZoom}+ để xem{" "}
+                <strong className="font-semibold">{zoomGatedSummary}</strong>
+              </span>
+            </button>
+          </div>
+        )}
+
+        {/* Banner dự phòng không chặn thao tác khi toàn bộ nguồn tile bị gián đoạn */}
+        {activeBasemapTier === "static_grid" && (
+          <div className="hr-map-area-pill-row pointer-events-none relative z-10 flex justify-center">
+            <div className="pointer-events-auto inline-flex items-center gap-2 rounded-full border border-amber-300 bg-amber-50/95 px-3 py-1 text-[11px] font-semibold text-amber-900 shadow-sm backdrop-blur">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+              <span>Nền bản đồ tạm gián đoạn</span>
+              <button
+                type="button"
+                onClick={handleRetryBasemap}
+                className={cn(
+                  "rounded-full bg-amber-900 px-2 py-0.5 text-[10.5px] font-bold text-white transition-colors hover:bg-amber-800",
+                  TOOL_FOCUS_CLASS,
+                )}
+              >
+                Thử lại
+              </button>
+            </div>
+          </div>
+        )}
       </div>
+
+      {/* Bảng chú thích 4 màu gọn nhẹ góc dưới bên trái (thu gọn trên mobile nhỏ) */}
+      {drawMode === "none" && (
+        <div className="pointer-events-auto absolute bottom-3 left-3 z-[450] max-w-[calc(100%-10rem)]">
+          {legendCollapsed ? (
+            <button
+              type="button"
+              onClick={() => setLegendCollapsed(false)}
+              aria-expanded={false}
+              aria-label="Mở chú thích màu nốt căn hộ"
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-full border border-stone-200/90 bg-white/95 px-2.5 py-1.5 text-[11px] font-semibold text-stone-700 shadow-sm backdrop-blur transition-colors hover:bg-stone-50",
+                TOOL_FOCUS_CLASS,
+              )}
+            >
+              <span className="inline-flex items-center gap-1" aria-hidden="true">
+                <span className="h-2.5 w-2.5 rounded-full bg-[#7C3AED]" />
+                <span className="h-2.5 w-2.5 rounded-full border-[2.5px] border-[#16A34A] bg-white" />
+                <span className="h-2.5 w-2.5 rounded-full border-[2.5px] border-[#CA8A04] bg-white" />
+                <span className="h-2.5 w-2.5 rounded-full border-[2.5px] border-[#64748B] bg-white" />
+              </span>
+              <span>Chú thích</span>
+              <ChevronUp className="h-3 w-3 text-stone-400" />
+            </button>
+          ) : (
+            <div className="rounded-xl border border-stone-200/90 bg-white/95 px-2.5 py-2 text-[11px] text-stone-700 shadow-sm backdrop-blur">
+              <div className="mb-1.5 flex items-center justify-between gap-3">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-stone-500">
+                  Chú thích
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setLegendCollapsed(true)}
+                  aria-label="Thu gọn bảng chú thích"
+                  className={cn(
+                    "rounded p-0.5 text-stone-400 transition-colors hover:bg-stone-100 hover:text-stone-700",
+                    TOOL_FOCUS_CLASS,
+                  )}
+                >
+                  <ChevronDown className="h-3 w-3" />
+                </button>
+              </div>
+              <ul className="space-y-1">
+                <li className="flex items-center gap-1.5 whitespace-nowrap">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block h-3 w-3 shrink-0 rounded-full border border-white bg-[#7C3AED] shadow-sm"
+                  />
+                  <span className="font-medium text-stone-800">
+                    Cụm / Nhiều căn
+                  </span>
+                </li>
+                <li className="flex items-center gap-1.5 whitespace-nowrap">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block h-3 w-3 shrink-0 rounded-full border-[3px] border-[#16A34A] bg-white shadow-sm"
+                  />
+                  <span className="font-medium text-stone-800">Đang trống</span>
+                </li>
+                <li className="flex items-center gap-1.5 whitespace-nowrap">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block h-3 w-3 shrink-0 rounded-full border-[3px] border-[#CA8A04] bg-white shadow-sm"
+                  />
+                  <span className="font-medium text-stone-800">
+                    Sắp trống / Cần xác nhận
+                  </span>
+                </li>
+                <li className="flex items-center gap-1.5 whitespace-nowrap">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block h-3 w-3 shrink-0 rounded-full border-[3px] border-[#64748B] bg-white shadow-sm"
+                  />
+                  <span className="font-medium text-stone-800">
+                    Đã cho thuê
+                  </span>
+                </li>
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Gợi ý ngắn khi đang ở chế độ vẽ */}
       {drawMode !== "none" && (

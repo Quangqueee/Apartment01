@@ -40,7 +40,7 @@ import { ROOM_TYPES, getApartmentCategoryMeta } from "@/lib/constants";
 import { getApartmentAvailabilityStatus } from "@/lib/apartment-availability";
 import { buildApartmentPath } from "@/lib/apartment-url";
 import { localViewingNow, validViewingPhone } from "@/lib/viewing-booking";
-import { cn } from "@/lib/utils";
+import { cn, formatCardTitleUppercase } from "@/lib/utils";
 import { trackEvent } from "@/lib/analytics";
 import { getAttributionPayload } from "@/lib/attribution";
 import {
@@ -132,8 +132,9 @@ function ProposalApartmentCard({
   const [feesExpanded, setFeesExpanded] = useState(false);
   const touchStartXRef = useRef<number | null>(null);
   const copy = COMPARISON_COPY[locale];
-  const displayTitle =
-    locale === "en" && apt.en?.title ? apt.en.title : apt.title;
+  const displayTitle = formatCardTitleUppercase(
+    locale === "en" && apt.en?.title ? apt.en.title : apt.title,
+  );
   const feeSummary = buildPublicFeeSummary(apt, locale, currency);
   const images = apt.imageUrls?.length ? apt.imageUrls : [];
   const availability = getApartmentAvailabilityStatus({
@@ -299,7 +300,10 @@ function ProposalApartmentCard({
                 <Maximize2 className="h-3 w-3" /> {apt.area}m²
               </span>
             </div>
-            <h2 className="line-clamp-1 text-base font-bold text-stone-900">
+            <h2
+              title={displayTitle}
+              className="line-clamp-1 text-[15px] font-bold uppercase leading-[1.4] tracking-[0.005em] text-stone-900"
+            >
               {displayTitle}
             </h2>
             <p className="inline-flex items-center gap-1 text-xs text-stone-500 line-clamp-1">

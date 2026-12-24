@@ -14,7 +14,7 @@ import {
 } from "firebase/firestore";
 import { deleteObject, ref as storageRef } from "firebase/storage";
 import { auth, db, storage } from "@/firebase";
-import { toApartment } from "@/lib/apartment-mapper";
+import { toApartment } from "@/lib/apartment-doc-mapper";
 import {
   maskPublicAddressInMultilineText,
   mergeApartmentPrivateDocs,

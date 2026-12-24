@@ -22,6 +22,7 @@ import {
   parsePriceRange,
   PRICE_FILTER_MIN,
 } from "@/lib/price-range";
+import { useSearchDraft } from "@/components/search-draft-context";
 
 type SearchTag = {
   id: string;
@@ -81,6 +82,7 @@ export default function SearchFilterTags({
   initialQueryString?: string;
 } = {}) {
   const router = useRouter();
+  const sharedDraft = useSearchDraft();
   const { locale, currency } = useLocaleCurrency();
   const isEn = locale === "en";
   const searchParams = useMemo(
@@ -180,6 +182,18 @@ export default function SearchFilterTags({
 
   const applyParams = (updater: (params: URLSearchParams) => void) => {
     const params = new URLSearchParams(searchParams.toString());
+    if (sharedDraft) {
+      if (sharedDraft.activeSort && sharedDraft.activeSort !== "newest") {
+        params.set("sort", sharedDraft.activeSort);
+      } else {
+        params.delete("sort");
+      }
+      if (sharedDraft.activeView !== "grid") {
+        params.set("view", sharedDraft.activeView);
+      } else {
+        params.delete("view");
+      }
+    }
     updater(params);
     params.delete("page");
     params.delete("cursor");
