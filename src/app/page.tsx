@@ -26,8 +26,8 @@ import DesktopScrollTop from "@/components/desktop-scroll-top";
 import { JsonLd } from "@/components/json-ld";
 import { buildHomeFaqJsonLd } from "@/lib/structured-data";
 
-/** ISR 120s — literal bắt buộc cho Next.js segment config. Write paths bust cache tức thì qua tag apartments. */
-export const revalidate = 120;
+/** ISR 600s — literal bắt buộc cho Next.js segment config. Write paths bust cache tức thì qua tag apartments. */
+export const revalidate = 600;
 
 const FALLBACK_DISTRICTS = HOME_INNER_DISTRICTS.map((name) => ({
   name,

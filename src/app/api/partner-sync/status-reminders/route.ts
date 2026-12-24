@@ -195,6 +195,14 @@ function describeActionForBell(
 }
 
 export async function POST(request: NextRequest) {
+  const response = await handlePOST(request);
+  if (response?.headers && typeof response.headers.set === "function") {
+    response.headers.set("Cache-Control", "private, no-store");
+  }
+  return response;
+}
+
+async function handlePOST(request: NextRequest) {
   try {
     const rawBody = await request.text();
     const config = getPartnerSyncConfig();

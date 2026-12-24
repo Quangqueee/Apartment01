@@ -2,12 +2,19 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
 import {
+  loadPublicApartmentsIndex,
+  patchCachedApartmentsByIdsFromFirestore,
+  syncApartmentsIndexNow,
+} from "@/lib/apartment-snapshot";
+import {
   VALID_REVALIDATE_SCOPES,
   type RevalidateScope,
 } from "@/lib/apartment-cache-tag";
 import { authErrorResponse, requireAdmin } from "@/lib/server-auth";
 
 export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" } as const;
 
 function safeSecretEqual(
   candidate: string | null | undefined,
@@ -38,10 +45,16 @@ export async function POST(request: Request) {
       } catch (error) {
         const authErr = authErrorResponse(error);
         if (authErr) return authErr;
-        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+        return NextResponse.json(
+          { error: "Unauthorized" },
+          { status: 401, headers: NO_STORE_HEADERS },
+        );
       }
     } else {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      return NextResponse.json(
+        { error: "Unauthorized" },
+        { status: 401, headers: NO_STORE_HEADERS },
+      );
     }
   }
 
@@ -88,25 +101,70 @@ export async function POST(request: Request) {
   }
 
   try {
-    await revalidateApartmentListings(apartmentIds, {
-      skipRemote: true,
-      scope,
-      force,
-      districts,
-    });
-    return NextResponse.json({
-      revalidated: true,
-      scope,
-      force,
-      apartmentId: apartmentIds.length === 1 ? apartmentIds[0] : null,
-      apartmentIds,
-      districts: districts ?? null,
-    });
+    let ramPatched = false;
+    if (
+      apartmentIds.length > 0 &&
+      scope !== "short_term" &&
+      scope !== "pii_only"
+    ) {
+      await patchCachedApartmentsByIdsFromFirestore(
+        apartmentIds,
+        "api_revalidate",
+      );
+      ramPatched = true;
+    }
+
+    if (apartmentIds.length === 0 && scope === "full_manual") {
+      await revalidateApartmentListings(apartmentIds, {
+        skipRemote: true,
+        scope,
+        force,
+        districts,
+      });
+      await loadPublicApartmentsIndex({
+        forceRebuild: true,
+        reason: "api_revalidate_full_manual",
+      });
+      await syncApartmentsIndexNow({ rebuildFromFirestore: false });
+    } else if (apartmentIds.length === 0 && scope === "public_listing") {
+      await loadPublicApartmentsIndex({
+        forceRebuild: true,
+        reason: "api_revalidate_public_listing",
+      });
+      await syncApartmentsIndexNow({ rebuildFromFirestore: false });
+      await revalidateApartmentListings(apartmentIds, {
+        skipRemote: true,
+        scope,
+        force,
+        districts,
+        ramPatched: true,
+      });
+    } else {
+      await revalidateApartmentListings(apartmentIds, {
+        skipRemote: true,
+        scope,
+        force,
+        districts,
+        ramPatched,
+      });
+    }
+
+    return NextResponse.json(
+      {
+        revalidated: true,
+        scope,
+        force,
+        apartmentId: apartmentIds.length === 1 ? apartmentIds[0] : null,
+        apartmentIds,
+        districts: districts ?? null,
+      },
+      { headers: NO_STORE_HEADERS },
+    );
   } catch (error) {
     console.error("revalidate API:", error);
     return NextResponse.json(
       { error: "Không thể làm mới cache." },
-      { status: 500 },
+      { status: 500, headers: NO_STORE_HEADERS },
     );
   }
 }

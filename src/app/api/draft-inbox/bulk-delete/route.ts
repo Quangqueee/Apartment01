@@ -17,6 +17,14 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
+  const response = await handlePOST(request);
+  if (response?.headers && typeof response.headers.set === "function") {
+    response.headers.set("Cache-Control", "private, no-store");
+  }
+  return response;
+}
+
+async function handlePOST(request: NextRequest) {
   try {
     const auth = await requireDraftAdmin(request);
     if ("error" in auth) return auth.error;

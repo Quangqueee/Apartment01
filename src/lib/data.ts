@@ -43,12 +43,15 @@ import {
 import {
   applyOverlayToMapPins,
   applyOverlayToRecord,
-  BASE_SNAPSHOT_TTL_MS,
   getApartmentSnapshotGeneration,
   getOverlayVersion,
+  getPublicIndexGeneration,
+  getPublicIndexVersion,
   getRuntimeOverlaySnapshot,
   loadApartmentBaseSnapshotSingleflight,
-  sanitizePublicApartmentFromRecord,
+  loadPublicApartmentsIndex,
+  PUBLIC_INDEX_TTL_MS,
+  type PublicApartmentIndexItem,
 } from "./apartment-snapshot";
 import { LISTING_REVALIDATE } from "./cache-policy";
 import { mergeFavoriteIds, normalizeFavoriteIds } from "./favorites";
@@ -203,19 +206,86 @@ function sortApartmentsSchwartzian(
   return out;
 }
 
-const PUBLIC_SEARCH_POOL_TTL_MS = BASE_SNAPSHOT_TTL_MS; // 30 phút
+const PUBLIC_SEARCH_POOL_TTL_MS = PUBLIC_INDEX_TTL_MS; // 24 giờ
 // SINGLE-INSTANCE ONLY (maxInstances: 1)
 const globalSearchPoolStore = globalThis as typeof globalThis & {
   __hrPublicSearchPool?: {
     fetchedAt: number;
-    snapshotFetchedAt: number;
-    overlayVersion: number;
+    indexGeneratedAt: number;
+    indexVersion: number;
     items: PublicSearchPoolEntry[];
     sortedByKey?: Partial<
       Record<PublicPoolSortKey, { dayStartMs: number; items: Apartment[] }>
     >;
   } | null;
 };
+
+function indexItemToPublicSearchEntry(
+  item: PublicApartmentIndexItem,
+): PublicSearchPoolEntry {
+  const hasViAi = Boolean(item.aiSeoTitle || item.aiHighlights?.length);
+  const hasEnAi = Boolean(item.aiEnSeoTitle || item.aiEnHighlights?.length);
+  const aiContent =
+    hasViAi || hasEnAi
+      ? {
+          ...(item.aiSeoTitle ? { seoTitle: item.aiSeoTitle } : {}),
+          ...(item.aiHighlights?.length
+            ? { highlights: item.aiHighlights }
+            : {}),
+          ...(hasEnAi
+            ? {
+                en: {
+                  ...(item.aiEnSeoTitle
+                    ? { seoTitle: item.aiEnSeoTitle }
+                    : {}),
+                  ...(item.aiEnHighlights?.length
+                    ? { highlights: item.aiEnHighlights }
+                    : {}),
+                },
+              }
+            : {}),
+        }
+      : null;
+
+  const apt: Apartment = {
+    id: item.id,
+    publicNumber: item.publicNumber,
+    title: item.title,
+    category: item.category,
+    roomType: item.roomType,
+    district: item.district,
+    area: item.area,
+    price: item.price,
+    status: item.status,
+    submissionStatus: item.submissionStatus,
+    tags: item.tags,
+    imageUrls: item.imageUrls,
+    ...(item.deposit ? { deposit: item.deposit } : {}),
+    ...(item.minimumLease ? { minimumLease: item.minimumLease } : {}),
+    ...(item.availabilityCheckedAt
+      ? { availabilityCheckedAt: item.availabilityCheckedAt }
+      : {}),
+    ...(item.expectedAvailableDate
+      ? { expectedAvailableDate: item.expectedAvailableDate }
+      : {}),
+    ...(item.manualUnconfirmed ? { manualUnconfirmed: true } : {}),
+    isFeatured: item.isFeatured,
+    details: item.searchableDetails || "",
+    aiContent,
+    createdAt: { seconds: item.createdAtSec, nanoseconds: 0 },
+    updatedAt: { seconds: item.updatedAtSec, nanoseconds: 0 },
+    sourceCode: "",
+    address: "",
+    landlordPhoneNumber: "",
+  };
+
+  return {
+    apt,
+    rawTitle: item.title,
+    address: item.displayAddress,
+    sourceCode: "",
+  };
+}
 
 async function getSortedPublicApartmentsFromPool(
   sortKey: PublicPoolSortKey,
@@ -251,45 +321,30 @@ async function getSortedPublicApartmentsFromPool(
   );
 }
 
-// Cache danh sách tìm kiếm trên RAM server (30 phút, dùng chung Base Snapshot + Overlay an toàn):
-// đối chiếu ngầm với rawTitle + address thật giống Admin (hỗ trợ địa chỉ "/" như 285/53/19 Đội Cấn)
-// nhưng `entry.apt` chỉ chứa bản public sạch (không lộ PII/SĐT chủ nhà).
+// Cache danh sách tìm kiếm trên RAM server (24 giờ, dẫn xuất hoàn toàn từ Public Index Snapshot, 0 PII, 0 reads khi Cold Start).
 async function getCachedPublicSearchPool(): Promise<PublicSearchPoolEntry[]> {
-  const snapshot = await loadApartmentBaseSnapshotSingleflight({
+  const genBefore = getPublicIndexGeneration();
+  const index = await loadPublicApartmentsIndex({
     reason: "public_search_pool",
   });
-  const overlayVersion = getOverlayVersion();
+  const indexVersion = getPublicIndexVersion();
   const cached = globalSearchPoolStore.__hrPublicSearchPool;
   if (
     cached &&
-    cached.snapshotFetchedAt === snapshot.fetchedAt &&
-    cached.overlayVersion === overlayVersion &&
+    cached.indexGeneratedAt === index.generatedAt &&
+    cached.indexVersion === indexVersion &&
     Date.now() - cached.fetchedAt < PUBLIC_SEARCH_POOL_TTL_MS
   ) {
     return cached.items;
   }
 
-  const overlayMap = getRuntimeOverlaySnapshot();
-  const items: PublicSearchPoolEntry[] = [];
-  for (const record of snapshot.items) {
-    const resolved = applyOverlayToRecord(record, overlayMap.get(record.id), {
-      forPublic: true,
-    });
-    if (!resolved) continue;
-    items.push({
-      apt: sanitizePublicApartmentFromRecord(resolved.apt),
-      rawTitle: resolved.rawTitle,
-      address: resolved.address,
-      sourceCode: resolved.sourceCode,
-      commission: resolved.commission,
-    });
-  }
+  const items = index.items.map(indexItemToPublicSearchEntry);
 
-  if (snapshot.generation === getApartmentSnapshotGeneration()) {
+  if (genBefore === getPublicIndexGeneration()) {
     globalSearchPoolStore.__hrPublicSearchPool = {
       fetchedAt: Date.now(),
-      snapshotFetchedAt: snapshot.fetchedAt,
-      overlayVersion,
+      indexGeneratedAt: index.generatedAt,
+      indexVersion,
       items,
     };
   }
@@ -456,31 +511,91 @@ export async function getApartments(
   const numericCode = /^(?:HR[- ]?|#)?0*(\d{1,12})$/i.exec(trimmedQuery)?.[1];
   const isExplicitPublicCode = /^(?:HR[- ]?|#)\d{1,12}$/i.test(trimmedQuery);
   if (numericCode && isExplicitPublicCode) {
+    const targetNum = Number(numericCode);
     try {
-      const matches = await adminDb.collection("apartments").where("publicNumber", "==", Number(numericCode)).limit(2).get();
-      if (matches.size === 1 && matches.docs[0].data().submissionStatus === "published") {
-        const found = await getDoc(doc(firestore, "apartments", matches.docs[0].id));
-        if (found.exists()) {
-          const apartment = toApartment(found);
-          const match = matchesAllFiltersInMemory(apartment);
-          return { apartments: match && page <= 1 ? [apartment] : [], totalResults: match ? 1 : 0, nextCursor: null };
-        }
+      const pool = await getCachedPublicSearchPool();
+      const matchedEntry = pool.find(
+        (entry) => entry.apt.publicNumber === targetNum,
+      );
+      if (matchedEntry) {
+        const match = matchesAllFiltersInMemory(matchedEntry.apt);
+        return {
+          apartments: match && page <= 1 ? [matchedEntry.apt] : [],
+          totalResults: match ? 1 : 0,
+          nextCursor: null,
+        };
       }
-    } catch (error) { console.error("Public apartment number lookup failed:", error); }
-    return { apartments: [], totalResults: 0, nextCursor: null };
+      return { apartments: [], totalResults: 0, nextCursor: null };
+    } catch (poolError) {
+      console.error(
+        "Public apartment number pool lookup failed, falling back to Firestore:",
+        poolError,
+      );
+      try {
+        const matches = await adminDb
+          .collection("apartments")
+          .where("publicNumber", "==", targetNum)
+          .limit(2)
+          .get();
+        if (
+          matches.size === 1 &&
+          matches.docs[0].data().submissionStatus === "published"
+        ) {
+          const found = await getDoc(
+            doc(firestore, "apartments", matches.docs[0].id),
+          );
+          if (found.exists()) {
+            const apartment = toApartment(found);
+            const match = matchesAllFiltersInMemory(apartment);
+            return {
+              apartments: match && page <= 1 ? [apartment] : [],
+              totalResults: match ? 1 : 0,
+              nextCursor: null,
+            };
+          }
+        }
+      } catch (error) {
+        console.error("Public apartment number lookup failed:", error);
+      }
+      return { apartments: [], totalResults: 0, nextCursor: null };
+    }
   }
 
   const publicCodeId = /^HR-([A-Za-z0-9_-]{1,128})$/i.exec(trimmedQuery)?.[1];
   if (publicCodeId) {
     try {
-      const found = await getDoc(doc(firestore, "apartments", publicCodeId));
-      if (found.exists() && found.data().submissionStatus === "published") {
-        const apartment = toApartment(found);
-        const matches = matchesAllFiltersInMemory(apartment);
-        return { apartments: matches && page <= 1 ? [apartment] : [], totalResults: matches ? 1 : 0, nextCursor: null };
+      const pool = await getCachedPublicSearchPool();
+      const matchedEntry = pool.find((entry) => entry.apt.id === publicCodeId);
+      if (matchedEntry) {
+        const matches = matchesAllFiltersInMemory(matchedEntry.apt);
+        return {
+          apartments: matches && page <= 1 ? [matchedEntry.apt] : [],
+          totalResults: matches ? 1 : 0,
+          nextCursor: null,
+        };
       }
-    } catch (error) { console.error("Public listing code lookup failed:", error); }
-    return { apartments: [], totalResults: 0, nextCursor: null };
+      return { apartments: [], totalResults: 0, nextCursor: null };
+    } catch (poolError) {
+      console.error(
+        "Public listing code pool lookup failed, falling back to Firestore:",
+        poolError,
+      );
+      try {
+        const found = await getDoc(doc(firestore, "apartments", publicCodeId));
+        if (found.exists() && found.data().submissionStatus === "published") {
+          const apartment = toApartment(found);
+          const matches = matchesAllFiltersInMemory(apartment);
+          return {
+            apartments: matches && page <= 1 ? [apartment] : [],
+            totalResults: matches ? 1 : 0,
+            nextCursor: null,
+          };
+        }
+      } catch (error) {
+        console.error("Public listing code lookup failed:", error);
+      }
+      return { apartments: [], totalResults: 0, nextCursor: null };
+    }
   }
 
   const searchPlan = searchQuery?.trim()
@@ -1465,7 +1580,24 @@ export async function getInternalMapPins(
     tags,
   } = options;
 
-  const pool = await getCachedPublicSearchPool();
+  const snapshot = await loadApartmentBaseSnapshotSingleflight({
+    reason: "internal_map_pins_query",
+  });
+  const overlayMap = getRuntimeOverlaySnapshot();
+  const pool: PublicSearchPoolEntry[] = [];
+  for (const record of snapshot.items) {
+    const resolved = applyOverlayToRecord(record, overlayMap.get(record.id), {
+      forPublic: true,
+    });
+    if (!resolved) continue;
+    pool.push({
+      apt: resolved.apt,
+      rawTitle: resolved.rawTitle,
+      address: resolved.address,
+      sourceCode: resolved.sourceCode,
+      commission: resolved.commission,
+    });
+  }
   const nowMs = Date.now();
 
   const districtArray = parseDistrictParam([
@@ -1603,7 +1735,7 @@ export async function getInternalMapPins(
   return { pins, totalWithCoords: pins.length };
 }
 
-const INTERNAL_MAP_PINS_REVALIDATE = 3600; // 60 phút
+const INTERNAL_MAP_PINS_REVALIDATE = 43200; // 12 giờ
 const INTERNAL_MAP_PINS_RAM_TTL_MS = INTERNAL_MAP_PINS_REVALIDATE * 1000;
 const UNSTABLE_CACHE_SAFE_MAX_BYTES = 1_800_000; // dưới ngưỡng 2MB của Next.js Data Cache
 

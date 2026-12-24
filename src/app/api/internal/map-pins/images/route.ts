@@ -2,8 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import {
   applyOverlayToRecord,
+  BASE_SNAPSHOT_TTL_MS,
+  type BaseSnapshotData,
+  getPublicApartmentIndexByIdMap,
   getRuntimeOverlaySnapshot,
   loadApartmentBaseSnapshotSingleflight,
+  loadPublicApartmentsIndex,
 } from "@/lib/apartment-snapshot";
 import { canAccessInternalMap } from "@/lib/rbac";
 import {
@@ -15,14 +19,20 @@ import {
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const NO_STORE_HEADERS = {
+  "Cache-Control": "private, no-store",
+  Vary: "Authorization",
+} as const;
+
 const requestSchema = z.object({
   ids: z.array(z.string().trim().min(1).max(160)).min(1).max(30),
 });
 
 /**
  * Trả danh sách URL ảnh cho tối đa 30 căn hộ đang hiển thị trong Split View.
- * Đọc hoàn toàn từ Base Snapshot + Runtime Overlay trong RAM server (0 lượt đọc Firestore)
- * và không trả bất kỳ trường PII nào.
+ * Đọc hoàn toàn từ RAM (Public Index Snapshot + Runtime Overlay, và dùng thêm
+ * `__hrBaseSnapshot` nếu đã warm sẵn trong RAM để lấy đủ > 8 ảnh),
+ * tuyệt đối không gọi Firestore reads khi pan/zoom.
  */
 export async function POST(request: NextRequest) {
   try {
@@ -37,45 +47,74 @@ export async function POST(request: NextRequest) {
     const parsed = requestSchema.parse(await request.json());
     const uniqueIds = Array.from(new Set(parsed.ids));
 
-    const snapshot = await loadApartmentBaseSnapshotSingleflight({
+    const index = await loadPublicApartmentsIndex({
       reason: "internal_map_pin_images",
     });
+    const cachedMap = getPublicApartmentIndexByIdMap();
+    const byId =
+      cachedMap ?? new Map(index.items.map((item) => [item.id, item]));
     const overlayMap = getRuntimeOverlaySnapshot();
 
+    const warmBase = (
+      globalThis as typeof globalThis & {
+        __hrBaseSnapshot?: BaseSnapshotData | null;
+      }
+    ).__hrBaseSnapshot;
+    const baseSnapshot =
+      warmBase && Date.now() - warmBase.fetchedAt < BASE_SNAPSHOT_TTL_MS
+        ? await loadApartmentBaseSnapshotSingleflight({
+            reason: "internal_map_pin_images",
+          })
+        : null;
+
     const imagesById: Record<string, string[]> = {};
+
     for (const id of uniqueIds) {
-      const record = snapshot.byId.get(id);
-      if (!record) {
+      const ov = overlayMap.get(id);
+      if (baseSnapshot) {
+        const baseRec = baseSnapshot.byId.get(id);
+        if (baseRec) {
+          const resolved = applyOverlayToRecord(baseRec, ov, {
+            forPublic: true,
+          });
+          imagesById[id] = resolved
+            ? resolved.apt.imageUrls.filter(
+                (u): u is string => typeof u === "string" && u.trim().length > 0,
+              )
+            : [];
+          continue;
+        }
+      }
+
+      if (ov?.deleted) {
         imagesById[id] = [];
         continue;
       }
-      const resolved = applyOverlayToRecord(record, overlayMap.get(id), {
-        forPublic: false,
-      });
+      const subStatus = ov?.aptPatch?.submissionStatus;
+      const status = ov?.aptPatch?.status;
       if (
-        !resolved ||
-        !resolved.isPublished ||
-        String(resolved.apt.status ?? "") === "hidden"
+        (subStatus !== undefined && String(subStatus) !== "published") ||
+        String(status ?? "") === "hidden"
       ) {
         imagesById[id] = [];
         continue;
       }
-      const raw = resolved.apt.imageUrls;
-      imagesById[id] = Array.isArray(raw)
-        ? raw.filter(
-            (u): u is string => typeof u === "string" && u.trim().length > 0,
-          )
-        : [];
+      if (Array.isArray(ov?.aptPatch?.imageUrls)) {
+        imagesById[id] = ov.aptPatch.imageUrls.filter(
+          (u): u is string => typeof u === "string" && u.trim().length > 0,
+        );
+        continue;
+      }
+
+      const item = byId.get(id);
+      imagesById[id] = item ? item.imageUrls : [];
     }
 
     return NextResponse.json(
       { ok: true, imagesById },
       {
         status: 200,
-        headers: {
-          "Cache-Control": "private, max-age=300",
-          Vary: "Authorization",
-        },
+        headers: NO_STORE_HEADERS,
       },
     );
   } catch (error) {
@@ -84,13 +123,13 @@ export async function POST(request: NextRequest) {
     if (error instanceof z.ZodError) {
       return NextResponse.json(
         { error: error.issues[0]?.message || "Danh sách ID không hợp lệ." },
-        { status: 400 },
+        { status: 400, headers: NO_STORE_HEADERS },
       );
     }
     console.error("POST /api/internal/map-pins/images error:", error);
     return NextResponse.json(
       { error: "Không thể tải danh sách ảnh căn hộ." },
-      { status: 500 },
+      { status: 500, headers: NO_STORE_HEADERS },
     );
   }
 }

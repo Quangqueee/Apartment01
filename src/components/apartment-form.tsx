@@ -419,6 +419,7 @@ const uploadBlobWithRetry = async (blob: Blob, path: string): Promise<string> =>
       const storageRef = ref(storage, path);
       await uploadBytes(storageRef, blob, {
         contentType: blob.type || "image/jpeg",
+        cacheControl: "public, max-age=31536000, immutable",
       });
       return await getDownloadURL(storageRef);
     } catch (error) {

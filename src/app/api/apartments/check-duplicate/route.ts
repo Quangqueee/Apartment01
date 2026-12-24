@@ -33,6 +33,14 @@ const checkSchema = z.object({
 });
 
 export async function POST(request: NextRequest) {
+  const response = await handlePOST(request);
+  if (response?.headers && typeof response.headers.set === "function") {
+    response.headers.set("Cache-Control", "private, no-store");
+  }
+  return response;
+}
+
+async function handlePOST(request: NextRequest) {
   try {
     const actor = await requireActor(request);
 

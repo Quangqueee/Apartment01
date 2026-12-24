@@ -21,6 +21,17 @@ export async function POST(
   request: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
+  const response = await handlePOST(request, context);
+  if (response?.headers && typeof response.headers.set === "function") {
+    response.headers.set("Cache-Control", "private, no-store");
+  }
+  return response;
+}
+
+async function handlePOST(
+  request: NextRequest,
+  context: { params: Promise<{ id: string }> },
+) {
   try {
     const auth = await requireAdmin(
       request,

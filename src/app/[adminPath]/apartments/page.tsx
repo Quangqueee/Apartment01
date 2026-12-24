@@ -31,6 +31,7 @@ import {
   type AdminDataToolTab,
 } from "@/components/admin/admin-data-tools-modal";
 import { BatchSeoModal } from "@/components/admin/batch-seo-modal";
+import { SyncIndexButton } from "@/components/admin/sync-index-button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -1183,6 +1184,9 @@ export default function ApartmentsPage() {
             )}
             Làm mới cache
           </Button>
+          {isAdminOrDirector && (
+            <SyncIndexButton className="h-10 px-3 text-sm" />
+          )}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="outline" className="text-gray-700 border-gray-200">
@@ -2306,10 +2310,6 @@ export default function ApartmentsPage() {
       <BatchSeoModal
         open={batchSeoOpen}
         onOpenChange={setBatchSeoOpen}
-        onCompleted={async () => {
-          await revalidateCacheWithAuth();
-          await refetchCurrent();
-        }}
       />
 
       <Dialog open={syncDialogOpen} onOpenChange={setSyncDialogOpen}>

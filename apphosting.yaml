@@ -3,7 +3,11 @@
 # Đồng bộ tự động giá trị NEXT_PUBLIC_* và đẩy secrets lên Secret Manager bằng: npm run env:sync
 
 runConfig:
+  minInstances: 0
   maxInstances: 1
+  concurrency: 80
+  cpu: 1
+  memoryMiB: 512
 
 env:
   # ============================================================================

@@ -34,14 +34,30 @@ export default function robots(): MetadataRoute.Robots {
     "Amazonbot",
     "CCBot",
     "meta-externalagent",
-    "Bytespider",
     "DuckAssistBot",
     "MistralAI-User",
     "YouBot",
   ];
 
+  const blockedScraperAgents = [
+    "Bytespider",
+    "AhrefsBot",
+    "SemrushBot",
+    "MJ12bot",
+  ];
+
   return {
     rules: [
+      {
+        userAgent: "Googlebot",
+        allow: ["/", SITE_PATHS.llms, SITE_PATHS.llmsFull],
+        disallow: disallowRoutes,
+      },
+      {
+        userAgent: "Bingbot",
+        allow: ["/", SITE_PATHS.llms, SITE_PATHS.llmsFull],
+        disallow: disallowRoutes,
+      },
       {
         userAgent: "*",
         allow: ["/", SITE_PATHS.llms, SITE_PATHS.llmsFull],
@@ -51,6 +67,10 @@ export default function robots(): MetadataRoute.Robots {
         userAgent: aiUserAgents,
         allow: ["/", SITE_PATHS.llms, SITE_PATHS.llmsFull],
         disallow: disallowRoutes,
+      },
+      {
+        userAgent: blockedScraperAgents,
+        disallow: ["/", ...disallowRoutes],
       },
     ],
     sitemap: `${SITE.url}/sitemap.xml`,

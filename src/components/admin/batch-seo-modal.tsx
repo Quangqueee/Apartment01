@@ -20,19 +20,49 @@ import {
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { auth } from "@/firebase";
-import { generateSummariesBatchAction } from "@/app/actions";
 import type { SeoLanguageMode } from "@/ai/flows/generate-listing-summary";
-import {
-  applyAiMigrationBatchClient,
-  listSeoAuditApartmentsClient,
-  type SeoAuditApartmentEntry,
-} from "@/lib/apartments-write-client";
 import { cn } from "@/lib/utils";
 
 interface BatchSeoModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onCompleted: () => Promise<void> | void;
+  onCompleted?: () => Promise<void> | void;
+}
+
+interface SeoAuditItem {
+  id: string;
+  publicNumber: number | null;
+  missingVi: boolean;
+  missingEn: boolean;
+  missingBoth: boolean;
+  hasLegacyRoot: boolean;
+}
+
+interface SeoAuditResponse {
+  total?: number;
+  counts?: {
+    missingVi: number;
+    missingEn: number;
+    missingBoth: number;
+    legacy: number;
+  };
+  items?: SeoAuditItem[];
+  error?: string;
+}
+
+interface SeoBatchResponse {
+  ok?: boolean;
+  succeededIds?: string[];
+  failedIds?: string[];
+  errors?: Record<string, string>;
+  resultsSummary?: Array<{
+    id: string;
+    hasSeoVi: boolean;
+    hasSeoEn: boolean;
+    hasLegacyRoot: boolean;
+    migratedLegacyZeroToken?: boolean;
+  }>;
+  error?: string;
 }
 
 const LIMIT_OPTIONS = [10, 30, 50, 0] as const; // 0 = all
@@ -45,7 +75,7 @@ function sleep(ms: number) {
 export function BatchSeoModal({
   open,
   onOpenChange,
-  onCompleted,
+  onCompleted: _onCompleted,
 }: BatchSeoModalProps) {
   const { toast } = useToast();
   const stopRef = useRef(false);
@@ -53,7 +83,7 @@ export function BatchSeoModal({
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState("");
   const [total, setTotal] = useState(0);
-  const [items, setItems] = useState<SeoAuditApartmentEntry[]>([]);
+  const [items, setItems] = useState<SeoAuditItem[]>([]);
   const [counts, setCounts] = useState({
     missingVi: 0,
     missingEn: 0,
@@ -76,18 +106,50 @@ export function BatchSeoModal({
   const runScan = useCallback(async () => {
     setScanning(true);
     setScanError("");
-    const res = await listSeoAuditApartmentsClient();
-    if ("error" in res) {
-      setScanError(res.error);
+    try {
+      const idToken = await auth.currentUser?.getIdToken();
+      if (!idToken) {
+        setScanError("Phiên đăng nhập hết hạn. Vui lòng đăng nhập lại.");
+        setItems([]);
+        setTotal(0);
+        setCounts({ missingVi: 0, missingEn: 0, missingBoth: 0, legacy: 0 });
+        return;
+      }
+
+      const res = await fetch("/api/admin/seo-audit", {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+        },
+        cache: "no-store",
+      });
+      const data = (await res.json().catch(() => ({}))) as SeoAuditResponse;
+      if (!res.ok) {
+        setScanError(data.error || "Không thể quét danh sách căn hộ thiếu SEO.");
+        setItems([]);
+        setTotal(0);
+        setCounts({ missingVi: 0, missingEn: 0, missingBoth: 0, legacy: 0 });
+        return;
+      }
+
+      setTotal(typeof data.total === "number" ? data.total : 0);
+      setItems(Array.isArray(data.items) ? data.items : []);
+      setCounts(
+        data.counts ?? {
+          missingVi: 0,
+          missingEn: 0,
+          missingBoth: 0,
+          legacy: 0,
+        },
+      );
+    } catch {
+      setScanError("Không thể kết nối máy chủ để quét SEO.");
       setItems([]);
       setTotal(0);
       setCounts({ missingVi: 0, missingEn: 0, missingBoth: 0, legacy: 0 });
-    } else {
-      setTotal(res.total);
-      setItems(res.items);
-      setCounts(res.counts);
+    } finally {
+      setScanning(false);
     }
-    setScanning(false);
   }, []);
 
   useEffect(() => {
@@ -121,6 +183,8 @@ export function BatchSeoModal({
   const handleStart = async () => {
     if (running || plannedTargets.length === 0) return;
 
+    const targetIds = plannedTargets.map((item) => item.id);
+
     stopRef.current = false;
     setRunning(true);
     setFinished(false);
@@ -128,88 +192,31 @@ export function BatchSeoModal({
     setProcessed(0);
     setSucceeded(0);
     setFailed(0);
-    setTargetTotal(plannedTargets.length);
+    setTargetTotal(targetIds.length);
 
     let localProcessed = 0;
     let localSucceeded = 0;
     let localFailed = 0;
 
     try {
-      // 1. If vi_only, migrate legacy root fields first (0 AI tokens)
-      const legacyItems =
-        mode === "vi_only"
-          ? plannedTargets.filter(
-              (item) =>
-                item.hasLegacyRoot &&
-                Boolean(
-                  item.aptData.listingSummary ||
-                    item.aptData.seoTitle ||
-                    item.aptData.seoDescription,
-                ),
-            )
-          : [];
-      const legacyIds = new Set(legacyItems.map((i) => i.id));
-      const aiItems =
-        mode === "vi_only"
-          ? plannedTargets.filter((item) => !legacyIds.has(item.id))
-          : plannedTargets;
-
-      if (legacyItems.length > 0 && !stopRef.current) {
-        setStatusLabel(
-          `Đang chuyển ${legacyItems.length} căn dữ liệu cũ (0 token)...`,
-        );
-        const writeRes = await applyAiMigrationBatchClient(
-          legacyItems.map((item) => {
-            const d = item.aptData;
-            const parsedHighlights: string[] = Array.isArray(d.highlights)
-              ? d.highlights.filter((h): h is string => typeof h === "string")
-              : typeof d.highlights === "string"
-                ? d.highlights.split("\n").filter((h) => h.trim())
-                : [];
-            return {
-              apartmentId: item.id,
-              aiContent: {
-                seoTitle:
-                  (typeof d.seoTitle === "string" ? d.seoTitle : "") ||
-                  d.title,
-                seoDescription:
-                  typeof d.seoDescription === "string" ? d.seoDescription : "",
-                description:
-                  typeof d.listingSummary === "string" ? d.listingSummary : "",
-                highlights: parsedHighlights,
-              },
-              clearLegacyRoot: true,
-            };
-          }),
-        );
-        if ("error" in writeRes) {
-          localFailed += legacyItems.length;
-        } else {
-          localSucceeded += legacyItems.length;
-        }
-        localProcessed += legacyItems.length;
-        setProcessed(localProcessed);
-        setSucceeded(localSucceeded);
-        setFailed(localFailed);
-      }
-
-      // 2. Run small batches safely for free-tier rate limits
       const batchSize = mode === "both" ? 2 : 4;
-      for (let i = 0; i < aiItems.length; i += batchSize) {
+      const totalBatches = Math.ceil(targetIds.length / batchSize);
+
+      for (let i = 0; i < targetIds.length; i += batchSize) {
         if (stopRef.current) {
           setStopped(true);
           break;
         }
 
-        const batch = aiItems.slice(i, i + batchSize);
+        const batchIds = targetIds.slice(i, i + batchSize);
         setStatusLabel(
-          `Đang xử lý lô ${Math.floor(i / batchSize) + 1}/${Math.ceil(aiItems.length / batchSize)} (${batch.length} căn)...`,
+          `Đang xử lý lô ${Math.floor(i / batchSize) + 1}/${totalBatches} (${batchIds.length} căn)...`,
         );
 
         const idToken = await auth.currentUser?.getIdToken();
         if (!idToken) {
-          localFailed += batch.length;
-          localProcessed += batch.length;
+          localFailed += batchIds.length;
+          localProcessed += batchIds.length;
           setProcessed(localProcessed);
           setFailed(localFailed);
           toast({
@@ -221,113 +228,119 @@ export function BatchSeoModal({
           break;
         }
 
-        const aiRes = await generateSummariesBatchAction(
-          batch.map((item) => ({
-            id: item.id,
-            title: item.aptData.title,
-            roomType: item.aptData.roomType,
-            district: item.aptData.district,
-            address: item.aptData.title ? "" : item.aptData.address,
-            price: Number(item.aptData.price) || 0,
-            area: Number(item.aptData.area) || 0,
-            detailedInformation: item.aptData.detailedInformation,
-            category: item.aptData.category,
-            tags: Array.isArray(item.aptData.tags) ? item.aptData.tags : [],
-            electricityFee: item.aptData.electricityFee,
-            waterFee: item.aptData.waterFee,
-            internetFee: item.aptData.internetFee,
-            serviceFees: item.aptData.serviceFees,
-            deposit: item.aptData.deposit,
-            minimumLease: item.aptData.minimumLease,
-            mode,
-            ...(mode === "en_only" && item.aptData.existingVi
-              ? { existingVi: item.aptData.existingVi }
-              : {}),
-          })),
-          idToken,
-          { mode },
-        );
+        let batchOk = false;
+        let batchData: SeoBatchResponse = {};
+        let batchStatus = 0;
 
-        const writeEntries: Parameters<typeof applyAiMigrationBatchClient>[0] = [];
-        for (const item of batch) {
-          const ai = aiRes.results[item.id];
-          if (!ai) {
-            localFailed += 1;
-            continue;
-          }
-          if (mode === "en_only") {
-            if (!ai.en || (!ai.en.seoTitle && !ai.en.description)) {
-              localFailed += 1;
-              continue;
-            }
-            writeEntries.push({
-              apartmentId: item.id,
-              aiContent: {
-                en: {
-                  seoTitle: ai.en.seoTitle,
-                  seoDescription: ai.en.seoDescription,
-                  description: ai.en.description,
-                  highlights: ai.en.highlights,
-                },
-              },
-              patchEnOnly: true,
-            });
-          } else if (mode === "both") {
-            writeEntries.push({
-              apartmentId: item.id,
-              aiContent: {
-                seoTitle: ai.seoTitle,
-                seoDescription: ai.seoDescription,
-                description: ai.description,
-                highlights: ai.highlights,
-                ...(ai.en
-                  ? {
-                      en: {
-                        seoTitle: ai.en.seoTitle,
-                        seoDescription: ai.en.seoDescription,
-                        description: ai.en.description,
-                        highlights: ai.en.highlights,
-                      },
-                    }
-                  : {}),
-              },
-            });
-          } else {
-            writeEntries.push({
-              apartmentId: item.id,
-              aiContent: {
-                seoTitle: ai.seoTitle,
-                seoDescription: ai.seoDescription,
-                description: ai.description,
-                highlights: ai.highlights,
-              },
-            });
-          }
+        try {
+          const res = await fetch("/api/admin/seo-batch", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${idToken}`,
+              "Content-Type": "application/json",
+            },
+            cache: "no-store",
+            body: JSON.stringify({ ids: batchIds, mode }),
+          });
+          batchStatus = res.status;
+          batchData = (await res.json().catch(() => ({}))) as SeoBatchResponse;
+          batchOk = res.ok;
+        } catch {
+          batchOk = false;
         }
 
-        if (writeEntries.length > 0) {
-          const writeRes = await applyAiMigrationBatchClient(writeEntries);
-          if ("error" in writeRes) {
-            localFailed += writeEntries.length;
-          } else {
-            localSucceeded += writeEntries.length;
+        if (!batchOk) {
+          localFailed += batchIds.length;
+          localProcessed += batchIds.length;
+          setProcessed(localProcessed);
+          setFailed(localFailed);
+
+          if (batchStatus === 401 || batchStatus === 403) {
+            toast({
+              variant: "destructive",
+              title: "Không có quyền hoặc phiên hết hạn",
+              description: batchData.error || "Vui lòng đăng nhập lại.",
+            });
+            setStopped(true);
+            break;
           }
+        } else {
+          const batchSucceeded = Array.isArray(batchData.succeededIds)
+            ? batchData.succeededIds
+            : [];
+          const batchFailed = Array.isArray(batchData.failedIds)
+            ? batchData.failedIds
+            : [];
+          const summaryList = Array.isArray(batchData.resultsSummary)
+            ? batchData.resultsSummary
+            : [];
+
+          localSucceeded += batchSucceeded.length;
+          localFailed += batchFailed.length;
+          localProcessed += batchIds.length;
+
+          if (summaryList.length > 0) {
+            const summaryById = new Map(summaryList.map((s) => [s.id, s]));
+            setItems((prevItems) => {
+              const nextItems = prevItems.map((item) => {
+                const s = summaryById.get(item.id);
+                if (!s) return item;
+                const hasVi = Boolean(s.hasSeoVi);
+                const hasEn = Boolean(s.hasSeoEn);
+                const hasLegacyRoot = Boolean(s.hasLegacyRoot);
+                return {
+                  ...item,
+                  hasLegacyRoot,
+                  missingVi: !hasVi || hasLegacyRoot,
+                  missingEn: !hasEn,
+                  missingBoth: !hasVi && !hasEn,
+                };
+              });
+
+              let missingVi = 0;
+              let missingEn = 0;
+              let missingBoth = 0;
+              let legacy = 0;
+              for (const it of nextItems) {
+                if (it.missingVi) missingVi += 1;
+                if (it.missingEn) missingEn += 1;
+                if (it.missingBoth) missingBoth += 1;
+                if (it.hasLegacyRoot) legacy += 1;
+              }
+              setCounts({ missingVi, missingEn, missingBoth, legacy });
+              return nextItems;
+            });
+          }
+
+          setProcessed(localProcessed);
+          setSucceeded(localSucceeded);
+          setFailed(localFailed);
         }
 
-        localProcessed += batch.length;
-        setProcessed(localProcessed);
-        setSucceeded(localSucceeded);
-        setFailed(localFailed);
-
-        if (i + batchSize < aiItems.length && !stopRef.current) {
+        if (i + batchSize < targetIds.length && !stopRef.current) {
           await sleep(INTER_BATCH_DELAY_MS);
         }
       }
 
       if (localSucceeded > 0) {
-        await onCompleted();
-        await runScan();
+        try {
+          const syncToken = await auth.currentUser?.getIdToken();
+          if (syncToken) {
+            await fetch("/api/admin/sync-index", {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${syncToken}`,
+                "Content-Type": "application/json",
+              },
+              cache: "no-store",
+              body: JSON.stringify({ rebuildFromFirestore: false }),
+            });
+          }
+        } catch {
+          // Non-fatal: RAM changes are already live and pending flush handles persistence
+        }
       }
+
       setFinished(true);
       setStatusLabel(
         stopRef.current

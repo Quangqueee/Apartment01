@@ -18,6 +18,14 @@ const COLLECTION_BY_KIND = {
 } as const;
 
 export async function DELETE(request: NextRequest) {
+  const response = await handleDELETE(request);
+  if (response?.headers && typeof response.headers.set === "function") {
+    response.headers.set("Cache-Control", "private, no-store");
+  }
+  return response;
+}
+
+async function handleDELETE(request: NextRequest) {
   try {
     await requireAdmin(
       request,

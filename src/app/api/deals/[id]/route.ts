@@ -152,6 +152,17 @@ export async function PATCH(
   request: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
+  const response = await handlePATCH(request, context);
+  if (response?.headers && typeof response.headers.set === "function") {
+    response.headers.set("Cache-Control", "private, no-store");
+  }
+  return response;
+}
+
+async function handlePATCH(
+  request: NextRequest,
+  context: { params: Promise<{ id: string }> },
+) {
   try {
     await requireAdmin(request, "Chỉ Admin hoặc Giám đốc mới có quyền thao tác.");
 
@@ -413,6 +424,17 @@ export async function PATCH(
 }
 
 export async function DELETE(
+  request: NextRequest,
+  context: { params: Promise<{ id: string }> },
+) {
+  const response = await handleDELETE(request, context);
+  if (response?.headers && typeof response.headers.set === "function") {
+    response.headers.set("Cache-Control", "private, no-store");
+  }
+  return response;
+}
+
+async function handleDELETE(
   request: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {

@@ -100,6 +100,14 @@ function checkConflicts(
 }
 
 export async function POST(request: NextRequest) {
+  const response = await handlePOST(request);
+  if (response?.headers && typeof response.headers.set === "function") {
+    response.headers.set("Cache-Control", "private, no-store");
+  }
+  return response;
+}
+
+async function handlePOST(request: NextRequest) {
   try {
     const bearer = request.headers.get("authorization");
     if (!bearer?.startsWith("Bearer ")) throw new StayError(401, "Vui lòng đăng nhập.");

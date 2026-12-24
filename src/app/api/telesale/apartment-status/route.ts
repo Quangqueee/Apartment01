@@ -8,7 +8,10 @@ import {
   todayVietnamIso,
 } from "@/lib/apartment-availability";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
-import { patchApartmentRuntimeOverlay } from "@/lib/apartment-snapshot";
+import {
+  patchCachedApartments,
+  type CachedApartmentPatchItem,
+} from "@/lib/apartment-snapshot";
 import type {
   PartnerStatusReminderAction,
   PartnerStatusReminderState,
@@ -22,6 +25,8 @@ import {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" } as const;
 
 const statusSchema = z.object({
   apartmentIds: z.array(z.string().trim().min(1).max(128)).min(1).max(200),
@@ -49,7 +54,7 @@ export async function POST(request: NextRequest) {
     if (body.action === "update_price" && typeof body.price !== "number") {
       return NextResponse.json(
         { error: "Vui lòng nhập mức giá hợp lệ." },
-        { status: 400 },
+        { status: 400, headers: NO_STORE_HEADERS },
       );
     }
     const cleanedExpectedDate = (body.expectedAvailableDate || "").trim();
@@ -60,7 +65,7 @@ export async function POST(request: NextRequest) {
     ) {
       return NextResponse.json(
         { error: "Ngày dự kiến trống không hợp lệ (YYYY-MM-DD)." },
-        { status: 400 },
+        { status: 400, headers: NO_STORE_HEADERS },
       );
     }
 
@@ -81,7 +86,7 @@ export async function POST(request: NextRequest) {
     if (existingSnaps.length === 0) {
       return NextResponse.json(
         { error: "Không tìm thấy căn hộ nào để cập nhật." },
-        { status: 404 },
+        { status: 404, headers: NO_STORE_HEADERS },
       );
     }
 
@@ -280,40 +285,53 @@ export async function POST(request: NextRequest) {
       ),
     );
     const nowSeconds = Math.floor(Date.now() / 1000);
-    for (const apt of hydratedApartments) {
-      const overlayStatus =
-        body.action === "update_price"
-          ? apt.status
-          : body.action === "rented"
-            ? "rented"
-            : body.action === "push_available" || body.action === "available"
-              ? "available"
-              : body.action === "update_expected_date"
-                ? cleanedExpectedDate && cleanedExpectedDate > today
-                  ? "rented"
-                  : cleanedExpectedDate
-                    ? "available"
-                    : apt.status
-                : apt.status;
-      patchApartmentRuntimeOverlay(apt.id, {
-        aptPatch: {
-          status: overlayStatus === "rented" ? "rented" : "available",
-          ...(body.action === "update_price" && typeof body.price === "number"
-            ? { price: body.price }
-            : {}),
-          ...(body.action === "unconfirmed"
-            ? { manualUnconfirmed: true }
-            : body.action === "push_available" ||
-                body.action === "available" ||
-                body.action === "rented"
-              ? { manualUnconfirmed: false, availabilityCheckedAt: today, expectedAvailableDate: "" }
-              : body.action === "update_expected_date"
-                ? { expectedAvailableDate: cleanedExpectedDate }
-                : {}),
-          updatedAt: { seconds: nowSeconds, nanoseconds: 0 },
-        },
-      });
-    }
+    const cachePatches: CachedApartmentPatchItem[] = hydratedApartments.map(
+      (apt) => {
+        const overlayStatus =
+          body.action === "update_price"
+            ? apt.status
+            : body.action === "rented"
+              ? "rented"
+              : body.action === "push_available" || body.action === "available"
+                ? "available"
+                : body.action === "update_expected_date"
+                  ? cleanedExpectedDate && cleanedExpectedDate > today
+                    ? "rented"
+                    : cleanedExpectedDate
+                      ? "available"
+                      : apt.status
+                  : apt.status;
+        return {
+          id: apt.id,
+          aptPatch: {
+            status: overlayStatus === "rented" ? "rented" : "available",
+            ...(body.action === "update_price" && typeof body.price === "number"
+              ? { price: body.price }
+              : {}),
+            ...(body.action === "unconfirmed"
+              ? { manualUnconfirmed: true }
+              : body.action === "push_available" ||
+                  body.action === "available" ||
+                  body.action === "rented"
+                ? {
+                    manualUnconfirmed: false,
+                    availabilityCheckedAt: today,
+                    expectedAvailableDate: "",
+                  }
+                : body.action === "update_expected_date"
+                  ? { expectedAvailableDate: cleanedExpectedDate }
+                  : {}),
+            ...(body.action === "push_available"
+              ? { createdAt: { seconds: nowSeconds, nanoseconds: 0 } }
+              : {}),
+            updatedAt: { seconds: nowSeconds, nanoseconds: 0 },
+          },
+        };
+      },
+    );
+    patchCachedApartments(cachePatches, {
+      reason: `api_telesale_${body.action}`,
+    });
 
     // Run webhook dispatch, listing revalidation, telemetry log, and local reminder resolution AFTER returning HTTP 200
     after(async () => {
@@ -381,25 +399,28 @@ export async function POST(request: NextRequest) {
       ]);
     });
 
-    return NextResponse.json({
-      ok: true,
-      updatedIds,
-      action: body.action,
-      today,
-      ...(typeof body.price === "number" ? { price: body.price } : {}),
-      partnerReminderStatus: "queued",
-    });
+    return NextResponse.json(
+      {
+        ok: true,
+        updatedIds,
+        action: body.action,
+        today,
+        ...(typeof body.price === "number" ? { price: body.price } : {}),
+        partnerReminderStatus: "queued",
+      },
+      { headers: NO_STORE_HEADERS },
+    );
   } catch (error) {
     if (error instanceof z.ZodError) {
       return NextResponse.json(
         { error: error.issues[0]?.message || "Dữ liệu không hợp lệ." },
-        { status: 400 },
+        { status: 400, headers: NO_STORE_HEADERS },
       );
     }
     console.error("[POST /api/telesale/apartment-status] Error:", error);
     return NextResponse.json(
       { error: "Không thể cập nhật trạng thái căn hộ." },
-      { status: 500 },
+      { status: 500, headers: NO_STORE_HEADERS },
     );
   }
 }

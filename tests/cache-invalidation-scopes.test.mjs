@@ -77,8 +77,15 @@ function makeCacheHarness() {
       revalidatePath: (p, type) => calls.revalidatePath.push(type ? `${p}:${type}` : p),
       unstable_expirePath: (p, type) => calls.expirePath.push(type ? `${p}:${type}` : p),
     },
-    "@/firebase/admin-init": { adminDb: {} },
-    "./apartment-pii-server": { fetchApartmentPrivateMapsServer: async () => ({ contactMap: new Map(), staffMap: new Map() }) },
+    "@/firebase/admin-init": {
+      adminDb: {},
+      adminStorage: { bucket: () => ({ file: () => ({}) }) },
+      adminStorageBucketName: "test-bucket",
+    },
+    "./apartment-pii-server": {
+      fetchApartmentPrivateMapsServer: async () => ({ contactMap: new Map(), staffMap: new Map() }),
+      fetchApartmentPrivateMapsByIdsServer: async () => ({ contactMap: new Map(), staffMap: new Map() }),
+    },
   });
   cacheMod.resetRevalidateThrottleStateForTests();
   const deps = {
@@ -108,8 +115,15 @@ function makeCacheHarness() {
 
 function makeSnapshotMod() {
   return loadTsModule("src/lib/apartment-snapshot.ts", {
-    "@/firebase/admin-init": { adminDb: {} },
-    "./apartment-pii-server": { fetchApartmentPrivateMapsServer: async () => ({ contactMap: new Map(), staffMap: new Map() }) },
+    "@/firebase/admin-init": {
+      adminDb: {},
+      adminStorage: { bucket: () => ({ file: () => ({}) }) },
+      adminStorageBucketName: "test-bucket",
+    },
+    "./apartment-pii-server": {
+      fetchApartmentPrivateMapsServer: async () => ({ contactMap: new Map(), staffMap: new Map() }),
+      fetchApartmentPrivateMapsByIdsServer: async () => ({ contactMap: new Map(), staffMap: new Map() }),
+    },
   });
 }
 

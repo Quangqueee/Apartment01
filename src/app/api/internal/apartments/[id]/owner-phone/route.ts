@@ -41,6 +41,17 @@ export async function GET(
   request: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
+  const response = await handleGET(request, context);
+  if (response?.headers && typeof response.headers.set === "function") {
+    response.headers.set("Cache-Control", "private, no-store");
+  }
+  return response;
+}
+
+async function handleGET(
+  request: NextRequest,
+  context: { params: Promise<{ id: string }> },
+) {
   try {
     const actor = await requireAdmin(
       request,

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { adminDb } from "@/firebase/admin-init";
 import { todayVietnamIso } from "@/lib/apartment-availability";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
+import { patchCachedApartments } from "@/lib/apartment-snapshot";
 import {
   DRAFT_INBOX_COLLECTION,
   type DraftInboxItem,
@@ -13,6 +14,8 @@ import { requireDraftAdmin } from "@/lib/draft-inbox-server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" } as const;
 
 const DOC_ID_PATTERN = /^[a-zA-Z0-9_-]{3,128}$/;
 const BATCH_LIMIT = 400;
@@ -173,36 +176,56 @@ export async function POST(request: NextRequest) {
     }
 
     if (existingAptIds.length > 0) {
+      patchCachedApartments(
+        existingAptIds.map((aptId, offset) => {
+          const tsSec = Math.floor((nowMs + (existingAptIds.length - offset)) / 1000);
+          return {
+            id: aptId,
+            aptPatch: {
+              status: "available",
+              manualUnconfirmed: false,
+              availabilityCheckedAt: today,
+              expectedAvailableDate: "",
+              updatedAt: { seconds: tsSec, nanoseconds: 0 },
+              createdAt: { seconds: tsSec, nanoseconds: 0 },
+            },
+          };
+        }),
+        { reason: "api_draft_batch_push" },
+      );
       await revalidateApartmentListings(
         existingAptIds.length <= 50 ? existingAptIds : undefined,
-        { scope: "public_listing" },
+        { scope: "public_listing", ramPatched: true },
       ).catch((err) => {
         console.warn("POST /api/draft-inbox/batch-push: revalidateApartmentListings failed:", err);
       });
     }
 
-    return NextResponse.json({
-      ok: true,
-      pushedApartmentIds: existingAptIds,
-      missingApartmentIds,
-      resolvedDrafts: resolvedDrafts.map(({ draftId, apartmentId, publicNumber }) => ({
-        draftId,
-        apartmentId,
-        publicNumber,
-      })),
-      failedDrafts,
-    });
+    return NextResponse.json(
+      {
+        ok: true,
+        pushedApartmentIds: existingAptIds,
+        missingApartmentIds,
+        resolvedDrafts: resolvedDrafts.map(({ draftId, apartmentId, publicNumber }) => ({
+          draftId,
+          apartmentId,
+          publicNumber,
+        })),
+        failedDrafts,
+      },
+      { headers: NO_STORE_HEADERS },
+    );
   } catch (error) {
     if (error instanceof z.ZodError) {
       return NextResponse.json(
         { error: error.issues[0]?.message || "Yêu cầu push nhanh không hợp lệ." },
-        { status: 400 },
+        { status: 400, headers: NO_STORE_HEADERS },
       );
     }
     console.error("POST /api/draft-inbox/batch-push error:", error);
     return NextResponse.json(
       { error: "Không thể push nhanh hàng loạt." },
-      { status: 500 },
+      { status: 500, headers: NO_STORE_HEADERS },
     );
   }
 }

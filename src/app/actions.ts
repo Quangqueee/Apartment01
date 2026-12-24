@@ -4,6 +4,11 @@ import { z } from "zod";
 import { adminDb } from "@/firebase/admin-init";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
 import {
+  loadPublicApartmentsIndex,
+  patchCachedApartmentsByIdsFromFirestore,
+  syncApartmentsIndexNow,
+} from "@/lib/apartment-snapshot";
+import {
   VALID_REVALIDATE_SCOPES,
   type RevalidateScope,
 } from "@/lib/apartment-cache-tag";
@@ -56,10 +61,51 @@ export async function revalidateApartmentCacheAction(
       : undefined;
 
     if (actor.role === "admin" || actor.role === "director") {
+      const effectiveScope: RevalidateScope = requestedScope ?? "public_listing";
+      let ramPatched = false;
+      if (
+        ids.length > 0 &&
+        effectiveScope !== "short_term" &&
+        effectiveScope !== "pii_only"
+      ) {
+        await patchCachedApartmentsByIdsFromFirestore(
+          ids,
+          "revalidate_action",
+        );
+        ramPatched = true;
+      }
+
+      if (
+        ids.length === 0 &&
+        effectiveScope === "full_manual"
+      ) {
+        await revalidateApartmentListings(apartmentIds, {
+          scope: requestedScope,
+          force: Boolean(options?.force),
+          districts: cleanDistricts,
+        });
+        await loadPublicApartmentsIndex({
+          forceRebuild: true,
+          reason: "revalidate_action_full_manual",
+        });
+        await syncApartmentsIndexNow({ rebuildFromFirestore: false });
+        return { success: true };
+      }
+
+      if (ids.length === 0 && effectiveScope === "public_listing") {
+        await loadPublicApartmentsIndex({
+          forceRebuild: true,
+          reason: "revalidate_action_public_listing",
+        });
+        await syncApartmentsIndexNow({ rebuildFromFirestore: false });
+        ramPatched = true;
+      }
+
       await revalidateApartmentListings(ids.length > 0 ? ids : apartmentIds, {
         scope: requestedScope,
         force: Boolean(options?.force),
         districts: cleanDistricts,
+        ramPatched,
       });
       return { success: true };
     }
@@ -98,10 +144,19 @@ export async function revalidateApartmentCacheAction(
 
     const landlordScope: RevalidateScope =
       requestedScope === "short_term" ? "short_term" : "public_listing";
+    let ramPatched = false;
+    if (landlordScope === "public_listing" && ids.length > 0) {
+      await patchCachedApartmentsByIdsFromFirestore(
+        ids,
+        "revalidate_action_landlord",
+      );
+      ramPatched = true;
+    }
     await revalidateApartmentListings(ids, {
       scope: landlordScope,
       force: false,
       districts: cleanDistricts,
+      ramPatched,
     });
     return { success: true };
   } catch (error) {

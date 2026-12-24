@@ -7,11 +7,15 @@ import { authErrorResponse, requireAdmin } from "@/lib/server-auth";
 import { todayVietnamIso } from "@/lib/apartment-availability";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
 import { splitApartmentWritePayload } from "@/lib/apartment-pii";
+import { patchCachedApartments } from "@/lib/apartment-snapshot";
 import { mirrorPartnerImagesToLocalStorage } from "@/lib/partner-sync-server";
 import type { PartnerApartmentInboxItem } from "@/lib/partner-sync";
+import type { Apartment } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" } as const;
 
 const reviewSchema = z.discriminatedUnion("decision", [
   z.object({
@@ -50,7 +54,7 @@ export async function POST(
     if (!inboxSnap.exists) {
       return NextResponse.json(
         { error: "Không tìm thấy căn hộ chờ duyệt này." },
-        { status: 404 },
+        { status: 404, headers: NO_STORE_HEADERS },
       );
     }
 
@@ -66,7 +70,7 @@ export async function POST(
       if (inboxItem.reviewStatus === "approved") {
         return NextResponse.json(
           { error: "Căn hộ này đã được duyệt nhập kho, không thể từ chối." },
-          { status: 409 },
+          { status: 409, headers: NO_STORE_HEADERS },
         );
       }
 
@@ -79,7 +83,10 @@ export async function POST(
         updatedAt: nowIso,
       });
 
-      return NextResponse.json({ ok: true, reviewStatus: "rejected" });
+      return NextResponse.json(
+        { ok: true, reviewStatus: "rejected" },
+        { headers: NO_STORE_HEADERS },
+      );
     }
 
     // decision === "approve"
@@ -87,12 +94,15 @@ export async function POST(
       inboxItem.reviewStatus === "approved" &&
       inboxItem.importedApartmentId
     ) {
-      return NextResponse.json({
-        ok: true,
-        alreadyApproved: true,
-        importedApartmentId: inboxItem.importedApartmentId,
-        importedPublicNumber: inboxItem.importedPublicNumber,
-      });
+      return NextResponse.json(
+        {
+          ok: true,
+          alreadyApproved: true,
+          importedApartmentId: inboxItem.importedApartmentId,
+          importedPublicNumber: inboxItem.importedPublicNumber,
+        },
+        { headers: NO_STORE_HEADERS },
+      );
     }
 
     const src = inboxItem.apartment;
@@ -110,7 +120,7 @@ export async function POST(
           error:
             "Không thể tải được ảnh nào từ nguồn đối tác về bộ nhớ hệ thống hiện tại. Vui lòng kiểm tra lại kết nối hoặc quyền truy cập ảnh nguồn.",
         },
-        { status: 502 },
+        { status: 502, headers: NO_STORE_HEADERS },
       );
     }
 
@@ -243,29 +253,59 @@ export async function POST(
       };
     });
 
-    // Làm mới cache danh sách căn hộ để tin xuất hiện ngay
+    // Vá RAM cache ngay lập tức và làm mới cache danh sách căn hộ
     try {
+      if (!txResult.alreadyApproved) {
+        const nowSec = Math.floor(Date.now() / 1000);
+        patchCachedApartments(
+          [
+            {
+              id: txResult.importedApartmentId,
+              aptPatch: {
+                ...(apartmentPayload as unknown as Partial<Apartment>),
+                id: txResult.importedApartmentId,
+                publicNumber: txResult.importedPublicNumber,
+                createdAt: { seconds: nowSec, nanoseconds: 0 },
+                updatedAt: { seconds: nowSec, nanoseconds: 0 },
+              },
+              privatePatch: {
+                address: finalAddress,
+                rawTitle: finalTitle,
+                sourceCode: finalSourceCode,
+                commission: finalCommission,
+                landlordPhoneNumber: finalPhone,
+              },
+            },
+          ],
+          { reason: "api_partner_sync_approve" },
+        );
+      }
       await revalidateApartmentListings(txResult.importedApartmentId, {
         scope: "public_listing",
+        districts: apartmentPayload.district ? [apartmentPayload.district] : undefined,
+        ramPatched: !txResult.alreadyApproved,
       });
     } catch (revalErr) {
       console.warn("partner-sync review revalidate failed:", revalErr);
     }
 
-    return NextResponse.json({
-      ok: true,
-      reviewStatus: "approved",
-      ...txResult,
-      mirroredImageCount: mirrored.mirroredUrls.length,
-      failedImageCount: mirrored.failedCount,
-    });
+    return NextResponse.json(
+      {
+        ok: true,
+        reviewStatus: "approved",
+        ...txResult,
+        mirroredImageCount: mirrored.mirroredUrls.length,
+        failedImageCount: mirrored.failedCount,
+      },
+      { headers: NO_STORE_HEADERS },
+    );
   } catch (error) {
     const authErr = authErrorResponse(error);
     if (authErr) return authErr;
     if (error instanceof z.ZodError) {
       return NextResponse.json(
         { error: error.issues[0]?.message || "Dữ liệu duyệt không hợp lệ." },
-        { status: 400 },
+        { status: 400, headers: NO_STORE_HEADERS },
       );
     }
     console.error("POST /api/partner-sync/inbox/[id]/review error:", error);
@@ -276,7 +316,7 @@ export async function POST(
             ? error.message
             : "Không thể duyệt căn hộ từ đối tác.",
       },
-      { status: 500 },
+      { status: 500, headers: NO_STORE_HEADERS },
     );
   }
 }

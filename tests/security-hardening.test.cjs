@@ -471,6 +471,14 @@ test('internal routes have noindex/nofollow metadata, excluded from sitemap.ts, 
     }
 
     const sitemapFn = load('src/app/sitemap.ts', {
+      '@/lib/apartment-snapshot': {
+        loadPublicApartmentsIndex: async () => ({
+          schemaVersion: 1,
+          generatedAt: 0,
+          count: 0,
+          items: [],
+        }),
+      },
       '@/firebase/server-init': { firestore: {} },
       'firebase/firestore': {
         collection: () => ({}),

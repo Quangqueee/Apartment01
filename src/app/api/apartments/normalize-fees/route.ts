@@ -4,7 +4,7 @@ import { z } from "zod";
 import { adminDb } from "@/firebase/admin-init";
 import { authErrorResponse, requireAdmin } from "@/lib/server-auth";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
-import { patchApartmentRuntimeOverlay } from "@/lib/apartment-snapshot";
+import { patchCachedApartments } from "@/lib/apartment-snapshot";
 import {
   normalizeApartmentFeesFromDoc,
   stripUndefinedDeep,
@@ -14,6 +14,8 @@ import type { FeeOrigin } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" } as const;
 
 const MAX_BATCH_SIZE = 50;
 const CHUNK_SIZE = 150;
@@ -29,6 +31,8 @@ const NORMALIZE_SELECT_FIELDS = [
   "details",
   "description",
   "pricingBreakdown",
+  "deposit",
+  "minimumLease",
   "publicNumber",
   "district",
 ] as const;
@@ -60,6 +64,8 @@ interface NormalizePreviewItem {
   values: NormalizeApartmentFeesDocResult["values"];
   pricingSource: NormalizeApartmentFeesDocResult["pricingSource"];
   pricingBreakdown: NormalizeApartmentFeesDocResult["pricingBreakdown"];
+  deposit: string;
+  minimumLease: string;
 }
 
 function toPublicItem(item: NormalizePreviewItem) {
@@ -109,6 +115,8 @@ function evaluateDoc(
       values: result.values,
       pricingSource: result.pricingSource,
       pricingBreakdown: result.pricingBreakdown,
+      deposit: typeof data.deposit === "string" ? data.deposit : "",
+      minimumLease: typeof data.minimumLease === "string" ? data.minimumLease : "",
     },
   };
 }
@@ -222,20 +230,23 @@ export async function GET(request: NextRequest) {
       scanBatchWithCursor({ limit, includeNeedsReview, overwriteAll, cursor }),
     ]);
 
-    return NextResponse.json({
-      totalApartments: countSnap.data().count,
-      includeNeedsReview,
-      overwriteAll,
-      scannedCount: scan.scannedCount,
-      updatedFromSeoCount: scan.updatedFromSeoCount,
-      filledCondoDefaultCount: scan.filledCondoDefaultCount,
-      skippedCount: scan.skippedCount,
-      needsReviewCount: scan.needsReviewCount,
-      errorCount: scan.errorCount,
-      nextCursor: scan.nextCursor,
-      hasMore: scan.hasMore,
-      items: scan.items.map(toPublicItem),
-    });
+    return NextResponse.json(
+      {
+        totalApartments: countSnap.data().count,
+        includeNeedsReview,
+        overwriteAll,
+        scannedCount: scan.scannedCount,
+        updatedFromSeoCount: scan.updatedFromSeoCount,
+        filledCondoDefaultCount: scan.filledCondoDefaultCount,
+        skippedCount: scan.skippedCount,
+        needsReviewCount: scan.needsReviewCount,
+        errorCount: scan.errorCount,
+        nextCursor: scan.nextCursor,
+        hasMore: scan.hasMore,
+        items: scan.items.map(toPublicItem),
+      },
+      { headers: NO_STORE_HEADERS },
+    );
   } catch (error) {
     const authErr = authErrorResponse(error);
     if (authErr) return authErr;
@@ -243,7 +254,7 @@ export async function GET(request: NextRequest) {
     console.error("GET normalize-fees:", error);
     return NextResponse.json(
       { error: `Không thể quét chi phí SEO của căn hộ: ${detail}` },
-      { status: 500 },
+      { status: 500, headers: NO_STORE_HEADERS },
     );
   }
 }
@@ -327,54 +338,61 @@ export async function POST(request: NextRequest) {
         });
       }
       await batch.commit();
-      const canPatchInPlace = candidates.length <= 200;
-      if (canPatchInPlace) {
-        for (const item of candidates) {
-          patchApartmentRuntimeOverlay(item.id, {
-            aptPatch: {
-              electricityFee: item.values.electricityFee,
-              waterFee: item.values.waterFee,
-              serviceFees: item.values.serviceFees,
-              internetFee: item.values.internetFee,
-              pricingSource: item.pricingSource,
-              needsReview: item.needsReview,
-              pricingBreakdown: stripUndefinedDeep(item.pricingBreakdown),
-            },
-          });
-        }
-      }
+      patchCachedApartments(
+        candidates.map((item) => ({
+          id: item.id,
+          aptPatch: {
+            electricityFee: item.values.electricityFee,
+            waterFee: item.values.waterFee,
+            serviceFees: item.values.serviceFees,
+            internetFee: item.values.internetFee,
+            pricingSource: item.pricingSource,
+            needsReview: item.needsReview,
+            pricingBreakdown: stripUndefinedDeep(item.pricingBreakdown),
+            deposit: item.deposit,
+            minimumLease: item.minimumLease,
+          },
+        })),
+        { reason: "api_normalize_fees" },
+      );
       await revalidateApartmentListings(
         candidates.map((c) => c.id),
-        { scope: "public_listing", ramPatched: canPatchInPlace },
+        { scope: "public_listing", ramPatched: true },
       );
     }
 
-    return NextResponse.json({
-      success: true,
-      dryRun,
-      updatedCount: dryRun ? 0 : candidates.length,
-      previewCount: candidates.length,
-      scannedCount,
-      updatedFromSeoCount,
-      filledCondoDefaultCount,
-      skippedCount,
-      needsReviewCount,
-      errorCount,
-      nextCursor,
-      hasMore,
-      items: candidates.map(toPublicItem),
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        dryRun,
+        updatedCount: dryRun ? 0 : candidates.length,
+        previewCount: candidates.length,
+        scannedCount,
+        updatedFromSeoCount,
+        filledCondoDefaultCount,
+        skippedCount,
+        needsReviewCount,
+        errorCount,
+        nextCursor,
+        hasMore,
+        items: candidates.map(toPublicItem),
+      },
+      { headers: NO_STORE_HEADERS },
+    );
   } catch (error) {
     const authErr = authErrorResponse(error);
     if (authErr) return authErr;
     if (error instanceof z.ZodError) {
-      return NextResponse.json({ error: "Tham số không hợp lệ." }, { status: 400 });
+      return NextResponse.json(
+        { error: "Tham số không hợp lệ." },
+        { status: 400, headers: NO_STORE_HEADERS },
+      );
     }
     const detail = error instanceof Error ? error.message : String(error);
     console.error("POST normalize-fees:", error);
     return NextResponse.json(
       { error: `Không thể chuẩn hóa chi phí căn hộ: ${detail}` },
-      { status: 500 },
+      { status: 500, headers: NO_STORE_HEADERS },
     );
   }
 }

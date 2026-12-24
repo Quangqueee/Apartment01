@@ -1121,20 +1121,24 @@ export async function generateListingSummariesBatch(
   const processChunk = async (chunk: typeof uniqueEntries) => {
     let missing = chunk;
     if (chunk.length >= 2) {
-      const batchOut = await generateMultiItemChunk(
-        chunk.map((g) => ({ item: g.representative, prepared: g.prepared })),
-        mode,
-      );
-      const stillMissing: typeof uniqueEntries = [];
-      for (const group of chunk) {
-        const res = batchOut[group.representative.id];
-        if (res) {
-          assignGroupResult(group, res);
-        } else {
-          stillMissing.push(group);
+      try {
+        const batchOut = await generateMultiItemChunk(
+          chunk.map((g) => ({ item: g.representative, prepared: g.prepared })),
+          mode,
+        );
+        const stillMissing: typeof uniqueEntries = [];
+        for (const group of chunk) {
+          const res = batchOut[group.representative.id];
+          if (res) {
+            assignGroupResult(group, res);
+          } else {
+            stillMissing.push(group);
+          }
         }
+        missing = stillMissing;
+      } catch {
+        missing = chunk;
       }
-      missing = stillMissing;
     }
 
     if (missing.length > 0) {

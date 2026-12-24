@@ -4,7 +4,11 @@ import { z } from "zod";
 import { adminDb } from "@/firebase/admin-init";
 import { authErrorResponse, requireAdmin } from "@/lib/server-auth";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
-import { loadApartmentBaseSnapshotSingleflight } from "@/lib/apartment-snapshot";
+import {
+  loadPublicApartmentsIndex,
+  patchCachedApartments,
+  type CachedApartmentPatchItem,
+} from "@/lib/apartment-snapshot";
 
 const BACKFILL_STATS_TTL_MS = 5 * 60 * 1000;
 const globalBackfillStore = globalThis as typeof globalThis & {
@@ -39,6 +43,8 @@ import {
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" } as const;
+
 const VALID_CATEGORIES = new Set<string>(
   APARTMENT_CATEGORIES.map((item) => item.value),
 );
@@ -64,10 +70,10 @@ export async function GET(request: NextRequest) {
     await requireAdmin(request, "Chỉ Admin hoặc Giám đốc mới được dùng công cụ này.");
     const cached = globalBackfillStore.__hrBackfillLegacyStatsCache;
     if (cached && Date.now() - cached.fetchedAt < BACKFILL_STATS_TTL_MS) {
-      return NextResponse.json(cached.payload);
+      return NextResponse.json(cached.payload, { headers: NO_STORE_HEADERS });
     }
-    const [baseSnapshot, counterSnap] = await Promise.all([
-      loadApartmentBaseSnapshotSingleflight({ reason: "admin_backfill_get" }),
+    const [publicIndex, counterSnap] = await Promise.all([
+      loadPublicApartmentsIndex({ reason: "admin_backfill_get" }),
       adminDb.doc("listingCounters/apartments").get(),
     ]);
 
@@ -76,19 +82,18 @@ export async function GET(request: NextRequest) {
     let missingLeaseTerms = 0;
     let maxExistingNumber = 0;
 
-    for (const record of baseSnapshot.items) {
-      const data = record.rawData;
-      if (hasValidPublicNumber(data.publicNumber)) {
-        if (data.publicNumber > maxExistingNumber) {
-          maxExistingNumber = data.publicNumber;
+    for (const item of publicIndex.items) {
+      if (hasValidPublicNumber(item.publicNumber)) {
+        if (item.publicNumber > maxExistingNumber) {
+          maxExistingNumber = item.publicNumber;
         }
       } else {
         missingPublicNumber += 1;
       }
-      if (!data.category || !VALID_CATEGORIES.has(String(data.category))) {
+      if (!item.category || !VALID_CATEGORIES.has(String(item.category))) {
         missingCategory += 1;
       }
-      if (isMissingLeaseTerms(data)) {
+      if (item.hasMissingLeaseTerms) {
         missingLeaseTerms += 1;
       }
     }
@@ -98,7 +103,7 @@ export async function GET(request: NextRequest) {
       : 0;
 
     const payload = {
-      totalApartments: baseSnapshot.items.length,
+      totalApartments: publicIndex.items.length,
       missingPublicNumber,
       missingCategory,
       missingLeaseTerms,
@@ -108,14 +113,14 @@ export async function GET(request: NextRequest) {
       fetchedAt: Date.now(),
       payload,
     };
-    return NextResponse.json(payload);
+    return NextResponse.json(payload, { headers: NO_STORE_HEADERS });
   } catch (error) {
     const authErr = authErrorResponse(error);
     if (authErr) return authErr;
     console.error("GET backfill-legacy:", error);
     return NextResponse.json(
       { error: "Không thể quét dữ liệu căn hộ." },
-      { status: 500 },
+      { status: 500, headers: NO_STORE_HEADERS },
     );
   }
 }
@@ -321,31 +326,72 @@ export async function POST(request: NextRequest) {
 
     if (allUpdatedIds.length > 0) {
       globalBackfillStore.__hrBackfillLegacyStatsCache = null;
+      const docDataById = new Map(apartmentsSnap.docs.map((d) => [d.id, d.data()]));
+      const patchItems: CachedApartmentPatchItem[] = allUpdatedIds.map((docId) => {
+        const rootPatch = updates.get(docId) || {};
+        const staffPatch = staffUpdates.get(docId);
+        const origData = docDataById.get(docId) || {};
+        const mergedLeasePatch: Record<string, unknown> = { ...rootPatch };
+        if (
+          "electricityFee" in rootPatch ||
+          "waterFee" in rootPatch ||
+          "internetFee" in rootPatch ||
+          "serviceFees" in rootPatch ||
+          "deposit" in rootPatch ||
+          "minimumLease" in rootPatch
+        ) {
+          for (const field of LEASE_TERM_FIELDS) {
+            if (!(field in mergedLeasePatch) && typeof origData[field] === "string") {
+              mergedLeasePatch[field] = origData[field];
+            }
+          }
+        }
+        return {
+          id: docId,
+          aptPatch: mergedLeasePatch,
+          ...(staffPatch
+            ? {
+                privatePatch: {
+                  ...(staffPatch.commission !== undefined
+                    ? { commission: staffPatch.commission as number | string }
+                    : {}),
+                },
+              }
+            : {}),
+        };
+      });
+      patchCachedApartments(patchItems, { reason: "api_backfill_legacy" });
       await revalidateApartmentListings(
         allUpdatedIds.length <= 50 ? allUpdatedIds : undefined,
-        { scope: "public_listing" },
+        { scope: "public_listing", ramPatched: true },
       );
     }
 
-    return NextResponse.json({
-      success: true,
-      numberedCount: docsNeedingNumber.length,
-      categorizedCount: docsNeedingCategory.length,
-      leaseTermsCount,
-      lastPublicNumber: nextNumber,
-      rangeStart,
-      rangeEnd,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        numberedCount: docsNeedingNumber.length,
+        categorizedCount: docsNeedingCategory.length,
+        leaseTermsCount,
+        lastPublicNumber: nextNumber,
+        rangeStart,
+        rangeEnd,
+      },
+      { headers: NO_STORE_HEADERS },
+    );
   } catch (error) {
     const authErr = authErrorResponse(error);
     if (authErr) return authErr;
     if (error instanceof z.ZodError) {
-      return NextResponse.json({ error: "Tham số không hợp lệ." }, { status: 400 });
+      return NextResponse.json(
+        { error: "Tham số không hợp lệ." },
+        { status: 400, headers: NO_STORE_HEADERS },
+      );
     }
     console.error("POST backfill-legacy:", error);
     return NextResponse.json(
       { error: "Không thể đồng bộ dữ liệu căn hộ." },
-      { status: 500 },
+      { status: 500, headers: NO_STORE_HEADERS },
     );
   }
 }

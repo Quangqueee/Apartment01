@@ -16,8 +16,8 @@ type PageProps = {
   params: Promise<{ id: string }>;
 };
 
-// ISR 120s; lịch trống realtime tự cập nhật ở client trong ShortTermDetailClient.
-export const revalidate = 120;
+// ISR 600s; lịch trống realtime tự cập nhật ở client trong ShortTermDetailClient.
+export const revalidate = 600;
 
 export function generateStaticParams() {
   return [];

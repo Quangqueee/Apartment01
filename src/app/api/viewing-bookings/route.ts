@@ -308,6 +308,14 @@ async function handleCustomRequest(request: NextRequest, rawBody: unknown) {
 }
 
 export async function POST(request: NextRequest) {
+  const response = await handlePOST(request);
+  if (response?.headers && typeof response.headers.set === "function") {
+    response.headers.set("Cache-Control", "private, no-store");
+  }
+  return response;
+}
+
+async function handlePOST(request: NextRequest) {
   try {
     const rawBody: unknown = await request.json();
     if (
@@ -541,6 +549,14 @@ const step2PatchSchema = z.object({
 }).strict();
 
 export async function PATCH(request: NextRequest) {
+  const response = await handlePATCH(request);
+  if (response?.headers && typeof response.headers.set === "function") {
+    response.headers.set("Cache-Control", "private, no-store");
+  }
+  return response;
+}
+
+async function handlePATCH(request: NextRequest) {
   try {
     const rawBody: unknown = await request.json();
     const input = step2PatchSchema.parse(rawBody);

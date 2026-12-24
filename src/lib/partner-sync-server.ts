@@ -694,7 +694,7 @@ export async function mirrorPartnerImagesToLocalStorage(params: {
           resumable: false,
           metadata: {
             contentType,
-            cacheControl: "public, max-age=31536000",
+            cacheControl: "public, max-age=31536000, immutable",
             metadata: {
               firebaseStorageDownloadTokens: downloadToken,
             },

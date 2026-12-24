@@ -176,6 +176,17 @@ export async function GET(
   request: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
+  const response = await handleGET(request, context);
+  if (response?.headers && typeof response.headers.set === "function") {
+    response.headers.set("Cache-Control", "private, no-store");
+  }
+  return response;
+}
+
+async function handleGET(
+  request: NextRequest,
+  context: { params: Promise<{ id: string }> },
+) {
   try {
     const { id } = await context.params;
     const cleanId = (id || "").trim();
@@ -390,6 +401,17 @@ export async function GET(
 }
 
 export async function PATCH(
+  request: NextRequest,
+  context: { params: Promise<{ id: string }> },
+) {
+  const response = await handlePATCH(request, context);
+  if (response?.headers && typeof response.headers.set === "function") {
+    response.headers.set("Cache-Control", "private, no-store");
+  }
+  return response;
+}
+
+async function handlePATCH(
   request: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
@@ -863,6 +885,17 @@ export async function PATCH(
 }
 
 export async function DELETE(
+  request: NextRequest,
+  context: { params: Promise<{ id: string }> },
+) {
+  const response = await handleDELETE(request, context);
+  if (response?.headers && typeof response.headers.set === "function") {
+    response.headers.set("Cache-Control", "private, no-store");
+  }
+  return response;
+}
+
+async function handleDELETE(
   request: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {

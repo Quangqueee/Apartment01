@@ -13,11 +13,13 @@ import {
   requireDraftAdmin,
 } from "@/lib/draft-inbox-server";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
-import { patchApartmentRuntimeOverlay } from "@/lib/apartment-snapshot";
+import { patchCachedApartments } from "@/lib/apartment-snapshot";
 import { removeDuplicateCandidateFromCache } from "@/lib/duplicate-candidates-cache";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" } as const;
 
 const DOC_ID_PATTERN = /^[a-zA-Z0-9_-]{3,128}$/;
 
@@ -82,7 +84,7 @@ export async function DELETE(
     if (!DOC_ID_PATTERN.test(id)) {
       return NextResponse.json(
         { error: "Mã căn hộ không hợp lệ." },
-        { status: 400 },
+        { status: 400, headers: NO_STORE_HEADERS },
       );
     }
 
@@ -92,13 +94,16 @@ export async function DELETE(
       removeDuplicateCandidateFromCache(id);
       return NextResponse.json(
         { error: "Căn hộ không tồn tại hoặc đã bị xóa trước đó." },
-        { status: 404 },
+        { status: 404, headers: NO_STORE_HEADERS },
       );
     }
 
     const quota = await consumeDeleteQuotaServer(auth.actor.uid);
     if (!quota.ok) {
-      return NextResponse.json({ error: quota.error }, { status: 429 });
+      return NextResponse.json(
+        { error: quota.error },
+        { status: 429, headers: NO_STORE_HEADERS },
+      );
     }
 
     const aptData = aptSnap.data() || {};
@@ -131,7 +136,9 @@ export async function DELETE(
     const imgCleanup = await deleteDraftStorageObjects(imagePaths, [], true);
 
     removeDuplicateCandidateFromCache(id);
-    patchApartmentRuntimeOverlay(id, null);
+    patchCachedApartments([{ id, deleted: true }], {
+      reason: "api_delete_apartment",
+    });
     const deletedDistrict =
       typeof aptData.district === "string" && aptData.district.trim()
         ? [aptData.district.trim()]
@@ -144,18 +151,21 @@ export async function DELETE(
       console.warn(`DELETE /api/apartments/${id}: revalidateApartmentListings failed:`, err);
     });
 
-    return NextResponse.json({
-      ok: true,
-      id,
-      deletedImages: imgCleanup.deleted,
-      failedImages: imgCleanup.failed,
-      remainingQuota: quota.remaining,
-    });
+    return NextResponse.json(
+      {
+        ok: true,
+        id,
+        deletedImages: imgCleanup.deleted,
+        failedImages: imgCleanup.failed,
+        remainingQuota: quota.remaining,
+      },
+      { headers: NO_STORE_HEADERS },
+    );
   } catch (error) {
     console.error("DELETE /api/apartments/[id] error:", error);
     return NextResponse.json(
       { error: "Không thể xóa căn hộ. Vui lòng thử lại." },
-      { status: 500 },
+      { status: 500, headers: NO_STORE_HEADERS },
     );
   }
 }

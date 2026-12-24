@@ -7,6 +7,9 @@ const ALLOWED_IMAGE_HOSTS = new Set([
 ]);
 
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
+const NO_STORE_HEADERS = {
+  "Cache-Control": "private, no-store",
+};
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -20,18 +23,27 @@ export async function GET(request: Request) {
       .slice(0, 120) || "image.jpg";
 
   if (!imageUrl) {
-    return new NextResponse("Missing image URL", { status: 400 });
+    return new NextResponse("Missing image URL", {
+      status: 400,
+      headers: NO_STORE_HEADERS,
+    });
   }
 
   let parsed: URL;
   try {
     parsed = new URL(imageUrl);
   } catch {
-    return new NextResponse("Invalid image URL", { status: 400 });
+    return new NextResponse("Invalid image URL", {
+      status: 400,
+      headers: NO_STORE_HEADERS,
+    });
   }
 
   if (parsed.protocol !== "https:") {
-    return new NextResponse("Only HTTPS URLs are allowed", { status: 400 });
+    return new NextResponse("Only HTTPS URLs are allowed", {
+      status: 400,
+      headers: NO_STORE_HEADERS,
+    });
   }
 
   if (
@@ -39,12 +51,18 @@ export async function GET(request: Request) {
     parsed.password ||
     (parsed.port !== "" && parsed.port !== "443")
   ) {
-    return new NextResponse("Invalid URL credentials or port", { status: 400 });
+    return new NextResponse("Invalid URL credentials or port", {
+      status: 400,
+      headers: NO_STORE_HEADERS,
+    });
   }
 
   const host = parsed.hostname.toLowerCase();
   if (!ALLOWED_IMAGE_HOSTS.has(host)) {
-    return new NextResponse("Forbidden image host", { status: 403 });
+    return new NextResponse("Forbidden image host", {
+      status: 403,
+      headers: NO_STORE_HEADERS,
+    });
   }
 
   try {
@@ -61,19 +79,28 @@ export async function GET(request: Request) {
     const rawContentType = imageResponse.headers.get("content-type") || "";
     const contentType = rawContentType.split(";")[0]?.trim().toLowerCase() || "";
     if (!contentType.startsWith("image/")) {
-      return new NextResponse("Response is not an image", { status: 400 });
+      return new NextResponse("Response is not an image", {
+        status: 400,
+        headers: NO_STORE_HEADERS,
+      });
     }
 
     const rawLength = imageResponse.headers.get("content-length");
     if (rawLength) {
       const declaredBytes = Number(rawLength);
       if (Number.isFinite(declaredBytes) && declaredBytes > MAX_IMAGE_BYTES) {
-        return new NextResponse("Image exceeds 15MB limit", { status: 413 });
+        return new NextResponse("Image exceeds 15MB limit", {
+          status: 413,
+          headers: NO_STORE_HEADERS,
+        });
       }
     }
 
     if (!imageResponse.body) {
-      return new NextResponse("Empty image body", { status: 502 });
+      return new NextResponse("Empty image body", {
+        status: 502,
+        headers: NO_STORE_HEADERS,
+      });
     }
 
     const reader = imageResponse.body.getReader();
@@ -89,7 +116,10 @@ export async function GET(request: Request) {
         await reader.cancel().catch((err) => {
           console.warn("download-image reader.cancel failed:", err);
         });
-        return new NextResponse("Image exceeds 15MB limit", { status: 413 });
+        return new NextResponse("Image exceeds 15MB limit", {
+          status: 413,
+          headers: NO_STORE_HEADERS,
+        });
       }
       chunks.push(value);
     }
@@ -106,11 +136,15 @@ export async function GET(request: Request) {
       headers: {
         "Content-Type": rawContentType || contentType,
         "Content-Disposition": `attachment; filename="${safeFilename}"`,
+        "Cache-Control": "public, max-age=86400, s-maxage=86400",
         "X-Content-Type-Options": "nosniff",
       },
     });
   } catch (error) {
     console.error("Image download proxy error:", error);
-    return new NextResponse("Failed to download image", { status: 500 });
+    return new NextResponse("Failed to download image", {
+      status: 500,
+      headers: NO_STORE_HEADERS,
+    });
   }
 }

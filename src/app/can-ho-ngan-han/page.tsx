@@ -4,7 +4,7 @@ import { PublicPageShell } from "@/components/public-page-shell";
 import ShortTermListClient from "@/components/short-term-list-client";
 import { SITE } from "@/lib/site";
 
-export const revalidate = 60;
+export const revalidate = 600;
 
 export const metadata: Metadata = {
   title: "Căn hộ ngắn hạn theo giờ, ngày, tuần tại Hà Nội | Hanoi Residences",

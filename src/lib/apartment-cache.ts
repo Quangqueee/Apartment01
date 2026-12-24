@@ -14,7 +14,10 @@ import {
   type RevalidateScope,
 } from "@/lib/apartment-cache-tag";
 import { DISTRICT_LANDINGS } from "@/lib/districts";
-import { bumpApartmentSnapshotGeneration } from "@/lib/apartment-snapshot";
+import {
+  bumpApartmentSnapshotGeneration,
+  bumpPublicIndexGeneration,
+} from "@/lib/apartment-snapshot";
 
 export {
   APARTMENTS_CACHE_TAG,
@@ -65,6 +68,8 @@ function resolveDistrictSlugs(districts?: string[]): string[] | null {
 // SINGLE-INSTANCE ONLY (maxInstances: 1)
 const globalRevalStore = globalThis as typeof globalThis & {
   __hrBaseSnapshot?: unknown;
+  __hrPublicIndexCache?: unknown;
+  __hrPublicIndexInflight?: unknown;
   __hrPublicSearchPool?: unknown;
   __hrInternalMapPinsRamFallback?: unknown;
   __hrInternalMapPinsDecoded?: unknown;
@@ -91,7 +96,10 @@ function getPendingDirtyMap(): Record<string, PendingDirtyBucket> {
 export function clearRamForScope(scope: RevalidateScope, ramPatched: boolean) {
   if (scope === "full_manual") {
     bumpApartmentSnapshotGeneration();
+    bumpPublicIndexGeneration();
     globalRevalStore.__hrBaseSnapshot = null;
+    globalRevalStore.__hrPublicIndexCache = null;
+    globalRevalStore.__hrPublicIndexInflight = null;
     globalRevalStore.__hrPublicSearchPool = null;
     globalRevalStore.__hrInternalMapPinsRamFallback = null;
     globalRevalStore.__hrInternalMapPinsDecoded = null;

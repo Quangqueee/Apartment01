@@ -286,6 +286,7 @@ export default function ProfileEditPage() {
                         );
                         await uploadBytes(storageRef, file, {
                           contentType: file.type || "image/jpeg",
+                          cacheControl: "public, max-age=31536000, immutable",
                         });
                         const url = await getDownloadURL(storageRef);
                         await updateDoc(doc(db, "users", user.uid), {

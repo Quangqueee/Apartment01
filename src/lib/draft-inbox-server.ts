@@ -15,7 +15,7 @@ import {
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
 import {
   loadApartmentBaseSnapshotSingleflight,
-  patchApartmentRuntimeOverlay,
+  patchCachedApartments,
 } from "@/lib/apartment-snapshot";
 import { removeDuplicateCandidateFromCache } from "@/lib/duplicate-candidates-cache";
 
@@ -177,7 +177,9 @@ export async function purgeDraftRecord(
         .catch((err) => {
           console.warn(`purgeDraftRecord(${aptId}): failed to delete landlordContacts:`, err);
         });
-      patchApartmentRuntimeOverlay(aptId, null);
+      patchCachedApartments([{ id: aptId, deleted: true }], {
+        reason: "purge_draft_record",
+      });
       await revalidateApartmentListings(aptId, {
         scope: "public_listing",
         ramPatched: true,

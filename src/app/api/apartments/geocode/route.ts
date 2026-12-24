@@ -4,7 +4,10 @@ import { z } from "zod";
 import { adminDb } from "@/firebase/admin-init";
 import { authErrorResponse, requireAdmin } from "@/lib/server-auth";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
-import { loadApartmentBaseSnapshotSingleflight } from "@/lib/apartment-snapshot";
+import {
+  loadApartmentBaseSnapshotSingleflight,
+  patchApartmentRuntimeOverlay,
+} from "@/lib/apartment-snapshot";
 import { fetchApartmentPrivateMapsByIdsServer } from "@/lib/apartment-pii-server";
 import {
   getGeoapifyApiKey,
@@ -37,6 +40,8 @@ import type { ApartmentGeo } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" } as const;
 
 const MAX_BATCH_SIZE = GEOCODE_MAX_BATCH_SIZE;
 export const maxDuration = 90;
@@ -360,34 +365,37 @@ export async function GET(request: NextRequest) {
         ? "geoapify"
         : "internal_only";
 
-    return NextResponse.json({
-      totalApartments: baseSnapshot.items.length,
-      geocodedCount: totalGeocoded,
-      missingGeoCount: totalMissing,
-      manualCount: totalManual,
-      badGeoCount: totalBad,
-      suspectClusterCount: suspectClusters.size,
-      dateKey,
-      usedCreditsToday: quota.usedCredits,
-      dailyLimit: quota.dailyLimit,
-      remainingCredits: quota.remainingCredits,
-      hasApiKey: hasGoongApiKey || hasGeoapifyApiKey,
-      hasGoongApiKey,
-      hasGeoapifyApiKey,
-      primaryProvider,
-      districts,
-      selectedDistrict: selectedDistrict || null,
-      selectedSummary,
-      missingItems,
-      existingItems,
-    });
+    return NextResponse.json(
+      {
+        totalApartments: baseSnapshot.items.length,
+        geocodedCount: totalGeocoded,
+        missingGeoCount: totalMissing,
+        manualCount: totalManual,
+        badGeoCount: totalBad,
+        suspectClusterCount: suspectClusters.size,
+        dateKey,
+        usedCreditsToday: quota.usedCredits,
+        dailyLimit: quota.dailyLimit,
+        remainingCredits: quota.remainingCredits,
+        hasApiKey: hasGoongApiKey || hasGeoapifyApiKey,
+        hasGoongApiKey,
+        hasGeoapifyApiKey,
+        primaryProvider,
+        districts,
+        selectedDistrict: selectedDistrict || null,
+        selectedSummary,
+        missingItems,
+        existingItems,
+      },
+      { headers: NO_STORE_HEADERS },
+    );
   } catch (error) {
     const authErr = authErrorResponse(error);
     if (authErr) return authErr;
     console.error("GET apartments/geocode:", error);
     return NextResponse.json(
       { error: "Không thể tải trạng thái gắn tọa độ." },
-      { status: 500 },
+      { status: 500, headers: NO_STORE_HEADERS },
     );
   }
 }
@@ -411,6 +419,7 @@ export async function POST(request: NextRequest) {
 
       const batch = adminDb.batch();
       const updatedIds: string[] = [];
+      const appliedEntries: Array<{ id: string; geo: ApartmentGeo }> = [];
       let skippedManualCount = 0;
       let rejectedCount = 0;
       const results: Array<{
@@ -468,25 +477,34 @@ export async function POST(request: NextRequest) {
         }
         batch.update(snap.ref, { geo: candidateGeo });
         updatedIds.push(entry.id);
+        appliedEntries.push({ id: entry.id, geo: candidateGeo });
         results.push({ id: entry.id, status: "applied" });
       }
 
       if (updatedIds.length > 0) {
         await batch.commit();
+        for (const applied of appliedEntries) {
+          patchApartmentRuntimeOverlay(applied.id, {
+            aptPatch: { geo: applied.geo },
+          });
+        }
         await revalidateApartmentListings(
           updatedIds.length <= MAX_BATCH_SIZE ? updatedIds : undefined,
-          { scope: "map_pins" },
+          { scope: "map_pins", ramPatched: true },
         );
       }
 
-      return NextResponse.json({
-        success: true,
-        action: "apply_confirmed",
-        appliedCount: updatedIds.length,
-        skippedManualCount,
-        rejectedCount,
-        results,
-      });
+      return NextResponse.json(
+        {
+          success: true,
+          action: "apply_confirmed",
+          appliedCount: updatedIds.length,
+          skippedManualCount,
+          rejectedCount,
+          results,
+        },
+        { headers: NO_STORE_HEADERS },
+      );
     }
 
     // === BƯỚC 2: CHẠY THỬ DRY-RUN 3 TẦNG (KẾ THỪA NỘI BỘ → GOONG → GEOAPIFY, KHÔNG GHI FIRESTORE) ===
@@ -845,47 +863,50 @@ export async function POST(request: NextRequest) {
 
     const nextUsedCredits = quota.usedCredits + creditsSpentThisRun;
 
-    return NextResponse.json({
-      success: true,
-      action: "dry_run",
-      district: district || null,
-      mode,
-      primaryProvider,
-      candidateCount: candidates.length,
-      readyCount,
-      notFoundCount,
-      stoppedByLimit,
-      errorCount,
-      inheritedCount,
-      goongCount,
-      geoapifyCount,
-      lowConfidenceCount,
-      goongFallbackTriggered,
-      processedCount: previewItems.length,
-      dedupedCount,
-      timedOutCount,
-      durationMs: Date.now() - startedAt,
-      apiCallsThisRun: creditsSpentThisRun,
-      creditsSpentThisRun,
-      dateKey,
-      usedCreditsToday: nextUsedCredits,
-      dailyLimit: quota.dailyLimit,
-      remainingCredits: Math.max(0, quota.dailyLimit - nextUsedCredits),
-      items: previewItems,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        action: "dry_run",
+        district: district || null,
+        mode,
+        primaryProvider,
+        candidateCount: candidates.length,
+        readyCount,
+        notFoundCount,
+        stoppedByLimit,
+        errorCount,
+        inheritedCount,
+        goongCount,
+        geoapifyCount,
+        lowConfidenceCount,
+        goongFallbackTriggered,
+        processedCount: previewItems.length,
+        dedupedCount,
+        timedOutCount,
+        durationMs: Date.now() - startedAt,
+        apiCallsThisRun: creditsSpentThisRun,
+        creditsSpentThisRun,
+        dateKey,
+        usedCreditsToday: nextUsedCredits,
+        dailyLimit: quota.dailyLimit,
+        remainingCredits: Math.max(0, quota.dailyLimit - nextUsedCredits),
+        items: previewItems,
+      },
+      { headers: NO_STORE_HEADERS },
+    );
   } catch (error) {
     const authErr = authErrorResponse(error);
     if (authErr) return authErr;
     if (error instanceof z.ZodError) {
       return NextResponse.json(
         { error: "Tham số không hợp lệ.", issues: error.issues },
-        { status: 400 },
+        { status: 400, headers: NO_STORE_HEADERS },
       );
     }
     console.error("POST apartments/geocode:", error);
     return NextResponse.json(
       { error: "Không thể xử lý yêu cầu gắn tọa độ." },
-      { status: 500 },
+      { status: 500, headers: NO_STORE_HEADERS },
     );
   }
 }

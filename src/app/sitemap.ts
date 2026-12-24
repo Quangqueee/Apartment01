@@ -1,200 +1,176 @@
 import { MetadataRoute } from "next";
-import type { QueryDocumentSnapshot } from "firebase-admin/firestore";
-import { adminDb } from "@/firebase/admin-init";
+import { loadPublicApartmentsIndex } from "@/lib/apartment-snapshot";
 import { buildApartmentPath } from "@/lib/apartment-url";
 import { DISTRICT_LANDINGS } from "@/lib/districts";
 import { SITE, SITE_PATHS, absoluteUrl } from "@/lib/site";
 
-/** Tự làm mới tối đa mỗi 1 giờ + purge tức thì khi có thay đổi tin (revalidateApartmentListings). Literal bắt buộc — Next.js không theo dõi import (invalid-page-config). */
-export const revalidate = 3600;
+/** Tự làm mới tối đa mỗi 10 phút + đồng bộ từ public index snapshot (0 lượt đọc Firestore). Literal bắt buộc — Next.js không theo dõi import (invalid-page-config). */
+export const revalidate = 600;
 
-const PAGE_SIZE = 100;
-const MAX_PAGES = 20;
-const FIRESTORE_TIMEOUT_MS = 8_000;
+const SAFE_FALLBACK_DATE = new Date("2026-01-01T00:00:00.000Z");
 
-function toLastModified(value: unknown): Date {
-  if (value instanceof Date && !Number.isNaN(value.getTime())) {
-    return value;
-  }
-
-  if (value && typeof value === "object") {
-    const withToDate = value as { toDate?: () => Date };
-    if (typeof withToDate.toDate === "function") {
-      try {
-        const parsed = withToDate.toDate();
-        if (parsed instanceof Date && !Number.isNaN(parsed.getTime())) {
-          return parsed;
-        }
-      } catch {
-        // Fall through to seconds / default.
-      }
-    }
-
-    const withSeconds = value as { seconds?: number };
-    if (typeof withSeconds.seconds === "number") {
-      const parsed = new Date(withSeconds.seconds * 1000);
-      if (!Number.isNaN(parsed.getTime())) {
-        return parsed;
-      }
-    }
-  }
-
-  if (typeof value === "string" || typeof value === "number") {
-    const parsed = new Date(value);
+function resolveValidDate(ms: number | undefined, fallback: Date): Date {
+  if (typeof ms === "number" && Number.isFinite(ms) && ms > 0) {
+    const parsed = new Date(ms);
     if (!Number.isNaN(parsed.getTime())) {
       return parsed;
     }
   }
-
-  return new Date();
+  return fallback;
 }
 
-async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error(`sitemap Firestore timeout after ${ms}ms`)),
-          ms,
-        );
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-function staticEntries(): MetadataRoute.Sitemap {
-  const now = new Date();
+function staticEntries(
+  districtLastModMap?: ReadonlyMap<string, Date>,
+  defaultLastMod?: Date,
+): MetadataRoute.Sitemap {
+  const baseDate = defaultLastMod ?? new Date();
   return [
     {
       url: SITE.url,
-      lastModified: now,
+      lastModified: baseDate,
       changeFrequency: "daily",
       priority: 1,
     },
     {
       url: absoluteUrl(SITE_PATHS.search),
-      lastModified: now,
+      lastModified: baseDate,
       changeFrequency: "daily",
       priority: 0.9,
     },
     {
       url: absoluteUrl(SITE_PATHS.shortTerm),
-      lastModified: now,
+      lastModified: baseDate,
       changeFrequency: "daily",
       priority: 0.85,
     },
     {
       url: absoluteUrl(SITE_PATHS.about),
-      lastModified: now,
+      lastModified: baseDate,
       changeFrequency: "monthly",
       priority: 0.8,
     },
     {
       url: absoluteUrl(SITE_PATHS.faq),
-      lastModified: now,
+      lastModified: baseDate,
       changeFrequency: "monthly",
       priority: 0.8,
     },
     {
       url: absoluteUrl(SITE_PATHS.privacy),
-      lastModified: now,
+      lastModified: baseDate,
       changeFrequency: "yearly",
       priority: 0.4,
     },
     {
       url: absoluteUrl(SITE_PATHS.terms),
-      lastModified: now,
+      lastModified: baseDate,
       changeFrequency: "yearly",
       priority: 0.4,
     },
     {
       url: absoluteUrl(SITE_PATHS.partnerRegister),
-      lastModified: now,
+      lastModified: baseDate,
       changeFrequency: "monthly",
       priority: 0.6,
     },
     {
       url: absoluteUrl(SITE_PATHS.llms),
-      lastModified: now,
+      lastModified: baseDate,
       changeFrequency: "monthly",
       priority: 0.5,
     },
     {
       url: absoluteUrl(SITE_PATHS.llmsFull),
-      lastModified: now,
+      lastModified: baseDate,
       changeFrequency: "monthly",
       priority: 0.5,
     },
     ...DISTRICT_LANDINGS.map((district) => ({
       url: absoluteUrl(`/${district.slug}`),
-      lastModified: now,
+      lastModified: districtLastModMap?.get(district.name) ?? baseDate,
       changeFrequency: "daily" as const,
       priority: 0.85,
     })),
   ];
 }
 
-async function getPublishedApartmentEntries(): Promise<MetadataRoute.Sitemap> {
-  const entries: MetadataRoute.Sitemap = [];
-  const apartmentsRef = adminDb.collection("apartments");
-  let lastDoc: QueryDocumentSnapshot | undefined;
-
-  for (let page = 0; page < MAX_PAGES; page += 1) {
-    let pageQuery = apartmentsRef
-      .where("submissionStatus", "==", "published")
-      .limit(PAGE_SIZE);
-
-    if (lastDoc) {
-      pageQuery = apartmentsRef
-        .where("submissionStatus", "==", "published")
-        .startAfter(lastDoc)
-        .limit(PAGE_SIZE);
-    }
-
-    const snapshot = await withTimeout(
-      pageQuery.get(),
-      FIRESTORE_TIMEOUT_MS,
+export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  try {
+    const snapshot = await loadPublicApartmentsIndex({ reason: "sitemap" });
+    const items = Array.isArray(snapshot?.items) ? snapshot.items : [];
+    const indexFallbackDate = resolveValidDate(
+      snapshot?.generatedAt,
+      SAFE_FALLBACK_DATE,
     );
-    if (snapshot.empty) break;
 
-    for (const docSnap of snapshot.docs) {
-      const data = docSnap.data();
-      entries.push({
-        url: absoluteUrl(
-          buildApartmentPath({
-            id: docSnap.id,
-            title: typeof data.title === "string" ? data.title : "",
-            district: typeof data.district === "string" ? data.district : "",
-            address: typeof data.address === "string" ? data.address : "",
-            publicNumber:
-              typeof data.publicNumber === "number" ? data.publicNumber : null,
-          }),
-        ),
-        lastModified: toLastModified(data.updatedAt ?? data.createdAt),
+    const districtMaxMs = new Map<string, number>();
+    let latestApartmentMs = 0;
+    const apartmentEntries: MetadataRoute.Sitemap = [];
+
+    for (const item of items) {
+      if (item.submissionStatus && item.submissionStatus !== "published") {
+        continue;
+      }
+
+      const bestSec = Math.max(
+        Number(item.updatedAtSec) || 0,
+        Number(item.seoUpdatedAtSec) || 0,
+      );
+      const effectiveSec =
+        bestSec > 0 ? bestSec : Number(item.createdAtSec) || 0;
+      const lastModified =
+        effectiveSec > 0
+          ? resolveValidDate(effectiveSec * 1000, indexFallbackDate)
+          : indexFallbackDate;
+      const lastModMs = lastModified.getTime();
+
+      if (lastModMs > latestApartmentMs) {
+        latestApartmentMs = lastModMs;
+      }
+      if (item.district) {
+        const prev = districtMaxMs.get(item.district) ?? 0;
+        if (lastModMs > prev) {
+          districtMaxMs.set(item.district, lastModMs);
+        }
+      }
+
+      const canonicalPath =
+        typeof item.slug === "string" && item.slug.startsWith("/")
+          ? item.slug
+          : buildApartmentPath({
+              id: item.id,
+              title: item.title,
+              district: item.district,
+              publicNumber: item.publicNumber ?? null,
+            });
+
+      apartmentEntries.push({
+        url: absoluteUrl(canonicalPath),
+        lastModified,
         changeFrequency: "weekly",
         priority: 0.9,
       });
     }
 
-    lastDoc = snapshot.docs[snapshot.docs.length - 1];
-    if (snapshot.size < PAGE_SIZE) break;
-  }
+    const districtLastModMap = new Map<string, Date>();
+    for (const [districtName, maxMs] of districtMaxMs.entries()) {
+      districtLastModMap.set(
+        districtName,
+        resolveValidDate(maxMs, indexFallbackDate),
+      );
+    }
 
-  return entries;
-}
+    const globalLastMod = resolveValidDate(
+      Math.max(latestApartmentMs, Number(snapshot?.generatedAt) || 0),
+      indexFallbackDate,
+    );
 
-export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const staticUrls = staticEntries();
-
-  try {
-    const apartmentEntries = await getPublishedApartmentEntries();
-    return [...staticUrls, ...apartmentEntries];
+    return [
+      ...staticEntries(districtLastModMap, globalLastMod),
+      ...apartmentEntries,
+    ];
   } catch (error) {
     console.error("Lỗi khi tạo sitemap căn hộ:", error);
-    return staticUrls;
+    return staticEntries();
   }
 }

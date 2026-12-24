@@ -21,6 +21,58 @@ const nextConfig = {
     },
   },
   async headers() {
+    const adminSecretPath =
+      process.env.NEXT_PUBLIC_ADMIN_SECRET_PATH || "dhnatncnegzrag";
+    const publicHtmlRoutes = [
+      "/",
+      "/tim-kiem",
+      "/tim-kiem/:path*",
+      "/ba-dinh",
+      "/bac-tu-liem",
+      "/cau-giay",
+      "/dong-da",
+      "/ha-dong",
+      "/hai-ba-trung",
+      "/hoan-kiem",
+      "/hoang-mai",
+      "/long-bien",
+      "/nam-tu-liem",
+      "/tay-ho",
+      "/thanh-xuan",
+      "/apartments/:path*",
+      "/can-ho/:path*",
+      "/can-ho-ngan-han",
+      "/can-ho-ngan-han/:path*",
+      "/en",
+      "/about",
+      "/faq",
+      "/cam-nang",
+      "/chinh-sach-bao-mat",
+      "/dieu-khoan-dich-vu",
+      "/cong-cu/:path*",
+    ];
+    const privateRoutes = [
+      `/${adminSecretPath}`,
+      `/${adminSecretPath}/:path*`,
+      "/admin",
+      "/admin/:path*",
+      "/ban-do",
+      "/favorites",
+      "/gio-xem-nha",
+      "/so-sanh",
+      "/de-xuat/:path*",
+      "/profile",
+      "/profile/:path*",
+      "/login",
+      "/signup",
+      "/forgot-password",
+      "/reset-password",
+      "/partner-register",
+      "/ctv-register",
+      "/submit-apartment",
+      "/huong-dan-cong-viec",
+    ];
+
     return [
       {
         source: "/manifest.json",
@@ -61,6 +113,24 @@ const nextConfig = {
           },
         ],
       },
+      ...publicHtmlRoutes.map((source) => ({
+        source,
+        headers: [
+          {
+            key: "Cache-Control",
+            value: "public, s-maxage=600, stale-while-revalidate=86400",
+          },
+        ],
+      })),
+      ...privateRoutes.map((source) => ({
+        source,
+        headers: [
+          {
+            key: "Cache-Control",
+            value: "private, no-store",
+          },
+        ],
+      })),
     ];
   },
   images: {
@@ -120,7 +190,7 @@ const nextConfig = {
         pathname: '/**',
       },
     ],
-    unoptimized: process.env.NODE_ENV !== 'production', // Disable image optimization in development mode
+    unoptimized: true, // Serve direct Storage/static image URLs without Next.js /_next/image proxy
     formats: ['image/webp'], // Chỉ dùng WebP — tránh AVIF làm nghẽn 100% CPU trên maxInstances: 1
     deviceSizes: [480, 640, 750, 828, 1080, 1200, 1920],
     minimumCacheTTL: 60 * 60 * 24 * 30, // 30 ngày — URL ảnh Firebase Storage bất biến

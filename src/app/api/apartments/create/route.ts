@@ -23,6 +23,8 @@ import { generateSearchKeywords } from "@/lib/utils";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" } as const;
+
 const roomType = z.enum(["studio", "1n1k", "2n1k", "3n1k", "4n1k", "duplex", "penthouse", "other"]);
 const apartmentCategory = z.enum(["serviced_apartment", "condo", "whole_house", "office"]);
 const common = {
@@ -261,7 +263,31 @@ export async function POST(request: NextRequest) {
     let partnerSync: Awaited<ReturnType<typeof dispatchApartmentToPartner>> | null = null;
     if (input.kind === "admin" && result.created) {
       try {
+        const { patchCachedApartments } = await import("@/lib/apartment-snapshot");
         const { revalidateApartmentListings } = await import("@/lib/apartment-cache");
+        const nowSec = Math.floor(Date.now() / 1000);
+        patchCachedApartments(
+          [
+            {
+              id: result.id,
+              aptPatch: {
+                ...(payload as Record<string, unknown>),
+                id: result.id,
+                publicNumber: result.publicNumber,
+                createdAt: { seconds: nowSec, nanoseconds: 0 },
+                updatedAt: { seconds: nowSec, nanoseconds: 0 },
+              },
+              privatePatch: {
+                address: String(payload.address || ""),
+                rawTitle: String(payload.title || ""),
+                sourceCode: String(payload.sourceCode || ""),
+                commission: payload.commission as number | string | undefined,
+                landlordPhoneNumber: String(payload.landlordPhoneNumber || ""),
+              },
+            },
+          ],
+          { reason: "api_create_apartment" },
+        );
         const createdDistrict =
           typeof payload.district === "string" && payload.district.trim()
             ? [payload.district.trim()]
@@ -269,6 +295,7 @@ export async function POST(request: NextRequest) {
         await revalidateApartmentListings(result.id, {
           scope: "public_listing",
           districts: createdDistrict,
+          ramPatched: true,
         });
       } catch (revalError) {
         console.warn("revalidateApartmentListings failed:", revalError);
@@ -296,14 +323,26 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    return NextResponse.json({
-      ...result,
-      ...(partnerSync ? { partnerSync } : {}),
-    });
+    return NextResponse.json(
+      {
+        ...result,
+        ...(partnerSync ? { partnerSync } : {}),
+      },
+      { headers: NO_STORE_HEADERS },
+    );
   } catch (error) {
     if (!(error instanceof CreateError) && !(error instanceof z.ZodError)) console.error("create apartment:", error);
     const status = error instanceof CreateError ? error.status : error instanceof z.ZodError ? 400 : 500;
-    return NextResponse.json({ error: error instanceof CreateError ? error.message :
-      status === 400 ? "Thông tin căn hộ không hợp lệ." : "Không thể tạo căn hộ. Vui lòng thử lại." }, { status });
+    return NextResponse.json(
+      {
+        error:
+          error instanceof CreateError
+            ? error.message
+            : status === 400
+              ? "Thông tin căn hộ không hợp lệ."
+              : "Không thể tạo căn hộ. Vui lòng thử lại.",
+      },
+      { status, headers: NO_STORE_HEADERS },
+    );
   }
 }

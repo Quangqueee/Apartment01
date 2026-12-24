@@ -10,6 +10,8 @@ import type { ApartmentGeo } from "@/lib/types";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" } as const;
+
 const bodySchema = z.object({
   apartmentId: z
     .string()
@@ -29,7 +31,7 @@ export async function POST(request: NextRequest) {
     if (!isValidHanoiCoords(lat, lng)) {
       return NextResponse.json(
         { error: "Tọa độ nằm ngoài phạm vi Hà Nội hợp lệ." },
-        { status: 400 },
+        { status: 400, headers: NO_STORE_HEADERS },
       );
     }
 
@@ -38,7 +40,7 @@ export async function POST(request: NextRequest) {
     if (!snap.exists) {
       return NextResponse.json(
         { error: "Không tìm thấy căn hộ." },
-        { status: 404 },
+        { status: 404, headers: NO_STORE_HEADERS },
       );
     }
 
@@ -60,20 +62,26 @@ export async function POST(request: NextRequest) {
       console.warn(`POST /api/apartments/geo (${apartmentId}): revalidate failed:`, err);
     });
 
-    return NextResponse.json({ ok: true, apartmentId, geo });
+    return NextResponse.json(
+      { ok: true, apartmentId, geo },
+      { headers: NO_STORE_HEADERS },
+    );
   } catch (error) {
     const authErr = authErrorResponse(error);
     if (authErr) return authErr;
 
     if (error instanceof z.ZodError) {
       const message = error.issues[0]?.message || "Dữ liệu tọa độ không hợp lệ.";
-      return NextResponse.json({ error: message }, { status: 400 });
+      return NextResponse.json(
+        { error: message },
+        { status: 400, headers: NO_STORE_HEADERS },
+      );
     }
 
     console.error("POST /api/apartments/geo error:", error);
     return NextResponse.json(
       { error: "Không thể cập nhật tọa độ căn hộ." },
-      { status: 500 },
+      { status: 500, headers: NO_STORE_HEADERS },
     );
   }
 }
