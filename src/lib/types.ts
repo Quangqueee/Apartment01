@@ -92,7 +92,7 @@ export interface ApartmentGeo {
   lat: number;
   lng: number;
   precision?: ApartmentGeoPrecision;
-  source?: "manual" | "geoapify" | string;
+  source?: "manual" | "internal_inherit" | "goong" | "geoapify" | string;
   updatedAt?: string;
   queryUsed?: string;
   geocodedAt?: string;

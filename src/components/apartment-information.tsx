@@ -692,9 +692,8 @@ export default function ApartmentInformation({
                   availability.label,
                   locale,
                 );
-                return availability.state === "available" && availability.checkedDate
-                  ? `${availLabel} (${availability.checkedDate})`
-                  : availLabel;
+                // Khách chỉ cần thấy "Đang trống"; ngày xác nhận chỉ hiện ở khu vực quản trị.
+                return availLabel;
               })()}
             </dd>
           </div>

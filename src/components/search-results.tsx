@@ -168,41 +168,33 @@ export default async function SearchResults({
               />
             }
             emptyNode={<SearchEmptyState key="search-empty" />}
-              afterContentNode={
-                <div key="search-after-content">
-                  {apartments.length <= 3 && (
-                    <CustomRequestForm
-                      variant="prominent"
-                      defaultDistrict={selectedDistricts[0] || ""}
-                      className="mt-6"
-                    />
-                  )}
-
-                  <SearchPagination
-                    placement="bottom"
-                    currentPage={currentPage}
-                    totalPages={totalPages}
-                    nextCursor={nextCursor}
-                    prevAnchor={apartments[0]?.id ?? null}
-                    query={query}
-                    district={district}
-                    category={category}
-                    price={price}
-                    roomType={roomType}
-                    available={availableParam}
-                    tags={tags}
-                    sort={sort}
-                    view={initialViewMode}
-                  />
-
-                  {apartments.length > 3 && (
-                    <CustomRequestForm
-                      variant="compact"
-                      defaultDistrict={selectedDistricts[0] || ""}
-                      className="mt-8"
-                    />
-                  )}
-                </div>
+            paginationNode={
+              <SearchPagination
+                key="search-pagination"
+                placement="bottom"
+                currentPage={currentPage}
+                totalPages={totalPages}
+                nextCursor={nextCursor}
+                prevAnchor={apartments[0]?.id ?? null}
+                query={query}
+                district={district}
+                category={category}
+                price={price}
+                roomType={roomType}
+                available={availableParam}
+                tags={tags}
+                sort={sort}
+                view={initialViewMode}
+              />
+            }
+            afterContentNode={
+              <div key="search-after-content">
+                <CustomRequestForm
+                  variant={apartments.length <= 3 ? "prominent" : "compact"}
+                  defaultDistrict={selectedDistricts[0] || ""}
+                  className={apartments.length <= 3 ? "mt-6" : "mt-8"}
+                />
+              </div>
             }
           />
         </section>

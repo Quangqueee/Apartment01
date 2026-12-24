@@ -55,7 +55,9 @@ export interface HanoiPoiManifest {
 export interface HanoiPoiLayerConfig {
   id: HanoiPoiLayerId;
   label: string;
+  labelEn: string;
   shortLabel: string;
+  shortLabelEn: string;
   iconKey: string;
   /** Inner SVG geometry for a 24x24 Lucide icon viewBox (stroke="currentColor"). */
   svgPaths: string;
@@ -137,7 +139,9 @@ export const HANOI_POI_LAYERS: ReadonlyArray<HanoiPoiLayerConfig> = [
   {
     id: "hospitals",
     label: "Bệnh viện & phòng khám",
+    labelEn: "Hospitals & Clinics",
     shortLabel: "Y tế",
+    shortLabelEn: "Healthcare",
     iconKey: "cross",
     svgPaths:
       '<path d="M11 2a2 2 0 0 0-2 2v5H4a2 2 0 0 0-2 2v2c0 1.1.9 2 2 2h5v5c0 1.1.9 2 2 2h2a2 2 0 0 0 2-2v-5h5a2 2 0 0 0 2-2v-2a2 2 0 0 0-2-2h-5V4a2 2 0 0 0-2-2h-2z"/>',
@@ -152,7 +156,9 @@ export const HANOI_POI_LAYERS: ReadonlyArray<HanoiPoiLayerConfig> = [
   {
     id: "local_schools",
     label: "Trường học & Đại học",
+    labelEn: "Schools & Universities",
     shortLabel: "Trường học",
+    shortLabelEn: "Schools",
     iconKey: "graduation-cap",
     svgPaths:
       '<path d="M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0z"/><path d="M22 10v6"/><path d="M6 12.5V16a6 3 0 0 0 12 0v-3.5"/>',
@@ -167,7 +173,9 @@ export const HANOI_POI_LAYERS: ReadonlyArray<HanoiPoiLayerConfig> = [
   {
     id: "international_schools",
     label: "Trường quốc tế",
+    labelEn: "International Schools",
     shortLabel: "Quốc tế",
+    shortLabelEn: "Intl. Schools",
     iconKey: "globe",
     svgPaths:
       '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
@@ -182,7 +190,9 @@ export const HANOI_POI_LAYERS: ReadonlyArray<HanoiPoiLayerConfig> = [
   {
     id: "convenience",
     label: "Tạp hóa & Tiện lợi",
+    labelEn: "Convenience Stores",
     shortLabel: "Tiện lợi",
+    shortLabelEn: "Convenience",
     iconKey: "shopping-basket",
     svgPaths:
       '<path d="m15 11-1 9"/><path d="m19 11-4-7"/><path d="M2 11h20"/><path d="m3.5 11 1.6 7.4a2 2 0 0 0 2 1.6h9.8a2 2 0 0 0 2-1.6l1.7-7.4"/><path d="M4.5 15.5h15"/><path d="m5 11 4-7"/><path d="m9 11 1 9"/>',
@@ -197,7 +207,9 @@ export const HANOI_POI_LAYERS: ReadonlyArray<HanoiPoiLayerConfig> = [
   {
     id: "supermarkets",
     label: "Siêu thị & TTTM",
+    labelEn: "Supermarkets & Malls",
     shortLabel: "Siêu thị",
+    shortLabelEn: "Supermarkets",
     iconKey: "shopping-cart",
     svgPaths:
       '<circle cx="8" cy="21" r="1"/><circle cx="19" cy="21" r="1"/><path d="M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12"/>',
@@ -212,7 +224,9 @@ export const HANOI_POI_LAYERS: ReadonlyArray<HanoiPoiLayerConfig> = [
   {
     id: "parking",
     label: "Bãi gửi xe",
+    labelEn: "Parking",
     shortLabel: "Gửi xe",
+    shortLabelEn: "Parking",
     iconKey: "square-parking",
     svgPaths:
       '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 17V7h4a3 3 0 0 1 0 6H9"/>',
@@ -227,7 +241,9 @@ export const HANOI_POI_LAYERS: ReadonlyArray<HanoiPoiLayerConfig> = [
   {
     id: "metro",
     label: "Ga Metro & tàu",
+    labelEn: "Metro & Train Stations",
     shortLabel: "Metro",
+    shortLabelEn: "Metro",
     iconKey: "train-front",
     svgPaths:
       '<path d="M8 3.1V7a4 4 0 0 0 8 0V3.1"/><path d="m9 15-1-1"/><path d="m15 15 1-1"/><path d="M9 19c-2.8 0-5-2.2-5-5v-4a8 8 0 0 1 16 0v4c0 2.8-2.2 5-5 5Z"/><path d="m8 19-2 3"/><path d="m16 19 2 3"/>',
@@ -242,7 +258,9 @@ export const HANOI_POI_LAYERS: ReadonlyArray<HanoiPoiLayerConfig> = [
   {
     id: "parks",
     label: "Công viên",
+    labelEn: "Parks",
     shortLabel: "Công viên",
+    shortLabelEn: "Parks",
     iconKey: "trees",
     svgPaths:
       '<path d="M10 10v.2A3 3 0 0 1 8.9 16H5a3 3 0 0 1-1-5.8V10a3 3 0 0 1 6 0Z"/><path d="M7 16v6"/><path d="M13 19v3"/><path d="M12 19h8.3a1 1 0 0 0 .7-1.7L18 14h.3a1 1 0 0 0 .7-1.7L16 9h.2a1 1 0 0 0 .8-1.7L13 3l-1.4 1.5"/>',
@@ -257,7 +275,9 @@ export const HANOI_POI_LAYERS: ReadonlyArray<HanoiPoiLayerConfig> = [
   {
     id: "embassies",
     label: "Đại sứ quán",
+    labelEn: "Embassies",
     shortLabel: "ĐS quán",
+    shortLabelEn: "Embassies",
     iconKey: "landmark",
     svgPaths:
       '<line x1="3" x2="21" y1="22" y2="22"/><line x1="6" x2="6" y1="18" y2="11"/><line x1="10" x2="10" y1="18" y2="11"/><line x1="14" x2="14" y1="18" y2="11"/><line x1="18" x2="18" y1="18" y2="11"/><polygon points="12 2 20 7 4 7"/>',
@@ -270,6 +290,111 @@ export const HANOI_POI_LAYERS: ReadonlyArray<HanoiPoiLayerConfig> = [
     gridPx: 26,
   },
 ];
+
+export const POI_SUBTYPE_LABELS: Readonly<
+  Record<string, { vi: string; en: string }>
+> = Object.freeze({
+  // Y tế (hospitals)
+  hospital: { vi: "Bệnh viện", en: "Hospital" },
+  clinic: { vi: "Phòng khám", en: "Clinic" },
+  pharmacy: { vi: "Nhà thuốc", en: "Pharmacy" },
+  doctors: { vi: "Phòng khám bác sĩ", en: "Doctor's office" },
+  dentist: { vi: "Phòng khám nha khoa", en: "Dentist" },
+  // Giáo dục (local_schools & international_schools)
+  school: { vi: "Trường học", en: "School" },
+  university: { vi: "Đại học", en: "University" },
+  college: { vi: "Cao đẳng", en: "College" },
+  kindergarten: { vi: "Trường mầm non", en: "Kindergarten" },
+  // Tạp hóa & Tiện lợi (convenience)
+  convenience: { vi: "Cửa hàng tiện lợi", en: "Convenience store" },
+  minimarket: { vi: "Siêu thị mini", en: "Minimarket" },
+  grocery: { vi: "Cửa hàng thực phẩm", en: "Grocery store" },
+  // Siêu thị & TTTM (supermarkets)
+  supermarket: { vi: "Siêu thị", en: "Supermarket" },
+  mall: { vi: "Trung tâm thương mại", en: "Shopping mall" },
+  department_store: { vi: "Trung tâm bách hóa", en: "Department store" },
+  hypermarket: { vi: "Đại siêu thị", en: "Hypermarket" },
+  // Bãi gửi xe (parking)
+  surface: { vi: "Bãi gửi xe ngoài trời", en: "Surface parking" },
+  underground: { vi: "Hầm gửi xe", en: "Underground parking" },
+  "multi-storey": { vi: "Nhà gửi xe nhiều tầng", en: "Multi-storey parking" },
+  rooftop: { vi: "Bãi gửi xe tầng mái", en: "Rooftop parking" },
+  street_side: { vi: "Đỗ xe ven đường", en: "Street-side parking" },
+  on_kerb: { vi: "Đỗ xe trên vỉa hè", en: "Kerbside parking" },
+  shoulder: { vi: "Đỗ xe lề đường", en: "Roadside shoulder parking" },
+  lane: { vi: "Đỗ xe làn đường", en: "Roadside lane parking" },
+  sheds: { vi: "Nhà để xe có mái che", en: "Covered parking shed" },
+  carports: { vi: "Khu để xe có mái che", en: "Carport parking" },
+  garage_boxes: { vi: "Khu nhà để xe riêng", en: "Garage boxes" },
+  parking: { vi: "Bãi gửi xe", en: "Parking lot" },
+  // Metro & tàu (metro)
+  metro_2a: {
+    vi: "Tuyến Metro 2A (Cát Linh – Hà Đông)",
+    en: "Metro Line 2A (Cat Linh – Ha Dong)",
+  },
+  metro_3: {
+    vi: "Tuyến Metro 3 (Nhổn – Ga Hà Nội)",
+    en: "Metro Line 3 (Nhon – Hanoi Station)",
+  },
+  subway: { vi: "Ga tàu điện / Metro", en: "Metro station" },
+  station: { vi: "Nhà ga", en: "Train station" },
+  halt: { vi: "Điểm dừng tàu", en: "Train halt" },
+  // Công viên (parks)
+  park: { vi: "Công viên", en: "Park" },
+  garden: { vi: "Vườn hoa", en: "Garden" },
+  playground: { vi: "Sân chơi", en: "Playground" },
+  // Đại sứ quán (embassies)
+  embassy: { vi: "Đại sứ quán", en: "Embassy" },
+  consulate: { vi: "Lãnh sự quán", en: "Consulate" },
+  liaison: { vi: "Văn phòng liên lạc", en: "Liaison office" },
+  diplomatic: { vi: "Cơ quan ngoại giao", en: "Diplomatic mission" },
+});
+
+export function localizePoiLayerLabel(
+  cfg: Pick<HanoiPoiLayerConfig, "label" | "labelEn">,
+  locale: "vi" | "en" = "vi",
+): string {
+  return locale === "en" ? cfg.labelEn : cfg.label;
+}
+
+export function localizePoiLayerShortLabel(
+  cfg: Pick<HanoiPoiLayerConfig, "shortLabel" | "shortLabelEn">,
+  locale: "vi" | "en" = "vi",
+): string {
+  return locale === "en" ? cfg.shortLabelEn : cfg.shortLabel;
+}
+
+export function localizePoiSubtype(
+  subtype: string | undefined | null,
+  locale: "vi" | "en" = "vi",
+  layerId?: HanoiPoiLayerId,
+): string {
+  const raw = typeof subtype === "string" ? subtype.trim() : "";
+  if (!raw) return "";
+  const key = raw.toLowerCase();
+  if (layerId === "international_schools" && key === "school") {
+    return locale === "en" ? "International school" : "Trường phổ thông quốc tế";
+  }
+  const mapped = POI_SUBTYPE_LABELS[key];
+  if (mapped) {
+    return locale === "en" ? mapped.en : mapped.vi;
+  }
+  // Tránh làm lọt nhãn kỹ thuật OSM tiếng Anh gốc dạng snake_case/kebab-case ra giao diện tiếng Việt
+  if (/^[a-z0-9_-]+$/.test(key)) {
+    if (locale === "en") {
+      const words = key.replace(/[_-]+/g, " ").trim();
+      return words ? words.charAt(0).toUpperCase() + words.slice(1) : "";
+    }
+    return "";
+  }
+  return raw;
+}
+
+export function getPoiDirectionsLabel(locale: "vi" | "en" = "vi"): string {
+  return locale === "en"
+    ? "Directions in Google Maps"
+    : "Chỉ đường Google Maps";
+}
 
 export const HANOI_POI_LAYER_BY_ID: Readonly<
   Record<HanoiPoiLayerId, HanoiPoiLayerConfig>

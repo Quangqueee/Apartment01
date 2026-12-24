@@ -284,9 +284,9 @@ test("openfreemap-style helpers dynamically locate first symbol layer, calm-tint
   assert.equal(sampleStyle.layers[2].paint["fill-color"], "#a0c8f0");
 
   // Cloned style applies calm tints
-  assert.equal(calm.layers[0].paint["background-color"], "#F4F5F2");
-  assert.equal(calm.layers[1].paint["fill-color"], "#E3EFE0");
-  assert.equal(calm.layers[2].paint["fill-color"], "#DCEBF5");
+  assert.equal(calm.layers[0].paint["background-color"], "#F1F2F1");
+  assert.equal(calm.layers[1].paint["fill-color"], "#E7ECE5");
+  assert.equal(calm.layers[2].paint["fill-color"], "#C9D9E4");
 
   // Name symbol prefers Vietnamese; road shield ref stays intact
   assert.deepEqual(calm.layers[4].layout["text-field"], [

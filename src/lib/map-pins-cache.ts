@@ -3,10 +3,17 @@ import {
   matchesAvailabilityFilter,
   resolveMapPinStatus,
 } from "@/lib/apartment-availability";
+import { resolvePublicNumber } from "@/lib/apartment-url";
 import { normalizeApartmentCategory } from "@/lib/constants";
 import { parseDistrictParam } from "@/lib/districts";
 import { isPriceInRange, parsePriceRange } from "@/lib/price-range";
-import type { MapApartmentPin } from "@/lib/types";
+import type {
+  Apartment,
+  ApartmentCategory,
+  ApartmentStatus,
+  MapApartmentPin,
+  RoomType,
+} from "@/lib/types";
 
 const DB_NAME = "hr_internal_map_cache";
 const DB_VERSION = 1;
@@ -306,4 +313,134 @@ export async function updateMapPinCoordsInCache(
     syncedAt: now,
     pins: nextPins,
   });
+}
+
+export interface MapPinViewportBounds {
+  south: number;
+  west: number;
+  north: number;
+  east: number;
+}
+
+/**
+ * Lọc danh sách pin bản đồ theo khung nhìn hiện tại hoàn toàn trong bộ nhớ (0 DB reads).
+ */
+export function filterPinsByViewport(
+  pins: ReadonlyArray<MapApartmentPin>,
+  viewport: MapPinViewportBounds | null,
+): MapApartmentPin[] {
+  if (!viewport) return [...pins];
+  const result: MapApartmentPin[] = [];
+  for (let i = 0; i < pins.length; i++) {
+    const pin = pins[i];
+    if (
+      pin.lat >= viewport.south &&
+      pin.lat <= viewport.north &&
+      pin.lng >= viewport.west &&
+      pin.lng <= viewport.east
+    ) {
+      result.push(pin);
+    }
+  }
+  return result;
+}
+
+/**
+ * Sắp xếp danh sách pin theo đúng tùy chọn sort trên URL trong bộ nhớ.
+ */
+export function sortMapPins(
+  pins: ReadonlyArray<MapApartmentPin>,
+  sort?: string | null,
+): MapApartmentPin[] {
+  const list = [...pins];
+  if (sort === "price_asc") {
+    list.sort(
+      (a, b) =>
+        (a.price > 0 ? a.price : Number.MAX_SAFE_INTEGER) -
+          (b.price > 0 ? b.price : Number.MAX_SAFE_INTEGER) ||
+        b.updatedAt - a.updatedAt,
+    );
+    return list;
+  }
+  if (sort === "price_desc") {
+    list.sort((a, b) => (b.price || 0) - (a.price || 0) || b.updatedAt - a.updatedAt);
+    return list;
+  }
+  if (sort === "area_desc") {
+    list.sort((a, b) => (b.area || 0) - (a.area || 0) || b.updatedAt - a.updatedAt);
+    return list;
+  }
+  if (sort === "area_asc") {
+    list.sort(
+      (a, b) =>
+        (a.area > 0 ? a.area : Number.MAX_SAFE_INTEGER) -
+          (b.area > 0 ? b.area : Number.MAX_SAFE_INTEGER) ||
+        b.updatedAt - a.updatedAt,
+    );
+    return list;
+  }
+  list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  return list;
+}
+
+/**
+ * Chuyển đổi MapApartmentPin sang đối tượng Apartment đầy đủ trường để ApartmentCard hiển thị
+ * trực tiếp mà KHÔNG phát sinh lượt đọc Firestore (có sẵn `sourceCode` trên object).
+ * Ưu tiên giữ lại bản ghi Apartment đầy đủ từ SSR nếu căn hộ thuộc trang hiện tại.
+ */
+export function mapPinToApartmentCardData(
+  pin: MapApartmentPin,
+  fallbackApartment?: Apartment,
+): Apartment {
+  if (fallbackApartment) {
+    return {
+      ...fallbackApartment,
+      sourceCode: fallbackApartment.sourceCode ?? pin.sourceCode ?? "",
+      geo: {
+        ...(fallbackApartment.geo ?? {}),
+        lat: pin.lat,
+        lng: pin.lng,
+      },
+    };
+  }
+
+  const updatedSeconds =
+    Number.isFinite(pin.updatedAt) && pin.updatedAt > 0
+      ? pin.updatedAt > 1e12
+        ? Math.floor(pin.updatedAt / 1000)
+        : Math.floor(pin.updatedAt)
+      : 0;
+  const createdRaw = pin.createdAt ?? pin.updatedAt;
+  const createdSeconds =
+    Number.isFinite(createdRaw) && createdRaw > 0
+      ? createdRaw > 1e12
+        ? Math.floor(createdRaw / 1000)
+        : Math.floor(createdRaw)
+      : updatedSeconds;
+  const publicNumber =
+    resolvePublicNumber({ publicCode: pin.publicCode }) ?? undefined;
+
+  return {
+    id: pin.id,
+    title: pin.address?.trim() || "Căn hộ cho thuê",
+    address: pin.address?.trim() || "",
+    sourceCode: pin.sourceCode || "",
+    publicNumber,
+    category: normalizeApartmentCategory(pin.category) as ApartmentCategory,
+    roomType: (pin.roomType || "other") as RoomType,
+    area: Number.isFinite(pin.area) ? pin.area : 0,
+    district: pin.district || "",
+    price: Number.isFinite(pin.price) ? pin.price : 0,
+    details: "",
+    landlordPhoneNumber: "",
+    commission: pin.commission ?? undefined,
+    imageUrls: pin.thumbnail ? [pin.thumbnail] : [],
+    status: (pin.status || "available") as ApartmentStatus,
+    availabilityCheckedAt: pin.availabilityCheckedAt,
+    expectedAvailableDate: pin.expectedAvailableDate,
+    manualUnconfirmed: pin.manualUnconfirmed,
+    geo: { lat: pin.lat, lng: pin.lng },
+    createdAt: { seconds: createdSeconds, nanoseconds: 0 },
+    updatedAt: { seconds: updatedSeconds, nanoseconds: 0 },
+  };
 }

@@ -164,8 +164,12 @@ export function localizeAvailabilityText(
   switch (state) {
     case "available":
       return "Available";
-    case "rented":
-      return "Rented";
+    case "rented": {
+      const expectedMatch = viLabel.match(/Dự kiến trống\s+(\d{2}\/\d{2}(?:\/\d{4})?)/i);
+      return expectedMatch
+        ? `Rented · Expected available ${expectedMatch[1]}`
+        : "Rented";
+    }
     case "upcoming":
       return "Upcoming";
     default:
@@ -430,6 +434,20 @@ export const PUBLIC_UI_COPY: Record<
       member: string;
       openMenu: string;
       closeMenu: string;
+      pillServiced: string;
+      pillCondo: string;
+      pillHouse: string;
+      services: string;
+      area: string;
+      help: string;
+      officeFloor: string;
+      officeFloorDesc: string;
+      shortStay: string;
+      shortStayDesc: string;
+      allProperties: string;
+      faqLink: string;
+      search: string;
+      categoryNav: string;
     };
     footer: {
       tagline: string;
@@ -575,6 +593,20 @@ export const PUBLIC_UI_COPY: Record<
       member: "Thành viên",
       openMenu: "Mở danh mục di động",
       closeMenu: "Đóng danh mục",
+      pillServiced: "CHDV",
+      pillCondo: "Chung cư",
+      pillHouse: "Nhà nguyên căn",
+      services: "Dịch vụ",
+      area: "Khu vực",
+      help: "Trợ giúp",
+      officeFloor: "Sàn văn phòng",
+      officeFloorDesc: "Mặt bằng & văn phòng cho thuê",
+      shortStay: "Căn hộ ngắn hạn",
+      shortStayDesc: "Thuê theo giờ, ngày, tuần",
+      allProperties: "Tất cả bất động sản",
+      faqLink: "Hỏi đáp (FAQ)",
+      search: "Tìm kiếm",
+      categoryNav: "Loại hình cho thuê",
     },
     footer: {
       tagline:
@@ -726,6 +758,20 @@ export const PUBLIC_UI_COPY: Record<
       member: "Member",
       openMenu: "Open menu",
       closeMenu: "Close menu",
+      pillServiced: "Serviced",
+      pillCondo: "Condo",
+      pillHouse: "Whole house",
+      services: "Services",
+      area: "Areas",
+      help: "Help",
+      officeFloor: "Office space",
+      officeFloorDesc: "Offices & commercial space for rent",
+      shortStay: "Short-stay apartments",
+      shortStayDesc: "Rent by the hour, day or week",
+      allProperties: "All properties",
+      faqLink: "FAQ",
+      search: "Search",
+      categoryNav: "Property types",
     },
     footer: {
       tagline:

@@ -33,8 +33,9 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import FloatingPriceInput from "@/components/floating-price-input";
+import { useSearchSidebarHide } from "@/components/search-sidebar-context";
 import { cn } from "@/lib/utils";
-import { Loader2, RotateCcw, Search } from "lucide-react";
+import { Loader2, RotateCcw, Search, SlidersHorizontal } from "lucide-react";
 
 const toggleValue = (list: string[], value: string) =>
   list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
@@ -69,6 +70,7 @@ export default function SearchSidebar({
   autoApply = false,
   categoryCounts,
   basePath = "/tim-kiem",
+  onHideSidebar,
 }: {
   className?: string;
   onApplied?: () => void;
@@ -78,7 +80,10 @@ export default function SearchSidebar({
   autoApply?: boolean;
   categoryCounts?: Partial<Record<ApartmentCategory, number>>;
   basePath?: string;
+  onHideSidebar?: () => void;
 }) {
+  const contextHideSidebar = useSearchSidebarHide();
+  const handleHideSidebar = onHideSidebar ?? contextHideSidebar;
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -645,13 +650,13 @@ export default function SearchSidebar({
       }}
     >
       {!hideQuery && (
-        <div className="mb-3.5 flex shrink-0 items-center justify-between border-b border-stone-200/80 pb-3">
-          <div className="flex items-center gap-2">
-            <h2 className="font-body text-base font-bold tracking-tight text-stone-900">
+        <div className="mb-3.5 flex shrink-0 items-center justify-between gap-2 border-b border-stone-200/80 pb-3">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <h2 className="shrink-0 font-body text-base font-bold tracking-tight text-stone-900">
               {isEn ? "Filters" : "Bộ lọc"}
             </h2>
             {hasPendingChanges && !isPending && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
                 <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
                 {isEn ? "Unapplied" : "Chưa áp dụng"}
               </span>
@@ -659,19 +664,31 @@ export default function SearchSidebar({
             {isPending && (
               <Loader2
                 aria-label={isEn ? "Filtering" : "Đang lọc"}
-                className="h-3.5 w-3.5 animate-spin text-[#1B3A2F]"
+                className="h-3.5 w-3.5 shrink-0 animate-spin text-[#1B3A2F]"
               />
             )}
           </div>
-          {hasSidebarActiveFilters && (
-            <button
-              type="button"
-              onClick={resetFilters}
-              className="text-xs font-semibold text-stone-600 underline underline-offset-4 transition-colors hover:text-stone-950"
-            >
-              {isEn ? "Clear filters" : "Xóa lọc"}
-            </button>
-          )}
+          <div className="flex shrink-0 items-center gap-2">
+            {hasSidebarActiveFilters && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="whitespace-nowrap text-xs font-semibold text-stone-600 underline underline-offset-4 transition-colors hover:text-stone-950"
+              >
+                {isEn ? "Clear" : "Xóa lọc"}
+              </button>
+            )}
+            {handleHideSidebar && (
+              <button
+                type="button"
+                onClick={handleHideSidebar}
+                className="hidden lg:inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[#2D4A3E]/25 bg-[#F3F6F4] px-2.5 py-1 text-xs font-semibold text-[#2D4A3E] transition-colors hover:bg-[#e7efe9]"
+              >
+                <SlidersHorizontal className="h-3 w-3 shrink-0" />
+                <span>{isEn ? "Hide filters" : "Ẩn bộ lọc"}</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
 

@@ -83,6 +83,7 @@ test("geocodeAddressWithFallback falls back to clean street query when full addr
               },
               properties: {
                 result_type: isCleanStreet ? "street" : "street",
+                ...(isCleanStreet ? { city_district: "Ba Đình" } : {}),
                 rank: { confidence: 0.8 },
               },
             },

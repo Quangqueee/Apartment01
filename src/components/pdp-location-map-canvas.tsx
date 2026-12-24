@@ -9,6 +9,10 @@ import {
   createOsmMutedRasterStyle,
   type MapLibreStyleLike,
 } from "@/lib/openfreemap-style";
+import {
+  configureMapLibreWorker,
+  isMapLibreWorkerError,
+} from "@/lib/maplibre-worker";
 
 export interface PdpLocationMapCanvasProps {
   lat: number;
@@ -297,6 +301,7 @@ export default function PdpLocationMapCanvas({
       if (disposed) return;
 
       try {
+        configureMapLibreWorker(maplibregl);
         const instance = new maplibregl.Map({
           container,
           style: initialStyle as unknown as maplibregl.StyleSpecification,
@@ -339,7 +344,11 @@ export default function PdpLocationMapCanvas({
           signalReady();
         });
 
-        instance.on("error", () => {
+        instance.on("error", (ev: { error?: unknown }) => {
+          if (isMapLibreWorkerError(ev?.error)) {
+            signalFatal();
+            return;
+          }
           if (disposed) return;
           styleErrorCount += 1;
           if (!usingFallbackStyle && styleErrorCount >= 3) {

@@ -39,6 +39,10 @@ import {
   findFirstSymbolLayerId,
   type MapLibreStyleLike,
 } from "@/lib/openfreemap-style";
+import {
+  configureMapLibreWorker,
+  isMapLibreWorkerError,
+} from "@/lib/maplibre-worker";
 
 export type InternalBasemapMode = "openfreemap" | "osm_muted";
 
@@ -527,6 +531,7 @@ export function createLeafletOpenFreeMapLayer(
           return;
         }
 
+        configureMapLibreWorker(maplibreglModule);
         const MapLibreCtor = maplibreglModule.Map;
         const center = this._leafletMap.getCenter();
         const zoom = Math.max(0, this._leafletMap.getZoom() - 1);
@@ -591,6 +596,10 @@ export function createLeafletOpenFreeMapLayer(
 
         glMap.on("error", (ev: { error?: unknown }) => {
           if (this._removed || this._fallbackTriggered) return;
+          if (isMapLibreWorkerError(ev?.error)) {
+            this._triggerFallback("worker-failed");
+            return;
+          }
           if (isIgnorableMapLibreError(ev?.error)) return;
           this._fatalErrorCount += 1;
           if (this._fatalErrorCount >= maxFatalErrors) {

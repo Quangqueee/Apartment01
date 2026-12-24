@@ -62,6 +62,53 @@ function textFieldReferencesName(textField: unknown): boolean {
  * - Vietnamese-first label preference (`name` -> `name:vi` -> `name_en`)
  *   so full Vietnamese street diacritics render cleanly.
  */
+/** Soft-light palette: clean grey-white land, blue-grey water, white roads with thin grey casing. */
+export const CALM_LAND = "#F1F2F1";
+export const CALM_WATER = "#C9D9E4";
+export const CALM_PARK = "#E7ECE5";
+const CALM_BUILDING = "#E9EAEB";
+const CALM_ROAD_FILL = "#FFFFFF";
+const CALM_ROAD_CASING = "#CDD1D4";
+const CALM_LABEL = "#6B7280";
+const CALM_LABEL_HALO = "#FFFFFF";
+
+function applyCalmLayerPaint(layer: MapLibreLayerLike): void {
+  const id = String(layer.id || "");
+  const sourceLayer = String(layer["source-layer"] || "");
+
+  if (layer.type === "line") {
+    if (sourceLayer === "water" || sourceLayer === "waterway" || /^water/i.test(id)) {
+      layer.paint = { ...(layer.paint || {}), "line-color": CALM_WATER };
+    } else if (sourceLayer === "transportation" && !/rail|ferry|aeroway|tunnel_rail|path|pedestrian|track|service/i.test(id)) {
+      layer.paint = {
+        ...(layer.paint || {}),
+        "line-color": /casing|outline/i.test(id) ? CALM_ROAD_CASING : CALM_ROAD_FILL,
+      };
+    } else if (sourceLayer === "transportation") {
+      layer.paint = { ...(layer.paint || {}), "line-color": "#E3E6E8" };
+    }
+    return;
+  }
+
+  if (layer.type === "fill") {
+    if (sourceLayer === "building" || /building/i.test(id)) {
+      layer.paint = { ...(layer.paint || {}), "fill-color": CALM_BUILDING };
+    } else if (sourceLayer === "landuse" || /landuse|residential/i.test(id)) {
+      layer.paint = { ...(layer.paint || {}), "fill-color": CALM_LAND };
+    }
+    return;
+  }
+
+  if (layer.type === "symbol") {
+    layer.paint = {
+      ...(layer.paint || {}),
+      "text-color": CALM_LABEL,
+      "text-halo-color": CALM_LABEL_HALO,
+      "text-halo-width": 1.2,
+    };
+  }
+}
+
 export function createCalmPositronStyle<T extends MapLibreStyleLike>(rawStyle: T): T {
   const cloned = JSON.parse(JSON.stringify(rawStyle)) as T;
   if (!Array.isArray(cloned.layers)) {
@@ -74,11 +121,12 @@ export function createCalmPositronStyle<T extends MapLibreStyleLike>(rawStyle: T
     if (layer.type === "background") {
       layer.paint = {
         ...(layer.paint || {}),
-        "background-color": "#F4F5F2",
+        "background-color": CALM_LAND,
       };
       continue;
     }
 
+    applyCalmLayerPaint(layer);
     const id = String(layer.id || "");
     const sourceLayer = String(layer["source-layer"] || "");
 
@@ -86,7 +134,7 @@ export function createCalmPositronStyle<T extends MapLibreStyleLike>(rawStyle: T
       if (sourceLayer === "water" || /^water/i.test(id)) {
         layer.paint = {
           ...(layer.paint || {}),
-          "fill-color": "#DCEBF5",
+          "fill-color": CALM_WATER,
         };
       } else if (
         sourceLayer === "park" ||
@@ -95,7 +143,7 @@ export function createCalmPositronStyle<T extends MapLibreStyleLike>(rawStyle: T
       ) {
         layer.paint = {
           ...(layer.paint || {}),
-          "fill-color": "#E3EFE0",
+          "fill-color": CALM_PARK,
         };
       }
       continue;
@@ -144,7 +192,7 @@ export function createOsmMutedRasterStyle(): MapLibreStyleLike {
         id: "background",
         type: "background",
         paint: {
-          "background-color": "#F4F5F2",
+          "background-color": CALM_LAND,
         },
       },
       {

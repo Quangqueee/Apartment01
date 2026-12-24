@@ -44,6 +44,7 @@ import { isAdmin, type UserRole } from "@/lib/rbac";
 import { formatRelativeTime } from "@/lib/utils";
 import { ADMIN_PATH, ROOM_TYPES, getApartmentCategoryMeta } from "@/lib/constants";
 import { useAuth } from "@/context/auth-context";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
 import { addVietnamArchipelagoLabels } from "@/lib/leaflet-sovereignty";
 import {
   HANOI_POI_LAYERS,
@@ -51,7 +52,11 @@ import {
   fetchHanoiDistrictsGeoJson,
   fetchHanoiPoiLayer,
   filterVisiblePoisInBounds,
+  getPoiDirectionsLabel,
   isPointInPolygon,
+  localizePoiLayerLabel,
+  localizePoiLayerShortLabel,
+  localizePoiSubtype,
   type HanoiDistrictGeoCollection,
   type HanoiPoiItem,
   type HanoiPoiLayerConfig,
@@ -76,6 +81,14 @@ export {
   type InternalMapViewPrefs,
 };
 
+export interface MapViewportBounds {
+  south: number;
+  west: number;
+  north: number;
+  east: number;
+  zoom: number;
+}
+
 interface SearchSplitMapProps {
   pins: MapApartmentPin[];
   loading?: boolean;
@@ -93,6 +106,10 @@ interface SearchSplitMapProps {
   selectedDistricts?: string[];
   mapPrefs?: InternalMapViewPrefs;
   onMapPrefsChange?: (next: InternalMapViewPrefs) => void;
+  /** Phát khung nhìn bản đồ hiện tại sau mỗi lần kéo/zoom (dùng đồng bộ danh sách Split View). */
+  onViewportChange?: (viewport: MapViewportBounds) => void;
+  /** Ẩn nút "Tìm trong khu vực này" khi Split View đã tự đồng bộ theo khung nhìn. */
+  hideSearchInAreaPill?: boolean;
 }
 
 interface PinClusterProps {
@@ -254,20 +271,23 @@ function buildApartmentDotHtml(
 function buildPoiChipHtml(
   item: HanoiPoiItem,
   cfg: HanoiPoiLayerConfig,
+  locale: "vi" | "en" = "vi",
 ): string {
-  const safeLabel = escapeHtml(`${item.name} (${cfg.label})`);
+  const safeLabel = escapeHtml(`${item.name} (${localizePoiLayerLabel(cfg, locale)})`);
   return `<button type="button" class="hr-poi-chip" style="--poi-bg:${cfg.bgColor};--poi-border:${cfg.borderColor};--poi-stroke:${cfg.strokeColor}" aria-label="${safeLabel}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${cfg.svgPaths}</svg></button>`;
 }
 
 function buildPoiPopupHtml(
   item: HanoiPoiItem,
   cfg: HanoiPoiLayerConfig,
+  locale: "vi" | "en" = "vi",
 ): string {
   const safeName = escapeHtml(item.name);
-  const safeCategory = escapeHtml(cfg.label);
+  const safeCategory = escapeHtml(localizePoiLayerLabel(cfg, locale));
+  const localizedSubtype = localizePoiSubtype(item.subtype, locale, cfg.id);
   const metaParts: string[] = [];
-  if (item.subtype && item.subtype.trim()) {
-    metaParts.push(item.subtype.trim());
+  if (localizedSubtype) {
+    metaParts.push(localizedSubtype);
   }
   if (item.address && item.address.trim()) {
     metaParts.push(item.address.trim());
@@ -279,6 +299,7 @@ function buildPoiPopupHtml(
   const directionsUrl = escapeHtml(
     `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${item.lat},${item.lng}`)}`,
   );
+  const directionsLabel = escapeHtml(getPoiDirectionsLabel(locale));
   return `
     <div class="hr-poi-popup">
       <div class="hr-poi-popup-head">
@@ -292,7 +313,7 @@ function buildPoiPopupHtml(
       <div class="hr-poi-popup-foot">
         <a href="${directionsUrl}" target="_blank" rel="noopener noreferrer" class="hr-poi-popup-dir">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg>
-          <span>Chỉ đường Google Maps</span>
+          <span>${directionsLabel}</span>
         </a>
       </div>
     </div>
@@ -376,14 +397,18 @@ function buildOwnerPhoneBarHtml(
       const dial = toDialPhone(phone);
       const safeDisplay = escapeHtml(phone);
       const safeDial = escapeHtml(dial);
+      const callBtnHtml =
+        dial.length >= 6
+          ? `<a href="tel:${safeDial}" class="hr-map-card-phone-btn hr-map-card-phone-btn--call" data-action="dial-owner" title="Gọi ${safeDisplay}">
+              ${POPUP_PHONE_ICON_SVG}<span>Gọi</span>
+            </a>`
+          : "";
       return `
         <div class="hr-map-card-phone-item">
           <span class="hr-map-card-phone-num" title="${safeDisplay}">${safeDisplay}</span>
           <div class="hr-map-card-phone-btns">
-            <a href="tel:${safeDial}" class="hr-map-card-phone-btn hr-map-card-phone-btn--call" data-action="dial-owner" title="Gọi ${safeDisplay}">
-              ${POPUP_PHONE_ICON_SVG}<span>Gọi</span>
-            </a>
-            <button type="button" class="hr-map-card-phone-btn hr-map-card-phone-btn--copy" data-action="copy-owner-phone" data-phone="${safeDial}" title="Copy ${safeDisplay}">Copy</button>
+            ${callBtnHtml}
+            <button type="button" class="hr-map-card-phone-btn hr-map-card-phone-btn--copy" data-action="copy-owner-phone" data-phone="${safeDial || safeDisplay}" title="Copy ${safeDisplay}">Copy</button>
           </div>
         </div>`;
     })
@@ -393,7 +418,7 @@ function buildOwnerPhoneBarHtml(
 
 function renderMapPopupCardHtml(
   pin: MapApartmentPin,
-  opts: { index?: number; isAdminOrManager: boolean },
+  opts: { index?: number; isAdminOrManager: boolean; closeable?: boolean },
 ): string {
   const categoryLabel = getApartmentCategoryMeta(
     pin.category as never,
@@ -459,7 +484,7 @@ function renderMapPopupCardHtml(
     : "";
 
   return `
-    <div class="hr-map-card" data-card-pin-id="${escapeHtml(pin.id)}">
+    <div class="hr-map-card${opts.closeable ? " hr-map-card--closeable" : ""}" data-card-pin-id="${escapeHtml(pin.id)}">${opts.closeable ? `<button type="button" class="hr-map-card-close" data-action="close-popup" aria-label="Đóng" title="Đóng">×</button>` : ""}
       <div class="hr-map-card-main">
         <div class="hr-map-card-media">
           <a href="${detailHref}" target="_blank" rel="noopener noreferrer" class="hr-map-card-media-link" title="Xem chi tiết căn hộ">
@@ -611,8 +636,13 @@ export default function SearchSplitMap({
   selectedDistricts = EMPTY_DISTRICTS,
   mapPrefs,
   onMapPrefsChange,
+  onViewportChange,
+  hideSearchInAreaPill = false,
 }: SearchSplitMapProps) {
   const { user, userData } = useAuth();
+  const { locale } = useLocaleCurrency();
+  const localeRef = useRef<"vi" | "en">(locale);
+  localeRef.current = locale;
   const userRef = useRef(user);
   userRef.current = user;
   const userRoleRef = useRef<string | undefined>(userData?.role);
@@ -656,6 +686,7 @@ export default function SearchSplitMap({
   const onPinClickRef = useRef(onPinClick);
   const onPinCoordsUpdatedRef = useRef(onPinCoordsUpdated);
   const onAreaFilterChangeRef = useRef(onAreaFilterChange);
+  const onViewportChangeRef = useRef(onViewportChange);
   const markersByIdRef = useRef<
     globalThis.Map<string, { marker: Marker; pin: MapApartmentPin }>
   >(new globalThis.Map());
@@ -833,6 +864,7 @@ export default function SearchSplitMap({
   onPinClickRef.current = onPinClick;
   onPinCoordsUpdatedRef.current = onPinCoordsUpdated;
   onAreaFilterChangeRef.current = onAreaFilterChange;
+  onViewportChangeRef.current = onViewportChange;
   drawModeRef.current = drawMode;
 
   const isPoiPopupOpen = (): boolean => {
@@ -988,7 +1020,10 @@ export default function SearchSplitMap({
 
   const ensureLazyPopup = (marker: Marker, pin: MapApartmentPin) => {
     const isAdminOrManager = isAdmin(userRoleRef.current as UserRole | undefined);
-    const html = renderMapPopupCardHtml(pin, { isAdminOrManager });
+    const html = renderMapPopupCardHtml(pin, {
+      isAdminOrManager,
+      closeable: true,
+    });
     const { topPad, bottomPad, sidePad } = getDynamicMapInsets();
     const { maxWidth, minWidth } = getDynamicPopupWidths(420);
     // Cộng thêm 12px vùng an toàn cho nút đóng × nổi phía trên card đơn
@@ -1005,7 +1040,7 @@ export default function SearchSplitMap({
     marker.bindPopup(html, {
       maxWidth,
       minWidth,
-      closeButton: true,
+      closeButton: false,
       autoPan: true,
       autoPanPaddingTopLeft: [sidePad, singleTopPad],
       autoPanPaddingBottomRight: [sidePad, bottomPad],
@@ -1161,6 +1196,7 @@ export default function SearchSplitMap({
     if (el) {
       L.DomEvent.disableClickPropagation(el);
       L.DomEvent.disableScrollPropagation(el);
+      L.DomEvent.on(el, "pointerdown", L.DomEvent.stopPropagation);
     }
     clusterListPopupRef.current = popup;
     popup.on("remove", () => {
@@ -1670,7 +1706,7 @@ export default function SearchSplitMap({
         nextCounts[layerId] = 0;
         nextGated.push({
           id: layerId,
-          shortLabel: cfg.shortLabel,
+          shortLabel: localizePoiLayerShortLabel(cfg, localeRef.current),
           requiredZoom: cfg.tier1MinZoom,
         });
         continue;
@@ -1691,10 +1727,13 @@ export default function SearchSplitMap({
       );
       nextCounts[layerId] = visibleItems.length;
 
+      const currentLocale = localeRef.current;
+      const localizedLayerLabel = localizePoiLayerLabel(cfg, currentLocale);
+
       for (const item of visibleItems) {
         const icon = L.divIcon({
           className: "hr-poi-chip-wrapper",
-          html: buildPoiChipHtml(item, cfg),
+          html: buildPoiChipHtml(item, cfg, currentLocale),
           iconSize: [22, 22],
           iconAnchor: [11, 11],
         });
@@ -1705,7 +1744,7 @@ export default function SearchSplitMap({
         });
 
         marker.bindTooltip(
-          `<span class="hr-poi-tooltip-name">${escapeHtml(item.name)}</span><span class="hr-poi-tooltip-cat">${escapeHtml(cfg.label)}</span>`,
+          `<span class="hr-poi-tooltip-name">${escapeHtml(item.name)}</span><span class="hr-poi-tooltip-cat">${escapeHtml(localizedLayerLabel)}</span>`,
           {
             direction: "top",
             offset: [0, -12],
@@ -1717,18 +1756,22 @@ export default function SearchSplitMap({
           L.DomEvent.stopPropagation(e);
           e.originalEvent?.stopPropagation();
           marker.closeTooltip();
+          const popupHtml = buildPoiPopupHtml(item, cfg, localeRef.current);
           if (!marker.getPopup()) {
             const { topPad, bottomPad, sidePad } = getDynamicMapInsets();
-            marker.bindPopup(buildPoiPopupHtml(item, cfg), {
+            marker.bindPopup(popupHtml, {
+              pane: "popupPane",
               maxWidth: 280,
-              minWidth: 200,
+              minWidth: 210,
               closeButton: true,
               autoPan: true,
               autoPanPaddingTopLeft: [sidePad, topPad + 10],
               autoPanPaddingBottomRight: [sidePad, bottomPad],
               offset: [0, -10],
-              className: "hr-map-popup hr-poi-popup-shell",
+              className: "hr-poi-popup-shell",
             });
+          } else {
+            marker.setPopupContent(popupHtml);
           }
           marker.openPopup();
         });
@@ -1792,7 +1835,7 @@ export default function SearchSplitMap({
       })();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mapReady, enabledPoiLayers]);
+  }, [mapReady, enabledPoiLayers, locale]);
 
   // Lazy-load accurate 12-district GeoJSON when districts overlay, static fallback, or district filter is active
   const needDistrictsGeoJson =
@@ -2242,6 +2285,7 @@ export default function SearchSplitMap({
           if (el) {
             L.DomEvent.disableClickPropagation(el);
             L.DomEvent.disableScrollPropagation(el);
+            L.DomEvent.on(el, "pointerdown", L.DomEvent.stopPropagation);
           }
         });
 
@@ -2254,7 +2298,23 @@ export default function SearchSplitMap({
           schedulePoiRender();
         });
 
+        const emitViewport = () => {
+          const cb = onViewportChangeRef.current;
+          if (!cb) return;
+          const vb = map.getBounds();
+          cb({
+            south: vb.getSouth(),
+            west: vb.getWest(),
+            north: vb.getNorth(),
+            east: vb.getEast(),
+            zoom: map.getZoom(),
+          });
+        };
+        map.whenReady(emitViewport);
+        map.on("resize", emitViewport);
+
         map.on("moveend", () => {
+          emitViewport();
           const isUserMove = !programmaticMoveRef.current;
           programmaticMoveRef.current = false;
 
@@ -2419,6 +2479,16 @@ export default function SearchSplitMap({
     const handleDelegatedClick = (event: MouseEvent) => {
       const target = event.target as Element | null;
 
+      const closePopupBtn = target?.closest?.(
+        '[data-action="close-popup"]',
+      ) as HTMLElement | null;
+      if (closePopupBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        mapRef.current?.closePopup();
+        return;
+      }
+
       const closeClusterBtn = target?.closest?.(
         '[data-action="close-cluster-popup"]',
       ) as HTMLElement | null;
@@ -2467,6 +2537,14 @@ export default function SearchSplitMap({
 
       const dialLink = target?.closest?.('[data-action="dial-owner"]') as HTMLElement | null;
       if (dialLink) {
+        // Mở trình quay số trực tiếp trong cử chỉ chạm — không bị kéo bản đồ hay trình duyệt di động nuốt sự kiện.
+        const telHref = dialLink.getAttribute("href") || "";
+        if (/^tel:\+?\d{6,16}$/.test(telHref)) {
+          event.preventDefault();
+          event.stopPropagation();
+          window.location.assign(telHref);
+          return;
+        }
         event.stopPropagation();
         return;
       }
@@ -3009,7 +3087,7 @@ export default function SearchSplitMap({
                             />
                           </span>
                           <span className="truncate font-medium">
-                            {layer.label}
+                            {localizePoiLayerLabel(layer, locale)}
                           </span>
                         </span>
                         <span className="flex shrink-0 items-center gap-1.5">
@@ -3195,9 +3273,9 @@ export default function SearchSplitMap({
         </div>
 
         {/* Pill nổi "Tìm trong khu vực này" hoặc "Bỏ lọc vùng" */}
-        {(showSearchInArea || boundsFilterActive) && drawMode === "none" && (
+        {((showSearchInArea && !hideSearchInAreaPill) || boundsFilterActive) && drawMode === "none" && (
           <div className="hr-map-area-pill-row pointer-events-none relative z-10 flex flex-wrap items-center justify-center gap-1.5">
-            {showSearchInArea && (
+            {showSearchInArea && !hideSearchInAreaPill && (
               <button
                 type="button"
                 onClick={searchInCurrentBounds}
