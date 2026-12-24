@@ -114,7 +114,6 @@ export function HeaderDropdown({
         aria-expanded={open}
         aria-haspopup="menu"
         aria-label={label}
-        title={label}
         onClick={() => {
           if (open && Date.now() - hoverOpenedAtRef.current < 350) {
             return;
@@ -231,7 +230,7 @@ function LocaleCurrencySwitches({
   return (
     <div
       className={cn(
-        "relative inline-flex h-8 shrink-0 items-center rounded-full border text-[11px] font-bold tracking-wide",
+        "relative inline-flex h-7 shrink-0 items-center rounded-full border text-[10.5px] font-bold tracking-wide sm:h-8 sm:text-[11px]",
         btnClass,
       )}
     >
@@ -240,7 +239,7 @@ function LocaleCurrencySwitches({
         onClick={toggleLocale}
         aria-label={`${h.language}: ${locale.toUpperCase()}`}
         title={locale === "vi" ? "Switch to English" : "Chuyển sang tiếng Việt"}
-        className="inline-flex h-full items-center rounded-l-full pl-2.5 pr-1 uppercase transition-colors hover:text-[#F1D47E]"
+        className="inline-flex h-full items-center rounded-l-full pl-2 pr-0.5 uppercase transition-colors hover:text-[#F1D47E] sm:pl-2.5 sm:pr-1"
       >
         {locale.toUpperCase()}
       </button>
@@ -252,7 +251,7 @@ function LocaleCurrencySwitches({
           aria-expanded={currencyOpen}
           aria-haspopup="listbox"
           aria-label={`${h.currency}: ${currency}`}
-          className="inline-flex h-full items-center gap-0.5 rounded-r-full pl-1 pr-2 transition-colors hover:text-[#F1D47E]"
+          className="inline-flex h-full items-center gap-0.5 rounded-r-full pl-0.5 pr-1.5 transition-colors hover:text-[#F1D47E] sm:pl-1 sm:pr-2"
         >
           <span>{currency}</span>
           <ChevronDown
@@ -436,15 +435,15 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
             !topBanner && "pt-[var(--safe-top)]",
           )}
         >
-          <div className="relative z-40 mx-auto flex h-16 w-full max-w-[1440px] items-center justify-between gap-3 px-4 md:h-[72px] md:px-6">
+          <div className="relative z-40 mx-auto flex h-16 w-full max-w-[1440px] items-center justify-between gap-2 px-3 sm:gap-3 sm:px-4 md:h-[72px] md:px-6">
             {/* Trái: Logo thương hiệu */}
             <Link
               href="/"
-              className="group flex shrink-0 items-center gap-2"
+              className="group flex min-w-0 shrink items-center gap-1.5 sm:shrink-0 sm:gap-2"
               onClick={() => setIsMobileMenuOpen(false)}
             >
               <svg
-                className="h-7 w-7 shrink-0 text-[#CDA533] transition-transform duration-300 group-hover:scale-105 md:h-8 md:w-8"
+                className="h-6 w-6 shrink-0 text-[#CDA533] transition-transform duration-300 group-hover:scale-105 sm:h-7 sm:w-7 md:h-8 md:w-8"
                 viewBox="0 0 24 24"
                 fill="none"
                 xmlns="http://www.w3.org/2000/svg"
@@ -486,7 +485,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                   strokeLinejoin="round"
                 />
               </svg>
-              <span className="font-serif whitespace-nowrap text-[19px] font-semibold tracking-[0.02em] text-white transition-colors group-hover:text-[#F1D47E] 2xl:text-[21px]">
+              <span className="truncate font-serif text-[15px] font-semibold tracking-[0.01em] text-white transition-colors group-hover:text-[#F1D47E] sm:whitespace-nowrap sm:text-[18px] sm:tracking-[0.02em] lg:text-[19px] 2xl:text-[21px]">
                 Hanoi Residences
               </span>
             </Link>
@@ -612,13 +611,13 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
               )}
             </div>
 
-            {/* Mobile right actions (gọn 1 hàng trên 375px) */}
-            <div className="flex shrink-0 items-center gap-1.5 lg:hidden">
+            {/* Mobile right actions (gọn 1 hàng trên 360px–375px, không tràn ngang) */}
+            <div className="flex shrink-0 items-center gap-1 sm:gap-1.5 lg:hidden">
               <LocaleCurrencySwitches />
               <Link
                 href="/favorites"
                 aria-label={`${h.favorites} (${savedCount})`}
-                className={cn(iconBtn, "h-8 w-8")}
+                className={cn(iconBtn, "h-7 w-7 sm:h-8 sm:w-8")}
               >
                 <Heart className="h-3.5 w-3.5" />
                 {savedCount > 0 && (
@@ -631,7 +630,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                 href={HOTLINE_TEL_HREF}
                 aria-label={`${h.call} ${SITE.telephoneDisplay}`}
                 onClick={() => trackEvent("click_call", { placement: "header_mobile" })}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#CDA533] text-[#1A2D25] shadow-sm transition-colors hover:bg-[#B89124]"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#CDA533] text-[#1A2D25] shadow-sm transition-colors hover:bg-[#B89124] sm:h-8 sm:w-8"
               >
                 <Phone className="h-3.5 w-3.5" />
               </a>
@@ -639,9 +638,9 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                 type="button"
                 onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
                 aria-label={isMobileMenuOpen ? h.closeMenu : h.openMenu}
-                className={cn(iconBtn, "h-8 w-8")}
+                className={cn(iconBtn, "h-7 w-7 sm:h-8 sm:w-8")}
               >
-                {isMobileMenuOpen ? <X size={18} /> : <Menu size={18} />}
+                {isMobileMenuOpen ? <X size={16} /> : <Menu size={16} />}
               </button>
             </div>
           </div>

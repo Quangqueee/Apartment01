@@ -5,6 +5,7 @@ import { Phone, X, MessageSquareText } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/context/auth-context";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
 import { ADMIN_PATH } from "@/lib/constants";
 import { isAdmin, isAgent, isCollaborator } from "@/lib/rbac";
 import { trackEvent } from "@/lib/analytics";
@@ -31,6 +32,8 @@ const FacebookSvgIcon = () => (
 export default function MultiContact() {
   const pathname = usePathname();
   const { user, userData, loading } = useAuth();
+  const { locale } = useLocaleCurrency();
+  const isEn = locale === "en";
   const [isOpen, setIsOpen] = useState(false);
   const isStaffUi =
     isAdmin(userData?.role) || isCollaborator(userData?.role) || isAgent(userData?.role);
@@ -107,14 +110,13 @@ export default function MultiContact() {
           <button
             type="button"
             onClick={() => setIsOpen(!isOpen)}
-            aria-label="Liên hệ nhanh"
+            aria-label={isEn ? "Quick contact" : "Liên hệ nhanh"}
             className={cn(
               "relative flex flex-col items-center justify-center w-12 h-12 md:w-14 md:h-14 rounded-full cursor-pointer opacity-90 hover:opacity-100",
               "bg-gradient-to-r from-[#CDA533] to-[#B89124] hover:from-[#e3b944] hover:to-[#CDA533]",
               "text-[#1A2D25] shadow-[0_8px_20px_rgba(205,165,51,0.38)]",
               "transition-all duration-300 hover:scale-105 active:scale-95",
             )}
-            title="Liên hệ nhanh"
           >
             {isOpen ? (
               <X size={20} className="transition-transform duration-300" />
@@ -125,7 +127,7 @@ export default function MultiContact() {
                   className="animate-tada-hard md:mb-0.5"
                 />
                 <span className="hidden md:block text-[9px] font-extrabold tracking-wide leading-none uppercase antialiased">
-                  Liên hệ
+                  {isEn ? "Contact" : "Liên hệ"}
                 </span>
               </>
             )}

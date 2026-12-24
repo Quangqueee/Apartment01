@@ -115,3 +115,56 @@ export const FAQ_ITEMS: FaqItem[] = [
       "Chủ nhà và nhà đầu tư có thể đăng ký hợp tác tại trang Đăng ký đối tác. Hanoi Residences hỗ trợ môi giới lấp phòng hoặc quản lý vận hành trọn gói (tìm khách, bảo trì, thu tiền). Văn phòng: 21X Văn Chương, Đống Đa, Hà Nội.",
   },
 ];
+
+export const FAQ_ITEMS_EN: FaqItem[] = [
+  {
+    question: "What is Hanoi Residences?",
+    answer:
+      "Hanoi Residences is an apartment and serviced residence rental platform in Hanoi operating since 2020. We provide transparent monthly pricing, real on-site photos, verified property details, and end-to-end tenant support from search to lease signing.",
+  },
+  {
+    question: "Which districts in Hanoi do you cover?",
+    answer:
+      "Our listings focus on central Hanoi and major expatriate neighborhoods: Tay Ho, Ba Dinh, Cau Giay, Dong Da, Thanh Xuan, Nam Tu Liem (My Dinh), as well as surrounding residential hubs such as Trung Hoa – Nhan Chinh, Hoan Kiem, and Hai Ba Trung.",
+  },
+  {
+    question: "What is the typical monthly rent range?",
+    answer:
+      "Listed apartments typically range from 5,000,000 VND to 50,000,000 VND per month depending on layout (studio up to 4-bedroom, duplex, or penthouse), floor area, furnishings, and location. Exact pricing is stated on each listing and reconfirmed during your viewing.",
+  },
+  {
+    question: "Do you assist international tenants and expats (Japanese, Korean, Western)?",
+    answer:
+      "Yes. Hanoi Residences serves both local Vietnamese tenants and the expat community — including Japanese, Korean, and international professionals working in Hanoi. We advise on neighborhoods near offices and international schools, arrange viewings, and guide lease procedures.",
+  },
+  {
+    question: "How do I schedule an apartment viewing?",
+    answer:
+      "Pick the apartments you like on the website, then contact our advisor Nguyen Duc Quang by phone at +84 81 2442 111, Facebook (Quang Luxury), Zalo (0812442111), or the booking form on any listing page. Viewings are arranged directly at the property free of charge.",
+  },
+  {
+    question: "How do security deposits and lease terms work?",
+    answer:
+      "Deposit requirements and minimum lease durations depend on each building and landlord agreement. Typically, tenants place a holding deposit after viewing in person, and standard leases run 6 to 12 months. Never finalize a deposit by phone before inspecting the apartment and confirming terms with the landlord.",
+  },
+  {
+    question: "Are pets allowed in the apartments?",
+    answer:
+      "Pet policies vary by building and unit. Listings that accept pets are marked as pet-friendly. If a listing does not state its pet policy explicitly, please ask your advisor before viewing to confirm building and landlord rules.",
+  },
+  {
+    question: "Does the monthly rent include service fees, parking, and internet?",
+    answer:
+      "Not by default. Some serviced apartments include management fees, housekeeping, or Wi-Fi in the rent, while others bill electricity, water, parking, and building fees separately. All available fee breakdowns are shown on the listing and reconfirmed before you place a deposit.",
+  },
+  {
+    question: "Are apartments fully furnished? Do you help with temporary residence registration?",
+    answer:
+      "Most serviced apartments come fully furnished so you can move in with just your luggage. Bringing extra furniture or adjusting items is agreed directly with the landlord. Hanoi Residences also guides you through lease documentation and local temporary residence registration where supported by the building.",
+  },
+  {
+    question: "I am a landlord — how can I list my apartment or partner on management?",
+    answer:
+      "Landlords and property investors can apply via our Partner Registration page. Hanoi Residences offers both tenant placement (leasing) and full-service operations management (marketing, maintenance, rent collection). Office: 21X Van Chuong, Dong Da, Hanoi.",
+  },
+];

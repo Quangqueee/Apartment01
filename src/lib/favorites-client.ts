@@ -8,13 +8,26 @@ import {
   getDoc,
   serverTimestamp,
   setDoc,
+  updateDoc,
 } from "firebase/firestore";
 import { db } from "@/firebase";
 import { Apartment } from "@/lib/types";
-import { FAVORITES_PAGE_LIMIT, normalizeFavoriteIds } from "@/lib/favorites";
+import {
+  FAVORITES_PAGE_LIMIT,
+  classifyFavoriteFetchError,
+  classifyFavoriteSnapshotResult,
+  normalizeFavoriteIds,
+  removeIdsFromFavoriteList,
+  stripPublicApartmentPii,
+} from "@/lib/favorites";
 
 export const GUEST_FAVORITES_STORAGE_KEY = "hr_guest_favorites_v1";
 export const GUEST_FAVORITES_EVENT = "hr:guest-favorites-changed";
+
+function isBrowserOnline(): boolean {
+  if (typeof navigator === "undefined") return true;
+  return navigator.onLine !== false;
+}
 
 function dedupeFavoriteIds(ids: string[]): string[] {
   const seen = new Set<string>();
@@ -140,8 +153,9 @@ function toPlainTimestamp(ts: unknown): { seconds: number; nanoseconds: number }
 
 export function mapApartmentSnapshot(
   id: string,
-  data: Record<string, unknown>,
+  rawData: Record<string, unknown>,
 ): Apartment {
+  const data = stripPublicApartmentPii(rawData);
   const aiRaw = data.aiContent as Record<string, unknown> | null | undefined;
   const aiUpdatedAt = aiRaw?.updatedAt as
     | { toDate?: () => Date; seconds?: number }
@@ -236,44 +250,124 @@ export async function setApartmentFavorite(
   }
 }
 
-export async function fetchFavoriteApartmentsByIds(ids: string[]): Promise<{
+/**
+ * Safely removes confirmed-unavailable apartment IDs from guest localStorage
+ * and (when signed in) from the user's Firestore favorites array + legacy subcollection.
+ * Uses a single arrayRemove update on `users/{uid}` to minimize writes.
+ */
+export async function removeUnavailableFavorites(
+  user: AuthUserLike | null | undefined,
+  unavailableIds: string[],
+): Promise<string[]> {
+  const cleanIds = dedupeFavoriteIds(normalizeFavoriteIds(unavailableIds));
+  if (cleanIds.length === 0) return [];
+  if (!isBrowserOnline()) return [];
+
+  // Always clean any stale IDs from localStorage (covers guests & pre-sync remnants)
+  const currentGuestIds = getGuestFavoriteIds();
+  const { nextIds, changed } = removeIdsFromFavoriteList(
+    currentGuestIds,
+    cleanIds,
+  );
+  if (changed) {
+    setGuestFavoriteIds(nextIds);
+  }
+
+  if (!user?.uid) {
+    return cleanIds;
+  }
+
+  const userRef = doc(db, "users", user.uid);
+  const writes: Promise<unknown>[] = [
+    updateDoc(userRef, {
+      favorites: arrayRemove(...cleanIds),
+    }).catch((error: unknown) => {
+      const code = String((error as { code?: unknown } | null)?.code || "");
+      if (code === "not-found") return;
+      throw error;
+    }),
+    ...cleanIds.map((apartmentId) =>
+      deleteDoc(doc(db, "users", user.uid, "favorites", apartmentId)),
+    ),
+  ];
+
+  await Promise.allSettled(writes);
+  return cleanIds;
+}
+
+export interface FetchFavoritesResult {
   apartments: Apartment[];
+  confirmedUnavailableIds: string[];
+  transientErrorIds: string[];
   unavailableCount: number;
-}> {
-  const idsToFetch = ids.slice(0, FAVORITES_PAGE_LIMIT);
+}
+
+export async function fetchFavoriteApartmentsByIds(
+  ids: string[],
+): Promise<FetchFavoritesResult> {
+  const idsToFetch = dedupeFavoriteIds(normalizeFavoriteIds(ids));
   if (idsToFetch.length === 0) {
-    return { apartments: [], unavailableCount: 0 };
-  }
-
-  try {
-    const snaps = await Promise.all(
-      idsToFetch.map(async (apartmentId) => {
-        try {
-          const snap = await getDoc(doc(db, "apartments", apartmentId));
-          if (!snap.exists()) return null;
-          return mapApartmentSnapshot(snap.id, snap.data() as Record<string, unknown>);
-        } catch (error) {
-          console.error("Không đọc được căn yêu thích:", apartmentId, error);
-          return null;
-        }
-      }),
-    );
-
-    const byId = new Map(
-      snaps
-        .filter((apt): apt is Apartment => apt !== null)
-        .map((apt) => [apt.id, apt]),
-    );
-    const apartments = idsToFetch
-      .map((id) => byId.get(id))
-      .filter((apt): apt is Apartment => apt !== undefined);
-
     return {
-      apartments,
-      unavailableCount: idsToFetch.length - apartments.length,
+      apartments: [],
+      confirmedUnavailableIds: [],
+      transientErrorIds: [],
+      unavailableCount: 0,
     };
-  } catch (error) {
-    console.error("fetchFavoriteApartmentsByIds:", error);
-    throw error;
   }
+
+  const onlineAtStart = isBrowserOnline();
+
+  const lookups = await Promise.all(
+    idsToFetch.map(async (apartmentId) => {
+      try {
+        const snap = await getDoc(doc(db, "apartments", apartmentId));
+        const isOnline = onlineAtStart && isBrowserOnline();
+        const data = snap.exists()
+          ? (snap.data() as Record<string, unknown>)
+          : null;
+        const status = classifyFavoriteSnapshotResult({
+          exists: snap.exists(),
+          fromCache: Boolean(snap.metadata?.fromCache),
+          isOnline,
+          data,
+        });
+        if (status === "available" && data) {
+          return {
+            id: apartmentId,
+            status,
+            apartment: mapApartmentSnapshot(snap.id, data),
+          };
+        }
+        return { id: apartmentId, status, apartment: null };
+      } catch (error) {
+        const isOnline = onlineAtStart && isBrowserOnline();
+        const status = classifyFavoriteFetchError(error, isOnline);
+        if (status === "transient_error") {
+          console.warn("Tạm thời không đọc được căn yêu thích:", apartmentId, error);
+        }
+        return { id: apartmentId, status, apartment: null };
+      }
+    }),
+  );
+
+  const apartments: Apartment[] = [];
+  const confirmedUnavailableIds: string[] = [];
+  const transientErrorIds: string[] = [];
+
+  for (const item of lookups) {
+    if (item.status === "available" && item.apartment) {
+      apartments.push(item.apartment);
+    } else if (item.status === "confirmed_unavailable") {
+      confirmedUnavailableIds.push(item.id);
+    } else {
+      transientErrorIds.push(item.id);
+    }
+  }
+
+  return {
+    apartments,
+    confirmedUnavailableIds,
+    transientErrorIds,
+    unavailableCount: confirmedUnavailableIds.length,
+  };
 }

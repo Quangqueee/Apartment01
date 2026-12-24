@@ -50,8 +50,9 @@ export default function Footer() {
               <li className="flex items-start gap-2.5">
                 <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#CDA533]" />
                 <span>
-                  {SITE.streetAddress}, {SITE.addressLocality},{" "}
-                  {SITE.addressRegion}
+                  {localizeDistrictName(SITE.streetAddress, locale)},{" "}
+                  {localizeDistrictName(SITE.addressLocality, locale)},{" "}
+                  {localizeDistrictName(SITE.addressRegion, locale)}
                 </span>
               </li>
               <li className="flex items-start gap-2.5">
@@ -97,7 +98,7 @@ export default function Footer() {
                 <a
                   href={SITE.sameAs[0]}
                   className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-white/5 text-stone-200 transition-colors hover:border-[#CDA533] hover:text-[#F1D47E]"
-                  aria-label="Trang Facebook"
+                  aria-label={locale === "en" ? "Facebook page" : "Trang Facebook"}
                   target="_blank"
                   rel="noopener noreferrer"
                 >
@@ -108,7 +109,7 @@ export default function Footer() {
                 <a
                   href={SITE.sameAs[1]}
                   className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-white/5 text-stone-200 transition-colors hover:border-[#CDA533] hover:text-[#F1D47E]"
-                  aria-label="Trang Instagram"
+                  aria-label={locale === "en" ? "Instagram page" : "Trang Instagram"}
                   target="_blank"
                   rel="noopener noreferrer"
                 >
@@ -118,7 +119,7 @@ export default function Footer() {
               <a
                 href={`https://zalo.me/${ZALO_PHONE_NUMBER}`}
                 className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-white/5 text-stone-200 transition-colors hover:border-[#CDA533] hover:text-[#F1D47E]"
-                aria-label="Nhắn Zalo"
+                aria-label={locale === "en" ? "Chat on Zalo" : "Nhắn Zalo"}
                 target="_blank"
                 rel="noopener noreferrer"
               >
@@ -226,14 +227,22 @@ export default function Footer() {
           <div className="flex items-center gap-2">
             <a
               href="https://www.dmca.com/Protection/Status.aspx?ID=a6b9ac16-e5b4-48be-b3c0-2fb3a6f9ff25"
-              title="Chứng nhận bảo vệ nội dung DMCA"
+              title={
+                locale === "en"
+                  ? "DMCA Content Protection Status"
+                  : "Chứng nhận bảo vệ nội dung DMCA"
+              }
               className="dmca-badge"
               target="_blank"
               rel="noopener noreferrer"
             >
               <img
                 src="https://images.dmca.com/Badges/DMCA_logo-grn-btn100w.png?ID=a6b9ac16-e5b4-48be-b3c0-2fb3a6f9ff25"
-                alt="Chứng nhận bảo vệ nội dung DMCA"
+                alt={
+                  locale === "en"
+                    ? "DMCA Content Protection Status"
+                    : "Chứng nhận bảo vệ nội dung DMCA"
+                }
               />
             </a>
           </div>
