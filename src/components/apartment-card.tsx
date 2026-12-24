@@ -757,18 +757,26 @@ export default memo(function ApartmentCard({
 
           {imageUrls.length > 1 && (
             <>
-              <div
+              <button
+                type="button"
+                aria-label={locale === "en" ? "Previous photo" : "Ảnh trước"}
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseEnter={() => preloadNeighborSlides(currentImageIndex)}
                 onClick={handlePrevImage}
-                className="absolute left-2 top-1/2 z-20 flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-white/90 text-gray-800 shadow hover:bg-white hover:scale-110 transition-all duration-300 opacity-0 md:group-hover/slider:opacity-100"
+                className="absolute left-2 top-1/2 z-20 flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-white/90 text-gray-800 shadow hover:bg-white hover:scale-110 transition-all duration-300 opacity-0 focus-visible:opacity-100 md:group-hover/slider:opacity-100"
               >
                 <ChevronLeft className="h-5 w-5" />
-              </div>
-              <div
+              </button>
+              <button
+                type="button"
+                aria-label={locale === "en" ? "Next photo" : "Ảnh tiếp theo"}
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseEnter={() => preloadNeighborSlides(currentImageIndex)}
                 onClick={handleNextImage}
-                className="absolute right-2 top-1/2 z-20 flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-white/90 text-gray-800 shadow hover:bg-white hover:scale-110 transition-all duration-300 opacity-0 md:group-hover/slider:opacity-100"
+                className="absolute right-2 top-1/2 z-20 flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-white/90 text-gray-800 shadow hover:bg-white hover:scale-110 transition-all duration-300 opacity-0 focus-visible:opacity-100 md:group-hover/slider:opacity-100"
               >
                 <ChevronRight className="h-5 w-5" />
-              </div>
+              </button>
             </>
           )}
 

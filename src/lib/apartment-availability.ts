@@ -4,6 +4,8 @@ export const AVAILABILITY_FRESH_WINDOW_DAYS = 20;
 export const AVAILABILITY_FRESH_WINDOW_MS =
   AVAILABILITY_FRESH_WINDOW_DAYS * 24 * 60 * 60 * 1000;
 const CLOCK_SKEW_TOLERANCE_MS = 24 * 60 * 60 * 1000;
+const VN_UTC_OFFSET_MS = 7 * 60 * 60 * 1000;
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 export type ApartmentAvailabilityState = "available" | "unconfirmed" | "rented";
 
@@ -93,10 +95,85 @@ export function matchesAvailabilityFilter(
   if (!info.isFutureExpected) return false;
   const expectedMs = parseVietnamDayStartMs(apartment.expectedAvailableDate);
   if (!Number.isFinite(expectedMs)) return false;
-  const todayStartMs = parseVietnamDayStartMs(todayVietnamIso(new Date(nowMs)));
+  const todayStartMs = getVietnamTodayStartMs(nowMs);
   const maxMs =
-    todayStartMs + AVAILABILITY_WINDOW_DAYS[filter] * 24 * 60 * 60 * 1000;
+    todayStartMs + AVAILABILITY_WINDOW_DAYS[filter] * MS_PER_DAY;
   return expectedMs <= maxMs;
+}
+
+/**
+ * Tính nhanh thứ tự ưu tiên theo ngày trống sớm nhất khi đã có sẵn `todayStartMs`
+ * (tránh tạo Intl.DateTimeFormat và format chuỗi hiển thị trong vòng lặp sort O(N log N)).
+ */
+export function getAvailabilitySortRankWithToday(
+  apartment: Pick<
+    Apartment,
+    | "status"
+    | "availabilityCheckedAt"
+    | "expectedAvailableDate"
+    | "manualUnconfirmed"
+    | "updatedAt"
+    | "createdAt"
+  >,
+  nowMs: number,
+  todayStartMs: number,
+): { tier: number; dateMs: number } {
+  if (apartment.manualUnconfirmed === true) {
+    return { tier: 2, dateMs: Number.MAX_SAFE_INTEGER };
+  }
+
+  const checkedMs = parseVietnamDayStartMs(apartment.availabilityCheckedAt);
+  const expectedMs = parseVietnamDayStartMs(apartment.expectedAvailableDate);
+
+  if (Number.isFinite(expectedMs)) {
+    if (expectedMs > todayStartMs) {
+      return { tier: 1, dateMs: expectedMs };
+    }
+
+    const hasNewerCheck = Number.isFinite(checkedMs) && checkedMs > expectedMs;
+    const effectiveRefMs = hasNewerCheck ? checkedMs : expectedMs;
+    const isFreshFromExpected =
+      effectiveRefMs <= nowMs + CLOCK_SKEW_TOLERANCE_MS &&
+      nowMs - effectiveRefMs < AVAILABILITY_FRESH_WINDOW_MS;
+
+    if (isFreshFromExpected) {
+      if (apartment.status === "rented" && hasNewerCheck) {
+        return { tier: 3, dateMs: Number.MAX_SAFE_INTEGER };
+      }
+      return { tier: 0, dateMs: 0 };
+    }
+
+    return { tier: 2, dateMs: Number.MAX_SAFE_INTEGER };
+  }
+
+  let referenceMs = NaN;
+  if (Number.isFinite(checkedMs)) {
+    referenceMs = checkedMs;
+  } else {
+    const updatedMs = toTimestampMs(apartment.updatedAt);
+    const createdMs = toTimestampMs(apartment.createdAt);
+    if (Number.isFinite(updatedMs) && Number.isFinite(createdMs)) {
+      referenceMs = Math.max(updatedMs, createdMs);
+    } else if (Number.isFinite(updatedMs)) {
+      referenceMs = updatedMs;
+    } else if (Number.isFinite(createdMs)) {
+      referenceMs = createdMs;
+    }
+  }
+
+  const isFresh =
+    Number.isFinite(referenceMs) &&
+    referenceMs <= nowMs + CLOCK_SKEW_TOLERANCE_MS &&
+    nowMs - referenceMs < AVAILABILITY_FRESH_WINDOW_MS;
+
+  if (isFresh) {
+    if (apartment.status === "rented") {
+      return { tier: 3, dateMs: Number.MAX_SAFE_INTEGER };
+    }
+    return { tier: 0, dateMs: 0 };
+  }
+
+  return { tier: 2, dateMs: Number.MAX_SAFE_INTEGER };
 }
 
 /**
@@ -115,20 +192,11 @@ export function getAvailabilitySortRank(
   >,
   nowMs: number = Date.now(),
 ): { tier: number; dateMs: number } {
-  const info = getApartmentAvailabilityStatus(apartment, nowMs);
-  if (info.state === "available") {
-    return { tier: 0, dateMs: 0 };
-  }
-  if (info.isFutureExpected) {
-    const expectedMs = parseVietnamDayStartMs(apartment.expectedAvailableDate);
-    if (Number.isFinite(expectedMs)) {
-      return { tier: 1, dateMs: expectedMs };
-    }
-  }
-  if (info.state === "unconfirmed") {
-    return { tier: 2, dateMs: Number.MAX_SAFE_INTEGER };
-  }
-  return { tier: 3, dateMs: Number.MAX_SAFE_INTEGER };
+  return getAvailabilitySortRankWithToday(
+    apartment,
+    nowMs,
+    getVietnamTodayStartMs(nowMs),
+  );
 }
 
 export interface ApartmentAvailabilityInfo {
@@ -141,14 +209,19 @@ export interface ApartmentAvailabilityInfo {
   isFutureExpected: boolean;
 }
 
-/** Returns today's date in Vietnam timezone (UTC+7) formatted as YYYY-MM-DD. */
+/** Returns UTC timestamp (ms) for 00:00:00+07:00 of the Vietnam day containing `nowMs`. */
+export function getVietnamTodayStartMs(nowMs: number = Date.now()): number {
+  const vnDayIndex = Math.floor((nowMs + VN_UTC_OFFSET_MS) / MS_PER_DAY);
+  return vnDayIndex * MS_PER_DAY - VN_UTC_OFFSET_MS;
+}
+
+/** Returns today's date in Vietnam timezone (UTC+7) formatted as YYYY-MM-DD (zero Intl overhead). */
 export function todayVietnamIso(date: Date = new Date()): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Bangkok",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(date);
+  const vn = new Date(date.getTime() + VN_UTC_OFFSET_MS);
+  const year = vn.getUTCFullYear();
+  const month = vn.getUTCMonth() + 1;
+  const day = vn.getUTCDate();
+  return `${year}-${month < 10 ? "0" : ""}${month}-${day < 10 ? "0" : ""}${day}`;
 }
 
 /** Formats YYYY-MM-DD to DD/MM/YYYY for Vietnamese display. */
@@ -166,8 +239,24 @@ export function formatShortDayMonth(value?: string | null): string | null {
 }
 
 function parseVietnamDayStartMs(value?: string | null): number {
-  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return NaN;
-  return new Date(`${value}T00:00:00+07:00`).getTime();
+  if (
+    !value ||
+    value.length !== 10 ||
+    value.charCodeAt(4) !== 45 ||
+    value.charCodeAt(7) !== 45
+  ) {
+    return NaN;
+  }
+  for (let i = 0; i < 10; i++) {
+    if (i === 4 || i === 7) continue;
+    const code = value.charCodeAt(i);
+    if (code < 48 || code > 57) return NaN;
+  }
+  const year = Number(value.slice(0, 4));
+  const month = Number(value.slice(5, 7));
+  const day = Number(value.slice(8, 10));
+  if (month < 1 || month > 12 || day < 1 || day > 31) return NaN;
+  return Date.UTC(year, month - 1, day) - VN_UTC_OFFSET_MS;
 }
 
 function toTimestampMs(value: unknown): number {
@@ -241,8 +330,7 @@ export function getApartmentAvailabilityStatus(
     };
   }
 
-  const todayIso = todayVietnamIso(new Date(nowMs));
-  const todayStartMs = parseVietnamDayStartMs(todayIso);
+  const todayStartMs = getVietnamTodayStartMs(nowMs);
   const checkedMs = parseVietnamDayStartMs(apartment.availabilityCheckedAt);
   const expectedMs = parseVietnamDayStartMs(apartment.expectedAvailableDate);
 

@@ -677,6 +677,10 @@ export default function SearchSplitMap({
   const drawRafRef = useRef<number | null>(null);
   const poiRafRef = useRef<number | null>(null);
   const programmaticMoveRef = useRef<boolean>(false);
+  const popupAutoPanRef = useRef<boolean>(false);
+  const popupAutoPanTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
   const activeIdRef = useRef<string | null>(activeId);
   const hoveredIdRef = useRef<string | null>(hoveredId);
   const pinsRef = useRef<MapApartmentPin[]>(pins);
@@ -2281,6 +2285,14 @@ export default function SearchSplitMap({
         });
 
         map.on("popupopen", (e) => {
+          popupAutoPanRef.current = true;
+          if (popupAutoPanTimerRef.current) {
+            clearTimeout(popupAutoPanTimerRef.current);
+          }
+          popupAutoPanTimerRef.current = setTimeout(() => {
+            popupAutoPanRef.current = false;
+            popupAutoPanTimerRef.current = null;
+          }, 450);
           const el = e.popup.getElement();
           if (el) {
             L.DomEvent.disableClickPropagation(el);
@@ -2289,7 +2301,20 @@ export default function SearchSplitMap({
           }
         });
 
+        map.on("dragstart", () => {
+          popupAutoPanRef.current = false;
+          if (popupAutoPanTimerRef.current) {
+            clearTimeout(popupAutoPanTimerRef.current);
+            popupAutoPanTimerRef.current = null;
+          }
+        });
+
         map.on("zoomstart", () => {
+          popupAutoPanRef.current = false;
+          if (popupAutoPanTimerRef.current) {
+            clearTimeout(popupAutoPanTimerRef.current);
+            popupAutoPanTimerRef.current = null;
+          }
           clearSpider();
         });
 
@@ -2314,9 +2339,18 @@ export default function SearchSplitMap({
         map.on("resize", emitViewport);
 
         map.on("moveend", () => {
-          emitViewport();
-          const isUserMove = !programmaticMoveRef.current;
+          const isPopupAutoPan = popupAutoPanRef.current;
+          popupAutoPanRef.current = false;
+          if (popupAutoPanTimerRef.current) {
+            clearTimeout(popupAutoPanTimerRef.current);
+            popupAutoPanTimerRef.current = null;
+          }
+          const isUserMove = !programmaticMoveRef.current && !isPopupAutoPan;
           programmaticMoveRef.current = false;
+
+          if (!isPopupAutoPan) {
+            emitViewport();
+          }
 
           const sameZoomAndContained =
             lastRenderedZoomRef.current === map.getZoom() &&
@@ -2403,26 +2437,12 @@ export default function SearchSplitMap({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pins, filterKey]);
 
-  // Đồng bộ highlight 2 chiều mà KHÔNG gọi drawMarkers() hay clearSpider()
+  // Đồng bộ highlight 2 chiều mà KHÔNG tự kéo bản đồ, KHÔNG gọi drawMarkers() hay clearSpider()
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
     updatePinVisuals();
-
-    if (hoveredId && !isAnyPopupOpen()) {
-      const targetPin = pinByIdRef.current.get(hoveredId);
-      if (targetPin) {
-        const innerBounds = map.getBounds().pad(-0.08);
-        if (!innerBounds.contains([targetPin.lat, targetPin.lng])) {
-          programmaticMoveRef.current = true;
-          map.panTo([targetPin.lat, targetPin.lng], {
-            animate: true,
-            duration: 0.35,
-          });
-        }
-      }
-    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeId, hoveredId]);
 
@@ -2792,6 +2812,10 @@ export default function SearchSplitMap({
       if (poiRafRef.current !== null) {
         window.cancelAnimationFrame(poiRafRef.current);
         poiRafRef.current = null;
+      }
+      if (popupAutoPanTimerRef.current) {
+        clearTimeout(popupAutoPanTimerRef.current);
+        popupAutoPanTimerRef.current = null;
       }
       poiAbortRef.current?.abort();
       poiInflight.clear();

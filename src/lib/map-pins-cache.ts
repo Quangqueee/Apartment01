@@ -1,4 +1,6 @@
 import {
+  getAvailabilitySortRankWithToday,
+  getVietnamTodayStartMs,
   mapPinToAvailabilityInput,
   matchesAvailabilityFilter,
   resolveMapPinStatus,
@@ -346,36 +348,69 @@ export function filterPinsByViewport(
 }
 
 /**
- * Sắp xếp danh sách pin theo đúng tùy chọn sort trên URL trong bộ nhớ.
+ * Sắp xếp danh sách pin theo đúng tùy chọn sort trên URL trong bộ nhớ (Schwartzian transform O(N) cho `available`).
+ * Hỗ trợ cả định dạng gạch ngang (`price-asc`, `price-desc`) lẫn gạch dưới (`price_asc`, `price_desc`).
  */
 export function sortMapPins(
   pins: ReadonlyArray<MapApartmentPin>,
   sort?: string | null,
+  nowMs: number = Date.now(),
 ): MapApartmentPin[] {
   const list = [...pins];
-  if (sort === "price_asc") {
+  if (sort === "price-asc" || sort === "price_asc") {
     list.sort(
       (a, b) =>
         (a.price > 0 ? a.price : Number.MAX_SAFE_INTEGER) -
           (b.price > 0 ? b.price : Number.MAX_SAFE_INTEGER) ||
-        b.updatedAt - a.updatedAt,
+        (b.updatedAt || 0) - (a.updatedAt || 0),
     );
     return list;
   }
-  if (sort === "price_desc") {
-    list.sort((a, b) => (b.price || 0) - (a.price || 0) || b.updatedAt - a.updatedAt);
+  if (sort === "price-desc" || sort === "price_desc") {
+    list.sort(
+      (a, b) =>
+        (b.price || 0) - (a.price || 0) ||
+        (b.updatedAt || 0) - (a.updatedAt || 0),
+    );
     return list;
   }
-  if (sort === "area_desc") {
-    list.sort((a, b) => (b.area || 0) - (a.area || 0) || b.updatedAt - a.updatedAt);
+  if (sort === "available") {
+    const todayStartMs = getVietnamTodayStartMs(nowMs);
+    const keyed = list.map((pin) => {
+      const rank = getAvailabilitySortRankWithToday(
+        mapPinToAvailabilityInput(pin),
+        nowMs,
+        todayStartMs,
+      );
+      return {
+        pin,
+        tier: rank.tier,
+        dateMs: rank.dateMs,
+        recency: pin.updatedAt || 0,
+      };
+    });
+    keyed.sort(
+      (a, b) =>
+        a.tier - b.tier ||
+        a.dateMs - b.dateMs ||
+        b.recency - a.recency,
+    );
+    return keyed.map((item) => item.pin);
+  }
+  if (sort === "area_desc" || sort === "area-desc") {
+    list.sort(
+      (a, b) =>
+        (b.area || 0) - (a.area || 0) ||
+        (b.updatedAt || 0) - (a.updatedAt || 0),
+    );
     return list;
   }
-  if (sort === "area_asc") {
+  if (sort === "area_asc" || sort === "area-asc") {
     list.sort(
       (a, b) =>
         (a.area > 0 ? a.area : Number.MAX_SAFE_INTEGER) -
           (b.area > 0 ? b.area : Number.MAX_SAFE_INTEGER) ||
-        b.updatedAt - a.updatedAt,
+        (b.updatedAt || 0) - (a.updatedAt || 0),
     );
     return list;
   }
@@ -386,15 +421,33 @@ export function sortMapPins(
 /**
  * Chuyển đổi MapApartmentPin sang đối tượng Apartment đầy đủ trường để ApartmentCard hiển thị
  * trực tiếp mà KHÔNG phát sinh lượt đọc Firestore (có sẵn `sourceCode` trên object).
- * Ưu tiên giữ lại bản ghi Apartment đầy đủ từ SSR nếu căn hộ thuộc trang hiện tại.
+ * Ưu tiên giữ lại bản ghi Apartment đầy đủ từ SSR nếu căn hộ thuộc trang hiện tại,
+ * và bổ sung danh sách ảnh đầy đủ (`extraImageUrls`) khi đã tải từ RAM snapshot.
  */
 export function mapPinToApartmentCardData(
   pin: MapApartmentPin,
   fallbackApartment?: Apartment,
+  extraImageUrls?: ReadonlyArray<string>,
 ): Apartment {
+  const validExtraImages =
+    extraImageUrls && extraImageUrls.length > 0
+      ? extraImageUrls.filter((u) => typeof u === "string" && u.trim().length > 0)
+      : null;
+
   if (fallbackApartment) {
+    const fallbackImages = Array.isArray(fallbackApartment.imageUrls)
+      ? fallbackApartment.imageUrls
+      : [];
+    const mergedImages =
+      fallbackImages.length > 0
+        ? validExtraImages && validExtraImages.length > fallbackImages.length
+          ? validExtraImages
+          : fallbackImages
+        : validExtraImages ?? (pin.thumbnail ? [pin.thumbnail] : []);
+
     return {
       ...fallbackApartment,
+      imageUrls: mergedImages,
       sourceCode: fallbackApartment.sourceCode ?? pin.sourceCode ?? "",
       geo: {
         ...(fallbackApartment.geo ?? {}),
@@ -434,7 +487,7 @@ export function mapPinToApartmentCardData(
     details: "",
     landlordPhoneNumber: "",
     commission: pin.commission ?? undefined,
-    imageUrls: pin.thumbnail ? [pin.thumbnail] : [],
+    imageUrls: validExtraImages ?? (pin.thumbnail ? [pin.thumbnail] : []),
     status: (pin.status || "available") as ApartmentStatus,
     availabilityCheckedAt: pin.availabilityCheckedAt,
     expectedAvailableDate: pin.expectedAvailableDate,

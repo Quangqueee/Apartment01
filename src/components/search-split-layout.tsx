@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import ApartmentCard from "@/components/apartment-card";
 import { SearchSidebarHideContext } from "@/components/search-sidebar-context";
+import { useSearchDraft } from "@/components/search-draft-context";
 import { useAuth } from "@/context/auth-context";
 import { useLocaleCurrency } from "@/context/locale-currency-context";
 import {
@@ -100,6 +101,7 @@ export default function SearchSplitLayout({
 }: SearchSplitLayoutProps) {
   const router = useRouter();
   const pathname = usePathname();
+  const sharedDraft = useSearchDraft();
   const searchParams = useMemo(
     () => new URLSearchParams(initialQueryString),
     [initialQueryString],
@@ -129,6 +131,13 @@ export default function SearchSplitLayout({
   const [mapPinsLoaded, setMapPinsLoaded] = useState(false);
   const [mapSyncedAt, setMapSyncedAt] = useState<number | null>(null);
   const [mapSyncing, setMapSyncing] = useState(false);
+  const [pinImagesById, setPinImagesById] = useState<Record<string, string[]>>(
+    {},
+  );
+  const pinImagesCacheRef = useRef<globalThis.Map<string, string[]>>(
+    new globalThis.Map(),
+  );
+  const pinImagesAbortRef = useRef<AbortController | null>(null);
   const [mapPrefs, setMapPrefs] = useState<InternalMapViewPrefs>(
     DEFAULT_INTERNAL_MAP_PREFS,
   );
@@ -436,7 +445,9 @@ export default function SearchSplitLayout({
     return m;
   }, [apartments]);
 
-  const sortParam = searchParams.get("sort");
+  const sortParam = sharedDraft
+    ? sharedDraft.activeSort
+    : searchParams.get("sort");
 
   const areaScopedApartments = useMemo(() => {
     if (!areaFilteredIds || !canUseMap) return apartments;
@@ -470,6 +481,14 @@ export default function SearchSplitLayout({
     viewport !== null;
 
   const splitUseMapSource = canUseMap && effectiveViewMode === "split" && mapPinsLoaded;
+
+  useEffect(() => {
+    sharedDraft?.setActiveView(effectiveViewMode);
+  }, [sharedDraft, effectiveViewMode]);
+
+  useEffect(() => {
+    sharedDraft?.setSplitMapReady(splitUseMapSource);
+  }, [sharedDraft, splitUseMapSource]);
 
   const splitPoolCount = splitUseMapSource
     ? areaScopedMapPins.length
@@ -507,17 +526,102 @@ export default function SearchSplitLayout({
     }
   }, [safeSplitPage, splitViewportPins]);
 
+  const currentSplitPagePins = useMemo(() => {
+    if (!splitUseMapSource) return [];
+    const start = (safeSplitPage - 1) * SPLIT_LIST_PAGE_SIZE;
+    return splitViewportPins.slice(start, start + SPLIT_LIST_PAGE_SIZE);
+  }, [splitUseMapSource, safeSplitPage, splitViewportPins]);
+
+  // Nạp đủ danh sách ảnh cho tối đa 12 thẻ căn hộ đang hiện ở Split View từ RAM snapshot server
+  // (0 lượt đọc Firestore; lưu cache RAM phía client để không gọi lại khi quay lại vùng cũ).
+  useEffect(() => {
+    if (!splitUseMapSource || !user || currentSplitPagePins.length === 0) {
+      return;
+    }
+
+    const missingIds: string[] = [];
+    for (const pin of currentSplitPagePins) {
+      if (pinImagesCacheRef.current.has(pin.id)) continue;
+      const ssrApt = apartmentsById.get(pin.id);
+      if (ssrApt && Array.isArray(ssrApt.imageUrls) && ssrApt.imageUrls.length > 1) {
+        pinImagesCacheRef.current.set(pin.id, ssrApt.imageUrls);
+        continue;
+      }
+      missingIds.push(pin.id);
+    }
+
+    if (missingIds.length === 0) return;
+
+    const timer = setTimeout(() => {
+      pinImagesAbortRef.current?.abort();
+      const controller = new AbortController();
+      pinImagesAbortRef.current = controller;
+
+      void (async () => {
+        try {
+          const token = await user.getIdToken();
+          if (controller.signal.aborted) return;
+          const res = await fetch("/api/internal/map-pins/images", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ ids: missingIds }),
+            signal: controller.signal,
+          });
+          if (!res.ok || controller.signal.aborted) return;
+          const payload = (await res.json()) as {
+            imagesById?: Record<string, string[]>;
+          };
+          if (controller.signal.aborted || !payload.imagesById) return;
+
+          if (pinImagesCacheRef.current.size > 1500) {
+            pinImagesCacheRef.current.clear();
+          }
+          const patch: Record<string, string[]> = {};
+          let hasUpdates = false;
+          for (const id of missingIds) {
+            const urls = Array.isArray(payload.imagesById[id])
+              ? payload.imagesById[id]
+              : [];
+            pinImagesCacheRef.current.set(id, urls);
+            if (urls.length > 1) {
+              patch[id] = urls;
+              hasUpdates = true;
+            }
+          }
+          if (hasUpdates) {
+            setPinImagesById((prev) => ({ ...prev, ...patch }));
+          }
+        } catch (err) {
+          if (
+            controller.signal.aborted ||
+            (err as { name?: string })?.name === "AbortError"
+          ) {
+            return;
+          }
+        }
+      })();
+    }, 100);
+
+    return () => {
+      clearTimeout(timer);
+      pinImagesAbortRef.current?.abort();
+    };
+  }, [splitUseMapSource, user, currentSplitPagePins, apartmentsById]);
+
   const visibleApartments = useMemo(() => {
     if (effectiveViewMode === "split") {
       if (splitUseMapSource) {
-        const start = (safeSplitPage - 1) * SPLIT_LIST_PAGE_SIZE;
-        const pagePins = splitViewportPins.slice(
-          start,
-          start + SPLIT_LIST_PAGE_SIZE,
-        );
-        return pagePins.map((pin) =>
-          mapPinToApartmentCardData(pin, apartmentsById.get(pin.id)),
-        );
+        return currentSplitPagePins.map((pin) => {
+          const baseCard = mapPinToApartmentCardData(pin, apartmentsById.get(pin.id));
+          const extraImages = pinImagesById[pin.id];
+          if (extraImages && extraImages.length > baseCard.imageUrls.length) {
+            return { ...baseCard, imageUrls: extraImages };
+          }
+          return baseCard;
+        });
       }
       if (!viewportActive || !viewport) return areaScopedApartments;
       return areaScopedApartments.filter((apt) => {
@@ -542,9 +646,9 @@ export default function SearchSplitLayout({
   }, [
     effectiveViewMode,
     splitUseMapSource,
-    safeSplitPage,
-    splitViewportPins,
+    currentSplitPagePins,
     apartmentsById,
+    pinImagesById,
     viewportActive,
     viewport,
     areaScopedApartments,
@@ -553,20 +657,31 @@ export default function SearchSplitLayout({
 
   const handleChangeView = (next: SearchViewMode) => {
     if (!canUseMap) return;
+    const baseQuery =
+      typeof window !== "undefined"
+        ? window.location.search.replace(/^\?/, "")
+        : searchParams.toString();
+    const params = new URLSearchParams(baseQuery);
+    if (sharedDraft) {
+      if (sharedDraft.activeSort && sharedDraft.activeSort !== "newest") {
+        params.set("sort", sharedDraft.activeSort);
+      } else {
+        params.delete("sort");
+      }
+    }
     if (next === "map" && isMobileViewport()) {
-      const params = new URLSearchParams(searchParams.toString());
       params.delete("view");
       const qs = params.toString();
       router.push(qs ? `/ban-do?${qs}` : "/ban-do");
       return;
     }
     setViewMode(next);
+    sharedDraft?.setActiveView(next);
     if (next === "map") {
       setShowSidebar(false);
     } else if (viewMode === "map") {
       setShowSidebar(true);
     }
-    const params = new URLSearchParams(searchParams.toString());
     if (next === "grid") {
       params.delete("view");
     } else {
@@ -659,7 +774,12 @@ export default function SearchSplitLayout({
 
         {/* Chế độ 1: Lưới */}
         {effectiveViewMode === "grid" && (
-          <div>
+          <div
+            className={cn(
+              "transition-opacity duration-150",
+              sharedDraft?.isSortPending && "opacity-70",
+            )}
+          >
             {visibleApartments.length > 0 ? (
               <div
                 className={cn(
