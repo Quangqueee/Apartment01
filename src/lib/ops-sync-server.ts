@@ -1,10 +1,12 @@
 import { adminDb } from "@/firebase/admin-init";
 import { extractAmenityChecklist } from "@/lib/apartment-amenities";
+import { maskPublicAddressInMultilineText } from "@/lib/apartment-pii";
 import {
   getPublicApartmentIndexByIdMap,
   loadPublicApartmentsIndex,
   type PublicApartmentIndexItem,
 } from "@/lib/apartment-snapshot";
+import { buildApartmentPath } from "@/lib/apartment-url";
 import {
   bookingSlot,
   closedBooking,
@@ -12,6 +14,7 @@ import {
   workDate,
   type WorkBooking,
 } from "@/lib/booking-workflow";
+import { normalizeApartmentCategory } from "@/lib/constants";
 import {
   CUSTOMER_SOURCES,
   customerKey,
@@ -27,8 +30,20 @@ import {
   todayIsoVietnam,
   type DealRecord,
 } from "@/lib/deals";
+import { parsePhoneList } from "@/lib/phone-list";
 import { resolveProposalWorkflowStatus } from "@/lib/proposal-status";
+import {
+  buildPublicFeeSummary,
+  sanitizePublicPricingBreakdown,
+  type PublicPricingBreakdown,
+} from "@/lib/public-fee-display";
+import {
+  dedupeApartmentHighlights,
+  maskPublicAddressInText,
+  sanitizeDisplayAddressFromExact,
+} from "@/lib/seo-content-cleaner";
 import { getPublicListingCode } from "@/lib/source-code";
+import type { ApartmentPricingBreakdown, FeatureTag } from "@/lib/types";
 
 export const OPS_SYNC_SCHEMA_VERSION = 1;
 export const OPS_SYNC_CACHE_TTL_MS = 120_000; // 2 phút
@@ -36,6 +51,9 @@ export const OPS_DEALS_QUERY_LIMIT = 500;
 export const OPS_PROPOSALS_QUERY_LIMIT = 300;
 export const OPS_DEFAULT_PAGE_SIZE = 50;
 export const OPS_MAX_PAGE_SIZE = 200;
+export const OPS_LISTING_DETAILS_MAX_IDS = 20;
+export const OPS_LISTING_DETAILS_CACHE_TTL_MS = OPS_SYNC_CACHE_TTL_MS;
+export const OPS_LISTING_DETAILS_CACHE_MAX_ENTRIES = 200;
 
 export class OpsSyncQueryError extends Error {
   constructor(
@@ -252,6 +270,12 @@ interface TimedCacheEntry<T> {
   data: T;
 }
 
+interface CachedSanitizedListingDetail {
+  fetchedAt: number;
+  updatedAtSec: number;
+  item: OpsListingDetailItem;
+}
+
 // SINGLE-INSTANCE ONLY (maxInstances: 1, memoryMiB: 512)
 const globalOpsStore = globalThis as typeof globalThis & {
   __hrOpsSyncCoreCache?: TimedCacheEntry<OpsCoreSnapshot> | null;
@@ -260,6 +284,11 @@ const globalOpsStore = globalThis as typeof globalThis & {
   __hrOpsSyncCountsInflight?: Promise<OpsCountsSnapshot> | null;
   __hrOpsSyncProposalsCache?: TimedCacheEntry<OpsProposalsSnapshot> | null;
   __hrOpsSyncProposalsInflight?: Promise<OpsProposalsSnapshot> | null;
+  __hrOpsSyncListingDetailsCache?: Map<string, CachedSanitizedListingDetail> | null;
+  __hrOpsSyncListingDetailsInflight?: Map<
+    string,
+    Promise<OpsListingDetailItem | null>
+  > | null;
 };
 
 export function clearOpsSyncCachesForTests(): void {
@@ -269,6 +298,10 @@ export function clearOpsSyncCachesForTests(): void {
   globalOpsStore.__hrOpsSyncCountsInflight = null;
   globalOpsStore.__hrOpsSyncProposalsCache = null;
   globalOpsStore.__hrOpsSyncProposalsInflight = null;
+  globalOpsStore.__hrOpsSyncListingDetailsCache?.clear();
+  globalOpsStore.__hrOpsSyncListingDetailsCache = null;
+  globalOpsStore.__hrOpsSyncListingDetailsInflight?.clear();
+  globalOpsStore.__hrOpsSyncListingDetailsInflight = null;
 }
 
 export function parsePageParam(
@@ -1847,6 +1880,1219 @@ export async function getOpsCtvPayload(
       cache: {
         hit: coreRes.hit,
         ttlSeconds: Math.round(OPS_SYNC_CACHE_TTL_MS / 1000),
+      },
+    },
+  };
+}
+
+// ============================================================================
+// ĐẦU MỐI LẤY CHI TIẾT NỘI BỘ AN TOÀN CTV (CHỈ ĐỌC — CHỌN CĂN ĐÍCH DANH)
+// ============================================================================
+
+const OPS_DOC_ID_RE = /^[a-zA-Z0-9_-]{3,128}$/;
+const OPS_PUBLIC_CODE_RE = /^HR[-_]?(\d{1,10})$/i;
+
+const CTV_GOOGLE_MAPS_URL_RE =
+  /https?:\/\/(?:(?:www\.)?(?:google\.[a-z.]+\/maps|maps\.google\.[a-z.]+|maps\.app\.goo\.gl|goo\.gl\/maps))(?:[^\s)\],;]|,(?=\S)|;(?=\S))*/gi;
+const CTV_GOOGLE_MAPS_BARE_RE =
+  /(?:^|(?<=[\s(\[:,;]))(?:www\.)?(?:google\.[a-z.]+\/maps|maps\.google\.[a-z.]+|maps\.app\.goo\.gl|goo\.gl\/maps)(?:[^\s)\],;]|,(?=\S)|;(?=\S))*/gi;
+const CTV_AT_COORDS_RE =
+  /@-?\d{1,2}\.\d{3,10}\s*,\s*-?\d{1,3}\.\d{3,10}(?:\s*,\s*\d+(?:\.\d+)?z)?/gi;
+const CTV_LAT_LNG_PAIR_RE =
+  /(?:t[oọ]a\s*[đd][oộ]\s*[:=\-]?\s*)?(?:lat(?:itude)?\s*[:=\-]?\s*)?-?(?:[1-8]?\d|90)\.\d{3,10}\s*[,;\s/|]+\s*(?:lng|lon|long(?:itude)?)?\s*[:=\-]?\s*-?(?:1[0-7]\d|\d{1,2})\.\d{3,10}\b/gi;
+const CTV_LABELED_COORD_RE =
+  /\b(?:t[oọ]a\s*[đd][oộ]|v[iĩ]\s*[đd][oộ]|kinh\s*[đd][oộ]|gps|link\s*map|google\s*maps?|v[iị]\s*tr[ií]\s*map)\s*[:=\-]\s*[^\n;|]+/gi;
+const CTV_SINGLE_LATLNG_RE =
+  /\b(?:lat|lng|lon|latitude|longitude)\s*[:=\-]\s*-?\d{1,3}\.\d{2,10}\b/gi;
+
+const CTV_VN_PHONE_RE =
+  /(?<![\d.,])(?:\+?84|0)(?:[\s.\-()]*\d){8,10}(?!\d)/g;
+const CTV_LANDLINE_PAREN_RE =
+  /\(0\d{1,3}\)[\s.\-]*(?:\d[\s.\-]*){6,9}(?!\d)/g;
+const CTV_INTL_PHONE_RE =
+  /(?<![\d.,])\+\d{1,3}(?:[\s.\-()]*\d){7,12}(?!\d)/g;
+
+const CTV_INLINE_DOOR_PASS_RE =
+  /(?:^|[,;·|–—\-]\s*|\s+)(?:(?:pass(?:word)?\s*(?:c[uử]a|c[oổ]ng|nh[aà]|ph[oò]ng|kh[oó]a|v[aâ]n\s*tay)|m[aậ]t\s*kh[aẩ]u\s*(?:c[uử]a|c[oổ]ng|nh[aà]|ph[oò]ng|kh[oó]a|wifi\s*ch[uủ])|m[aã]\s*(?:m[oở]\s*)?(?:c[uử]a|c[oổ]ng|kh[oó]a)|mk\s*(?:c[uử]a|c[oổ]ng|kh[oó]a))[^.,;\n|]*|pass(?:word)?\s*[:=\-]\s*[A-Za-z0-9*#@._\-]{1,32})/gi;
+
+const CTV_INLINE_OWNER_CONTACT_RE =
+  /(?:^|[,;·|–—\-]\s*|\s+)(?:s[đd]t|s[oố]\s*[đd]i[eệ]n\s*tho[aạ]i|hotline|zalo|li[eê]n\s*h[eệ]|lh|g[oọ]i|call)\s*(?:ch[uủ](?:\s*nh[aà]|\s*[đd][aầ]u\s*t[uư])?|qu[aả]n\s*l[yý]|ql)\s*(?:[:=\-]?\s*[^\n.;|,]{0,60})?/gi;
+
+const CTV_INLINE_LABELED_CONTACT_RE =
+  /(?:^|[,;·|–—\-]\s*|\s+)(?:s[đd]t|s[oố]\s*[đd]i[eệ]n\s*tho[aạ]i|zalo|hotline|ch[uủ]\s*nh[aà]|ch[uủ]\s*[đd][aầ]u\s*t[uư])\s*[:=\-]\s*[^\n.;|,]*/gi;
+
+const CTV_DROP_LINE_FOLDED_PATTERNS: RegExp[] = [
+  /^\s*(?:[-•*+]\s*)?(?:dia\s*chi\s*(?:full|chinh\s*xac|chi\s*tiet|goc|cu\s*the)|so\s*nha(?:\s*cu\s*the)?|so\s*phong\s*cu\s*the|toa\s*do|link\s*map|google\s*maps?)\s*:/,
+  /(?:^|[\s\-•✓:*[\](])(?:pass(?:word)?\s*(?:cua|cong|nha|phong|khoa|van\s*tay)?|mat\s*khau\s*(?:cua|cong|nha|phong|khoa|wifi\s*chu)?|ma\s*(?:mo\s*)?(?:cua|cong|khoa)|mk\s*(?:cua|cong|khoa))\b/,
+  /(?:^|[\s\-•✓:*[\](])(?:sdt\s*(?:chu|lien\s*he|ql|quan\s*ly|chu\s*nha)?|so\s*dien\s*thoai\s*(?:chu|lien\s*he|chu\s*nha)?|hotline\s*(?:chu|nha|toa)?|zalo\s*(?:chu|lien\s*he|chu\s*nha)|(?:lh|lien\s*he|goi|call)\s*(?:chu(?:\s*nha|\s*dau\s*tu)?|ql|quan\s*ly)|chu\s*nha\s*[:\-]|chu\s*dau\s*tu\s*[:\-]|sdt\s*[:\-]|zalo\s*[:\-]|hotline\s*[:\-])/,
+];
+
+export interface OpsListingDetailItem {
+  id: string;
+  publicCode: string;
+  publicNumber: number | null;
+  sourceCode: string;
+  slug: string;
+  title: string;
+  displayAddress: string;
+  district: string;
+  category: string;
+  roomType: string;
+  price: number;
+  area: number;
+  status: "available" | "rented";
+  submissionStatus: "published";
+  isFeatured: boolean;
+  availability: {
+    checkedAt: string | null;
+    expectedAvailableDate: string | null;
+    manualUnconfirmed: boolean;
+  };
+  commission: {
+    policy: string | null;
+    numeric: number | null;
+  };
+  fees: {
+    electricity: string | null;
+    water: string | null;
+    internet: string | null;
+    serviceFee: string | null;
+    parking: string | null;
+    otherExtraItems: Array<{ label: string; display: string }>;
+    rawServiceFees: string | null;
+    breakdown: PublicPricingBreakdown | null;
+  };
+  terms: {
+    deposit: string | null;
+    minimumLease: string | null;
+  };
+  description: {
+    full: string;
+    aiDescription: string;
+    rawCleaned: string;
+    highlights: string[];
+    design: string;
+  };
+  amenities: {
+    available: string[];
+    unconfirmed: string[];
+    tags: FeatureTag[];
+  };
+  fireSafety: {
+    mentioned: boolean;
+    signals: string[];
+    notes: string[];
+  };
+  internalNotes: string;
+  imageUrls: string[];
+  floorPlanUrl: string | null;
+  videoUrl: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface OpsListingDetailsToken {
+  type: "id" | "code";
+  raw: string;
+  normalized: string;
+  publicNumber?: number;
+}
+
+export interface OpsListingDetailsQueryParams {
+  ids: string[];
+  codes: string[];
+  tokens: OpsListingDetailsToken[];
+}
+
+interface CtvSanitizeContext {
+  district: string;
+  exactAddress: string;
+  exactAddressVariants: Array<{ pattern: RegExp; replacement: string }>;
+  knownPhonePatterns: RegExp[];
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function foldVietnamese(value: string): string {
+  return String(value || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "d")
+    .toLowerCase();
+}
+
+function buildKnownPhonePatterns(phoneSources: unknown[]): RegExp[] {
+  const digitSet = new Set<string>();
+  for (const source of phoneSources) {
+    if (typeof source !== "string" || !source.trim()) continue;
+    for (const part of parsePhoneList(source)) {
+      const digits = part.replace(/\D/g, "");
+      if (digits.length < 7 || digits.length > 15) continue;
+      digitSet.add(digits);
+      if (digits.startsWith("0") && digits.length >= 9) {
+        digitSet.add(`84${digits.slice(1)}`);
+      } else if (digits.startsWith("84") && digits.length >= 10) {
+        digitSet.add(`0${digits.slice(2)}`);
+      }
+    }
+  }
+
+  const patterns: RegExp[] = [];
+  for (const digits of digitSet) {
+    const flex = digits.split("").map(escapeRegExp).join("[\\s.\\-()/]*");
+    patterns.push(new RegExp(`(?<!\\d)\\+?${flex}(?!\\d)`, "gi"));
+  }
+  return patterns;
+}
+
+function buildExactAddressVariants(
+  exactAddress: string,
+  district: string,
+): Array<{ pattern: RegExp; replacement: string }> {
+  const raw = exactAddress.replace(/[⁄∕]/g, "/").trim();
+  if (!raw) return [];
+
+  const candidates = new Set<string>([raw]);
+  const firstSegment = raw.split(",")[0]?.trim() || "";
+  if (firstSegment && /\d/.test(firstSegment)) {
+    candidates.add(firstSegment);
+    const withoutHousePrefix = firstSegment
+      .replace(/^(?:s[oố]\s*nh[aà]|s[oố]|sn|nh[aà](?:\s*s[oố])?)\s*\.?\s*/i, "")
+      .trim();
+    if (withoutHousePrefix && /\d/.test(withoutHousePrefix)) {
+      candidates.add(withoutHousePrefix);
+    }
+  }
+
+  const sorted = Array.from(candidates).sort((a, b) => b.length - a.length);
+  const out: Array<{ pattern: RegExp; replacement: string }> = [];
+  for (const candidate of sorted) {
+    if (candidate.length < 4) continue;
+    const safeReplacement =
+      sanitizeDisplayAddressFromExact(candidate) ||
+      sanitizeDisplayAddressFromExact(raw) ||
+      district;
+    const escaped = escapeRegExp(candidate).replace(/\s+/g, "\\s+");
+    out.push({
+      pattern: new RegExp(escaped, "gi"),
+      replacement: safeReplacement,
+    });
+  }
+  return out;
+}
+
+function buildCtvSanitizeContext(
+  district: string,
+  exactAddress: string,
+  phoneSources: unknown[],
+): CtvSanitizeContext {
+  return {
+    district: district.trim(),
+    exactAddress: exactAddress.trim(),
+    exactAddressVariants: buildExactAddressVariants(exactAddress, district),
+    knownPhonePatterns: buildKnownPhonePatterns(phoneSources),
+  };
+}
+
+function stripKnownPhonesAndCoordsInline(
+  text: string,
+  ctx: CtvSanitizeContext,
+): string {
+  let out = String(text || "").replace(/[⁄∕]/g, "/");
+  if (!out.trim()) return "";
+
+  for (const re of ctx.knownPhonePatterns) {
+    out = out.replace(re, "");
+  }
+
+  out = out
+    .replace(CTV_LANDLINE_PAREN_RE, "")
+    .replace(CTV_VN_PHONE_RE, "")
+    .replace(CTV_INTL_PHONE_RE, "")
+    .replace(CTV_GOOGLE_MAPS_URL_RE, "")
+    .replace(CTV_GOOGLE_MAPS_BARE_RE, "")
+    .replace(CTV_AT_COORDS_RE, "")
+    .replace(CTV_LAT_LNG_PAIR_RE, "")
+    .replace(CTV_LABELED_COORD_RE, "")
+    .replace(CTV_SINGLE_LATLNG_RE, "")
+    .replace(CTV_INLINE_DOOR_PASS_RE, "")
+    .replace(CTV_INLINE_OWNER_CONTACT_RE, "")
+    .replace(CTV_INLINE_LABELED_CONTACT_RE, "");
+
+  for (const variant of ctx.exactAddressVariants) {
+    out = out.replace(variant.pattern, variant.replacement);
+  }
+
+  return out;
+}
+
+function cleanupPunctuationArtifacts(text: string): string {
+  return text
+    .replace(/\(\s*\)/g, "")
+    .replace(/\[\s*\]/g, "")
+    .replace(/\s+([.,;:!?])/g, "$1")
+    .replace(/([,;])\s*([.,;])+/g, "$2")
+    .replace(/([|·])\s*([|·])+/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .replace(/^[,;·|–—\-\s]+|[,;·|–—\-\s]+$/g, "")
+    .trim();
+}
+
+/**
+ * Làm sạch 1 dòng văn bản cho chế độ CTV-safe:
+ * GIỮ LẠI hoa hồng, phụ phí, PCCC, tiện ích, ghi chú vận hành hợp lệ;
+ * XÓA TUYỆT ĐỐI SĐT, thông tin liên hệ chủ nhà, số nhà/ngõ ngách gốc, mật khẩu cửa, tọa độ GPS & link Google Maps.
+ */
+function sanitizeCtvSafeInlineText(
+  rawText: unknown,
+  ctx: CtvSanitizeContext,
+): string {
+  if (typeof rawText !== "string") return "";
+  const singleLine = rawText.replace(/\r?\n/g, " ").trim();
+  if (!singleLine) return "";
+
+  const stripped = stripKnownPhonesAndCoordsInline(singleLine, ctx);
+  const masked = maskPublicAddressInText(
+    stripped,
+    ctx.district,
+    ctx.exactAddress,
+  );
+  const cleaned = cleanupPunctuationArtifacts(masked);
+  if (!cleaned) return "";
+
+  // Bỏ nhãn rỗng còn sót sau khi xóa giá trị (vd: "SĐT:", "Pass cửa:", "Google Maps:")
+  if (/^[^:]{1,28}:\s*$/.test(cleaned)) return "";
+  return cleaned;
+}
+
+/**
+ * Làm sạch văn bản nhiều dòng (mô tả đầy đủ, ghi chú vận hành nội bộ, thiết kế, phụ phí nhiều dòng)
+ * giữ nguyên cấu trúc Markdown/xuống dòng nhưng chặn tuyệt đối mọi rò rỉ PII/địa chỉ/tọa độ/pass cửa.
+ */
+function sanitizeCtvSafeMultilineText(
+  rawText: unknown,
+  ctx: CtvSanitizeContext,
+): string {
+  if (typeof rawText !== "string") return "";
+  const normalized = rawText.replace(/\r\n/g, "\n").trim();
+  if (!normalized) return "";
+
+  const keptLines: string[] = [];
+  for (const rawLine of normalized.split("\n")) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      if (keptLines.length > 0 && keptLines[keptLines.length - 1] !== "") {
+        keptLines.push("");
+      }
+      continue;
+    }
+
+    const headingMatch = /^(#{1,4}\s+)(.+)$/.exec(trimmed);
+    const bulletMatch = !headingMatch ? /^([-*•✓])\s+(.+)$/.exec(trimmed) : null;
+    const prefix = headingMatch
+      ? headingMatch[1]
+      : bulletMatch
+        ? "- "
+        : "";
+    const body = headingMatch
+      ? headingMatch[2].trim()
+      : bulletMatch
+        ? bulletMatch[2].trim()
+        : trimmed;
+
+    const foldedBody = foldVietnamese(body);
+    if (CTV_DROP_LINE_FOLDED_PATTERNS[0].test(foldedBody)) {
+      continue;
+    }
+
+    const strippedBody = stripKnownPhonesAndCoordsInline(body, ctx);
+    if (
+      CTV_DROP_LINE_FOLDED_PATTERNS.some((re) => re.test(foldedBody)) &&
+      cleanupPunctuationArtifacts(strippedBody).length < 4
+    ) {
+      continue;
+    }
+
+    const maskedBody = maskPublicAddressInText(
+      strippedBody,
+      ctx.district,
+      ctx.exactAddress,
+    );
+    const cleanedBody = cleanupPunctuationArtifacts(maskedBody);
+    if (!cleanedBody || cleanedBody.length < 2) continue;
+    if (/^[^:]{1,28}:\s*$/.test(cleanedBody)) continue;
+
+    keptLines.push(`${prefix}${cleanedBody}`);
+  }
+
+  while (keptLines.length > 0 && keptLines[keptLines.length - 1] === "") {
+    keptLines.pop();
+  }
+
+  return maskPublicAddressInMultilineText(
+    keptLines.join("\n"),
+    ctx.district,
+    ctx.exactAddress,
+  )
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function isDirectExternalMediaUrl(url: string): boolean {
+  if (!isDirectExternalImageUrl(url)) return false;
+  CTV_GOOGLE_MAPS_URL_RE.lastIndex = 0;
+  if (CTV_GOOGLE_MAPS_URL_RE.test(url)) {
+    CTV_GOOGLE_MAPS_URL_RE.lastIndex = 0;
+    return false;
+  }
+  CTV_GOOGLE_MAPS_URL_RE.lastIndex = 0;
+  return true;
+}
+
+function extractDirectImageUrls(rawUrls: unknown): string[] {
+  if (!Array.isArray(rawUrls)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of rawUrls) {
+    if (typeof raw !== "string") continue;
+    const trimmed = raw.trim();
+    if (!isDirectExternalMediaUrl(trimmed)) continue;
+    if (seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function extractFireSafetyDetailsFromTexts(
+  texts: string[],
+  ctx: CtvSanitizeContext,
+): { mentioned: boolean; signals: string[]; notes: string[] } {
+  const combined = texts.filter(Boolean).join("\n");
+  if (!combined.trim()) {
+    return { mentioned: false, signals: [], notes: [] };
+  }
+
+  const signals: string[] = [];
+  for (const rule of FIRE_SAFETY_PATTERNS) {
+    if (rule.pattern.test(combined)) {
+      signals.push(rule.label);
+    }
+  }
+
+  const seenNotes = new Set<string>();
+  const notes: string[] = [];
+  for (const line of combined.split("\n")) {
+    const cleanLine = sanitizeCtvSafeInlineText(
+      line.replace(/^[-*•✓#\s]+/, ""),
+      ctx,
+    );
+    if (!cleanLine || cleanLine.length < 4) continue;
+    if (!FIRE_SAFETY_PATTERNS.some((rule) => rule.pattern.test(cleanLine))) {
+      continue;
+    }
+    const key = foldVietnamese(cleanLine);
+    if (seenNotes.has(key)) continue;
+    seenNotes.add(key);
+    notes.push(cleanLine);
+    if (notes.length >= 6) break;
+  }
+
+  return {
+    mentioned: signals.length > 0,
+    signals,
+    notes,
+  };
+}
+
+function sanitizePricingBreakdownForCtv(
+  raw: PublicPricingBreakdown | null,
+  ctx: CtvSanitizeContext,
+): PublicPricingBreakdown | null {
+  if (!raw) return null;
+
+  const cleanMeta = (meta?: {
+    amount: number | null;
+    unit: string;
+    display: string;
+  }) => {
+    if (!meta) return undefined;
+    const display = sanitizeCtvSafeInlineText(meta.display, ctx);
+    const unit = sanitizeCtvSafeInlineText(meta.unit, ctx);
+    if (!display && meta.amount === null) return undefined;
+    return {
+      amount: meta.amount,
+      unit,
+      display,
+    };
+  };
+
+  const electricity = cleanMeta(raw.electricity);
+  const water = cleanMeta(raw.water);
+  const wifi = cleanMeta(raw.wifi);
+
+  let serviceFee: PublicPricingBreakdown["serviceFee"];
+  if (raw.serviceFee) {
+    const base = cleanMeta(raw.serviceFee);
+    const breakdown = (raw.serviceFee.breakdown || [])
+      .map((item) => {
+        const label = sanitizeCtvSafeInlineText(item.label, ctx);
+        const display = sanitizeCtvSafeInlineText(item.display, ctx);
+        const unit = sanitizeCtvSafeInlineText(item.unit, ctx);
+        if (!label && !display) return null;
+        return {
+          label,
+          amount: item.amount,
+          unit,
+          display,
+          ...(item.ambiguous ? { ambiguous: true } : {}),
+          ...(item.sameUnitAsPrimary ? { sameUnitAsPrimary: true } : {}),
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    if (base || breakdown.length > 0) {
+      serviceFee = {
+        amount: base?.amount ?? null,
+        unit: base?.unit ?? "",
+        display: base?.display ?? "",
+        breakdown,
+        otherUnitCount: raw.serviceFee.otherUnitCount,
+      };
+    }
+  }
+
+  if (!electricity && !water && !wifi && !serviceFee) return null;
+  return {
+    ...(electricity ? { electricity } : {}),
+    ...(water ? { water } : {}),
+    ...(wifi ? { wifi } : {}),
+    ...(serviceFee ? { serviceFee } : {}),
+  };
+}
+
+function parseTimestampToEpochSec(raw: unknown): number {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    return raw > 1e12 ? Math.floor(raw / 1000) : Math.floor(raw);
+  }
+  if (typeof raw === "string" && raw.trim()) {
+    const ms = Date.parse(raw);
+    return Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : 0;
+  }
+  if (raw && typeof raw === "object") {
+    const obj = raw as {
+      toMillis?: () => number;
+      seconds?: number;
+      _seconds?: number;
+    };
+    if (typeof obj.toMillis === "function") {
+      const ms = obj.toMillis();
+      return Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : 0;
+    }
+    const sec = obj.seconds ?? obj._seconds;
+    if (typeof sec === "number" && Number.isFinite(sec) && sec > 0) {
+      return Math.floor(sec);
+    }
+  }
+  return 0;
+}
+
+function getListingDetailsCacheMap(): Map<string, CachedSanitizedListingDetail> {
+  if (!globalOpsStore.__hrOpsSyncListingDetailsCache) {
+    globalOpsStore.__hrOpsSyncListingDetailsCache = new Map();
+  }
+  return globalOpsStore.__hrOpsSyncListingDetailsCache;
+}
+
+function getListingDetailsInflightMap(): Map<
+  string,
+  Promise<OpsListingDetailItem | null>
+> {
+  if (!globalOpsStore.__hrOpsSyncListingDetailsInflight) {
+    globalOpsStore.__hrOpsSyncListingDetailsInflight = new Map();
+  }
+  return globalOpsStore.__hrOpsSyncListingDetailsInflight;
+}
+
+function setSanitizedListingDetailCache(
+  id: string,
+  entry: CachedSanitizedListingDetail,
+): void {
+  const map = getListingDetailsCacheMap();
+  if (map.has(id)) {
+    map.delete(id);
+  }
+  map.set(id, entry);
+  while (map.size > OPS_LISTING_DETAILS_CACHE_MAX_ENTRIES) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+}
+
+export function getOpsListingDetailsCacheSnapshotForTests(): Array<{
+  id: string;
+  fetchedAt: number;
+  updatedAtSec: number;
+  item: OpsListingDetailItem;
+}> {
+  const map = getListingDetailsCacheMap();
+  return Array.from(map.entries()).map(([id, value]) => ({
+    id,
+    fetchedAt: value.fetchedAt,
+    updatedAtSec: value.updatedAtSec,
+    item: value.item,
+  }));
+}
+
+export function parseOpsListingDetailsParams(
+  searchParams: URLSearchParams,
+): OpsListingDetailsQueryParams {
+  const rawIdsParam = searchParams.get("ids") || "";
+  const rawCodesParam = searchParams.get("codes") || "";
+
+  const rawIdParts = rawIdsParam
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const rawCodeParts = rawCodesParam
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const totalRawCount = rawIdParts.length + rawCodeParts.length;
+  if (totalRawCount === 0) {
+    throw new OpsSyncQueryError(
+      400,
+      "Cần truyền ít nhất 1 căn hộ qua tham số ids hoặc codes.",
+    );
+  }
+  if (totalRawCount > OPS_LISTING_DETAILS_MAX_IDS) {
+    throw new OpsSyncQueryError(
+      400,
+      `Mỗi lượt chỉ được truy vấn tối đa ${OPS_LISTING_DETAILS_MAX_IDS} căn hộ (nhận ${totalRawCount}).`,
+    );
+  }
+
+  const ids: string[] = [];
+  const codes: string[] = [];
+  const tokens: OpsListingDetailsToken[] = [];
+  const seenIds = new Set<string>();
+  const seenCodes = new Set<string>();
+
+  for (const rawId of rawIdParts) {
+    if (!OPS_DOC_ID_RE.test(rawId)) {
+      throw new OpsSyncQueryError(
+        400,
+        `Mã định danh căn hộ không hợp lệ: "${rawId}".`,
+      );
+    }
+    if (seenIds.has(rawId)) continue;
+    seenIds.add(rawId);
+    ids.push(rawId);
+    tokens.push({ type: "id", raw: rawId, normalized: rawId });
+  }
+
+  for (const rawCode of rawCodeParts) {
+    const match = OPS_PUBLIC_CODE_RE.exec(rawCode);
+    if (!match) {
+      throw new OpsSyncQueryError(
+        400,
+        `Mã công khai không hợp lệ (định dạng HR-XXXXXX): "${rawCode}".`,
+      );
+    }
+    const publicNumber = Number(match[1]);
+    if (!Number.isSafeInteger(publicNumber) || publicNumber <= 0) {
+      throw new OpsSyncQueryError(
+        400,
+        `Mã công khai không hợp lệ: "${rawCode}".`,
+      );
+    }
+    const normalized = `HR-${String(publicNumber).padStart(6, "0")}`;
+    if (seenCodes.has(normalized)) continue;
+    seenCodes.add(normalized);
+    codes.push(normalized);
+    tokens.push({
+      type: "code",
+      raw: rawCode,
+      normalized,
+      publicNumber,
+    });
+  }
+
+  return { ids, codes, tokens };
+}
+
+/**
+ * Xây dựng DTO chi tiết nội bộ an toàn đẩy CTV từ snapshot Firestore.
+ * - Chỉ chấp nhận căn có `submissionStatus === "published"` và `status` hợp lệ (`available` / `rented`).
+ * - Whitelist tuyệt đối mọi trường, không spread document gốc.
+ * - Không bao giờ giữ lại `address`, `geo`, SĐT chủ nhà, `ownerName`, `landlordId` hay `rawTitle`.
+ */
+function buildSanitizedOpsListingDetailItem(
+  id: string,
+  aptData: Record<string, unknown>,
+  staffData: Record<string, unknown> | null,
+  contactData: Record<string, unknown> | null,
+  fallbackIndexItem?: PublicApartmentIndexItem,
+): { item: OpsListingDetailItem; updatedAtSec: number } | null {
+  const submissionStatus = String(aptData.submissionStatus ?? "");
+  const rawStatus = String(aptData.status ?? "available");
+  if (
+    submissionStatus !== "published" ||
+    (rawStatus !== "available" && rawStatus !== "rented")
+  ) {
+    return null;
+  }
+
+  const district =
+    typeof aptData.district === "string" ? aptData.district.trim() : "";
+  const exactAddress = (
+    typeof contactData?.address === "string" && contactData.address.trim()
+      ? contactData.address
+      : typeof aptData.address === "string"
+        ? aptData.address
+        : ""
+  ).trim();
+
+  const ctx = buildCtvSanitizeContext(district, exactAddress, [
+    contactData?.landlordPhoneNumber,
+    contactData?.contactPhone,
+    aptData.landlordPhoneNumber,
+    aptData.contactPhone,
+  ]);
+
+  const publicNumber =
+    typeof aptData.publicNumber === "number" &&
+    Number.isSafeInteger(aptData.publicNumber) &&
+    aptData.publicNumber > 0
+      ? aptData.publicNumber
+      : typeof fallbackIndexItem?.publicNumber === "number" &&
+          Number.isSafeInteger(fallbackIndexItem.publicNumber) &&
+          fallbackIndexItem.publicNumber > 0
+        ? fallbackIndexItem.publicNumber
+        : null;
+
+  const publicCode = buildPublicCodeForListing(id, publicNumber ?? undefined);
+
+  const rawSourceCode =
+    typeof staffData?.sourceCode === "string" && staffData.sourceCode.trim()
+      ? staffData.sourceCode.trim()
+      : typeof aptData.sourceCode === "string"
+        ? aptData.sourceCode.trim()
+        : "";
+  const sourceCode = sanitizeCtvSafeInlineText(rawSourceCode, ctx);
+
+  const displayAddress = sanitizeCtvSafeInlineText(
+    sanitizeDisplayAddressFromExact(exactAddress) ||
+      fallbackIndexItem?.displayAddress ||
+      "",
+    ctx,
+  );
+
+  const rawPublicTitle =
+    typeof aptData.title === "string" && aptData.title.trim()
+      ? aptData.title.trim()
+      : fallbackIndexItem?.title || "";
+  const title =
+    sanitizeCtvSafeInlineText(rawPublicTitle, ctx) ||
+    (district ? `Căn hộ tại ${district}` : "Căn hộ cho thuê");
+
+  const slug =
+    fallbackIndexItem?.slug ||
+    buildApartmentPath({
+      id,
+      title,
+      district,
+      address: displayAddress,
+      publicNumber: publicNumber ?? undefined,
+    });
+
+  const category = normalizeApartmentCategory(
+    typeof aptData.category === "string" ? aptData.category : undefined,
+  );
+  const roomType =
+    typeof aptData.roomType === "string" && aptData.roomType.trim()
+      ? aptData.roomType.trim()
+      : "studio";
+  const price = Number.isFinite(Number(aptData.price))
+    ? Number(aptData.price)
+    : 0;
+  const area = Number.isFinite(Number(aptData.area))
+    ? Number(aptData.area)
+    : 0;
+  const tags: FeatureTag[] = Array.isArray(aptData.tags)
+    ? aptData.tags.filter(
+        (t): t is FeatureTag => t === "pet_friendly" || t === "lake_view",
+      )
+    : [];
+
+  // Hoa hồng & chính sách CTV (giữ nguyên nội dung chính sách, chỉ lọc sạch SĐT/địa chỉ/tọa độ nếu lỡ lẫn)
+  const rawCommission =
+    staffData?.commission !== undefined && staffData.commission !== null
+      ? staffData.commission
+      : aptData.commission;
+  let commissionPolicy: string | null = null;
+  let commissionNumeric: number | null = null;
+  if (typeof rawCommission === "number" && Number.isFinite(rawCommission)) {
+    commissionNumeric = rawCommission;
+    commissionPolicy = String(rawCommission);
+  } else if (typeof rawCommission === "string" && rawCommission.trim()) {
+    const cleanedPolicy = sanitizeCtvSafeInlineText(rawCommission, ctx);
+    if (cleanedPolicy) {
+      commissionPolicy = cleanedPolicy;
+      if (/^\d+(?:\.\d+)?$/.test(cleanedPolicy)) {
+        const parsed = Number(cleanedPolicy);
+        if (Number.isFinite(parsed)) commissionNumeric = parsed;
+      }
+    }
+  }
+
+  // Phụ phí & điều kiện thuê
+  const rawBreakdown =
+    aptData.pricingBreakdown && typeof aptData.pricingBreakdown === "object"
+      ? (aptData.pricingBreakdown as ApartmentPricingBreakdown)
+      : null;
+  const safePublicBreakdown = sanitizePricingBreakdownForCtv(
+    sanitizePublicPricingBreakdown(rawBreakdown),
+    ctx,
+  );
+
+  const rawElectricityFee = sanitizeCtvSafeInlineText(aptData.electricityFee, ctx);
+  const rawWaterFee = sanitizeCtvSafeInlineText(aptData.waterFee, ctx);
+  const rawInternetFee = sanitizeCtvSafeInlineText(aptData.internetFee, ctx);
+  const cleanedServiceFeesMultiline = sanitizeCtvSafeMultilineText(
+    aptData.serviceFees,
+    ctx,
+  );
+
+  const feeSummary = buildPublicFeeSummary(
+    {
+      electricityFee: rawElectricityFee,
+      waterFee: rawWaterFee,
+      internetFee: rawInternetFee,
+      serviceFees: cleanedServiceFeesMultiline,
+      pricingBreakdown: safePublicBreakdown,
+    },
+    "vi",
+    "VND",
+  );
+
+  const findCoreFee = (key: "electricity" | "water" | "wifi" | "serviceFee") => {
+    const row = feeSummary.coreRows.find((r) => r.key === key);
+    if (!row || !row.hasValue) return null;
+    const cleaned = sanitizeCtvSafeInlineText(row.value, ctx);
+    return cleaned || null;
+  };
+
+  const parkingCleaned = sanitizeCtvSafeInlineText(
+    feeSummary.parkingHighlight,
+    ctx,
+  );
+  const otherExtraItems = feeSummary.otherExtraItems
+    .map((extra) => ({
+      label: sanitizeCtvSafeInlineText(extra.label, ctx),
+      display: sanitizeCtvSafeInlineText(extra.display, ctx),
+    }))
+    .filter((extra) => Boolean(extra.label || extra.display));
+
+  const deposit = sanitizeCtvSafeInlineText(aptData.deposit, ctx) || null;
+  const minimumLease =
+    sanitizeCtvSafeInlineText(aptData.minimumLease, ctx) || null;
+
+  // Mô tả đầy đủ, thiết kế, điểm nổi bật, tiện ích, PCCC, ghi chú vận hành nội bộ
+  const aiObj =
+    aptData.aiContent &&
+    typeof aptData.aiContent === "object" &&
+    !Array.isArray(aptData.aiContent)
+      ? (aptData.aiContent as Record<string, unknown>)
+      : null;
+
+  const aiDescription = sanitizeCtvSafeMultilineText(aiObj?.description, ctx);
+  const rawDetailsSource =
+    typeof staffData?.details === "string" && staffData.details.trim()
+      ? staffData.details
+      : typeof aptData.details === "string"
+        ? aptData.details
+        : "";
+  const rawCleaned = sanitizeCtvSafeMultilineText(rawDetailsSource, ctx);
+  const fullDescription = rawCleaned || aiDescription;
+
+  const rawHighlights = Array.isArray(aiObj?.highlights)
+    ? aiObj.highlights
+        .filter((h): h is string => typeof h === "string")
+        .map((h) => sanitizeCtvSafeInlineText(h, ctx))
+        .filter(Boolean)
+    : [];
+  const highlights = dedupeApartmentHighlights(rawHighlights, {
+    tags,
+    includeTagLabels: false,
+  })
+    .map((h) => sanitizeCtvSafeInlineText(h, ctx))
+    .filter(Boolean);
+
+  const design = sanitizeCtvSafeMultilineText(aptData.design, ctx);
+
+  const rawAdminNotes =
+    typeof contactData?.adminNotes === "string"
+      ? contactData.adminNotes
+      : typeof aptData.adminNotes === "string"
+        ? aptData.adminNotes
+        : "";
+  const internalNotes = sanitizeCtvSafeMultilineText(rawAdminNotes, ctx);
+
+  const amenityChecklist = extractAmenityChecklist({
+    tags,
+    aiContent: {
+      highlights,
+      description: aiDescription,
+    },
+    details: rawCleaned,
+    design,
+  });
+
+  const fireSafety = extractFireSafetyDetailsFromTexts(
+    [fullDescription, aiDescription, highlights.join("\n"), design, internalNotes],
+    ctx,
+  );
+
+  // Media trực tiếp (đầy đủ toàn bộ ảnh gốc/CDN, không proxy)
+  const imageUrls = extractDirectImageUrls(aptData.imageUrls);
+  const floorPlanUrl =
+    typeof aptData.floorPlanUrl === "string" &&
+    isDirectExternalMediaUrl(aptData.floorPlanUrl.trim())
+      ? aptData.floorPlanUrl.trim()
+      : null;
+  const videoUrl =
+    typeof aptData.videoUrl === "string" &&
+    isDirectExternalMediaUrl(aptData.videoUrl.trim())
+      ? aptData.videoUrl.trim()
+      : null;
+
+  const createdAtSec = parseTimestampToEpochSec(aptData.createdAt);
+  const updatedAtSec = Math.max(
+    parseTimestampToEpochSec(aptData.updatedAt),
+    parseTimestampToEpochSec(staffData?.updatedAt),
+    parseTimestampToEpochSec(contactData?.updatedAt),
+    createdAtSec,
+  );
+
+  const item: OpsListingDetailItem = {
+    id,
+    publicCode,
+    publicNumber,
+    sourceCode,
+    slug,
+    title,
+    displayAddress,
+    district,
+    category,
+    roomType,
+    price,
+    area,
+    status: rawStatus,
+    submissionStatus: "published",
+    isFeatured: Boolean(aptData.isFeatured),
+    availability: {
+      checkedAt:
+        typeof aptData.availabilityCheckedAt === "string" &&
+        aptData.availabilityCheckedAt.trim()
+          ? aptData.availabilityCheckedAt.trim()
+          : null,
+      expectedAvailableDate:
+        typeof aptData.expectedAvailableDate === "string" &&
+        aptData.expectedAvailableDate.trim()
+          ? aptData.expectedAvailableDate.trim()
+          : null,
+      manualUnconfirmed: Boolean(aptData.manualUnconfirmed),
+    },
+    commission: {
+      policy: commissionPolicy,
+      numeric: commissionNumeric,
+    },
+    fees: {
+      electricity: findCoreFee("electricity"),
+      water: findCoreFee("water"),
+      internet: findCoreFee("wifi"),
+      serviceFee: findCoreFee("serviceFee"),
+      parking: parkingCleaned || null,
+      otherExtraItems,
+      rawServiceFees: cleanedServiceFeesMultiline || null,
+      breakdown: safePublicBreakdown,
+    },
+    terms: {
+      deposit,
+      minimumLease,
+    },
+    description: {
+      full: fullDescription,
+      aiDescription,
+      rawCleaned,
+      highlights,
+      design,
+    },
+    amenities: {
+      available: amenityChecklist.available,
+      unconfirmed: amenityChecklist.unconfirmed,
+      tags,
+    },
+    fireSafety,
+    internalNotes,
+    imageUrls,
+    floorPlanUrl,
+    videoUrl,
+    createdAt: epochSecondsToIso(createdAtSec),
+    updatedAt: epochSecondsToIso(updatedAtSec),
+  };
+
+  return { item, updatedAtSec };
+}
+
+export async function getOpsListingDetailsPayload(
+  params: OpsListingDetailsQueryParams,
+) {
+  const nowMs = Date.now();
+  const snapshot = await loadPublicApartmentsIndex({
+    reason: "ops_sync_listing_details",
+  });
+
+  const indexById = new Map<string, PublicApartmentIndexItem>();
+  const indexByPublicNumber = new Map<number, PublicApartmentIndexItem>();
+  for (const idxItem of snapshot.items) {
+    indexById.set(idxItem.id, idxItem);
+    if (
+      typeof idxItem.publicNumber === "number" &&
+      Number.isSafeInteger(idxItem.publicNumber) &&
+      idxItem.publicNumber > 0
+    ) {
+      indexByPublicNumber.set(idxItem.publicNumber, idxItem);
+    }
+  }
+
+  // 1. Phân giải danh sách token (ids / codes) sang danh sách apartmentId mục tiêu (0 reads Firestore)
+  const resolvedOrderedEntries: Array<{
+    tokenLabel: string;
+    apartmentId: string | null;
+  }> = [];
+  const uniqueTargetIds: string[] = [];
+  const seenTargetIds = new Set<string>();
+
+  for (const token of params.tokens) {
+    if (token.type === "id") {
+      resolvedOrderedEntries.push({
+        tokenLabel: token.normalized,
+        apartmentId: token.normalized,
+      });
+      if (!seenTargetIds.has(token.normalized)) {
+        seenTargetIds.add(token.normalized);
+        uniqueTargetIds.push(token.normalized);
+      }
+    } else {
+      const matched =
+        typeof token.publicNumber === "number"
+          ? indexByPublicNumber.get(token.publicNumber)
+          : undefined;
+      if (matched) {
+        resolvedOrderedEntries.push({
+          tokenLabel: token.normalized,
+          apartmentId: matched.id,
+        });
+        if (!seenTargetIds.has(matched.id)) {
+          seenTargetIds.add(matched.id);
+          uniqueTargetIds.push(matched.id);
+        }
+      } else {
+        resolvedOrderedEntries.push({
+          tokenLabel: token.normalized,
+          apartmentId: null,
+        });
+      }
+    }
+  }
+
+  // 2. Kiểm tra bộ đệm RAM (CHỈ lưu DTO đã làm sạch) + kiểm tra freshness qua updatedAtSec từ PublicIndex
+  const cacheMap = getListingDetailsCacheMap();
+  const inflightMap = getListingDetailsInflightMap();
+  const resolvedItemsById = new Map<string, OpsListingDetailItem | null>();
+  const needFetchIds: string[] = [];
+  const awaitedInflightIds: Array<{
+    id: string;
+    promise: Promise<OpsListingDetailItem | null>;
+  }> = [];
+
+  let cacheHits = 0;
+  let cacheMisses = 0;
+  let firestoreReads = 0;
+
+  for (const id of uniqueTargetIds) {
+    const cached = cacheMap.get(id);
+    const indexItem = indexById.get(id);
+    const indexUpdatedAtSec = Number(indexItem?.updatedAtSec) || 0;
+
+    const isFresh =
+      Boolean(cached) &&
+      nowMs - cached!.fetchedAt < OPS_LISTING_DETAILS_CACHE_TTL_MS &&
+      indexUpdatedAtSec <= cached!.updatedAtSec;
+
+    if (isFresh && cached) {
+      cacheHits += 1;
+      // Làm mới thứ tự LRU
+      setSanitizedListingDetailCache(id, cached);
+      resolvedItemsById.set(id, cached.item);
+      continue;
+    }
+
+    const existingInflight = inflightMap.get(id);
+    if (existingInflight) {
+      cacheHits += 1;
+      awaitedInflightIds.push({ id, promise: existingInflight });
+      continue;
+    }
+
+    cacheMisses += 1;
+    needFetchIds.push(id);
+  }
+
+  // 3. Đọc trực tiếp ĐÚNG các căn bị cache miss bằng 1 RPC adminDb.getAll (3 doc refs/căn, 0 scan kho)
+  if (needFetchIds.length > 0) {
+    const resolvers = new Map<
+      string,
+      {
+        resolve: (item: OpsListingDetailItem | null) => void;
+        reject: (err: unknown) => void;
+      }
+    >();
+
+    for (const id of needFetchIds) {
+      const promise = new Promise<OpsListingDetailItem | null>(
+        (resolve, reject) => {
+          resolvers.set(id, { resolve, reject });
+        },
+      );
+      inflightMap.set(id, promise);
+      awaitedInflightIds.push({ id, promise });
+    }
+
+    try {
+      const refs = needFetchIds.flatMap((id) => [
+        adminDb.doc(`apartments/${id}`),
+        adminDb.doc(`apartments/${id}/private/staff`),
+        adminDb.doc(`apartments/${id}/private/contact`),
+      ]);
+      firestoreReads += refs.length;
+      const snaps = await adminDb.getAll(...refs);
+
+      const fetchedAtNow = Date.now();
+      for (let i = 0; i < needFetchIds.length; i += 1) {
+        const id = needFetchIds[i];
+        const aptSnap = snaps[i * 3];
+        const staffSnap = snaps[i * 3 + 1];
+        const contactSnap = snaps[i * 3 + 2];
+
+        let sanitized: OpsListingDetailItem | null = null;
+        if (aptSnap?.exists) {
+          const built = buildSanitizedOpsListingDetailItem(
+            id,
+            (aptSnap.data() || {}) as Record<string, unknown>,
+            staffSnap?.exists
+              ? ((staffSnap.data() || {}) as Record<string, unknown>)
+              : null,
+            contactSnap?.exists
+              ? ((contactSnap.data() || {}) as Record<string, unknown>)
+              : null,
+            indexById.get(id),
+          );
+          if (built) {
+            sanitized = built.item;
+            // CHỈ lưu DTO đã làm sạch hoàn toàn vào RAM cache (0 PII gốc)
+            setSanitizedListingDetailCache(id, {
+              fetchedAt: fetchedAtNow,
+              updatedAtSec: built.updatedAtSec,
+              item: built.item,
+            });
+          } else {
+            cacheMap.delete(id);
+          }
+        } else {
+          cacheMap.delete(id);
+        }
+
+        resolvers.get(id)?.resolve(sanitized);
+      }
+    } catch (error) {
+      for (const id of needFetchIds) {
+        resolvers.get(id)?.reject(error);
+      }
+      throw error;
+    } finally {
+      for (const id of needFetchIds) {
+        inflightMap.delete(id);
+      }
+    }
+  }
+
+  if (awaitedInflightIds.length > 0) {
+    const settled = await Promise.all(
+      awaitedInflightIds.map(async ({ id, promise }) => ({
+        id,
+        item: await promise,
+      })),
+    );
+    for (const entry of settled) {
+      resolvedItemsById.set(entry.id, entry.item);
+    }
+  }
+
+  // 4. Lắp ráp đầu ra ổn định theo thứ tự yêu cầu (khử trùng item, gom căn không tồn tại / chưa duyệt vào missing)
+  const items: OpsListingDetailItem[] = [];
+  const emittedItemIds = new Set<string>();
+  const missing: string[] = [];
+  const emittedMissing = new Set<string>();
+
+  for (const entry of resolvedOrderedEntries) {
+    if (!entry.apartmentId) {
+      if (!emittedMissing.has(entry.tokenLabel)) {
+        emittedMissing.add(entry.tokenLabel);
+        missing.push(entry.tokenLabel);
+      }
+      continue;
+    }
+    const detail = resolvedItemsById.get(entry.apartmentId) ?? null;
+    if (!detail) {
+      if (!emittedMissing.has(entry.tokenLabel)) {
+        emittedMissing.add(entry.tokenLabel);
+        missing.push(entry.tokenLabel);
+      }
+      continue;
+    }
+    if (!emittedItemIds.has(detail.id)) {
+      emittedItemIds.add(detail.id);
+      items.push(detail);
+    }
+  }
+
+  return {
+    businessData: {
+      schemaVersion: OPS_SYNC_SCHEMA_VERSION,
+      mode: "ctv_safe" as const,
+      requested: {
+        ids: params.ids,
+        codes: params.codes,
+        maxBatchSize: OPS_LISTING_DETAILS_MAX_IDS,
+      },
+      missing,
+      items,
+    },
+    volatileMeta: {
+      generatedAt: new Date().toISOString(),
+      cache: {
+        hits: cacheHits,
+        misses: cacheMisses,
+        ttlSeconds: Math.round(OPS_LISTING_DETAILS_CACHE_TTL_MS / 1000),
+        firestoreReads,
       },
     },
   };

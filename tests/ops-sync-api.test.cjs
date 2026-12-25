@@ -9,6 +9,8 @@ const TEST_API_KEY = "test-ops-sync-secret-key-9f8e7d6c5b4a3210";
 let records;
 let dbGetCalls;
 let dbCountCalls;
+let dbGetAllCalls;
+let dbGetAllPaths;
 let publicIndexCalls;
 let publicIndexFixture;
 let savedEnvKey;
@@ -79,6 +81,13 @@ const adminDbMock = {
       return makeDocSnapshot(path);
     },
   }),
+  getAll: async (...refs) => {
+    dbGetAllCalls += 1;
+    return refs.map((ref) => {
+      dbGetAllPaths.push(ref.path);
+      return makeDocSnapshot(ref.path);
+    });
+  },
   collection: (colPath) => makeCollection(colPath),
   collectionGroup: (name) => ({
     get: async () => {
@@ -120,6 +129,10 @@ const summaryRoute = load(
 );
 const listingsRoute = load(
   "src/app/api/internal/ops-sync/listings/route.ts",
+  routeMocks,
+);
+const listingDetailsRoute = load(
+  "src/app/api/internal/ops-sync/listings/details/route.ts",
   routeMocks,
 );
 const crmRoute = load(
@@ -493,6 +506,8 @@ beforeEach(() => {
   process.env.OPS_INTERNAL_API_KEY = TEST_API_KEY;
   dbGetCalls = new Map();
   dbCountCalls = new Map();
+  dbGetAllCalls = 0;
+  dbGetAllPaths = [];
   publicIndexCalls = 0;
   opsSyncServer.clearOpsSyncCachesForTests();
   seedDefaultFixtures();
@@ -845,4 +860,532 @@ test("crm: chỉ đọc proposals khi yêu cầu bao gồm proposals, sắp xế
   assert.equal(allBody.limits.proposals.limit, 300);
   assert.equal(allBody.limits.proposals.fetched, 300);
   assert.equal(allBody.limits.proposals.truncated, true);
+});
+
+function seedCtvDetailsFixtures() {
+  const tenImages = Array.from(
+    { length: 10 },
+    (_, idx) => `https://firebasestorage.googleapis.com/v0/b/demo/o/apt1-${idx + 1}.jpg?alt=media`,
+  );
+
+  records.set("apartments/apt_1", {
+    publicNumber: 101,
+    title: "1N1K view hồ Số 27B Ngách 12/4 Ngõ 99 Xuân Diệu - 0912.345.678",
+    district: "Tây Hồ",
+    category: "serviced_apartment",
+    roomType: "1n1k",
+    area: 48,
+    price: 15,
+    status: "available",
+    submissionStatus: "published",
+    tags: ["pet_friendly", "lake_view"],
+    isFeatured: true,
+    availabilityCheckedAt: "2026-12-20",
+    expectedAvailableDate: "2027-01-05",
+    manualUnconfirmed: false,
+    electricityFee: "4.000đ/kWh (gọi chủ 0912.345.678)",
+    waterFee: "100.000đ/người",
+    internetFee: "100.000đ/phòng",
+    serviceFees:
+      "Dịch vụ 150.000đ/người, pass cửa tầng 1: 123456#\nXe máy: Miễn phí 1 xe\nVệ sinh: 2 lần/tuần · Link map: https://maps.app.goo.gl/abcXYZ",
+    pricingBreakdown: {
+      electricity: {
+        amount: 4000,
+        unit: "/kWh",
+        display: "4.000đ/kWh",
+        source: "manual",
+      },
+      water: {
+        amount: 100000,
+        unit: "/người",
+        display: "100.000đ/người",
+        source: "manual",
+      },
+      wifi: {
+        amount: 100000,
+        unit: "/phòng",
+        display: "100.000đ/phòng",
+        source: "manual",
+      },
+      serviceFee: {
+        amount: 150000,
+        unit: "/người",
+        display: "150.000đ/người",
+        source: "manual",
+        otherUnitCount: 2,
+        breakdown: [
+          {
+            label: "Gửi xe máy",
+            amount: 0,
+            unit: "/xe",
+            display: "Miễn phí 1 xe (LH chủ 0988777666)",
+            rawText: "secret raw",
+          },
+          {
+            label: "Vệ sinh",
+            amount: null,
+            unit: "",
+            display: "2 lần/tuần tại 21.036812, 105.782941",
+            rawText: "secret raw",
+          },
+        ],
+      },
+    },
+    deposit: "1 tháng tiền nhà",
+    minimumLease: "12 tháng",
+    design:
+      "1 phòng ngủ riêng, ban công rộng, khóa vân tay. Pass cửa: 998877#. Địa chỉ Số 27B Ngách 12/4 Ngõ 99 Xuân Diệu",
+    aiContent: {
+      description:
+        "## Tổng quan\nCăn hộ sáng thoáng tại Xuân Diệu, có thang máy và thang thoát hiểm PCCC.\n- Tọa độ: 21.036812, 105.782941",
+      highlights: [
+        "Ban công rộng view Hồ Tây",
+        "Đầy đủ báo cháy tự động và bình chữa cháy",
+        "Pass cổng chính: *1234#",
+      ],
+    },
+    imageUrls: [
+      ...tenImages,
+      "https://hanoiresidences.site/api/download-image?url=https%3A%2F%2Fcdn.example.com%2Fproxy.jpg",
+      "https://hanoiresidences.site/_next/image?url=https%3A%2F%2Fcdn.example.com%2Fnext.jpg&w=640",
+      "https://maps.app.goo.gl/shouldNotBeInImages",
+      tenImages[0], // duplicate
+    ],
+    floorPlanUrl: "https://cdn.example.com/floorplan-apt1.png",
+    videoUrl: "https://www.google.com/maps?q=21.036812,105.782941",
+    geo: { lat: 21.036812, lng: 105.782941, precision: "exact" },
+    createdAt: { seconds: 1766500000, nanoseconds: 0 },
+    updatedAt: { seconds: 1766600000, nanoseconds: 0 },
+  });
+
+  records.set("apartments/apt_1/private/staff", {
+    sourceCode: "TH-XD-101",
+    commission: "50%/12 tháng, 40%/6 tháng (Zalo chủ nhà: 0988-777-666)",
+    rawTitle: "P.402 Số 27B Ngách 12/4 Ngõ 99 Xuân Diệu - Anh Hùng",
+    details: [
+      "Địa chỉ chính xác: Số 27B Ngách 12/4 Ngõ 99 Xuân Diệu, Tây Hồ",
+      "Căn 1N1K full đồ mới tinh, có thang máy, máy giặt riêng.",
+      "Đã nghiệm thu PCCC đầy đủ, có cửa chống cháy và lối thoát hiểm ngoài trời.",
+      "Gửi xe tầng hầm miễn phí, xem phòng gọi chủ nhà Anh Hùng 0912.345.678 hoặc +84 988 777 666.",
+      "Mật khẩu cổng chính: *9988# · Tọa độ 21.036812, 105.782941",
+      "Map: https://www.google.com/maps/@21.036812,105.782941,17z",
+    ].join("\n"),
+    updatedAt: { seconds: 1766600000, nanoseconds: 0 },
+  });
+
+  records.set("apartments/apt_1/private/contact", {
+    address: "Số 27B Ngách 12/4 Ngõ 99 Xuân Diệu, Tây Hồ, Hà Nội",
+    landlordPhoneNumber: "0912345678",
+    contactPhone: "+84 988 777 666 / (024) 3825 1234",
+    ownerName: "Chủ nhà Nguyễn Văn Hùng",
+    landlordId: "landlord_uid_99",
+    adminNotes: [
+      "Khách xem báo trước 30 phút, lễ tân tầng 1 hỗ trợ mở cửa.",
+      "SĐT chủ nhà: 0912 345 678 - Chủ nhà: Anh Hùng",
+      "Pass cửa vân tay: 123456#",
+      "Ghi chú PCCC: Có biên bản kiểm tra PCCC định kỳ tại (024) 3825 1234.",
+      "Vị trí map: https://maps.app.goo.gl/abcXYZ @21.036812,105.782941",
+    ].join("\n"),
+    updatedAt: { seconds: 1766600000, nanoseconds: 0 },
+  });
+
+  // SĐT chủ nhà thật (Director-only) — TUYỆT ĐỐI KHÔNG ĐƯỢC ĐỌC
+  records.set("landlordContacts/apartments~apt_1", {
+    phone: "0901112233",
+  });
+
+  // Căn thứ 2 (published, rented)
+  records.set("apartments/apt_2", {
+    publicNumber: 102,
+    title: "Studio Xuân Thủy Cầu Giấy",
+    district: "Cầu Giấy",
+    category: "serviced_apartment",
+    roomType: "studio",
+    area: 32,
+    price: 8.5,
+    status: "rented",
+    submissionStatus: "published",
+    expectedAvailableDate: "2027-02-01",
+    electricityFee: "3.800đ/kWh",
+    waterFee: "80.000đ/người",
+    deposit: "1 tháng",
+    minimumLease: "6 tháng",
+    imageUrls: ["https://cdn.example.com/apt2-1.jpg"],
+    geo: { lat: 21.036, lng: 105.782 },
+    createdAt: { seconds: 1766400000, nanoseconds: 0 },
+    updatedAt: { seconds: 1766550000, nanoseconds: 0 },
+  });
+  records.set("apartments/apt_2/private/staff", {
+    sourceCode: "CG-XT-102",
+    commission: 50,
+    details: "Studio gọn gàng gần Xuân Thủy, có bình chữa cháy mỗi tầng.",
+  });
+  records.set("apartments/apt_2/private/contact", {
+    address: "Số 18 Ngõ 68 Xuân Thủy, Cầu Giấy",
+    landlordPhoneNumber: "0977666555",
+    adminNotes: "Khách cũ trả phòng đầu tháng 2.",
+  });
+
+  // Căn thứ 3 (published, available) cho bài test partial cache hit
+  records.set("apartments/apt_3", {
+    publicNumber: 105,
+    title: "2N1K Láng Hạ Đống Đa",
+    district: "Đống Đa",
+    category: "condo",
+    roomType: "2n1k",
+    area: 65,
+    price: 18,
+    status: "available",
+    submissionStatus: "published",
+    imageUrls: ["https://cdn.example.com/apt3-1.jpg"],
+    createdAt: { seconds: 1766510000, nanoseconds: 0 },
+    updatedAt: { seconds: 1766560000, nanoseconds: 0 },
+  });
+  records.set("apartments/apt_3/private/staff", {
+    sourceCode: "DD-LH-105",
+    commission: "100% TĐ",
+    details: "Chung cư cao cấp, hệ thống sprinkler chữa cháy tự động.",
+  });
+  records.set("apartments/apt_3/private/contact", {
+    address: "Số 88 Láng Hạ, Đống Đa",
+    landlordPhoneNumber: "0966555444",
+    adminNotes: "Ưu tiên khách gia đình.",
+  });
+
+  // Căn chưa duyệt (pending), bị từ chối (rejected), và bị ẩn (hidden) -> PHẢI đưa vào missing
+  records.set("apartments/apt_pending", {
+    publicNumber: 103,
+    title: "Căn chờ duyệt",
+    district: "Tây Hồ",
+    status: "available",
+    submissionStatus: "pending",
+  });
+  records.set("apartments/apt_rejected", {
+    publicNumber: 106,
+    title: "Căn bị từ chối",
+    district: "Ba Đình",
+    status: "available",
+    submissionStatus: "rejected",
+  });
+  records.set("apartments/apt_hidden", {
+    publicNumber: 104,
+    title: "Căn bị ẩn",
+    district: "Ba Đình",
+    status: "hidden",
+    submissionStatus: "published",
+  });
+}
+
+test("listings/details: chặn truy cập trái phép (503/401) và gắn đủ header chặn CDN + noindex", async () => {
+  delete process.env.OPS_INTERNAL_API_KEY;
+  const r503 = await listingDetailsRoute.GET(
+    makeRequest("http://localhost/api/internal/ops-sync/listings/details?ids=apt_1", {
+      "x-ops-api-key": TEST_API_KEY,
+    }),
+  );
+  assert.equal(r503.status, 503);
+  assert.equal(r503.headers.get("cache-control"), "private, no-store");
+  assert.equal(r503.headers.get("vary"), "x-ops-api-key");
+  assert.equal(r503.headers.get("x-robots-tag"), "noindex, nofollow");
+
+  process.env.OPS_INTERNAL_API_KEY = TEST_API_KEY;
+  const r401Missing = await listingDetailsRoute.GET(
+    makeRequest("http://localhost/api/internal/ops-sync/listings/details?ids=apt_1"),
+  );
+  assert.equal(r401Missing.status, 401);
+  assert.equal(r401Missing.headers.get("cache-control"), "private, no-store");
+  assert.equal(r401Missing.headers.get("x-robots-tag"), "noindex, nofollow");
+
+  const r401Wrong = await listingDetailsRoute.GET(
+    makeRequest("http://localhost/api/internal/ops-sync/listings/details?ids=apt_1", {
+      "x-ops-api-key": "wrong-secret",
+    }),
+  );
+  assert.equal(r401Wrong.status, 401);
+  assert.equal(dbGetAllCalls, 0);
+});
+
+test("listings/details: kiểm tra giới hạn <= 20 căn/lượt và từ chối đầu vào sai định dạng (400)", async () => {
+  const emptyRes = await listingDetailsRoute.GET(
+    makeRequest("http://localhost/api/internal/ops-sync/listings/details", {
+      "x-ops-api-key": TEST_API_KEY,
+    }),
+  );
+  assert.equal(emptyRes.status, 400);
+  assert.equal(emptyRes.headers.get("cache-control"), "private, no-store");
+
+  const overLimitIds = Array.from({ length: 21 }, (_, i) => `apt_${i + 1}`).join(",");
+  const overRes = await listingDetailsRoute.GET(
+    makeRequest(
+      `http://localhost/api/internal/ops-sync/listings/details?ids=${overLimitIds}`,
+      { "x-ops-api-key": TEST_API_KEY },
+    ),
+  );
+  assert.equal(overRes.status, 400);
+
+  const badIdRes = await listingDetailsRoute.GET(
+    makeRequest(
+      "http://localhost/api/internal/ops-sync/listings/details?ids=../secret",
+      { "x-ops-api-key": TEST_API_KEY },
+    ),
+  );
+  assert.equal(badIdRes.status, 400);
+
+  const badCodeRes = await listingDetailsRoute.GET(
+    makeRequest(
+      "http://localhost/api/internal/ops-sync/listings/details?codes=INVALID-ABC",
+      { "x-ops-api-key": TEST_API_KEY },
+    ),
+  );
+  assert.equal(badCodeRes.status, 400);
+  assert.equal(dbGetAllCalls, 0);
+});
+
+test("listings/details: chỉ đọc đúng căn được chọn (3 reads/căn), không quét kho, chỉ trả published, đầy đủ dữ liệu CTV & 0 rò rỉ PII", async () => {
+  seedCtvDetailsFixtures();
+
+  // Yêu cầu gồm: 1 id published (apt_1), 1 code published (HR-000102 -> apt_2),
+  // kèm 1 pending, 1 rejected, 1 hidden, 1 không tồn tại và 1 code không có trong index
+  const res = await listingDetailsRoute.GET(
+    makeRequest(
+      "http://localhost/api/internal/ops-sync/listings/details?ids=apt_1,apt_pending,apt_rejected,apt_hidden,apt_not_found&codes=HR-000102,HR-999999",
+      { "x-ops-api-key": TEST_API_KEY },
+    ),
+  );
+
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("cache-control"), "private, no-store");
+  assert.equal(res.headers.get("vary"), "x-ops-api-key");
+  assert.equal(res.headers.get("x-robots-tag"), "noindex, nofollow");
+  assert.ok(res.headers.get("etag"));
+
+  // Chi phí Firestore: 0 scan toàn kho, 0 collectionGroup, 0 landlordContacts, chỉ 1 lần getAll cho đúng 6 target IDs (6*3 = 18 refs)
+  assert.equal(dbGetCalls.get("apartments") || 0, 0);
+  assert.equal(dbGetCalls.get("group:private") || 0, 0);
+  assert.equal(dbGetCalls.get("landlordContacts") || 0, 0);
+  assert.equal(dbGetAllCalls, 1);
+  assert.equal(dbGetAllPaths.length, 18);
+  assert.equal(
+    dbGetAllPaths.some((p) => p.startsWith("landlordContacts/")),
+    false,
+  );
+
+  const body = await res.json();
+  assert.equal(body.schemaVersion, 1);
+  assert.equal(body.mode, "ctv_safe");
+  assert.equal(body.cache.firestoreReads, 18);
+  assert.equal(body.cache.hits, 0);
+  assert.equal(body.cache.misses, 6);
+
+  // Chỉ trả đúng 2 căn published hợp lệ
+  assert.deepEqual(
+    body.items.map((x) => x.id),
+    ["apt_1", "apt_2"],
+  );
+  // Mọi căn pending / rejected / hidden / không tồn tại đều nằm trong missing
+  assert.deepEqual(body.missing, [
+    "apt_pending",
+    "apt_rejected",
+    "apt_hidden",
+    "apt_not_found",
+    "HR-999999",
+  ]);
+
+  const apt1 = body.items[0];
+  assert.equal(apt1.publicCode, "HR-000101");
+  assert.equal(apt1.sourceCode, "TH-XD-101");
+  assert.equal(apt1.district, "Tây Hồ");
+  assert.equal(apt1.price, 15);
+  assert.equal(apt1.area, 48);
+  assert.equal(apt1.availability.expectedAvailableDate, "2027-01-05");
+  // Giữ nguyên chính sách hoa hồng nhưng đã cắt SĐT/Zalo chủ nhà
+  assert.match(apt1.commission.policy, /50%\/12 tháng/);
+  assert.match(apt1.commission.policy, /40%\/6 tháng/);
+  assert.equal(apt1.commission.numeric, null);
+
+  // Đầy đủ bảng phụ phí & điều kiện thuê
+  assert.equal(apt1.fees.electricity, "4.000đ/kWh");
+  assert.equal(apt1.fees.water, "100.000đ/người");
+  assert.equal(apt1.fees.internet, "100.000đ/phòng");
+  assert.equal(apt1.fees.serviceFee, "150.000đ/người");
+  assert.match(apt1.fees.parking, /Miễn phí 1 xe/);
+  assert.equal(apt1.fees.otherExtraItems.length, 1);
+  assert.equal(apt1.terms.deposit, "1 tháng tiền nhà");
+  assert.equal(apt1.terms.minimumLease, "12 tháng");
+
+  // Mô tả đầy đủ, tiện ích, PCCC, ghi chú nội bộ sạch
+  assert.match(apt1.description.full, /thang máy/);
+  assert.match(apt1.description.design, /ban công rộng/);
+  assert.equal(apt1.fireSafety.mentioned, true);
+  assert.ok(apt1.fireSafety.signals.includes("PCCC"));
+  assert.ok(apt1.fireSafety.signals.includes("Cửa chống cháy"));
+  assert.ok(apt1.fireSafety.signals.includes("Lối / Thang thoát hiểm"));
+  assert.ok(apt1.fireSafety.notes.length >= 1);
+  assert.match(apt1.internalNotes, /lễ tân tầng 1 hỗ trợ mở cửa/);
+
+  // Trả đủ cả 10 ảnh gốc/CDN trực tiếp (không bị cắt 8 ảnh, đã loại proxy & Maps URL)
+  assert.equal(apt1.imageUrls.length, 10);
+  assert.equal(apt1.floorPlanUrl, "https://cdn.example.com/floorplan-apt1.png");
+  assert.equal(apt1.videoUrl, null);
+
+  const apt2 = body.items[1];
+  assert.equal(apt2.publicCode, "HR-000102");
+  assert.equal(apt2.sourceCode, "CG-XT-102");
+  assert.equal(apt2.commission.numeric, 50);
+  assert.equal(apt2.commission.policy, "50");
+
+  // KIỂM TRA RANH GIỚI BẢO MẬT TUYỆT ĐỐI trên toàn bộ JSON trả về VÀ trong RAM cache
+  const serializedResponse = JSON.stringify(body);
+  const serializedRamCache = JSON.stringify(
+    opsSyncServer.getOpsListingDetailsCacheSnapshotForTests(),
+  );
+
+  const forbiddenTokens = [
+    "0912345678",
+    "0912.345.678",
+    "0912 345 678",
+    "0988777666",
+    "0988-777-666",
+    "988 777 666",
+    "3825 1234",
+    "0901112233",
+    "0977666555",
+    "Nguyễn Văn Hùng",
+    "Anh Hùng",
+    "landlord_uid_99",
+    "Số 27B",
+    "Ngách 12/4",
+    "Ngõ 99",
+    "Số 18",
+    "123456#",
+    "998877#",
+    "*9988#",
+    "*1234#",
+    "21.036812",
+    "105.782941",
+    "21.036",
+    "105.782",
+    "maps.app.goo.gl",
+    "google.com/maps",
+    "/api/download-image",
+    "/_next/image",
+    '"geo"',
+    '"landlordPhoneNumber"',
+    '"contactPhone"',
+    '"address"',
+    '"ownerName"',
+  ];
+
+  for (const token of forbiddenTokens) {
+    assert.equal(
+      serializedResponse.includes(token),
+      false,
+      `Phản hồi JSON tuyệt đối không được chứa "${token}"`,
+    );
+    assert.equal(
+      serializedRamCache.includes(token),
+      false,
+      `Bộ đệm RAM tuyệt đối không được lưu "${token}"`,
+    );
+  }
+
+  // Xác nhận đầu mối duyệt danh sách /listings hiện có vẫn giữ nguyên 0 Firestore reads
+  const listRes = await listingsRoute.GET(
+    makeRequest("http://localhost/api/internal/ops-sync/listings", {
+      "x-ops-api-key": TEST_API_KEY,
+    }),
+  );
+  assert.equal(listRes.status, 200);
+  assert.equal(dbGetCalls.get("apartments") || 0, 0);
+  assert.equal(dbGetAllCalls, 1);
+});
+
+test("listings/details: bộ đệm RAM ngắn hạn, partial hit, ETag 304 và tự làm mới khi PublicIndex cập nhật", async () => {
+  seedCtvDetailsFixtures();
+
+  // Lượt 1: Cold cache cho apt_1 & apt_2 -> 6 reads (2 * 3)
+  const firstRes = await listingDetailsRoute.GET(
+    makeRequest(
+      "http://localhost/api/internal/ops-sync/listings/details?ids=apt_1,apt_2",
+      { "x-ops-api-key": TEST_API_KEY },
+    ),
+  );
+  assert.equal(firstRes.status, 200);
+  const etag1 = firstRes.headers.get("etag");
+  assert.ok(etag1);
+  assert.equal(dbGetAllCalls, 1);
+  assert.equal(dbGetAllPaths.length, 6);
+
+  // Lượt 2: Gọi lại cùng danh sách -> 0 Firestore reads mới, trả 304 khi If-None-Match khớp
+  const notModRes = await listingDetailsRoute.GET(
+    makeRequest(
+      "http://localhost/api/internal/ops-sync/listings/details?ids=apt_1,apt_2",
+      {
+        "x-ops-api-key": TEST_API_KEY,
+        "if-none-match": etag1,
+      },
+    ),
+  );
+  assert.equal(notModRes.status, 304);
+  assert.equal(dbGetAllCalls, 1);
+  assert.equal(dbGetAllPaths.length, 6);
+
+  // Lượt 3: Gọi không có If-None-Match -> 200 từ cache (hits = 2, firestoreReads = 0)
+  const hitRes = await listingDetailsRoute.GET(
+    makeRequest(
+      "http://localhost/api/internal/ops-sync/listings/details?ids=apt_1,apt_2",
+      { "x-ops-api-key": TEST_API_KEY },
+    ),
+  );
+  assert.equal(hitRes.status, 200);
+  const hitBody = await hitRes.json();
+  assert.equal(hitBody.cache.hits, 2);
+  assert.equal(hitBody.cache.misses, 0);
+  assert.equal(hitBody.cache.firestoreReads, 0);
+  assert.equal(dbGetAllCalls, 1);
+
+  // Lượt 4: Partial hit (apt_1 đã có trong cache + apt_3 mới) -> chỉ đọc đúng 3 refs cho apt_3
+  const partialRes = await listingDetailsRoute.GET(
+    makeRequest(
+      "http://localhost/api/internal/ops-sync/listings/details?ids=apt_1,apt_3",
+      { "x-ops-api-key": TEST_API_KEY },
+    ),
+  );
+  assert.equal(partialRes.status, 200);
+  const partialBody = await partialRes.json();
+  assert.equal(partialBody.cache.hits, 1);
+  assert.equal(partialBody.cache.misses, 1);
+  assert.equal(partialBody.cache.firestoreReads, 3);
+  assert.equal(dbGetAllCalls, 2);
+  assert.equal(dbGetAllPaths.length, 9);
+  assert.deepEqual(
+    partialBody.items.map((x) => x.id),
+    ["apt_1", "apt_3"],
+  );
+
+  // Lượt 5: PublicIndex có updatedAtSec mới hơn cho apt_1 -> tự invalidate riêng apt_1 và đổi ETag
+  const idxApt1 = publicIndexFixture.items.find((x) => x.id === "apt_1");
+  idxApt1.updatedAtSec = 1766700000;
+  records.get("apartments/apt_1").price = 16;
+  records.get("apartments/apt_1").updatedAt = { seconds: 1766700000, nanoseconds: 0 };
+
+  const refreshedRes = await listingDetailsRoute.GET(
+    makeRequest(
+      "http://localhost/api/internal/ops-sync/listings/details?ids=apt_1,apt_2",
+      {
+        "x-ops-api-key": TEST_API_KEY,
+        "if-none-match": etag1,
+      },
+    ),
+  );
+  assert.equal(refreshedRes.status, 200);
+  const etag2 = refreshedRes.headers.get("etag");
+  assert.notEqual(etag2, etag1);
+  const refreshedBody = await refreshedRes.json();
+  assert.equal(refreshedBody.cache.hits, 1); // apt_2 vẫn hit cache
+  assert.equal(refreshedBody.cache.misses, 1); // chỉ apt_1 miss
+  assert.equal(refreshedBody.cache.firestoreReads, 3);
+  assert.equal(refreshedBody.items[0].price, 16);
+  assert.equal(dbGetAllCalls, 3);
+  assert.equal(dbGetAllPaths.length, 12);
 });
