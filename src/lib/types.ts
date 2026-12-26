@@ -35,8 +35,13 @@ export interface AiContentLocaleFields {
   updatedAt?: FirestoreTimestampLike | string | number | null;
 }
 
+export type SeoContentOrigin = "ai" | "manual" | "mixed";
+
 export interface AiContent extends AiContentLocaleFields {
   en?: AiContentLocaleFields | null;
+  seoSource?: SeoContentOrigin;
+  manuallyEdited?: boolean;
+  manuallyEditedAt?: FirestoreTimestampLike | string | number | null;
 }
 
 export type PricingSource = "manual" | "auto_seo" | "mixed";

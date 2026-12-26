@@ -454,14 +454,25 @@ export function stripSensitiveSeoText(text?: string | null): string {
   return result.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-/** Làm sạch `seoTitle` và sửa lỗi lặp tên quận 2 lần (VD: "tại Đống Đa, Đống Đa"). */
+/** Làm sạch `seoTitle` và sửa lỗi lặp tên quận nhiều lần (VD: "tại Đống Đa, Đống Đa", "Quận Cầu Giấy - Quận Cầu Giấy", "Cầu Giấy tại Quận Cầu Giấy"). */
 export function cleanSeoTitle(title?: string | null, district?: string | null): string {
   let out = stripInlineSensitive(String(title || "").replace(/\s+/g, " ").trim());
   const dist = String(district || "").trim();
   if (dist) {
     const escaped = dist.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const dupDistRe = new RegExp(`(${escaped})\\s*,\\s*(?:qu[aậ]n\\s+)?${escaped}`, "gi");
-    out = out.replace(dupDistRe, "$1");
+    const dupSepRe = new RegExp(
+      `((?:qu[aậ]n\\s+)?${escaped}(?:\\s+district)?)\\s*(?:,|[-–—|])\\s*(?:qu[aậ]n\\s+)?${escaped}(?:\\s+district)?`,
+      "gi",
+    );
+    const dupPrepRe = new RegExp(
+      `(?<!(?:ng[oõ]\\s+\\d+[a-z]?|ph[oố]|[đd][uư][oờ]ng)\\s)(?:qu[aậ]n\\s+)?${escaped}\\s+((?:t[aạ]i|[oở]|in)\\s+(?:qu[aậ]n\\s+)?${escaped}(?:\\s+district)?)`,
+      "gi",
+    );
+    let prev = "";
+    while (out !== prev) {
+      prev = out;
+      out = out.replace(dupSepRe, "$1").replace(dupPrepRe, "$1");
+    }
   }
   return out.replace(/[\s,–—\-|]+$/, "").trim();
 }

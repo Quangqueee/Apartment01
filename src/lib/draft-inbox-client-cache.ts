@@ -416,6 +416,9 @@ export function patchDraftInboxClientCacheItem(
           cleanMatches: page.cleanPushSummary.cleanMatches.filter(
             (m) => m.draftId !== id,
           ),
+          substantiveDiffMatches: (
+            page.cleanPushSummary.substantiveDiffMatches || []
+          ).filter((m) => m.draftId !== id),
         },
         totalFiltered: nextTotal,
         hasMore: nextItems.length < nextTotal,
@@ -512,6 +515,9 @@ export function removeDraftInboxClientCacheItems(ids: Iterable<string>) {
         cleanMatches: page.cleanPushSummary.cleanMatches.filter(
           (m) => !idSet.has(m.draftId),
         ),
+        substantiveDiffMatches: (
+          page.cleanPushSummary.substantiveDiffMatches || []
+        ).filter((m) => !idSet.has(m.draftId)),
       },
       totalFiltered: nextTotal,
       hasMore: nextItems.length < nextTotal,
@@ -558,7 +564,14 @@ export function writeDraftInboxClientCache(
     hasMore: items.length > MAX_CACHED_ITEMS_PER_QUERY,
     filteredIds: items.map((i) => i.id),
     quickApprovableIds: [],
-    cleanPushSummary: { cleanMatches: [], skippedCount: 0, partialImageCount: 0 },
+    cleanPushSummary: {
+      cleanMatches: [],
+      substantiveDiffMatches: [],
+      substantiveDiffCount: 0,
+      manualSeoDiffCount: 0,
+      skippedCount: 0,
+      partialImageCount: 0,
+    },
     counts: computed.counts,
     batches: computed.batches,
     totalUploadedBytes: computed.totalUploadedBytes,

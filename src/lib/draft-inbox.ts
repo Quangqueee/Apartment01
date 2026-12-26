@@ -5,6 +5,11 @@ import type {
   FeatureTag,
   RoomType,
 } from "./types";
+import type {
+  LiveApartmentComparisonSnapshot,
+  PushSuggestionAnalysis,
+} from "./push-suggestion-diff";
+import { analyzePushSuggestionItem } from "./push-suggestion-diff";
 import { normalizeSearchText, tokenizeSearchKeywords } from "./utils";
 
 export const DRAFT_INBOX_COLLECTION = "apartment_draft_inbox";
@@ -116,6 +121,8 @@ export interface DraftInboxItem {
   isLite?: boolean;
   /** Tổng số ảnh thực tế trong apartment.imageUrls trước khi rút gọn còn ảnh bìa. */
   totalImageCount?: number;
+  /** Phân tích thay đổi thực chất vs vụn vặt cho thẻ Gợi ý Push (B2). */
+  pushAnalysis?: PushSuggestionAnalysis | null;
 }
 
 export interface DraftInboxCounts {
@@ -240,6 +247,9 @@ export interface DraftCleanPushCandidate {
 
 export interface DraftCleanPushSummary {
   cleanMatches: DraftCleanPushCandidate[];
+  substantiveDiffMatches: DraftCleanPushCandidate[];
+  substantiveDiffCount: number;
+  manualSeoDiffCount: number;
   skippedCount: number;
   partialImageCount: number;
 }
@@ -468,8 +478,12 @@ export function filterDraftInboxItems(
 
 export function computeDraftCleanPushSummary(
   items: DraftInboxItem[],
+  liveMap?: ReadonlyMap<string, LiveApartmentComparisonSnapshot>,
 ): DraftCleanPushSummary {
   const cleanMatches: DraftCleanPushCandidate[] = [];
+  const substantiveDiffMatches: DraftCleanPushCandidate[] = [];
+  let substantiveDiffCount = 0;
+  let manualSeoDiffCount = 0;
   let skippedCount = 0;
   let partialImageCount = 0;
 
@@ -477,48 +491,49 @@ export function computeDraftCleanPushSummary(
     if (item.reviewStatus !== "pending" || item.entryType !== "push_suggestion") {
       continue;
     }
-    const liveTargets = (item.duplicateWarnings || []).filter((d) =>
-      Boolean(d.id && !d.id.startsWith("tp_")),
-    );
-    if (liveTargets.length !== 1) {
+    const analysis =
+      item.pushAnalysis ?? analyzePushSuggestionItem(item, liveMap);
+    if (!analysis || !analysis.liveExists || analysis.multipleLiveTargets) {
       skippedCount += 1;
       continue;
     }
-    const target = liveTargets[0];
-    const matchImgCount = Number(target.imageMatchCount ?? item.imageMatchCount ?? 0);
-    const totalImgCount = Number(item.downloadedImageCount || 0);
-    if (matchImgCount > 0 && totalImgCount > 0 && matchImgCount < totalImgCount) {
+    if (analysis.hasPartialImages) {
       skippedCount += 1;
       partialImageCount += 1;
       continue;
     }
-
-    const oldPhone = (target.landlordPhoneNumber || "").trim();
-    const newPhone = (item.apartment?.landlordPhoneNumber || "").trim();
-    const wasAutoFilled = item.autoPhoneBackfilled?.apartmentId === target.id;
-    const hasPhoneDiff =
-      Boolean(newPhone) &&
-      !wasAutoFilled &&
-      normalizeDraftPhoneDigitsSet(oldPhone) !==
-        normalizeDraftPhoneDigitsSet(newPhone);
-
-    const oldPrice = Number(target.price) || 0;
-    const newPrice = Number(item.apartment?.price) || 0;
-    const hasPriceDiff =
-      oldPrice > 0 && newPrice > 0 && Math.abs(oldPrice - newPrice) > 0.05;
-
-    if (hasPhoneDiff || hasPriceDiff) {
+    if (analysis.hasSubstantiveDiff) {
+      substantiveDiffCount += 1;
+      if (analysis.seoEditStatus === "manual_edited") {
+        manualSeoDiffCount += 1;
+      }
+      substantiveDiffMatches.push({
+        draftId: item.id,
+        apartmentId: analysis.targetApartmentId,
+        publicNumber: analysis.targetPublicNumber,
+      });
+      skippedCount += 1;
+      continue;
+    }
+    if (analysis.hasPhoneDiff || !analysis.isCleanForQuickPush) {
       skippedCount += 1;
       continue;
     }
     cleanMatches.push({
       draftId: item.id,
-      apartmentId: target.id,
-      publicNumber: target.publicNumber ?? null,
+      apartmentId: analysis.targetApartmentId,
+      publicNumber: analysis.targetPublicNumber,
     });
   }
 
-  return { cleanMatches, skippedCount, partialImageCount };
+  return {
+    cleanMatches,
+    substantiveDiffMatches,
+    substantiveDiffCount,
+    manualSeoDiffCount,
+    skippedCount,
+    partialImageCount,
+  };
 }
 
 /**

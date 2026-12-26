@@ -472,6 +472,11 @@ export async function POST(request: NextRequest) {
               continue;
             }
 
+            const nextSeoSource =
+              (unit.existingAi as AiContent)?.manuallyEdited &&
+              Boolean((unit.existingAi as AiContent)?.en)
+                ? ("mixed" as const)
+                : ("ai" as const);
             const nextAiContent: AiContent = {
               ...(unit.existingAi as AiContent),
               seoTitle: cleanVi.seoTitle,
@@ -479,6 +484,8 @@ export async function POST(request: NextRequest) {
               description: cleanVi.description,
               highlights: cleanVi.highlights,
               updatedAt: nowIso,
+              seoSource: nextSeoSource,
+              manuallyEdited: false,
             };
             const afterFlags = computeSeoFlags(
               nextAiContent as Record<string, unknown>,
@@ -494,6 +501,8 @@ export async function POST(request: NextRequest) {
                 "aiContent.description": cleanVi.description,
                 "aiContent.highlights": cleanVi.highlights,
                 "aiContent.updatedAt": nowTs,
+                "aiContent.seoSource": nextSeoSource,
+                "aiContent.manuallyEdited": false,
                 ...(unit.beforeFlags.hasLegacyRoot
                   ? {
                       listingSummary: FieldValue.delete(),
@@ -558,6 +567,8 @@ export async function POST(request: NextRequest) {
             description: cleanVi.description,
             highlights: cleanVi.highlights,
             updatedAt: nowIso,
+            seoSource: "ai",
+            manuallyEdited: false,
             en: {
               seoTitle: cleanEn.seoTitle,
               seoDescription: cleanEn.seoDescription,
@@ -580,6 +591,8 @@ export async function POST(request: NextRequest) {
               "aiContent.description": cleanVi.description,
               "aiContent.highlights": cleanVi.highlights,
               "aiContent.updatedAt": nowTs,
+              "aiContent.seoSource": "ai",
+              "aiContent.manuallyEdited": false,
               "aiContent.en": firestoreEn,
               ...(unit.beforeFlags.hasLegacyRoot
                 ? {

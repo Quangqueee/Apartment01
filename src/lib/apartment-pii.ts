@@ -206,12 +206,28 @@ function sanitizeAiContentForPublic(
     }
   }
 
+  const seoSource =
+    ai.seoSource === "ai" || ai.seoSource === "manual" || ai.seoSource === "mixed"
+      ? ai.seoSource
+      : undefined;
+  const manuallyEdited =
+    typeof ai.manuallyEdited === "boolean" ? ai.manuallyEdited : undefined;
+  const manuallyEditedAt =
+    ai.manuallyEditedAt !== undefined
+      ? toAiUpdatedAt(ai.manuallyEditedAt)
+      : undefined;
+
   return stripUndefinedDeep({
     seoTitle,
     seoDescription,
     description,
     highlights,
     updatedAt: toAiUpdatedAt(ai.updatedAt),
+    ...(seoSource !== undefined ? { seoSource } : {}),
+    ...(manuallyEdited !== undefined ? { manuallyEdited } : {}),
+    ...(manuallyEditedAt !== undefined && manuallyEditedAt !== null
+      ? { manuallyEditedAt }
+      : {}),
     ...(sanitizedEn ? { en: sanitizedEn } : {}),
   });
 }

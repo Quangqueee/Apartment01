@@ -134,6 +134,10 @@ import {
   type DraftInboxStatus,
   type DraftStatusTabFilter,
 } from "@/lib/draft-inbox";
+import type {
+  LiveSeoEditStatus,
+  PushSuggestionFieldDiff,
+} from "@/lib/push-suggestion-diff";
 import { getPublicListingCode } from "@/lib/source-code";
 import { copyTextNow } from "@/lib/web-share";
 import { cn } from "@/lib/utils";
@@ -264,6 +268,48 @@ type BulkDialogState = {
   hasPublished?: boolean;
 } | null;
 
+type PushUpdateActionMode =
+  | "update_seo_push"
+  | "update_keep_seo"
+  | "push_only";
+
+type PushUpdateTargetView = {
+  draftId: string;
+  apartmentId: string;
+  publicNumber: number | null;
+  codeLabel: string;
+  title: string;
+  diffs: PushSuggestionFieldDiff[];
+  seoEditStatus: LiveSeoEditStatus;
+  hasSeoVi: boolean;
+  hasSeoEn: boolean;
+  liveSeoTitleVi?: string;
+  draftIsAvailable: boolean;
+};
+
+type PushUpdateDialogState = {
+  open: boolean;
+  running: boolean;
+  finished: boolean;
+  stopped: boolean;
+  hydrating: boolean;
+  actionMode: PushUpdateActionMode;
+  pushWhenKeepSeo: boolean;
+  confirmOverwriteManualSeo: boolean;
+  targets: PushUpdateTargetView[];
+  done: number;
+  succeeded: number;
+  pushedCount: number;
+  seoRegeneratedCount: number;
+  failed: Array<{
+    draftId: string;
+    apartmentId: string;
+    label: string;
+    reason: string;
+  }>;
+  currentLabel: string;
+} | null;
+
 export default function AdminDraftInboxPage() {
   const { user, userData, loading } = useAuth();
   const { toast } = useToast();
@@ -302,6 +348,9 @@ export default function AdminDraftInboxPage() {
   const [serverCleanPushSummary, setServerCleanPushSummary] =
     useState<DraftCleanPushSummary>({
       cleanMatches: [],
+      substantiveDiffMatches: [],
+      substantiveDiffCount: 0,
+      manualSeoDiffCount: 0,
       skippedCount: 0,
       partialImageCount: 0,
     });
@@ -353,6 +402,9 @@ export default function AdminDraftInboxPage() {
     useState<BatchQuickApproveState>(null);
   const batchQuickApproveStopRef = useRef(false);
   const [batchQuickPushing, setBatchQuickPushing] = useState(false);
+  const [pushUpdateDialog, setPushUpdateDialog] =
+    useState<PushUpdateDialogState>(null);
+  const pushUpdateStopRef = useRef(false);
   const [webPreviewImages, setWebPreviewImages] = useState<
     Record<string, string[]>
   >({});
@@ -560,12 +612,19 @@ export default function AdminDraftInboxPage() {
         setQuickApprovableIds((prev) =>
           prev.filter((id) => !removedFromActiveTab.has(id)),
         );
-        setServerCleanPushSummary((prev) => ({
-          ...prev,
-          cleanMatches: prev.cleanMatches.filter(
+        setServerCleanPushSummary((prev) => {
+          const nextSubstantive = (prev.substantiveDiffMatches || []).filter(
             (m) => !removedFromActiveTab.has(m.draftId),
-          ),
-        }));
+          );
+          return {
+            ...prev,
+            cleanMatches: prev.cleanMatches.filter(
+              (m) => !removedFromActiveTab.has(m.draftId),
+            ),
+            substantiveDiffMatches: nextSubstantive,
+            substantiveDiffCount: nextSubstantive.length,
+          };
+        });
       }
     },
     [activeQueryKey, statusFilter],
@@ -588,10 +647,17 @@ export default function AdminDraftInboxPage() {
         return next;
       });
       setQuickApprovableIds((prev) => prev.filter((id) => !rmSet.has(id)));
-      setServerCleanPushSummary((prev) => ({
-        ...prev,
-        cleanMatches: prev.cleanMatches.filter((m) => !rmSet.has(m.draftId)),
-      }));
+      setServerCleanPushSummary((prev) => {
+        const nextSubstantive = (prev.substantiveDiffMatches || []).filter(
+          (m) => !rmSet.has(m.draftId),
+        );
+        return {
+          ...prev,
+          cleanMatches: prev.cleanMatches.filter((m) => !rmSet.has(m.draftId)),
+          substantiveDiffMatches: nextSubstantive,
+          substantiveDiffCount: nextSubstantive.length,
+        };
+      });
     },
     [activeQueryKey],
   );
@@ -710,6 +776,9 @@ export default function AdminDraftInboxPage() {
           : [];
         const nextCleanPush: DraftCleanPushSummary = data.cleanPushSummary || {
           cleanMatches: [],
+          substantiveDiffMatches: [],
+          substantiveDiffCount: 0,
+          manualSeoDiffCount: 0,
           skippedCount: 0,
           partialImageCount: 0,
         };
@@ -874,7 +943,7 @@ export default function AdminDraftInboxPage() {
     };
   }, [displayedItems, user, isAdmin]);
 
-  // Tính danh sách "Gợi ý Push" khớp sạch trên toàn tập dữ liệu đã lọc (từ server summary + trạng thái xử lý cục bộ)
+  // Tính danh sách "Gợi ý Push" khớp sạch & có thay đổi thực chất trên toàn tập dữ liệu đã lọc
   const quickPushSummary = useMemo(() => {
     const cleanMatches = serverCleanPushSummary.cleanMatches.filter(
       (m) =>
@@ -883,13 +952,369 @@ export default function AdminDraftInboxPage() {
     const selectedCleanMatches = cleanMatches.filter((m) =>
       selectedIds.has(m.draftId),
     );
+    const substantiveDiffMatches = (
+      serverCleanPushSummary.substantiveDiffMatches || []
+    ).filter(
+      (m) =>
+        !deletedAptIds.has(m.apartmentId) && !pushedAptIds.has(m.apartmentId),
+    );
+    const selectedSubstantiveMatches = substantiveDiffMatches.filter((m) =>
+      selectedIds.has(m.draftId),
+    );
     return {
       cleanMatches,
       selectedCleanMatches,
+      substantiveDiffMatches,
+      selectedSubstantiveMatches,
+      substantiveDiffCount: substantiveDiffMatches.length,
+      manualSeoDiffCount: serverCleanPushSummary.manualSeoDiffCount || 0,
       skippedCount: serverCleanPushSummary.skippedCount,
       partialImageCount: serverCleanPushSummary.partialImageCount,
     };
   }, [serverCleanPushSummary, deletedAptIds, pushedAptIds, selectedIds]);
+
+  const buildPushUpdateTargetView = useCallback(
+    (
+      candidate: DraftCleanPushCandidate,
+      itemMap: Map<string, DraftInboxItem>,
+    ): PushUpdateTargetView => {
+      const draft =
+        itemMap.get(candidate.draftId) ||
+        fullDetailsMapRef.current.get(candidate.draftId);
+      const pa = draft?.pushAnalysis;
+      const dup = (draft?.duplicateWarnings || []).find(
+        (w) => w.id === candidate.apartmentId,
+      );
+      const pubNum =
+        pa?.targetPublicNumber ??
+        candidate.publicNumber ??
+        dup?.publicNumber ??
+        null;
+      const hrCode = pubNum
+        ? getPublicListingCode(candidate.apartmentId, pubNum)
+        : "";
+      const srcCode = dup?.sourceCode || draft?.apartment?.sourceCode || "";
+      const codeLabel = srcCode
+        ? hrCode
+          ? `${srcCode} (${hrCode})`
+          : srcCode
+        : hrCode || candidate.apartmentId;
+      return {
+        draftId: candidate.draftId,
+        apartmentId: candidate.apartmentId,
+        publicNumber: pubNum,
+        codeLabel,
+        title:
+          dup?.title ||
+          draft?.apartment?.title ||
+          `Căn hộ ${hrCode || candidate.apartmentId}`,
+        diffs: pa?.diffs || [],
+        seoEditStatus: pa?.seoEditStatus || "legacy_untracked",
+        hasSeoVi: Boolean(pa?.hasSeoVi),
+        hasSeoEn: Boolean(pa?.hasSeoEn),
+        liveSeoTitleVi: pa?.liveSeoTitleVi,
+        draftIsAvailable: pa?.draftIsAvailable ?? true,
+      };
+    },
+    [],
+  );
+
+  const openPushUpdateReview = useCallback(
+    async (
+      candidates: DraftCleanPushCandidate[],
+      initialMode: PushUpdateActionMode = "update_seo_push",
+    ) => {
+      if (candidates.length === 0) return;
+      const safeCandidates = candidates.slice(0, 40);
+      const itemMap = new Map<string, DraftInboxItem>(
+        items.map((it) => [it.id, it]),
+      );
+      const missingIds = safeCandidates
+        .map((c) => c.draftId)
+        .filter((id) => !itemMap.has(id) || !itemMap.get(id)?.pushAnalysis);
+
+      setPushUpdateDialog({
+        open: true,
+        running: false,
+        finished: false,
+        stopped: false,
+        hydrating: missingIds.length > 0,
+        actionMode: initialMode,
+        pushWhenKeepSeo: false,
+        confirmOverwriteManualSeo: false,
+        targets: safeCandidates.map((c) =>
+          buildPushUpdateTargetView(c, itemMap),
+        ),
+        done: 0,
+        succeeded: 0,
+        pushedCount: 0,
+        seoRegeneratedCount: 0,
+        failed: [],
+        currentLabel: "",
+      });
+
+      if (missingIds.length > 0) {
+        const hydrated = await hydrateFullDraftItemsBatch(missingIds);
+        hydrated.forEach((it) => itemMap.set(it.id, it));
+        setPushUpdateDialog((prev) =>
+          prev
+            ? {
+                ...prev,
+                hydrating: false,
+                targets: safeCandidates.map((c) =>
+                  buildPushUpdateTargetView(c, itemMap),
+                ),
+              }
+            : prev,
+        );
+      }
+    },
+    [items, buildPushUpdateTargetView, hydrateFullDraftItemsBatch],
+  );
+
+  const runPushUpdateReview = useCallback(async () => {
+    if (!user || !pushUpdateDialog || pushUpdateDialog.running) return;
+    const {
+      targets,
+      actionMode,
+      pushWhenKeepSeo,
+      confirmOverwriteManualSeo,
+    } = pushUpdateDialog;
+    if (targets.length === 0) return;
+
+    const hasManualSeo = targets.some(
+      (t) => t.seoEditStatus === "manual_edited",
+    );
+    if (
+      actionMode === "update_seo_push" &&
+      hasManualSeo &&
+      !confirmOverwriteManualSeo
+    ) {
+      toast({
+        variant: "destructive",
+        title: "Cần xác nhận ghi đè SEO đã sửa tay",
+        description:
+          "Vui lòng tích xác nhận ghi đè bài SEO đã chỉnh tay, hoặc chọn chế độ giữ nguyên SEO cũ.",
+      });
+      return;
+    }
+
+    pushUpdateStopRef.current = false;
+    setPushUpdateDialog((prev) =>
+      prev
+        ? {
+            ...prev,
+            running: true,
+            finished: false,
+            stopped: false,
+            done: 0,
+            succeeded: 0,
+            pushedCount: 0,
+            seoRegeneratedCount: 0,
+            failed: [],
+            currentLabel:
+              actionMode === "update_seo_push"
+                ? "Đang chuẩn bị cập nhật & tạo lại SEO VI + EN..."
+                : "Đang áp dụng cập nhật...",
+          }
+        : prev,
+    );
+
+    const WAVE_SIZE = 4;
+    const pushedAptIdsAcc: string[] = [];
+    const resolvedPatches = new Map<string, Partial<DraftInboxItem>>();
+    const failedAcc: Array<{
+      draftId: string;
+      apartmentId: string;
+      label: string;
+      reason: string;
+    }> = [];
+    let doneCount = 0;
+    let succeededCount = 0;
+    let pushedTotal = 0;
+    let seoTotal = 0;
+
+    try {
+      const token = await user.getIdToken();
+      const targetByDraftId = new Map(targets.map((t) => [t.draftId, t]));
+
+      for (let i = 0; i < targets.length; i += WAVE_SIZE) {
+        if (pushUpdateStopRef.current) break;
+        const wave = targets.slice(i, i + WAVE_SIZE);
+        setPushUpdateDialog((prev) =>
+          prev
+            ? {
+                ...prev,
+                currentLabel:
+                  actionMode === "update_seo_push"
+                    ? `Đang cập nhật & tạo SEO VI/EN (${i + 1}–${Math.min(i + wave.length, targets.length)}/${targets.length})...`
+                    : `Đang cập nhật (${i + 1}–${Math.min(i + wave.length, targets.length)}/${targets.length})...`,
+              }
+            : prev,
+        );
+
+        const pushIfAvailable =
+          actionMode === "update_keep_seo" ? pushWhenKeepSeo : true;
+        const res = await fetch("/api/draft-inbox/apply-push-updates", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            actionMode,
+            pushIfAvailable,
+            allowOverwriteManualSeo: confirmOverwriteManualSeo,
+            items: wave.map((w) => ({
+              draftId: w.draftId,
+              apartmentId: w.apartmentId,
+              publicNumber: w.publicNumber,
+            })),
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const msg =
+            data?.error || "Không thể áp dụng cập nhật Gợi ý Push ở lô này.";
+          for (const w of wave) {
+            failedAcc.push({
+              draftId: w.draftId,
+              apartmentId: w.apartmentId,
+              label: `${w.codeLabel} — ${w.title}`,
+              reason: msg,
+            });
+          }
+          doneCount += wave.length;
+        } else {
+          const resolvedList: Array<{
+            draftId: string;
+            apartmentId: string;
+            publicNumber: number | null;
+            pushed: boolean;
+            seoRegenerated: boolean;
+          }> = Array.isArray(data.resolvedDrafts) ? data.resolvedDrafts : [];
+          const failedList: Array<{
+            draftId: string;
+            apartmentId: string;
+            reason: string;
+          }> = Array.isArray(data.failedItems) ? data.failedItems : [];
+
+          for (const r of resolvedList) {
+            succeededCount += 1;
+            if (r.pushed) {
+              pushedTotal += 1;
+              pushedAptIdsAcc.push(r.apartmentId);
+              patchAdminBroadCacheItem(r.apartmentId, {
+                status: "available",
+                manualUnconfirmed: false,
+              });
+            }
+            if (r.seoRegenerated) seoTotal += 1;
+            resolvedPatches.set(r.draftId, {
+              reviewStatus: "published",
+              publishedApartmentId: r.apartmentId,
+              publishedPublicNumber: r.publicNumber,
+              feedbackDecision: r.pushed
+                ? "confirmed_dup_push"
+                : "confirmed_dup_price",
+            });
+          }
+          for (const f of failedList) {
+            const meta = targetByDraftId.get(f.draftId);
+            failedAcc.push({
+              draftId: f.draftId,
+              apartmentId: f.apartmentId,
+              label: meta
+                ? `${meta.codeLabel} — ${meta.title}`
+                : f.apartmentId,
+              reason: f.reason || "Không thể cập nhật căn này.",
+            });
+          }
+          doneCount += wave.length;
+        }
+
+        setPushUpdateDialog((prev) =>
+          prev
+            ? {
+                ...prev,
+                done: doneCount,
+                succeeded: succeededCount,
+                pushedCount: pushedTotal,
+                seoRegeneratedCount: seoTotal,
+                failed: [...failedAcc],
+              }
+            : prev,
+        );
+      }
+
+      if (pushedAptIdsAcc.length > 0) {
+        const uniquePushed = Array.from(new Set(pushedAptIdsAcc));
+        void notifyPartnerStatusChangeClient({
+          apartmentIds: uniquePushed,
+          action: "push",
+          nextState: "available",
+        });
+        setPushedAptIds((prev) => {
+          const next = new Set(prev);
+          uniquePushed.forEach((id) => next.add(id));
+          return next;
+        });
+      }
+
+      if (resolvedPatches.size > 0) {
+        applyLocalDraftPatches(resolvedPatches);
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          resolvedPatches.forEach((_v, draftId) => next.delete(draftId));
+          return next;
+        });
+      }
+
+      setPushUpdateDialog((prev) =>
+        prev
+          ? {
+              ...prev,
+              running: false,
+              finished: true,
+              stopped: pushUpdateStopRef.current,
+              currentLabel: pushUpdateStopRef.current
+                ? "Đã dừng theo yêu cầu"
+                : "Hoàn tất xử lý",
+            }
+          : prev,
+      );
+
+      if (succeededCount > 0) {
+        toast({
+          title: `Đã xử lý ${succeededCount}/${targets.length} thẻ Gợi ý Push`,
+          description: [
+            seoTotal > 0 ? `Tạo mới SEO VI+EN: ${seoTotal} căn` : "",
+            pushedTotal > 0 ? `Push lên đầu: ${pushedTotal} căn` : "",
+            failedAcc.length > 0 ? `Bỏ qua/lỗi: ${failedAcc.length} căn` : "",
+          ]
+            .filter(Boolean)
+            .join(" · "),
+          className: "bg-emerald-50 text-emerald-900 border-emerald-200",
+        });
+      }
+    } catch (err) {
+      setPushUpdateDialog((prev) =>
+        prev
+          ? {
+              ...prev,
+              running: false,
+              finished: true,
+              currentLabel: "Dừng do lỗi kết nối",
+            }
+          : prev,
+      );
+      toast({
+        variant: "destructive",
+        title: "Lỗi cập nhật Gợi ý Push",
+        description: err instanceof Error ? err.message : "Vui lòng thử lại.",
+      });
+    }
+  }, [user, pushUpdateDialog, applyLocalDraftPatches, toast]);
 
   const handleBatchQuickPushClean = useCallback(
     async (overrideTargets?: DraftCleanPushCandidate[]) => {
@@ -2585,12 +3010,66 @@ export default function AdminDraftInboxPage() {
                 </Button>
               )}
             {statusFilter === "push_suggestions" &&
+              quickPushSummary.selectedSubstantiveMatches.length > 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-8 rounded-lg bg-violet-600 text-xs font-semibold text-white hover:bg-violet-700"
+                  disabled={
+                    batchQuickPushing ||
+                    Boolean(pushingAptId) ||
+                    Boolean(pushUpdateDialog?.running)
+                  }
+                  onClick={() =>
+                    void openPushUpdateReview(
+                      quickPushSummary.selectedSubstantiveMatches,
+                      "update_seo_push",
+                    )
+                  }
+                >
+                  <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+                  Duyệt đổi nội dung & SEO đã chọn (
+                  {quickPushSummary.selectedSubstantiveMatches.length})
+                </Button>
+              )}
+            {statusFilter === "push_suggestions" &&
+              quickPushSummary.selectedSubstantiveMatches.length === 0 &&
+              quickPushSummary.substantiveDiffMatches.length > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-8 rounded-lg border-violet-300 bg-violet-50 text-xs font-semibold text-violet-900 hover:bg-violet-100"
+                  disabled={
+                    batchQuickPushing ||
+                    Boolean(pushingAptId) ||
+                    Boolean(pushUpdateDialog?.running)
+                  }
+                  onClick={() =>
+                    void openPushUpdateReview(
+                      quickPushSummary.substantiveDiffMatches,
+                      "update_seo_push",
+                    )
+                  }
+                >
+                  <Sparkles className="mr-1.5 h-3.5 w-3.5 text-violet-600" />
+                  Duyệt đổi giá/nội dung (
+                  {Math.min(quickPushSummary.substantiveDiffMatches.length, 40)}
+                  {quickPushSummary.substantiveDiffMatches.length > 40
+                    ? `/${quickPushSummary.substantiveDiffMatches.length}`
+                    : ""}
+                  )
+                </Button>
+              )}
+            {statusFilter === "push_suggestions" &&
               quickPushSummary.skippedCount > 0 && (
                 <span className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-800">
-                  Bỏ qua {quickPushSummary.skippedCount} căn
-                  {quickPushSummary.partialImageCount > 0
-                    ? ` (${quickPushSummary.partialImageCount} trùng 1 phần ảnh)`
-                    : " lệch giá/SĐT"}
+                  Cần duyệt tay {quickPushSummary.skippedCount} căn
+                  {quickPushSummary.substantiveDiffCount > 0
+                    ? ` (${quickPushSummary.substantiveDiffCount} đổi giá/nội dung)`
+                    : quickPushSummary.partialImageCount > 0
+                      ? ` (${quickPushSummary.partialImageCount} trùng 1 phần ảnh)`
+                      : " lệch SĐT/ảnh"}
                 </span>
               )}
             {quickApprovableSelectedIds.length > 0 && (
@@ -2993,6 +3472,45 @@ export default function AdminDraftInboxPage() {
                           {item.imageMatchCount ? ` (${item.imageMatchCount} ảnh)` : ""}
                         </span>
                       )}
+                      {item.entryType === "push_suggestion" &&
+                        item.reviewStatus === "pending" &&
+                        item.pushAnalysis?.isCleanForQuickPush && (
+                          <span className="inline-flex h-6 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-semibold text-emerald-800">
+                            <CheckCircle2 className="h-3 w-3" />
+                            Khớp sạch
+                          </span>
+                        )}
+                      {item.entryType === "push_suggestion" &&
+                        item.reviewStatus === "pending" &&
+                        item.pushAnalysis?.hasSubstantiveDiff && (
+                          <span className="inline-flex h-6 items-center gap-1 rounded-md border border-violet-300 bg-violet-50 px-2 text-[11px] font-semibold text-violet-900">
+                            <Sparkles className="h-3 w-3 text-violet-600" />
+                            Đổi {item.pushAnalysis.diffs.length} mục thực chất
+                          </span>
+                        )}
+                      {item.entryType === "push_suggestion" &&
+                        item.reviewStatus === "pending" &&
+                        item.pushAnalysis?.hasSubstantiveDiff &&
+                        item.pushAnalysis.seoEditStatus === "manual_edited" && (
+                          <span
+                            title="Bài SEO hiện tại có dấu vết chỉnh sửa thủ công — hệ thống sẽ hỏi xác nhận trước khi tạo lại"
+                            className="inline-flex h-6 items-center gap-1 rounded-md border border-rose-300 bg-rose-50 px-2 text-[11px] font-semibold text-rose-800"
+                          >
+                            <AlertTriangle className="h-3 w-3" />
+                            SEO đã sửa tay
+                          </span>
+                        )}
+                      {item.entryType === "push_suggestion" &&
+                        item.reviewStatus === "pending" &&
+                        item.pushAnalysis?.hasSubstantiveDiff &&
+                        item.pushAnalysis.seoEditStatus === "legacy_untracked" && (
+                          <span
+                            title="Căn cũ chưa có dấu vết chỉnh sửa SEO — bạn có thể chọn giữ nguyên hoặc tạo lại SEO VI & EN"
+                            className="inline-flex h-6 items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 text-[11px] font-medium text-amber-900"
+                          >
+                            SEO cũ (chưa rõ sửa tay)
+                          </span>
+                        )}
                       {item.autoPhoneBackfilled?.newPhone && (
                         <span className="inline-flex h-6 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-medium text-emerald-800">
                           <Phone className="h-3 w-3" />
@@ -3032,6 +3550,130 @@ export default function AdminDraftInboxPage() {
                         <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-xs text-indigo-900">
                           <strong>Nhận diện ảnh tự động:</strong>{" "}
                           {item.imageMatchReasons.join(" · ")} — không upload lại ảnh trùng để tiết kiệm Storage.
+                        </div>
+                      )}
+
+                    {item.entryType === "push_suggestion" &&
+                      item.reviewStatus === "pending" &&
+                      item.pushAnalysis?.hasSubstantiveDiff &&
+                      item.pushAnalysis.targetApartmentId &&
+                      !deletedAptIds.has(item.pushAnalysis.targetApartmentId) && (
+                        <div className="space-y-2 rounded-xl border border-violet-200 bg-violet-50/70 px-3 py-2.5 text-xs text-violet-950">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5 font-semibold text-violet-900">
+                              <Sparkles className="h-3.5 w-3.5 text-violet-600" />
+                              <span>
+                                Phát hiện {item.pushAnalysis.diffs.length} thay đổi thực chất từ tin nguồn mới
+                              </span>
+                            </div>
+                            <span className="text-[11px] text-violet-700/90">
+                              Bảo vệ ghim bản đồ tay, SĐT chủ nhà, địa chỉ gốc, mã căn &amp; ảnh web
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                            {item.pushAnalysis.diffs.map((diff) => (
+                              <div
+                                key={diff.key}
+                                className="flex flex-wrap items-baseline gap-1.5 rounded-lg border border-violet-200/80 bg-white/90 px-2.5 py-1.5 text-[11px]"
+                              >
+                                <span className="font-semibold text-slate-700">
+                                  {diff.label}:
+                                </span>
+                                <span className="text-slate-500 line-through">
+                                  {diff.before}
+                                </span>
+                                <span className="text-slate-400">→</span>
+                                <span className="font-semibold text-violet-900">
+                                  {diff.after}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+
+                          {item.pushAnalysis.seoEditStatus === "manual_edited" && (
+                            <div className="flex items-start gap-1.5 rounded-lg border border-rose-200 bg-rose-50/90 px-2.5 py-1.5 text-[11px] text-rose-900">
+                              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
+                              <span>
+                                <strong>Cảnh báo SEO sửa tay:</strong> Bài SEO của căn này từng được chỉnh sửa thủ công. Hệ thống sẽ yêu cầu xác nhận rõ trước khi tạo lại SEO mới.
+                              </span>
+                            </div>
+                          )}
+                          {item.pushAnalysis.seoEditStatus === "legacy_untracked" && (
+                            <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-1 text-[11px] text-amber-900">
+                              <strong>Bài SEO cũ chưa có dấu vết chỉnh sửa tay:</strong> Hãy chọn <em>Tạo lại SEO VI &amp; EN</em> để đồng bộ giá/thông tin mới nhất hoặc <em>Giữ nguyên SEO cũ</em> nếu muốn bảo toàn lời văn hiện tại.
+                            </div>
+                          )}
+
+                          {!item.pushAnalysis.multipleLiveTargets && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                              <button
+                                type="button"
+                                disabled={Boolean(pushUpdateDialog?.running)}
+                                onClick={() =>
+                                  void openPushUpdateReview(
+                                    [
+                                      {
+                                        draftId: item.id,
+                                        apartmentId:
+                                          item.pushAnalysis!.targetApartmentId,
+                                        publicNumber:
+                                          item.pushAnalysis!.targetPublicNumber,
+                                      },
+                                    ],
+                                    "update_seo_push",
+                                  )
+                                }
+                                className="inline-flex h-7 items-center gap-1 rounded-lg bg-violet-600 px-2.5 text-[11px] font-semibold text-white transition-colors hover:bg-violet-700 disabled:opacity-60"
+                              >
+                                <Sparkles className="h-3 w-3" />
+                                Cập nhật + Tạo lại SEO VI &amp; EN + Push
+                              </button>
+                              <button
+                                type="button"
+                                disabled={Boolean(pushUpdateDialog?.running)}
+                                onClick={() =>
+                                  void openPushUpdateReview(
+                                    [
+                                      {
+                                        draftId: item.id,
+                                        apartmentId:
+                                          item.pushAnalysis!.targetApartmentId,
+                                        publicNumber:
+                                          item.pushAnalysis!.targetPublicNumber,
+                                      },
+                                    ],
+                                    "update_keep_seo",
+                                  )
+                                }
+                                className="inline-flex h-7 items-center gap-1 rounded-lg border border-violet-300 bg-white px-2.5 text-[11px] font-semibold text-violet-900 transition-colors hover:bg-violet-100 disabled:opacity-60"
+                              >
+                                Chỉ cập nhật giá/nội dung (giữ SEO cũ)
+                              </button>
+                              <button
+                                type="button"
+                                disabled={Boolean(pushUpdateDialog?.running)}
+                                onClick={() =>
+                                  void openPushUpdateReview(
+                                    [
+                                      {
+                                        draftId: item.id,
+                                        apartmentId:
+                                          item.pushAnalysis!.targetApartmentId,
+                                        publicNumber:
+                                          item.pushAnalysis!.targetPublicNumber,
+                                      },
+                                    ],
+                                    "push_only",
+                                  )
+                                }
+                                className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-[11px] font-semibold text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-60"
+                              >
+                                <ArrowUpToLine className="h-3 w-3" />
+                                Chỉ Push (giữ nội dung &amp; SEO cũ)
+                              </button>
+                            </div>
+                          )}
                         </div>
                       )}
 
@@ -4302,6 +4944,330 @@ export default function AdminDraftInboxPage() {
                   >
                     <Zap className="mr-1.5 h-4 w-4" />
                     Bắt đầu duyệt {batchQuickApproveState.targets.length} căn
+                  </Button>
+                </>
+              )}
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {/* Dialog Duyệt Gợi ý Push có thay đổi thực chất & Tạo lại SEO VI + EN (B2) */}
+      {pushUpdateDialog && (
+        <Dialog
+          open={pushUpdateDialog.open}
+          onOpenChange={(next) => {
+            if (!next && !pushUpdateDialog.running) {
+              setPushUpdateDialog(null);
+            }
+          }}
+        >
+          <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <Sparkles className="h-5 w-5 text-violet-600" />
+                {pushUpdateDialog.running
+                  ? "Đang cập nhật căn hộ & SEO song ngữ..."
+                  : pushUpdateDialog.finished
+                    ? "Kết quả cập nhật Gợi ý Push"
+                    : pushUpdateDialog.targets.length === 1
+                      ? `Cập nhật ${pushUpdateDialog.targets[0].codeLabel}`
+                      : `Duyệt cập nhật ${pushUpdateDialog.targets.length} thẻ Gợi ý Push`}
+              </DialogTitle>
+              <DialogDescription>
+                Bảo toàn tuyệt đối <strong>tọa độ ghim bản đồ tay</strong>,{" "}
+                <strong>SĐT/liên hệ chủ nhà thật</strong>, <strong>địa chỉ gốc</strong>,{" "}
+                <strong>mã căn hộ</strong>, danh mục, nổi bật và ảnh gốc trên website.
+              </DialogDescription>
+            </DialogHeader>
+
+            {(() => {
+              const manualTargets = pushUpdateDialog.targets.filter(
+                (t) => t.seoEditStatus === "manual_edited",
+              );
+              const legacyTargets = pushUpdateDialog.targets.filter(
+                (t) => t.seoEditStatus === "legacy_untracked",
+              );
+              const mustConfirmManual =
+                pushUpdateDialog.actionMode === "update_seo_push" &&
+                manualTargets.length > 0;
+
+              return (
+                <div className="space-y-3 text-sm">
+                  {/* Tóm tắt khác biệt của căn hoặc lô đang chọn */}
+                  <div className="max-h-44 space-y-2 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 text-xs">
+                    {pushUpdateDialog.hydrating ? (
+                      <div className="flex items-center gap-2 py-2 text-slate-600">
+                        <Loader2 className="h-4 w-4 animate-spin text-violet-600" />
+                        <span>Đang đối chiếu thay đổi thực chất với căn live...</span>
+                      </div>
+                    ) : (
+                      pushUpdateDialog.targets.map((t) => (
+                        <div
+                          key={t.draftId}
+                          className="space-y-1 border-b border-slate-200/80 pb-2 last:border-b-0 last:pb-0"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="font-semibold text-slate-900">
+                              <span className="font-mono text-violet-800">
+                                {t.codeLabel}
+                              </span>{" "}
+                              — {t.title}
+                            </span>
+                            {t.seoEditStatus === "manual_edited" ? (
+                              <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
+                                ⚠ SEO đã sửa tay
+                              </span>
+                            ) : t.seoEditStatus === "legacy_untracked" ? (
+                              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                                SEO cũ (chưa rõ sửa tay)
+                              </span>
+                            ) : t.seoEditStatus === "ai_only" ? (
+                              <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+                                SEO AI ({t.hasSeoVi && t.hasSeoEn ? "VI+EN" : "VI"})
+                              </span>
+                            ) : (
+                              <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-700">
+                                Chưa có SEO
+                              </span>
+                            )}
+                          </div>
+                          {t.diffs.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {t.diffs.map((d) => (
+                                <span
+                                  key={d.key}
+                                  className="inline-flex items-center gap-1 rounded border border-violet-200 bg-white px-2 py-0.5 text-[11px]"
+                                >
+                                  <strong className="text-slate-700">
+                                    {d.label}:
+                                  </strong>
+                                  <span className="text-slate-400 line-through">
+                                    {d.before}
+                                  </span>
+                                  <span>→</span>
+                                  <span className="font-semibold text-violet-900">
+                                    {d.after}
+                                  </span>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  {!pushUpdateDialog.running && !pushUpdateDialog.finished && (
+                    <div className="space-y-2">
+                      {(
+                        [
+                          {
+                            mode: "update_seo_push" as const,
+                            title:
+                              "1. Cập nhật giá/nội dung + Tạo lại SEO VI & EN + Push",
+                            desc: "Đồng bộ dữ liệu thực chất mới, gọi AI viết lại bài SEO Tiếng Việt & Tiếng Anh bám đúng giá/thông tin mới nhất (lọc sạch SĐT/địa chỉ gốc, không lặp tên quận) và đẩy căn lên đầu nếu còn trống.",
+                          },
+                          {
+                            mode: "update_keep_seo" as const,
+                            title:
+                              "2. Chỉ cập nhật giá/nội dung (giữ nguyên SEO cũ)",
+                            desc: "Cập nhật giá thuê, phí dịch vụ, diện tích, thẻ tiện ích & chi tiết nội bộ mới; giữ nguyên 100% tiêu đề và bài viết SEO VI/EN hiện tại.",
+                          },
+                          {
+                            mode: "push_only" as const,
+                            title:
+                              "3. Chỉ Push lên đầu (giữ nguyên nội dung & SEO cũ)",
+                            desc: "Chỉ làm mới hạn kiểm tra 20 ngày & đẩy căn lên đầu danh sách Còn trống, không sửa giá/nội dung hay bài SEO.",
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const selected =
+                          pushUpdateDialog.actionMode === opt.mode;
+                        return (
+                          <button
+                            key={opt.mode}
+                            type="button"
+                            onClick={() =>
+                              setPushUpdateDialog((prev) =>
+                                prev
+                                  ? { ...prev, actionMode: opt.mode }
+                                  : prev,
+                              )
+                            }
+                            className={cn(
+                              "block w-full rounded-xl border p-3 text-left text-xs transition-all",
+                              selected
+                                ? "border-violet-500 bg-violet-50/80 ring-1 ring-violet-500/40"
+                                : "border-slate-200 bg-white hover:bg-slate-50",
+                            )}
+                          >
+                            <div className="font-bold text-slate-900">
+                              {opt.title}
+                            </div>
+                            <div className="mt-0.5 leading-relaxed text-slate-600">
+                              {opt.desc}
+                            </div>
+                          </button>
+                        );
+                      })}
+
+                      {pushUpdateDialog.actionMode === "update_keep_seo" && (
+                        <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 p-2.5 text-xs text-indigo-950">
+                          <Checkbox
+                            checked={pushUpdateDialog.pushWhenKeepSeo}
+                            onCheckedChange={(v) =>
+                              setPushUpdateDialog((prev) =>
+                                prev
+                                  ? { ...prev, pushWhenKeepSeo: Boolean(v) }
+                                  : prev,
+                              )
+                            }
+                          />
+                          <span>
+                            Đồng thời <strong>Push căn lên đầu</strong> (chuyển sang Còn trống &amp; làm mới 20 ngày nếu tin nguồn báo trống)
+                          </span>
+                        </label>
+                      )}
+
+                      {pushUpdateDialog.actionMode === "update_seo_push" &&
+                        legacyTargets.length > 0 && (
+                          <div className="rounded-lg border border-amber-200 bg-amber-50/80 p-2.5 text-xs text-amber-950">
+                            Có <strong>{legacyTargets.length} căn cũ</strong> chưa có dấu vết phân biệt SEO AI hay chỉnh tay. Nếu bạn từng sửa lời văn thủ công cho các căn này và muốn giữ lại, hãy chọn mục <strong>2. Chỉ cập nhật giá/nội dung (giữ nguyên SEO cũ)</strong>.
+                          </div>
+                        )}
+
+                      {mustConfirmManual && (
+                        <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-rose-300 bg-rose-50 p-3 text-xs text-rose-950">
+                          <Checkbox
+                            checked={pushUpdateDialog.confirmOverwriteManualSeo}
+                            onCheckedChange={(v) =>
+                              setPushUpdateDialog((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      confirmOverwriteManualSeo: Boolean(v),
+                                    }
+                                  : prev,
+                              )
+                            }
+                            className="mt-0.5"
+                          />
+                          <span>
+                            <strong>Xác nhận ghi đè SEO đã sửa tay ({manualTargets.length} căn):</strong>{" "}
+                            Tôi đồng ý cho AI tạo mới lại bài SEO VI &amp; EN theo giá/thông tin mới nhất thay cho bản chỉnh sửa thủ công trước đó.
+                          </span>
+                        </label>
+                      )}
+                    </div>
+                  )}
+
+                  {(pushUpdateDialog.running || pushUpdateDialog.finished) && (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-xs text-slate-600">
+                        <span className="truncate font-medium">
+                          {pushUpdateDialog.currentLabel}
+                        </span>
+                        <span className="shrink-0 font-mono font-semibold">
+                          {pushUpdateDialog.done} /{" "}
+                          {pushUpdateDialog.targets.length}
+                        </span>
+                      </div>
+                      <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+                        <div
+                          className="h-full bg-violet-600 transition-all duration-300"
+                          style={{
+                            width: `${Math.round(
+                              (pushUpdateDialog.done /
+                                Math.max(1, pushUpdateDialog.targets.length)) *
+                                100,
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                      <div className="flex flex-wrap gap-3 text-xs">
+                        <span className="font-semibold text-emerald-700">
+                          ✅ Thành công: {pushUpdateDialog.succeeded}
+                        </span>
+                        {pushUpdateDialog.seoRegeneratedCount > 0 && (
+                          <span className="font-semibold text-violet-700">
+                            ✨ SEO VI+EN mới: {pushUpdateDialog.seoRegeneratedCount}
+                          </span>
+                        )}
+                        {pushUpdateDialog.pushedCount > 0 && (
+                          <span className="font-semibold text-indigo-700">
+                            ⬆ Đã Push: {pushUpdateDialog.pushedCount}
+                          </span>
+                        )}
+                        {pushUpdateDialog.failed.length > 0 && (
+                          <span className="font-semibold text-rose-700">
+                            ⚠ Bỏ qua / Lỗi: {pushUpdateDialog.failed.length}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {pushUpdateDialog.failed.length > 0 && (
+                    <div className="max-h-40 space-y-1.5 overflow-y-auto rounded-lg border border-rose-200 bg-rose-50/70 p-2.5 text-xs text-rose-950">
+                      {pushUpdateDialog.failed.map((f, idx) => (
+                        <div
+                          key={`${f.draftId}-${idx}`}
+                          className="border-b border-rose-200/70 pb-1 last:border-b-0 last:pb-0"
+                        >
+                          <span className="font-semibold">{f.label}:</span>{" "}
+                          <span className="text-rose-800">{f.reason}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            <DialogFooter className="gap-2 sm:gap-2">
+              {pushUpdateDialog.running ? (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  onClick={() => {
+                    pushUpdateStopRef.current = true;
+                  }}
+                >
+                  Dừng lại
+                </Button>
+              ) : pushUpdateDialog.finished ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setPushUpdateDialog(null)}
+                >
+                  Đóng
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setPushUpdateDialog(null)}
+                  >
+                    Hủy
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={
+                      pushUpdateDialog.hydrating ||
+                      (pushUpdateDialog.actionMode === "update_seo_push" &&
+                        pushUpdateDialog.targets.some(
+                          (t) => t.seoEditStatus === "manual_edited",
+                        ) &&
+                        !pushUpdateDialog.confirmOverwriteManualSeo)
+                    }
+                    className="bg-violet-600 text-white hover:bg-violet-700"
+                    onClick={() => void runPushUpdateReview()}
+                  >
+                    <Sparkles className="mr-1.5 h-4 w-4" />
+                    Xác nhận áp dụng ({pushUpdateDialog.targets.length} căn)
                   </Button>
                 </>
               )}

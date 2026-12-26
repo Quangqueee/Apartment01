@@ -599,6 +599,16 @@ export default function ApartmentForm({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const createRequestIdRef = useRef<string | null>(null);
   const publishAndNextRef = useRef(false);
+  const lastAiGeneratedRef = useRef<{
+    seoTitle: string;
+    seoDescription: string;
+    listingSummary: string;
+    highlights: string;
+    seoTitleEn: string;
+    seoDescriptionEn: string;
+    listingSummaryEn: string;
+    highlightsEn: string;
+  } | null>(null);
 
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
@@ -1402,6 +1412,17 @@ export default function ApartmentForm({
         if (mode === "en_only") setSeoTab("en");
       }
 
+      lastAiGeneratedRef.current = {
+        seoTitle: (form.getValues("seoTitle") || "").trim(),
+        seoDescription: (form.getValues("seoDescription") || "").trim(),
+        listingSummary: (form.getValues("listingSummary") || "").trim(),
+        highlights: normalizeHighlights(form.getValues("highlights")).join("\n"),
+        seoTitleEn: (form.getValues("seoTitleEn") || "").trim(),
+        seoDescriptionEn: (form.getValues("seoDescriptionEn") || "").trim(),
+        listingSummaryEn: (form.getValues("listingSummaryEn") || "").trim(),
+        highlightsEn: normalizeHighlights(form.getValues("highlightsEn")).join("\n"),
+      };
+
       const modeLabel =
         mode === "en_only"
           ? "AI đã tạo xong nội dung SEO Tiếng Anh (giữ nguyên bản Tiếng Việt)."
@@ -1511,6 +1532,70 @@ export default function ApartmentForm({
               enContentData.highlights.length > 0)),
       );
 
+      const hasAnySeoContent = Boolean(
+        (isSeoEnabled &&
+          ((values.seoTitle || "").trim() ||
+            (values.seoDescription || "").trim() ||
+            (values.listingSummary || "").trim() ||
+            parsedHighlights.length > 0)) ||
+          hasAnyEnContent,
+      );
+
+      const currentSeoSnapshot = {
+        seoTitle: (values.seoTitle || "").trim(),
+        seoDescription: (values.seoDescription || "").trim(),
+        listingSummary: (values.listingSummary || "").trim(),
+        highlights: parsedHighlights.join("\n"),
+        seoTitleEn: (values.seoTitleEn || "").trim(),
+        seoDescriptionEn: (values.seoDescriptionEn || "").trim(),
+        listingSummaryEn: (values.listingSummaryEn || "").trim(),
+        highlightsEn: parsedHighlightsEn.join("\n"),
+      };
+
+      const initialSeoSnapshot = {
+        seoTitle: (currentAiContent.seoTitle || "").trim(),
+        seoDescription: (currentAiContent.seoDescription || "").trim(),
+        listingSummary: (currentAiContent.description || "").trim(),
+        highlights: normalizeHighlights(currentAiContent.highlights).join("\n"),
+        seoTitleEn: (currentAiEn?.seoTitle || "").trim(),
+        seoDescriptionEn: (currentAiEn?.seoDescription || "").trim(),
+        listingSummaryEn: (currentAiEn?.description || "").trim(),
+        highlightsEn: normalizeHighlights(currentAiEn?.highlights).join("\n"),
+      };
+
+      const matchesSnapshot = (
+        a: typeof currentSeoSnapshot,
+        b: typeof currentSeoSnapshot,
+      ) =>
+        a.seoTitle === b.seoTitle &&
+        a.seoDescription === b.seoDescription &&
+        a.listingSummary === b.listingSummary &&
+        a.highlights === b.highlights &&
+        a.seoTitleEn === b.seoTitleEn &&
+        a.seoDescriptionEn === b.seoDescriptionEn &&
+        a.listingSummaryEn === b.listingSummaryEn &&
+        a.highlightsEn === b.highlightsEn;
+
+      const aiSnap = lastAiGeneratedRef.current;
+      let nextSeoSource = currentAiContent.seoSource;
+      let nextManuallyEdited = currentAiContent.manuallyEdited;
+      let nextManuallyEditedAt = currentAiContent.manuallyEditedAt;
+
+      if (isSeoEnabled && hasAnySeoContent) {
+        if (aiSnap && matchesSnapshot(currentSeoSnapshot, aiSnap)) {
+          nextSeoSource = "ai";
+          nextManuallyEdited = false;
+        } else if (aiSnap && !matchesSnapshot(currentSeoSnapshot, aiSnap)) {
+          nextSeoSource = "mixed";
+          nextManuallyEdited = true;
+          nextManuallyEditedAt = new Date().toISOString();
+        } else if (!apartment || !matchesSnapshot(currentSeoSnapshot, initialSeoSnapshot)) {
+          nextSeoSource = currentAiContent.seoSource === "ai" ? "mixed" : "manual";
+          nextManuallyEdited = true;
+          nextManuallyEditedAt = new Date().toISOString();
+        }
+      }
+
       const aiContentData = {
         seoTitle: isSeoEnabled
           ? values.seoTitle
@@ -1525,6 +1610,11 @@ export default function ApartmentForm({
           isSeoEnabled && parsedHighlights.length > 0
             ? parsedHighlights
             : normalizeHighlights(currentAiContent.highlights),
+        ...(nextSeoSource ? { seoSource: nextSeoSource } : {}),
+        ...(typeof nextManuallyEdited === "boolean"
+          ? { manuallyEdited: nextManuallyEdited }
+          : {}),
+        ...(nextManuallyEditedAt ? { manuallyEditedAt: nextManuallyEditedAt } : {}),
         ...(hasAnyEnContent && enContentData
           ? {
               en: {

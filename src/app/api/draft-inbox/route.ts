@@ -12,6 +12,8 @@ import {
 } from "@/lib/draft-inbox";
 import { getCachedDraftInboxItems } from "@/lib/draft-inbox-cache";
 import { requireDraftAdmin } from "@/lib/draft-inbox-server";
+import { analyzePushSuggestionItem } from "@/lib/push-suggestion-diff";
+import { loadPushLiveComparisonMap } from "@/lib/push-suggestion-server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -81,6 +83,26 @@ async function handleGET(request: NextRequest) {
       const hydrated = requestedIds
         .map((id) => byId.get(id))
         .filter((it): it is DraftInboxItem => Boolean(it));
+
+      const pushSubset = hydrated.filter(
+        (it) =>
+          it.entryType === "push_suggestion" && it.reviewStatus === "pending",
+      );
+      if (pushSubset.length > 0) {
+        const liveMap = await loadPushLiveComparisonMap(pushSubset, {
+          forceFresh,
+        });
+        const enriched = hydrated.map((it) =>
+          it.entryType === "push_suggestion" && it.reviewStatus === "pending"
+            ? {
+                ...it,
+                pushAnalysis: analyzePushSuggestionItem(it, liveMap),
+              }
+            : it,
+        );
+        return NextResponse.json({ items: enriched, fromCache });
+      }
+
       return NextResponse.json({ items: hydrated, fromCache });
     }
 
@@ -144,12 +166,39 @@ async function handleGET(request: NextRequest) {
     const quickApprovableIds = filtered
       .filter(isDraftQuickApprovable)
       .map((item) => item.id);
-    const cleanPushSummary =
-      statusFilter === "push_suggestions" || statusFilter === "all"
-        ? computeDraftCleanPushSummary(filtered)
-        : { cleanMatches: [], skippedCount: 0, partialImageCount: 0 };
 
-    const sliced = filtered.slice(offset, offset + limit);
+    let enrichedFiltered = filtered;
+    let cleanPushSummary = {
+      cleanMatches: [] as ReturnType<typeof computeDraftCleanPushSummary>["cleanMatches"],
+      substantiveDiffMatches: [] as ReturnType<typeof computeDraftCleanPushSummary>["substantiveDiffMatches"],
+      substantiveDiffCount: 0,
+      manualSeoDiffCount: 0,
+      skippedCount: 0,
+      partialImageCount: 0,
+    };
+
+    if (statusFilter === "push_suggestions" || statusFilter === "all") {
+      const pendingPushItems = filtered.filter(
+        (it) =>
+          it.reviewStatus === "pending" && it.entryType === "push_suggestion",
+      );
+      if (pendingPushItems.length > 0) {
+        const liveMap = await loadPushLiveComparisonMap(pendingPushItems, {
+          forceFresh,
+        });
+        enrichedFiltered = filtered.map((it) =>
+          it.reviewStatus === "pending" && it.entryType === "push_suggestion"
+            ? { ...it, pushAnalysis: analyzePushSuggestionItem(it, liveMap) }
+            : it,
+        );
+        cleanPushSummary = computeDraftCleanPushSummary(
+          enrichedFiltered,
+          liveMap,
+        );
+      }
+    }
+
+    const sliced = enrichedFiltered.slice(offset, offset + limit);
     const items = isLite ? sliced.map(toLiteDraftInboxItem) : sliced;
     const hasMore = offset + items.length < filtered.length;
 
