@@ -30,6 +30,7 @@ import type {
 } from "maplibre-gl";
 import {
   HANOI_POI_LAYERS,
+  migratePoiLayerIds,
   type HanoiDistrictGeoCollection,
   type HanoiPoiLayerId,
 } from "@/lib/hanoi-poi-layers";
@@ -76,13 +77,8 @@ export function loadInternalMapPrefs(): InternalMapViewPrefs {
     const basemapMode: InternalBasemapMode =
       parsed.basemapMode === "osm_muted" ? "osm_muted" : "openfreemap";
     const enabledPoiLayers = Array.isArray(parsed.enabledPoiLayers)
-      ? Array.from(
-          new Set(
-            parsed.enabledPoiLayers.filter(
-              (id): id is HanoiPoiLayerId =>
-                typeof id === "string" && VALID_POI_LAYER_IDS.has(id),
-            ),
-          ),
+      ? migratePoiLayerIds(parsed.enabledPoiLayers).filter((id) =>
+          VALID_POI_LAYER_IDS.has(id),
         )
       : [];
     return { showDistricts, enabledPoiLayers, basemapMode };

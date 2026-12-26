@@ -99,7 +99,7 @@ test("desktop Hide Filters button lives inside SearchSidebar title row and toolb
 // 3. POI mini-popup solid white background & 100% VI/EN localization
 // =========================================================================
 
-test("all 9 POI layers and every distinct subtype across public/data/pois/*.json translate cleanly in VI and EN", () => {
+test("all 10 POI layers and every distinct subtype across public/data/pois/*.json translate cleanly in VI and EN", () => {
   const {
     HANOI_POI_LAYERS,
     localizePoiLayerLabel,
@@ -108,7 +108,7 @@ test("all 9 POI layers and every distinct subtype across public/data/pois/*.json
     getPoiDirectionsLabel,
   } = load("src/lib/hanoi-poi-layers.ts");
 
-  assert.equal(HANOI_POI_LAYERS.length, 9);
+  assert.equal(HANOI_POI_LAYERS.length, 10);
   for (const layer of HANOI_POI_LAYERS) {
     const vi = localizePoiLayerLabel(layer, "vi");
     const en = localizePoiLayerLabel(layer, "en");
@@ -118,7 +118,7 @@ test("all 9 POI layers and every distinct subtype across public/data/pois/*.json
     assert.ok(localizePoiLayerShortLabel(layer, "en").length > 0);
   }
 
-  // Every raw English subtype in all 9 static POI JSON files must map to Vietnamese (no raw English leakage!)
+  // Every raw English subtype in all 10 static POI JSON files must map to Vietnamese (no raw English leakage!)
   const poiDir = path.join(process.cwd(), "public", "data", "pois");
   const rawEnglishBlocklist = new Set([
     "surface",
@@ -194,7 +194,7 @@ test("POI mini-popup CSS restores solid white surface isolated from apartment po
   // POI popup binds on popupPane with isolated hr-poi-popup-shell class
   assert.match(map, /pane:\s*"popupPane"/);
   assert.match(map, /className:\s*"hr-poi-popup-shell"/);
-  assert.match(map, /localizePoiSubtype\(item\.subtype,\s*locale,\s*cfg\.id\)/);
+  assert.match(map, /getPoiDetailParts\(item,\s*locale,\s*cfg\.id\)/);
 });
 
 // =========================================================================

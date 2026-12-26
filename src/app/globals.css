@@ -1419,7 +1419,7 @@ body[data-scroll-locked] {
   }
 }
 
-/* 9 lớp tiện ích xung quanh: chip vuông bo góc (6px) tách biệt hoàn toàn hình dáng & màu sắc với nốt căn hộ tròn */
+/* 10 lớp tiện ích xung quanh: chip vuông bo góc (6px) tách biệt hoàn toàn hình dáng & màu sắc với nốt căn hộ tròn */
 .hr-poi-chip-wrapper.leaflet-div-icon {
   background: transparent;
   border: none;

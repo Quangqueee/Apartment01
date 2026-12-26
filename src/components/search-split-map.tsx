@@ -56,7 +56,7 @@ import {
   isPointInPolygon,
   localizePoiLayerLabel,
   localizePoiLayerShortLabel,
-  localizePoiSubtype,
+  getPoiDetailParts,
   type HanoiDistrictGeoCollection,
   type HanoiPoiItem,
   type HanoiPoiLayerConfig,
@@ -284,18 +284,23 @@ function buildPoiPopupHtml(
 ): string {
   const safeName = escapeHtml(item.name);
   const safeCategory = escapeHtml(localizePoiLayerLabel(cfg, locale));
-  const localizedSubtype = localizePoiSubtype(item.subtype, locale, cfg.id);
+  const detailParts = getPoiDetailParts(item, locale, cfg.id);
   const metaParts: string[] = [];
-  if (localizedSubtype) {
-    metaParts.push(localizedSubtype);
-  }
   if (item.address && item.address.trim()) {
     metaParts.push(item.address.trim());
   }
-  const metaHtml =
+  const badgeHtml = detailParts[0]
+    ? `<p class="hr-poi-popup-meta" style="font-weight:600">${escapeHtml(detailParts[0])}</p>`
+    : "";
+  const detailsHtml =
+    detailParts.length > 1
+      ? `<p class="hr-poi-popup-meta">${escapeHtml(detailParts.slice(1).join(" · "))}</p>`
+      : "";
+  const addressHtml =
     metaParts.length > 0
       ? `<p class="hr-poi-popup-meta">${escapeHtml(metaParts.join(" · "))}</p>`
       : "";
+  const metaHtml = badgeHtml + detailsHtml + addressHtml;
   const directionsUrl = escapeHtml(
     `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${item.lat},${item.lng}`)}`,
   );
@@ -1670,7 +1675,7 @@ export default function SearchSplitMap({
     }
   };
 
-  // Synchronous <5ms viewport filter & marker renderer for all 9 local-first POI layers
+  // Synchronous <5ms viewport filter & marker renderer for all 10 local-first POI layers
   const renderVisiblePois = () => {
     const L = leafletRef.current;
     const map = mapRef.current;
@@ -2191,7 +2196,7 @@ export default function SearchSplitMap({
 
         // 4. overlayPane (400, built-in) — drawn area polygons & spiderfy legs
 
-        // 5. poiPane (520) — all 9 utility POI markers strictly below markerPane (600)
+        // 5. poiPane (520) — all 10 utility POI markers strictly below markerPane (600)
         const poiPane = map.createPane("poiPane");
         poiPane.style.zIndex = "520";
 
@@ -3063,7 +3068,7 @@ export default function SearchSplitMap({
                 <div className="my-2 border-t border-stone-100" />
                 <div className="mb-1 flex items-center justify-between px-1">
                   <p className="text-[10.5px] font-semibold uppercase tracking-wide text-stone-500">
-                    Tiện ích xung quanh (9 lớp)
+                    Tiện ích xung quanh (10 lớp)
                   </p>
                   {enabledPoiLayers.length > 0 && (
                     <button

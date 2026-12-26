@@ -5,16 +5,34 @@
  * Fetches genuine, commercially free datasets:
  *  1. 12 Hanoi District Boundaries (`public/data/hanoi-districts-12.json`)
  *     from geoBoundaries VNM ADM2 (OCHA ROAP / Govt of Viet Nam, CC BY 3.0 IGO).
- *  2. 9 Real Hanoi POI Categories (`public/data/pois/<layerId>.json` + `manifest.json`)
+ *  2. 10 Hanoi POI layers (classification in scripts/lib/poi-classify.mjs; atomic write, never overwrites with empty/truncated data; flags: --layers=a,b --dry-run --refresh-districts) (`public/data/pois/<layerId>.json` + `manifest.json`)
  *     from OpenStreetMap Overpass API (ODbL) via maps.mail.ru with retry/backoff.
  *
  * Pure Node 22 ESM — zero external CLI dependencies.
- * Usage: node scripts/sync-hanoi-pois.mjs
+ * Usage: node scripts/sync-hanoi-pois.mjs [--layers=a,b] [--dry-run] [--refresh-districts]
  */
 
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  POI_DATASET_SCHEMA,
+  POI_LAYER_IDS,
+  buildEducationLayers,
+  buildHealthLayers,
+  buildParkingLayer,
+  buildRetailLayers,
+  buildAddress,
+  cleanText,
+  dedupePois,
+  extractName,
+  getElementCoords,
+  haversineMeters,
+  makePoiItem,
+  normalizeVi,
+  round5,
+  validateSyncResult,
+} from "./lib/poi-classify.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, "..");
@@ -30,6 +48,7 @@ const GEOBOUNDARIES_META_URL =
 const OVERPASS_ENDPOINTS = [
   "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
   "https://overpass-api.de/api/interpreter",
+  "https://overpass.openstreetmap.fr/api/interpreter",
   "https://overpass.kumi.systems/api/interpreter",
 ];
 
@@ -89,42 +108,6 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function round5(n) {
-  return Number(Number(n).toFixed(5));
-}
-
-/**
- * Normalize Vietnamese text for accent-insensitive comparison.
- * Replaces đ→d and Đ→D BEFORE NFKD diacritic stripping!
- */
-function normalizeVi(value) {
-  return String(value || "")
-    .replace(/đ/g, "d")
-    .replace(/Đ/g, "D")
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-}
-
-function cleanText(value) {
-  return String(value || "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function haversineMeters(lat1, lng1, lat2, lng2) {
-  const R = 6371000;
-  const toRad = (deg) => (deg * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLng = toRad(lng2 - lng1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
-  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
-
 /**
  * Point-in-ring test for GeoJSON ring [[lng, lat], ...].
  */
@@ -166,7 +149,7 @@ function pointToSegmentMeters(lat, lng, aLng, aLat, bLng, bLat) {
   return Math.hypot(dx, dy);
 }
 
-function buildDistrictSpatialChecker(districtFeatures, bufferMeters = 2000) {
+export function buildDistrictSpatialChecker(districtFeatures, bufferMeters = 2000) {
   const polygons = [];
   let minLat = Infinity;
   let maxLat = -Infinity;
@@ -509,176 +492,6 @@ async function queryOverpass(queryBody, label) {
   throw new Error(`Overpass [${label}] failed on all endpoints: ${lastErr?.message || lastErr}`);
 }
 
-function getElementCoords(el) {
-  const lat = el.lat ?? el.center?.lat;
-  const lng = el.lon ?? el.center?.lon;
-  if (typeof lat !== "number" || typeof lng !== "number") return null;
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-  return { lat: round5(lat), lng: round5(lng) };
-}
-
-function buildAddress(tags = {}) {
-  const parts = [];
-  const house = cleanText(tags["addr:housenumber"]);
-  const street = cleanText(tags["addr:street"]);
-  if (house && street) {
-    parts.push(`${house} ${street}`);
-  } else if (street) {
-    parts.push(street);
-  } else if (cleanText(tags["addr:full"])) {
-    parts.push(cleanText(tags["addr:full"]));
-  }
-  const ward = cleanText(tags["addr:subdistrict"] || tags["addr:ward"]);
-  const district = cleanText(tags["addr:district"] || tags["addr:city_district"]);
-  if (ward && !parts.join(" ").toLowerCase().includes(ward.toLowerCase())) {
-    parts.push(ward);
-  }
-  if (district && !parts.join(" ").toLowerCase().includes(district.toLowerCase())) {
-    parts.push(district);
-  }
-  const joined = parts.join(", ").trim();
-  return joined.length > 0 ? joined.slice(0, 120) : undefined;
-}
-
-function extractName(tags = {}) {
-  const raw = cleanText(tags["name:vi"] || tags.name || tags["name:en"] || "");
-  if (!raw || raw.length < 2) return "";
-  if (/^[\d\s\-./_#]+$/.test(raw)) return "";
-  return raw;
-}
-
-function dedupePois(items, radiusMeters) {
-  const sorted = [...items].sort((a, b) => {
-    const tierDiff = (a.tier ?? 2) - (b.tier ?? 2);
-    if (tierDiff !== 0) return tierDiff;
-    const synthDiff = (a._synthesized ? 1 : 0) - (b._synthesized ? 1 : 0);
-    if (synthDiff !== 0) return synthDiff;
-    const addrDiff = (b.address ? 1 : 0) - (a.address ? 1 : 0);
-    if (addrDiff !== 0) return addrDiff;
-    const nameLenDiff = b.name.length - a.name.length;
-    if (nameLenDiff !== 0) return nameLenDiff;
-    return a.id.localeCompare(b.id);
-  });
-
-  const kept = [];
-  for (const item of sorted) {
-    let duplicate = false;
-    for (let i = 0; i < kept.length; i++) {
-      const existing = kept[i];
-      // Fast lat/lng pre-check (~0.001 deg ~ 111m)
-      if (
-        Math.abs(item.lat - existing.lat) > 0.0015 ||
-        Math.abs(item.lng - existing.lng) > 0.0015
-      ) {
-        continue;
-      }
-      if (haversineMeters(item.lat, item.lng, existing.lat, existing.lng) <= radiusMeters) {
-        duplicate = true;
-        break;
-      }
-    }
-    if (!duplicate) {
-      kept.push(item);
-    }
-  }
-
-  return kept.map(({ _synthesized, ...clean }) => clean);
-}
-
-const INTERNATIONAL_SCHOOL_PATTERNS = [
-  /\binternational\b/i,
-  /\bquoc te\b/i,
-  /\bunis\b/i,
-  /\bbis\b/i,
-  /\bbvis\b/i,
-  /\bconcordia\b/i,
-  /\bsis\b/i,
-  /\bbritish\b/i,
-  /\blycee\b/i,
-  /\balexandre yersin\b/i,
-  /\bhanoi academy\b/i,
-  /\bvinschool\b/i,
-  /\bth school\b/i,
-  /\bdewey\b/i,
-  /\bolympia\b/i,
-  /\bhorizon\b/i,
-  /\bst\.?\s*paul\b/i,
-  /\bjapanese school\b/i,
-  /\btruong nhat ban\b/i,
-  /\bkorean\b/i,
-  /\bsingapore\b/i,
-  /\bwellspring\b/i,
-  /\btrue north\b/i,
-  /\breigate\b/i,
-  /\bwestlink\b/i,
-  /\bsentia\b/i,
-  /\balfred nobel\b/i,
-  /\bparkcity\b/i,
-  /\bnewton grammar\b/i,
-  /\bbrighton college\b/i,
-  /\bdwight\b/i,
-  /\brmit\b/i,
-  /\bvinuni\b/i,
-  /\bbuv\b/i,
-];
-
-const INTERNATIONAL_UNIVERSITY_PATTERNS = [
-  /\brmit\b/i,
-  /\bvinuni\b/i,
-  /\bbuv\b/i,
-  /\bbritish university vietnam\b/i,
-  /\bfulbright\b/i,
-  /\binternational school\b/i,
-  /\btruong quoc te\b/i,
-];
-
-function isInternationalSchool(tags = {}, displayName = "") {
-  const combined = normalizeVi(
-    [
-      displayName,
-      tags.name,
-      tags["name:vi"],
-      tags["name:en"],
-      tags.official_name,
-      tags.short_name,
-      tags.alt_name,
-      tags.operator,
-      tags.brand,
-    ]
-      .filter(Boolean)
-      .join(" "),
-  );
-  if (!combined) return false;
-
-  // Exclude public Vietnamese theatre/cinema academy whose English name contains "Hanoi Academy"
-  if (/\b(san khau|dien anh|theatre|cinema)\b/i.test(combined)) {
-    return false;
-  }
-
-  // For universities/colleges, require explicit international university/school identity
-  // (avoids public Vietnamese faculties like "University of Languages and International Studies")
-  if (tags.amenity === "university" || tags.amenity === "college") {
-    return INTERNATIONAL_UNIVERSITY_PATTERNS.some((re) => re.test(combined));
-  }
-
-  return INTERNATIONAL_SCHOOL_PATTERNS.some((re) => re.test(combined));
-}
-
-const MINI_MART_PATTERN =
-  /\b(winmart\s*\+|vinmart\s*\+|circle\s*k|gs\s*25|7[\s-]*eleven|brg\s*mart|family\s*mart|ministop|fujimart\s*mini|shop\s*&\s*go|okono|t[\s-]*mart)\b/i;
-
-function isMiniMart(tags = {}, displayName = "") {
-  const combined = [displayName, tags.name, tags["name:vi"], tags["name:en"], tags.brand, tags.operator]
-    .filter(Boolean)
-    .join(" ");
-  // Check raw string so the `+` in `WinMart+` / `VinMart+` is preserved!
-  if (/(?:win|vin)mart\s*\+/i.test(combined)) return true;
-  return MINI_MART_PATTERN.test(combined);
-}
-
-const MAJOR_SUPERMARKET_PATTERN =
-  /\b(aeon|lotte|big c|go!|mega market|vincom|royal city|times city|trang tien plaza|indochina plaza|the loop|savico|the garden|tops market|fujimart|co\.?opmart|winmart|emart|mm mega|lan chi|brg|pico|discovery|mipec|artemis|mac plaza|tasco mall)\b/i;
-
 const NON_PARK_NAME_PATTERN =
   /^(kho\b|tap the\b|khu tap the\b|ktt\b|ngo\b|bai rac\b|bai do\b|bai xe\b|bai gui\b|cong ty\b|chung cu\b|nha van hoa\b|tru so\b|uy ban\b|ubnd\b|cho\b|nha tre\b|truong\b|toa nha\b|ct\d+\b|no\d+\b|nha [a-z]\d*\b|khu [a-z]\d+\b|lo [a-z0-9]+\b|o dat\b|tram bien ap\b|san bong\b)/i;
 
@@ -693,308 +506,9 @@ function isValidParkName(name) {
   if (/\b(bai do xe|bai gui xe|bai rac|nha kho|kho hang|xuong )\b/.test(norm)) return false;
   return true;
 }
-
-function buildParkingLabel(tags = {}) {
-  const realName = extractName(tags);
-  if (realName) {
-    return { name: realName, synthesized: false };
-  }
-  const kind = String(tags.parking || "").toLowerCase();
-  let base = "Bãi gửi xe";
-  if (kind === "underground") base = "Hầm gửi xe";
-  else if (kind === "multi-storey" || kind === "rooftop") base = "Nhà gửi xe nhiều tầng";
-  else if (kind === "surface") base = "Bãi gửi xe nổi";
-  else if (kind === "street_side" || kind === "lane") base = "Điểm đỗ xe ven đường";
-
-  const street = cleanText(tags["addr:street"] || tags.operator || "");
-  return {
-    name: street ? `${base} - ${street}` : base,
-    synthesized: true,
-  };
-}
-
-function makePoiItem({ id, name, lat, lng, layerId, tier, address, subtype, _synthesized }) {
-  const item = {
-    id,
-    name,
-    lat: round5(lat),
-    lng: round5(lng),
-    layerId,
-    tier,
-  };
-  if (address) item.address = address;
-  if (subtype) item.subtype = subtype;
-  if (_synthesized) item._synthesized = true;
-  return item;
-}
-
-async function syncAllPois(isWithinHanoiDistricts) {
-  const layers = {
-    hospitals: [],
-    local_schools: [],
-    international_schools: [],
-    convenience: [],
-    supermarkets: [],
-    parking: [],
-    metro: [],
-    parks: [],
-    embassies: [],
-  };
-
-  // 1. Hospitals & Clinics
-  {
-    const els = await queryOverpass(
-      `nwr["amenity"="hospital"](${HANOI_BBOX});nwr["amenity"="clinic"](${HANOI_BBOX});`,
-      "hospitals",
-    );
-    const raw = [];
-    for (const el of els) {
-      const coords = getElementCoords(el);
-      if (!coords || !isWithinHanoiDistricts(coords.lat, coords.lng)) continue;
-      const name = extractName(el.tags);
-      if (!name) continue;
-      const amenity = el.tags?.amenity === "hospital" ? "hospital" : "clinic";
-      raw.push(
-        makePoiItem({
-          id: `hospitals-${el.type}-${el.id}`,
-          name,
-          lat: coords.lat,
-          lng: coords.lng,
-          layerId: "hospitals",
-          tier: amenity === "hospital" ? 1 : 2,
-          address: buildAddress(el.tags),
-          subtype: amenity,
-        }),
-      );
-    }
-    layers.hospitals = dedupePois(raw, 35);
-  }
-
-  // 2. Schools & Universities (3 fast sequential queries -> disjoint partition)
-  {
-    const uniEls = await queryOverpass(
-      `nwr["amenity"="university"](${HANOI_BBOX});nwr["amenity"="college"](${HANOI_BBOX});`,
-      "universities_colleges",
-    );
-    const northSchoolEls = await queryOverpass(
-      `nwr["amenity"="school"](${HANOI_SCHOOLS_NORTH_BBOX});`,
-      "schools_north",
-    );
-    const southSchoolEls = await queryOverpass(
-      `nwr["amenity"="school"](${HANOI_SCHOOLS_SOUTH_BBOX});`,
-      "schools_south",
-    );
-
-    const seenOsm = new Map();
-    for (const el of [...uniEls, ...northSchoolEls, ...southSchoolEls]) {
-      const osmKey = `${el.type}-${el.id}`;
-      if (!seenOsm.has(osmKey)) {
-        seenOsm.set(osmKey, el);
-      }
-    }
-
-    const intlRaw = [];
-    const localRaw = [];
-
-    for (const el of seenOsm.values()) {
-      const coords = getElementCoords(el);
-      if (!coords || !isWithinHanoiDistricts(coords.lat, coords.lng)) continue;
-      const name = extractName(el.tags);
-      if (!name) continue;
-      const amenity = el.tags?.amenity || "school";
-      const address = buildAddress(el.tags);
-
-      if (isInternationalSchool(el.tags, name)) {
-        intlRaw.push(
-          makePoiItem({
-            id: `international_schools-${el.type}-${el.id}`,
-            name,
-            lat: coords.lat,
-            lng: coords.lng,
-            layerId: "international_schools",
-            tier: 1,
-            address,
-            subtype: amenity,
-          }),
-        );
-      } else {
-        localRaw.push(
-          makePoiItem({
-            id: `local_schools-${el.type}-${el.id}`,
-            name,
-            lat: coords.lat,
-            lng: coords.lng,
-            layerId: "local_schools",
-            tier: amenity === "university" ? 1 : 2,
-            address,
-            subtype: amenity,
-          }),
-        );
-      }
-    }
-
-    const intlDeduped = dedupePois(intlRaw, 35);
-    const intlNameSet = new Set(intlDeduped.map((i) => normalizeVi(i.name)));
-    // Extra disjointness guard: ensure no duplicate campus node sneaks into local_schools
-    const localFiltered = localRaw.filter((item) => {
-      if (intlNameSet.has(normalizeVi(item.name))) return false;
-      for (const intl of intlDeduped) {
-        if (
-          Math.abs(item.lat - intl.lat) <= 0.0005 &&
-          Math.abs(item.lng - intl.lng) <= 0.0005 &&
-          haversineMeters(item.lat, item.lng, intl.lat, intl.lng) <= 20
-        ) {
-          return false;
-        }
-      }
-      return true;
-    });
-
-    layers.international_schools = intlDeduped;
-    layers.local_schools = dedupePois(localFiltered, 35);
-  }
-
-  // 3 & 4. Convenience stores & Supermarkets/Malls (keep strictly separated)
-  {
-    const convEls = await queryOverpass(
-      `nwr["shop"="convenience"](${HANOI_BBOX});`,
-      "convenience",
-    );
-    const superEls = await queryOverpass(
-      `nwr["shop"="supermarket"](${HANOI_BBOX});nwr["shop"="mall"](${HANOI_BBOX});nwr["shop"="department_store"](${HANOI_BBOX});`,
-      "supermarkets",
-    );
-
-    const convRaw = [];
-    const superRaw = [];
-    const seenConv = new Set();
-
-    for (const el of convEls) {
-      const coords = getElementCoords(el);
-      if (!coords || !isWithinHanoiDistricts(coords.lat, coords.lng)) continue;
-      const osmKey = `${el.type}-${el.id}`;
-      if (seenConv.has(osmKey)) continue;
-
-      const realName = extractName(el.tags);
-      const brand = cleanText(el.tags?.brand || el.tags?.operator || "");
-      const street = cleanText(el.tags?.["addr:street"] || "");
-      let name = realName || brand;
-      let synthesized = false;
-      if (!name && street) {
-        name = `Cửa hàng tiện lợi - ${street}`;
-        synthesized = true;
-      }
-      if (!name) continue;
-
-      seenConv.add(osmKey);
-      convRaw.push(
-        makePoiItem({
-          id: `convenience-${osmKey}`,
-          name,
-          lat: coords.lat,
-          lng: coords.lng,
-          layerId: "convenience",
-          tier: 2,
-          address: buildAddress(el.tags),
-          subtype: "convenience",
-          _synthesized: synthesized,
-        }),
-      );
-    }
-
-    for (const el of superEls) {
-      const coords = getElementCoords(el);
-      if (!coords || !isWithinHanoiDistricts(coords.lat, coords.lng)) continue;
-      const osmKey = `${el.type}-${el.id}`;
-      const name = extractName(el.tags) || cleanText(el.tags?.brand || "");
-      if (!name) continue;
-      const shop = el.tags?.shop || "supermarket";
-
-      // Move mis-tagged mini-mart chains into convenience instead of supermarkets
-      if (shop === "supermarket" && isMiniMart(el.tags, name)) {
-        if (!seenConv.has(osmKey)) {
-          seenConv.add(osmKey);
-          convRaw.push(
-            makePoiItem({
-              id: `convenience-${osmKey}`,
-              name,
-              lat: coords.lat,
-              lng: coords.lng,
-              layerId: "convenience",
-              tier: 2,
-              address: buildAddress(el.tags),
-              subtype: "convenience",
-            }),
-          );
-        }
-        continue;
-      }
-
-      const isTier1 =
-        shop === "mall" ||
-        shop === "department_store" ||
-        MAJOR_SUPERMARKET_PATTERN.test(normalizeVi(name));
-
-      superRaw.push(
-        makePoiItem({
-          id: `supermarkets-${osmKey}`,
-          name,
-          lat: coords.lat,
-          lng: coords.lng,
-          layerId: "supermarkets",
-          tier: isTier1 ? 1 : 2,
-          address: buildAddress(el.tags),
-          subtype: shop,
-        }),
-      );
-    }
-
-    layers.convenience = dedupePois(convRaw, 25);
-    layers.supermarkets = dedupePois(superRaw, 40);
-  }
-
-  // 5. Public Parking (KEEP unnamed public lots with helpful Vietnamese labels)
-  {
-    const els = await queryOverpass(
-      `nwr["amenity"="parking"](${HANOI_BBOX});`,
-      "parking",
-    );
-    const raw = [];
-    for (const el of els) {
-      const coords = getElementCoords(el);
-      if (!coords || !isWithinHanoiDistricts(coords.lat, coords.lng)) continue;
-      const access = String(el.tags?.access || "").toLowerCase();
-      if (access === "private" || access === "customers" || access === "no") {
-        continue;
-      }
-      const { name, synthesized } = buildParkingLabel(el.tags);
-      const parkingKind = String(el.tags?.parking || "surface").toLowerCase();
-      const capacity = Number(el.tags?.capacity || 0);
-      const isTier1 =
-        !synthesized &&
-        (parkingKind === "multi-storey" ||
-          parkingKind === "underground" ||
-          (Number.isFinite(capacity) && capacity >= 50));
-
-      raw.push(
-        makePoiItem({
-          id: `parking-${el.type}-${el.id}`,
-          name,
-          lat: coords.lat,
-          lng: coords.lng,
-          layerId: "parking",
-          tier: isTier1 ? 1 : 2,
-          address: buildAddress(el.tags),
-          subtype: parkingKind || "parking",
-          _synthesized: synthesized,
-        }),
-      );
-    }
-    layers.parking = dedupePois(raw, 30);
-  }
-
+async function syncStableLayers(isWithinHanoiDistricts, layers, wanted) {
   // 6. Metro & Rail Stations (merge OSM with canonical Hanoi Metro Line 2A & Line 3)
-  {
+  if (wanted.has("metro")) {
     const els = await queryOverpass(
       `nwr["station"="subway"](${HANOI_BBOX});nwr["railway"="station"](${HANOI_BBOX});nwr["railway"="halt"](${HANOI_BBOX});`,
       "metro",
@@ -1101,7 +615,7 @@ async function syncAllPois(isWithinHanoiDistricts) {
   }
 
   // 7. Parks (clean named parks, filter mis-tagged non-parks)
-  {
+  if (wanted.has("parks")) {
     const els = await queryOverpass(
       `nwr["leisure"="park"](${HANOI_BBOX});`,
       "parks",
@@ -1130,7 +644,7 @@ async function syncAllPois(isWithinHanoiDistricts) {
   }
 
   // 8. Embassies & Diplomatic Missions
-  {
+  if (wanted.has("embassies")) {
     const els = await queryOverpass(
       `nwr["office"="diplomatic"](${HANOI_BBOX});nwr["amenity"="embassy"](${HANOI_BBOX});`,
       "embassies",
@@ -1157,70 +671,227 @@ async function syncAllPois(isWithinHanoiDistricts) {
     layers.embassies = dedupePois(raw, 35);
   }
 
+}
+
+async function syncPoiLayers(isWithinHanoiDistricts, wanted) {
+  const layers = {};
+  const needEdu = wanted.has("universities") || wanted.has("schools");
+  const needHealth = wanted.has("hospitals") || wanted.has("clinics");
+  const needRetail = wanted.has("convenience") || wanted.has("supermarkets");
+
+  if (needEdu) {
+    const els = [
+      ...(await queryOverpass(
+        `nwr["amenity"~"^(university|college)$"](${HANOI_BBOX});`,
+        "universities_colleges",
+      )),
+    ];
+    for (const [label, bbox] of [
+      ["north", HANOI_SCHOOLS_NORTH_BBOX],
+      ["south", HANOI_SCHOOLS_SOUTH_BBOX],
+    ]) {
+      els.push(...(await queryOverpass(`nwr["amenity"="school"](${bbox});`, `schools_${label}`)));
+      els.push(
+        ...(await queryOverpass(`nwr["amenity"="kindergarten"](${bbox});`, `kindergartens_${label}`)),
+      );
+    }
+    const { universities, schools } = buildEducationLayers(els, isWithinHanoiDistricts);
+    layers.universities = universities;
+    layers.schools = schools;
+  }
+
+  if (needHealth) {
+    const els = [];
+    for (const [label, bbox] of [
+      ["north", HANOI_SCHOOLS_NORTH_BBOX],
+      ["south", HANOI_SCHOOLS_SOUTH_BBOX],
+    ]) {
+      els.push(
+        ...(await queryOverpass(
+          `nwr["amenity"~"^(hospital|clinic|doctors|dentist|health_post)$"](${bbox});` +
+            `nwr["healthcare"~"^(hospital|clinic|doctor|dentist|laboratory|centre|health_post)$"](${bbox});`,
+          `health_${label}`,
+        )),
+      );
+    }
+    const { hospitals, clinics } = buildHealthLayers(els, isWithinHanoiDistricts);
+    layers.hospitals = hospitals;
+    layers.clinics = clinics;
+  }
+
+  if (needRetail) {
+    const els = [];
+    for (const [label, bbox] of [
+      ["north", HANOI_SCHOOLS_NORTH_BBOX],
+      ["south", HANOI_SCHOOLS_SOUTH_BBOX],
+    ]) {
+      els.push(
+        ...(await queryOverpass(
+          `nwr["shop"~"^(convenience|general|grocery|greengrocer|health_food|farm)$"](${bbox});`,
+          `shops_${label}`,
+        )),
+      );
+    }
+    els.push(
+      ...(await queryOverpass(`nwr["amenity"="marketplace"](${HANOI_BBOX});`, "marketplaces")),
+    );
+    els.push(
+      ...(await queryOverpass(
+        `nwr["shop"~"^(supermarket|mall|department_store)$"](${HANOI_BBOX});`,
+        "supermarkets_malls",
+      )),
+    );
+    const { convenience, supermarkets } = buildRetailLayers(els, isWithinHanoiDistricts);
+    layers.convenience = convenience;
+    layers.supermarkets = supermarkets;
+  }
+
+  if (wanted.has("parking")) {
+    const els = [];
+    for (const [label, bbox] of [
+      ["north", HANOI_SCHOOLS_NORTH_BBOX],
+      ["south", HANOI_SCHOOLS_SOUTH_BBOX],
+    ]) {
+      els.push(
+        ...(await queryOverpass(
+          `nwr["amenity"~"^(parking|motorcycle_parking)$"](${bbox});`,
+          `parking_${label}`,
+        )),
+      );
+    }
+    layers.parking = buildParkingLayer(els, isWithinHanoiDistricts);
+  }
+
+  await syncStableLayers(isWithinHanoiDistricts, layers, wanted);
+
+  for (const id of Object.keys(layers)) {
+    if (!wanted.has(id)) delete layers[id];
+  }
   return layers;
+}
+
+function parseArgs(argv) {
+  const args = { layers: [], dryRun: false, refreshDistricts: false };
+  for (const arg of argv) {
+    if (arg === "--dry-run") args.dryRun = true;
+    else if (arg === "--refresh-districts") args.refreshDistricts = true;
+    else if (arg.startsWith("--layers=")) {
+      args.layers = arg
+        .slice("--layers=".length)
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+  }
+  const unknown = args.layers.filter((id) => !POI_LAYER_IDS.includes(id));
+  if (unknown.length > 0) {
+    throw new Error(`Unknown layer id(s): ${unknown.join(", ")}. Valid: ${POI_LAYER_IDS.join(", ")}`);
+  }
+  return args;
+}
+
+function readJsonIfExists(filePath) {
+  try {
+    return JSON.parse(fs.readFileSync(filePath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/** Writes every file to `<file>.tmp` first and only then renames, so a crash never leaves half-written data. */
+function writeFilesAtomically(files) {
+  const tmpPaths = [];
+  try {
+    for (const { filePath, content } of files) {
+      const tmp = `${filePath}.tmp`;
+      fs.writeFileSync(tmp, content, "utf8");
+      tmpPaths.push([tmp, filePath]);
+    }
+  } catch (err) {
+    for (const [tmp] of tmpPaths) fs.rmSync(tmp, { force: true });
+    throw err;
+  }
+  for (const [tmp, filePath] of tmpPaths) fs.renameSync(tmp, filePath);
 }
 
 async function main() {
   const startedAt = Date.now();
+  const args = parseArgs(process.argv.slice(2));
+  const wanted = new Set(args.layers.length > 0 ? args.layers : POI_LAYER_IDS);
   fs.mkdirSync(PUBLIC_POIS_DIR, { recursive: true });
 
-  // 1. Fetch & write 12 Hanoi District polygons
-  const districtsCollection = await fetchHanoiDistricts();
   const districtsPath = path.join(PUBLIC_DATA_DIR, "hanoi-districts-12.json");
-  const districtsJson = JSON.stringify(districtsCollection);
-  fs.writeFileSync(districtsPath, districtsJson, "utf8");
-  console.info(
-    `[sync-hanoi-pois] Wrote ${path.relative(ROOT_DIR, districtsPath)} (${districtsCollection.features.length} districts, ${Buffer.byteLength(districtsJson, "utf8")} bytes)`,
-  );
+  const pendingFiles = [];
+  let districtsCollection;
+  if (args.refreshDistricts) {
+    districtsCollection = await fetchHanoiDistricts();
+    pendingFiles.push({ filePath: districtsPath, content: JSON.stringify(districtsCollection) });
+  } else {
+    districtsCollection = readJsonIfExists(districtsPath);
+    if (!Array.isArray(districtsCollection?.features) || districtsCollection.features.length !== 12) {
+      throw new Error("Existing hanoi-districts-12.json is missing/invalid; rerun with --refresh-districts.");
+    }
+  }
+  const isWithinHanoiDistricts = buildDistrictSpatialChecker(districtsCollection.features, 2000);
 
-  // Build spatial clip checker (inside 12 districts or within 2km buffer)
-  const isWithinHanoiDistricts = buildDistrictSpatialChecker(
-    districtsCollection.features,
-    2000,
-  );
+  const manifestPath = path.join(PUBLIC_POIS_DIR, "manifest.json");
+  const prevManifest = readJsonIfExists(manifestPath);
+  const previousCounts = {};
+  for (const [id, entry] of Object.entries(prevManifest?.layers || {})) {
+    previousCounts[id] = entry?.count ?? 0;
+  }
+  // Legacy layers feed the retention check of the layers that replaced them.
+  if (previousCounts.local_schools || previousCounts.international_schools) {
+    previousCounts.schools = Math.floor(
+      ((previousCounts.local_schools || 0) + (previousCounts.international_schools || 0)) * 0.7,
+    );
+    previousCounts.universities = Math.floor((previousCounts.local_schools || 0) * 0.05);
+  }
 
-  // 2. Fetch & write all 9 real Hanoi POI layers
-  const layers = await syncAllPois(isWithinHanoiDistricts);
+  const fresh = await syncPoiLayers(isWithinHanoiDistricts, wanted);
+
+  // Absolute guard: nothing is written when any layer is empty / truncated.
+  const verdict = validateSyncResult(fresh, previousCounts);
+  if (!verdict.ok) {
+    console.error("[sync-hanoi-pois] REFUSING to overwrite published data:");
+    for (const p of verdict.problems) console.error(`  - ${p}`);
+    process.exit(1);
+  }
+
+  // Hard disjointness: a university is never repeated in schools.
+  if (fresh.universities && fresh.schools) {
+    const uniIds = new Set(fresh.universities.map((i) => i.id));
+    const uniNames = new Set(fresh.universities.map((i) => normalizeVi(i.name)));
+    for (const s of fresh.schools) {
+      if (uniIds.has(s.id) || uniNames.has(normalizeVi(s.name))) {
+        throw new Error(`Overlap between universities and schools: ${s.name}`);
+      }
+    }
+  }
 
   const generatedAt = new Date().toISOString();
-  const version = generatedAt.slice(0, 10);
+  const version = `${generatedAt.slice(0, 10)}-${POI_DATASET_SCHEMA}`;
   const manifestLayers = {};
 
-  for (const [layerId, items] of Object.entries(layers)) {
-    if (!Array.isArray(items) || items.length === 0) {
-      throw new Error(`POI layer "${layerId}" returned 0 items — aborting sync.`);
+  for (const layerId of POI_LAYER_IDS) {
+    let items = fresh[layerId];
+    if (!items) {
+      // Unchanged layer: republish the existing items under the new dataset version.
+      const existing = readJsonIfExists(path.join(PUBLIC_POIS_DIR, `${layerId}.json`));
+      items = existing?.items;
+      if (!Array.isArray(items) || items.length === 0) {
+        throw new Error(`Layer "${layerId}" has no existing data and was not synced; run without --layers.`);
+      }
     }
-    const payload = {
-      layerId,
-      version,
-      generatedAt,
-      count: items.length,
-      items,
-    };
-    const filePath = path.join(PUBLIC_POIS_DIR, `${layerId}.json`);
-    const content = JSON.stringify(payload);
-    fs.writeFileSync(filePath, content, "utf8");
-    const bytes = Buffer.byteLength(content, "utf8");
+    const content = JSON.stringify({ layerId, version, generatedAt, count: items.length, items });
+    pendingFiles.push({ filePath: path.join(PUBLIC_POIS_DIR, `${layerId}.json`), content });
     manifestLayers[layerId] = {
       file: `/data/pois/${layerId}.json`,
       count: items.length,
-      bytes,
+      bytes: Buffer.byteLength(content, "utf8"),
     };
-    console.info(
-      `[sync-hanoi-pois] Wrote public/data/pois/${layerId}.json (${items.length} items, ${bytes} bytes)`,
-    );
   }
 
-  // Verify zero overlap between international_schools and local_schools
-  const intlIds = new Set(layers.international_schools.map((i) => i.id));
-  const intlNames = new Set(layers.international_schools.map((i) => normalizeVi(i.name)));
-  for (const local of layers.local_schools) {
-    if (intlIds.has(local.id) || intlNames.has(normalizeVi(local.name))) {
-      throw new Error(`Overlap detected between international_schools and local_schools: ${local.name}`);
-    }
-  }
-
-  // 3. Write manifest.json
   const manifest = {
     version,
     generatedAt,
@@ -1228,16 +899,28 @@ async function main() {
     districtsFile: "/data/hanoi-districts-12.json",
     layers: manifestLayers,
   };
-  const manifestPath = path.join(PUBLIC_POIS_DIR, "manifest.json");
-  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
+  pendingFiles.push({ filePath: manifestPath, content: JSON.stringify(manifest, null, 2) + "\n" });
 
-  const totalPois = Object.values(manifestLayers).reduce((sum, l) => sum + l.count, 0);
+  const summary = Object.entries(manifestLayers)
+    .map(([id, l]) => `${id}=${l.count}`)
+    .join(", ");
+  if (args.dryRun) {
+    console.info(`[sync-hanoi-pois] DRY RUN (nothing written). ${summary}`);
+    return;
+  }
+
+  writeFilesAtomically(pendingFiles);
+  for (const legacy of ["local_schools.json", "international_schools.json"]) {
+    fs.rmSync(path.join(PUBLIC_POIS_DIR, legacy), { force: true });
+  }
   console.info(
-    `[sync-hanoi-pois] Done in ${((Date.now() - startedAt) / 1000).toFixed(1)}s — 12 districts + ${totalPois} POIs across 9 layers.`,
+    `[sync-hanoi-pois] Done in ${((Date.now() - startedAt) / 1000).toFixed(1)}s - version ${version}: ${summary}`,
   );
 }
 
-main().catch((err) => {
-  console.error("[sync-hanoi-pois] FATAL:", err);
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((err) => {
+    console.error("[sync-hanoi-pois] FATAL (published data untouched):", err);
+    process.exit(1);
+  });
+}

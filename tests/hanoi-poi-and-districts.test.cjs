@@ -74,7 +74,7 @@ test("public/data/hanoi-districts-12.json contains exact 12 HANOI_DISTRICTS with
   }
 });
 
-test("public/data/pois/manifest.json and all 9 POI layers exist, are non-empty, valid, and cleanly partitioned", () => {
+test("public/data/pois/manifest.json and all 10 POI layers exist, are non-empty, valid, and cleanly partitioned", () => {
   const manifestPath = path.join(ROOT_DIR, "public", "data", "pois", "manifest.json");
   assert.equal(fs.existsSync(manifestPath), true, "manifest.json must exist");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
@@ -113,15 +113,15 @@ test("public/data/pois/manifest.json and all 9 POI layers exist, are non-empty, 
     byLayer[layerId] = payload.items;
   }
 
-  // Zero overlap between international_schools and local_schools (by ID and normalized name)
-  const intlIds = new Set(byLayer.international_schools.map((i) => i.id));
-  const intlNames = new Set(byLayer.international_schools.map((i) => normalizeVi(i.name)));
-  for (const local of byLayer.local_schools) {
-    assert.equal(intlIds.has(local.id), false, `Overlap ID between school layers: ${local.id}`);
+  // Zero overlap between universities and schools (by ID and normalized name)
+  const uniIds = new Set(byLayer.universities.map((i) => i.id));
+  const uniNames = new Set(byLayer.universities.map((i) => normalizeVi(i.name)));
+  for (const school of byLayer.schools) {
+    assert.equal(uniIds.has(school.id), false, `Overlap ID between education layers: ${school.id}`);
     assert.equal(
-      intlNames.has(normalizeVi(local.name)),
+      uniNames.has(normalizeVi(school.name)),
       false,
-      `Overlap name between school layers: ${local.name}`,
+      `Overlap name between education layers: ${school.name}`,
     );
   }
 
@@ -177,7 +177,7 @@ test("HANOI_POI_LAYERS colors do not collide with the 4 apartment node colors an
   const seenStrokeColors = new Set();
   const seenIconKeys = new Set();
 
-  assert.equal(HANOI_POI_LAYERS.length, 9);
+  assert.equal(HANOI_POI_LAYERS.length, 10);
   for (const layer of HANOI_POI_LAYERS) {
     const color = layer.strokeColor.toUpperCase();
     assert.equal(
