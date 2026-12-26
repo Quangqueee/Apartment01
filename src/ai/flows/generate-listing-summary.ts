@@ -2,6 +2,13 @@ import { createHash } from "crypto";
 import OpenAI from "openai";
 import { ROOM_TYPES, getApartmentCategoryMeta } from "@/lib/constants";
 import {
+  SEO_BATCH_CALL_TIMEOUT_MS,
+  SEO_BATCH_SERVER_BUDGET_MS,
+  formatSeoPauseMessage,
+  normalizeRetryAfterSec,
+  type SeoBatchPauseReason,
+} from "@/lib/seo-batch-guard";
+import {
   buildPublicLocationForSeo,
   cleanSeoTitle,
   dedupeApartmentHighlights,
@@ -16,6 +23,45 @@ const TPM_LIMIT = 12000;
 const SAFETY_MARGIN = 0.85;
 const EFFECTIVE_LIMIT = TPM_LIMIT * SAFETY_MARGIN; // 10,200 tokens / phút / key
 const WINDOW_MS = 60_000;
+const DEFAULT_SINGLE_DEADLINE_MS = 45_000;
+const MIN_REMAINING_CALL_MS = 1_500;
+
+export class AiProviderPausedError extends Error {
+  readonly reason: SeoBatchPauseReason;
+  readonly retryAfterSec: number;
+  readonly provider?: string;
+  readonly httpStatus: 429 | 503;
+
+  constructor(
+    reason: SeoBatchPauseReason,
+    retryAfterSec: number,
+    provider?: string,
+    customMessage?: string,
+  ) {
+    const normalizedWait = normalizeRetryAfterSec(
+      retryAfterSec,
+      reason === "timeout" ? 20 : 30,
+    );
+    super(customMessage || formatSeoPauseMessage(reason, normalizedWait));
+    this.name = "AiProviderPausedError";
+    this.reason = reason;
+    this.retryAfterSec = normalizedWait;
+    this.provider = provider;
+    this.httpStatus = reason === "timeout" ? 503 : 429;
+  }
+}
+
+export function isAiProviderPausedError(
+  error: unknown,
+): error is AiProviderPausedError {
+  return (
+    error instanceof AiProviderPausedError ||
+    (typeof error === "object" &&
+      error !== null &&
+      (error as { name?: unknown }).name === "AiProviderPausedError" &&
+      typeof (error as { reason?: unknown }).reason === "string")
+  );
+}
 
 interface TokenEntry {
   tokens: number;
@@ -27,6 +73,7 @@ interface GroqKeySlot {
   client: OpenAI;
   window: TokenEntry[];
   cooldownUntil: number;
+  cooldownReason?: "rate_limited" | "quota_exceeded";
 }
 
 let groqSlots: GroqKeySlot[] | null = null;
@@ -45,6 +92,8 @@ function getGroqSlots(): GroqKeySlot[] {
       client: new OpenAI({
         apiKey: apiKey.trim(),
         baseURL: "https://api.groq.com/openai/v1",
+        timeout: SEO_BATCH_CALL_TIMEOUT_MS,
+        maxRetries: 0,
       }),
       window: [],
       cooldownUntil: 0,
@@ -55,6 +104,7 @@ function getGroqSlots(): GroqKeySlot[] {
 
 let geminiClient: OpenAI | null | undefined;
 let geminiCooldownUntil = 0;
+let geminiCooldownReason: "rate_limited" | "quota_exceeded" | undefined;
 const GEMINI_BATCH_MODEL = "gemini-2.5-flash-lite";
 
 function getGeminiClient(): OpenAI | null {
@@ -64,6 +114,8 @@ function getGeminiClient(): OpenAI | null {
       ? new OpenAI({
           apiKey: key,
           baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/",
+          timeout: SEO_BATCH_CALL_TIMEOUT_MS,
+          maxRetries: 0,
         })
       : null;
   }
@@ -72,6 +124,16 @@ function getGeminiClient(): OpenAI | null {
 
 function isGeminiAvailable(): boolean {
   return Boolean(getGeminiClient()) && Date.now() >= geminiCooldownUntil;
+}
+
+function getGeminiCooldownPauseError(): AiProviderPausedError | null {
+  if (!getGeminiClient() || Date.now() >= geminiCooldownUntil) return null;
+  const waitSec = Math.ceil((geminiCooldownUntil - Date.now()) / 1000);
+  return new AiProviderPausedError(
+    geminiCooldownReason || "rate_limited",
+    waitSec,
+    "gemini",
+  );
 }
 
 type SeoModelConfig = {
@@ -138,7 +200,71 @@ function isRateLimitError(error: unknown): boolean {
 
 function isQuotaExceededError(error: unknown): boolean {
   const err = asProviderError(error);
-  return err.status === 402 || err.error?.code === "insufficient_quota";
+  const msg = providerErrorMessage(error).toLowerCase();
+  return (
+    err.status === 402 ||
+    err.error?.code === "insufficient_quota" ||
+    msg.includes("insufficient_quota") ||
+    msg.includes("quota exceeded") ||
+    msg.includes("resource_exhausted")
+  );
+}
+
+function isProviderTimeoutError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as { name?: unknown; code?: unknown; message?: unknown };
+  const name = String(err.name || "").toLowerCase();
+  const code = String(err.code || "").toLowerCase();
+  const msg = String(err.message || "").toLowerCase();
+  return (
+    name.includes("abort") ||
+    name.includes("timeout") ||
+    code === "etimedout" ||
+    code === "econnaborted" ||
+    code === "abort_err" ||
+    msg.includes("timed out") ||
+    msg.includes("timeout") ||
+    msg.includes("aborted")
+  );
+}
+
+function computeCallTimeoutMs(
+  deadlineMs: number | undefined,
+  perCallTimeoutMs: number,
+  provider?: string,
+  minRemainingMs = MIN_REMAINING_CALL_MS,
+): number {
+  if (!deadlineMs) return perCallTimeoutMs;
+  const remainingMs = deadlineMs - Date.now();
+  if (remainingMs < minRemainingMs) {
+    throw new AiProviderPausedError("timeout", 20, provider);
+  }
+  return Math.max(50, Math.min(perCallTimeoutMs, remainingMs));
+}
+
+async function runWithAbortTimeout<T>(
+  timeoutMs: number,
+  provider: string,
+  fn: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  if (typeof timer.unref === "function") timer.unref();
+
+  try {
+    return await fn(controller.signal);
+  } catch (error: unknown) {
+    if (timedOut || isProviderTimeoutError(error)) {
+      throw new AiProviderPausedError("timeout", 20, provider);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function isModelUnavailableError(error: unknown): boolean {
@@ -191,17 +317,35 @@ function parseRetryDelayMs(error: unknown, fallbackMs: number): number {
 
 async function acquireGroqSlot(
   estimatedTokens: number,
+  options?: {
+    deadlineMs?: number;
+    failFast?: boolean;
+    maxWaitMs?: number;
+  },
 ): Promise<{ slot: GroqKeySlot; entry: TokenEntry }> {
   const slots = getGroqSlots();
   if (slots.length === 0) {
     throw new Error("Hệ thống chưa cấu hình GROQ_API_KEY.");
   }
 
+  const deadlineMs = options?.deadlineMs ?? Date.now() + DEFAULT_SINGLE_DEADLINE_MS;
+  const failFast = options?.failFast === true;
+  const maxWaitMs = options?.maxWaitMs ?? (failFast ? 0 : 2_000);
+  const minRemainingMs = Math.min(
+    MIN_REMAINING_CALL_MS,
+    Math.max(20, Math.floor((deadlineMs - Date.now()) * 0.2)),
+  );
+
   while (true) {
     const now = Date.now();
+    if (now + minRemainingMs >= deadlineMs) {
+      throw new AiProviderPausedError("timeout", 20, "groq");
+    }
+
     let bestSlot: GroqKeySlot | null = null;
     let bestUsed = Infinity;
-    let shortestWaitMs = 15_000;
+    let shortestWaitMs = Infinity;
+    let shortestReason: "rate_limited" | "quota_exceeded" = "rate_limited";
 
     for (let offset = 0; offset < slots.length; offset++) {
       const idx = (rrCursor + offset) % slots.length;
@@ -223,6 +367,10 @@ async function acquireGroqSlot(
         const slotWait = Math.max(cooldownWait, windowWait, 200);
         if (slotWait < shortestWaitMs) {
           shortestWaitMs = slotWait;
+          shortestReason =
+            cooldownWait > 0 && slot.cooldownReason === "quota_exceeded"
+              ? "quota_exceeded"
+              : "rate_limited";
         }
       }
     }
@@ -234,7 +382,18 @@ async function acquireGroqSlot(
       return { slot: bestSlot, entry };
     }
 
-    const waitMs = Math.min(Math.max(shortestWaitMs, 200), 15_000);
+    const effectiveWaitMs = Number.isFinite(shortestWaitMs) ? shortestWaitMs : 15_000;
+    const remainingBudgetMs = deadlineMs - now - MIN_REMAINING_CALL_MS;
+    // Tuyệt đối không nằm ngủ giữ container khi chạm 429/quota hoặc sắp hết budget
+    if (failFast || effectiveWaitMs > maxWaitMs || effectiveWaitMs >= remainingBudgetMs) {
+      throw new AiProviderPausedError(
+        shortestReason,
+        Math.ceil(effectiveWaitMs / 1000),
+        "groq",
+      );
+    }
+
+    const waitMs = Math.min(Math.max(effectiveWaitMs, 100), maxWaitMs, remainingBudgetMs);
     await new Promise((resolve) => setTimeout(resolve, waitMs));
   }
 }
@@ -361,6 +520,21 @@ export type BatchSummaryItemInput = GenerateListingSummaryInput & { id: string }
 export interface BatchSummaryResult {
   results: Record<string, AiSummaryResponse>;
   errors: Record<string, string>;
+  paused?: boolean;
+  pauseReason?: SeoBatchPauseReason;
+  retryAfterSec?: number;
+  pauseMessage?: string;
+}
+
+export interface BatchSummaryOptions {
+  useCache?: boolean;
+  mode?: SeoLanguageMode;
+  /** Hard server-side budget in ms (default 50s — safely below Cloud Run 300s ceiling). */
+  budgetMs?: number;
+  /** Per-request upstream AI timeout in ms (default 20s, clamped to remaining budget). */
+  perCallTimeoutMs?: number;
+  /** Fail fast on 429/quota/timeout instead of sleeping in-process. Defaults to true for batch. */
+  failFast?: boolean;
 }
 
 function normalizeEnglishSummary(
@@ -735,31 +909,61 @@ async function callGeminiJson(
   systemPrompt: string,
   userPrompt: string,
   maxTokens: number,
+  callOpts?: { deadlineMs?: number; perCallTimeoutMs?: number; minRemainingMs?: number },
 ): Promise<RawSummaryPayload> {
   const client = getGeminiClient();
   if (!client) {
     throw new Error("GEMINI_API_KEY chưa được cấu hình.");
   }
 
+  const timeoutMs = computeCallTimeoutMs(
+    callOpts?.deadlineMs,
+    callOpts?.perCallTimeoutMs ?? SEO_BATCH_CALL_TIMEOUT_MS,
+    "gemini",
+    callOpts?.minRemainingMs,
+  );
+
   try {
-    const response = await client.chat.completions.create({
-      model: GEMINI_BATCH_MODEL,
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userPrompt },
-      ],
-      response_format: { type: "json_object" },
-      temperature: 0.5,
-      max_tokens: maxTokens,
-    });
+    const response = await runWithAbortTimeout(timeoutMs, "gemini", (signal) =>
+      client.chat.completions.create(
+        {
+          model: GEMINI_BATCH_MODEL,
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userPrompt },
+          ],
+          response_format: { type: "json_object" },
+          temperature: 0.5,
+          max_tokens: maxTokens,
+        },
+        { signal, timeout: timeoutMs },
+      ),
+    );
     const content = response.choices[0]?.message?.content || "{}";
     return JSON.parse(content) as RawSummaryPayload;
   } catch (error: unknown) {
+    if (isAiProviderPausedError(error)) {
+      throw error;
+    }
     const status = asProviderError(error).status;
+    if (isQuotaExceededError(error)) {
+      geminiCooldownUntil = Date.now() + 300_000;
+      geminiCooldownReason = "quota_exceeded";
+      throw new AiProviderPausedError("quota_exceeded", 60, "gemini");
+    }
+    if (status === 429) {
+      const delayMs = parseRetryDelayMs(error, 30_000);
+      geminiCooldownUntil = Date.now() + delayMs;
+      geminiCooldownReason = "rate_limited";
+      throw new AiProviderPausedError(
+        "rate_limited",
+        Math.ceil(delayMs / 1000),
+        "gemini",
+      );
+    }
     if (status === 401 || status === 403 || status === 404) {
       geminiCooldownUntil = Date.now() + 10 * 60_000;
-    } else if (status === 429) {
-      geminiCooldownUntil = Date.now() + parseRetryDelayMs(error, 30_000);
+      geminiCooldownReason = "rate_limited";
     }
     throw error;
   }
@@ -767,7 +971,12 @@ async function callGeminiJson(
 
 export async function generateListingSummary(
   input: GenerateListingSummaryInput,
-  options?: { useCache?: boolean },
+  options?: {
+    useCache?: boolean;
+    deadlineMs?: number;
+    perCallTimeoutMs?: number;
+    failFast?: boolean;
+  },
 ): Promise<AiSummaryResponse> {
   const mode: SeoLanguageMode = input.mode || "vi_only";
   const prepared = prepareListingInput(input, mode);
@@ -775,6 +984,12 @@ export async function generateListingSummary(
     const cached = getCachedSummary(prepared.fingerprint);
     if (cached) return cached;
   }
+
+  const deadlineMs = options?.deadlineMs ?? Date.now() + DEFAULT_SINGLE_DEADLINE_MS;
+  const perCallTimeoutMs = options?.perCallTimeoutMs ?? SEO_BATCH_CALL_TIMEOUT_MS;
+  const failFast = options?.failFast === true;
+  const minRemainingMs =
+    perCallTimeoutMs >= 10_000 ? MIN_REMAINING_CALL_MS : 20;
 
   const promptCfg = getPromptsForMode(mode, false);
   const userPrompt =
@@ -785,14 +1000,18 @@ export async function generateListingSummary(
         : `Chuyển thông tin căn hộ sau thành JSON chuẩn SEO:\n${prepared.itemBlock}`;
   const slots = getGroqSlots();
   let lastError: unknown;
+  let lastPauseError: AiProviderPausedError | null = null;
+  let geminiTried = false;
 
   // For bilingual "both", Gemini Flash Lite handles larger JSON output cleanly without OTPM truncation
   if (mode === "both" && isGeminiAvailable()) {
+    geminiTried = true;
     try {
       const parsed = await callGeminiJson(
         promptCfg.systemPrompt,
         userPrompt,
         promptCfg.singleGeminiMaxTokens,
+        { deadlineMs, perCallTimeoutMs, minRemainingMs },
       );
       const result = normalizeByMode(parsed, mode, prepared.safeLocation, {
         district: input.district,
@@ -804,41 +1023,81 @@ export async function generateListingSummary(
       }
     } catch (geminiErr) {
       lastError = geminiErr;
+      if (isAiProviderPausedError(geminiErr)) {
+        lastPauseError = geminiErr;
+      }
     }
+  } else if (mode === "both") {
+    lastPauseError = getGeminiCooldownPauseError();
   }
 
-  if (slots.length > 0) {
-    const MAX_RETRIES = Math.max(4, slots.length * 2);
+  if (slots.length > 0 && Date.now() + minRemainingMs < deadlineMs) {
+    const MAX_RETRIES = failFast
+      ? Math.max(0, slots.length - 1)
+      : Math.max(2, slots.length);
     const candidateModels =
       mode === "both"
         ? SEO_MODELS.filter((m) => m.id !== "qwen/qwen3.8-27b")
         : SEO_MODELS;
 
-    for (const model of candidateModels) {
+    modelLoop: for (const model of candidateModels) {
       let maxCompletionTokens =
         mode === "both"
           ? Math.max(model.maxCompletionTokens, promptCfg.singleGroqMaxTokens)
           : model.maxCompletionTokens;
 
       for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+        if (Date.now() + minRemainingMs >= deadlineMs) {
+          lastPauseError = new AiProviderPausedError("timeout", 20, "groq");
+          lastError = lastPauseError;
+          break modelLoop;
+        }
+
         const estimatedTokens =
           Math.ceil((promptCfg.systemPrompt.length + userPrompt.length) / 3) +
           Math.min(maxCompletionTokens, mode === "both" ? 1600 : 750);
-        const { slot, entry } = await acquireGroqSlot(estimatedTokens);
+
+        let slot: GroqKeySlot;
+        let entry: TokenEntry;
+        try {
+          const acquired = await acquireGroqSlot(estimatedTokens, {
+            deadlineMs,
+            failFast,
+          });
+          slot = acquired.slot;
+          entry = acquired.entry;
+        } catch (acquireErr) {
+          lastError = acquireErr;
+          if (isAiProviderPausedError(acquireErr)) {
+            lastPauseError = acquireErr;
+          }
+          break modelLoop;
+        }
 
         try {
-          const response = await slot.client.chat.completions.create({
-            model: model.id,
-            messages: [
-              { role: "system", content: promptCfg.systemPrompt },
-              { role: "user", content: userPrompt },
-            ],
-            response_format: { type: "json_object" },
-            temperature: 0.5,
-            top_p: 0.85,
-            max_completion_tokens: maxCompletionTokens,
-            reasoning_effort: model.reasoningEffort,
-          });
+          const timeoutMs = computeCallTimeoutMs(
+            deadlineMs,
+            perCallTimeoutMs,
+            "groq",
+            minRemainingMs,
+          );
+          const response = await runWithAbortTimeout(timeoutMs, "groq", (signal) =>
+            slot.client.chat.completions.create(
+              {
+                model: model.id,
+                messages: [
+                  { role: "system", content: promptCfg.systemPrompt },
+                  { role: "user", content: userPrompt },
+                ],
+                response_format: { type: "json_object" },
+                temperature: 0.5,
+                top_p: 0.85,
+                max_completion_tokens: maxCompletionTokens,
+                reasoning_effort: model.reasoningEffort,
+              },
+              { signal, timeout: timeoutMs },
+            ),
+          );
 
           if (response.usage?.total_tokens) {
             entry.tokens = response.usage.total_tokens;
@@ -861,6 +1120,11 @@ export async function generateListingSummary(
         } catch (error: unknown) {
           lastError = error;
           entry.tokens = 0;
+
+          if (isAiProviderPausedError(error)) {
+            lastPauseError = error;
+            break modelLoop;
+          }
 
           if (error instanceof SyntaxError) {
             console.warn(`⚠️ [Groq] JSON không hợp lệ từ ${model.id}. Thử model tiếp theo...`);
@@ -894,14 +1158,27 @@ export async function generateListingSummary(
           }
 
           if (isRateLimitError(error) || isQuotaExceededError(error)) {
-            const delayMs = isQuotaExceededError(error)
+            const quota = isQuotaExceededError(error);
+            const delayMs = quota
               ? 300_000
-              : parseRetryDelayMs(error, 15_000);
+              : parseRetryDelayMs(error, 30_000);
             slot.cooldownUntil = Date.now() + delayMs;
-            if (attempt < MAX_RETRIES) {
+            slot.cooldownReason = quota ? "quota_exceeded" : "rate_limited";
+            lastPauseError = new AiProviderPausedError(
+              quota ? "quota_exceeded" : "rate_limited",
+              Math.ceil(delayMs / 1000),
+              "groq",
+            );
+            lastError = lastPauseError;
+
+            const hasImmediateFallbackSlot = slots.some(
+              (s) => s.index !== slot.index && s.cooldownUntil <= Date.now(),
+            );
+            if (attempt < MAX_RETRIES && hasImmediateFallbackSlot) {
               continue;
             }
-            break;
+            // Không nằm ngủ chờ cooldown — thoát sang Gemini fallback hoặc trả tạm dừng ngay
+            break modelLoop;
           }
 
           if (isModelUnavailableError(error)) {
@@ -918,12 +1195,13 @@ export async function generateListingSummary(
   }
 
   // Fallback sang Gemini Flash Lite nếu Groq hết quota/lỗi hoặc chưa cấu hình GROQ_API_KEY
-  if (isGeminiAvailable()) {
+  if (!geminiTried && isGeminiAvailable() && Date.now() + minRemainingMs < deadlineMs) {
     try {
       const parsed = await callGeminiJson(
         promptCfg.systemPrompt,
         userPrompt,
         promptCfg.singleGeminiMaxTokens,
+        { deadlineMs, perCallTimeoutMs, minRemainingMs },
       );
       const result = normalizeByMode(parsed, mode, prepared.safeLocation, {
         district: input.district,
@@ -935,7 +1213,16 @@ export async function generateListingSummary(
       return result;
     } catch (geminiErr) {
       lastError = geminiErr;
+      if (isAiProviderPausedError(geminiErr)) {
+        lastPauseError = geminiErr;
+      }
     }
+  } else if (!geminiTried && !lastPauseError) {
+    lastPauseError = getGeminiCooldownPauseError();
+  }
+
+  if (lastPauseError) {
+    throw lastPauseError;
   }
 
   throw lastError instanceof Error
@@ -951,7 +1238,16 @@ const BATCH_PROMPT_SIZE = 3;
 async function generateMultiItemChunk(
   chunk: Array<{ item: BatchSummaryItemInput; prepared: PreparedListing }>,
   mode: SeoLanguageMode,
-): Promise<Record<string, AiSummaryResponse>> {
+  callOpts: {
+    deadlineMs: number;
+    perCallTimeoutMs: number;
+    failFast: boolean;
+    minRemainingMs: number;
+  },
+): Promise<{
+  items: Record<string, AiSummaryResponse>;
+  pauseError: AiProviderPausedError | null;
+}> {
   const promptCfg = getPromptsForMode(mode, true);
   const userPrompt = chunk
     .map(
@@ -961,52 +1257,103 @@ async function generateMultiItemChunk(
     .join("\n\n");
 
   let parsed: RawSummaryPayload | null = null;
+  let pauseError: AiProviderPausedError | null = null;
 
   // 1. Ưu tiên Gemini Flash Lite (nhanh, rẻ, output lớn) nếu có GEMINI_API_KEY
-  if (isGeminiAvailable()) {
+  if (isGeminiAvailable() && Date.now() + callOpts.minRemainingMs < callOpts.deadlineMs) {
     try {
       parsed = await callGeminiJson(
         promptCfg.systemPrompt,
         userPrompt,
         promptCfg.batchGeminiMaxTokens,
+        {
+          deadlineMs: callOpts.deadlineMs,
+          perCallTimeoutMs: callOpts.perCallTimeoutMs,
+          minRemainingMs: callOpts.minRemainingMs,
+        },
       );
-    } catch {
+    } catch (err) {
+      if (isAiProviderPausedError(err)) {
+        pauseError = err;
+      }
       parsed = null;
     }
+  } else {
+    pauseError = getGeminiCooldownPauseError();
   }
 
   // 2. Fallback sang Groq gpt-oss-120b (không gửi batch lên Qwen vì OTPM ~1000)
-  if (!parsed && getGroqSlots().length > 0) {
+  if (!parsed && getGroqSlots().length > 0 && Date.now() + callOpts.minRemainingMs < callOpts.deadlineMs) {
     const estimatedTokens =
       Math.ceil((promptCfg.systemPrompt.length + userPrompt.length) / 3) +
       (mode === "both" ? 2400 : 1800);
-    const { slot, entry } = await acquireGroqSlot(estimatedTokens);
+    let slot: GroqKeySlot | null = null;
+    let entry: TokenEntry | null = null;
     try {
-      const response = await slot.client.chat.completions.create({
-        model: "openai/gpt-oss-120b",
-        messages: [
-          { role: "system", content: promptCfg.systemPrompt },
-          { role: "user", content: userPrompt },
-        ],
-        response_format: { type: "json_object" },
-        temperature: 0.5,
-        top_p: 0.85,
-        max_completion_tokens: promptCfg.batchGroqMaxTokens,
-        reasoning_effort: "low",
+      const acquired = await acquireGroqSlot(estimatedTokens, {
+        deadlineMs: callOpts.deadlineMs,
+        failFast: callOpts.failFast,
       });
-      if (response.usage?.total_tokens) {
-        entry.tokens = response.usage.total_tokens;
+      slot = acquired.slot;
+      entry = acquired.entry;
+    } catch (acquireErr) {
+      if (isAiProviderPausedError(acquireErr)) {
+        pauseError = acquireErr;
       }
-      parsed = JSON.parse(response.choices[0]?.message?.content || "{}") as RawSummaryPayload;
-    } catch (error: unknown) {
-      entry.tokens = 0;
-      if (isRateLimitError(error) || isQuotaExceededError(error)) {
-        slot.cooldownUntil =
-          Date.now() +
-          (isQuotaExceededError(error) ? 300_000 : parseRetryDelayMs(error, 15_000));
-      }
-      parsed = null;
     }
+
+    if (slot && entry) {
+      try {
+        const timeoutMs = computeCallTimeoutMs(
+          callOpts.deadlineMs,
+          callOpts.perCallTimeoutMs,
+          "groq",
+          callOpts.minRemainingMs,
+        );
+        const response = await runWithAbortTimeout(timeoutMs, "groq", (signal) =>
+          slot.client.chat.completions.create(
+            {
+              model: "openai/gpt-oss-120b",
+              messages: [
+                { role: "system", content: promptCfg.systemPrompt },
+                { role: "user", content: userPrompt },
+              ],
+              response_format: { type: "json_object" },
+              temperature: 0.5,
+              top_p: 0.85,
+              max_completion_tokens: promptCfg.batchGroqMaxTokens,
+              reasoning_effort: "low",
+            },
+            { signal, timeout: timeoutMs },
+          ),
+        );
+        if (response.usage?.total_tokens) {
+          entry.tokens = response.usage.total_tokens;
+        }
+        parsed = JSON.parse(response.choices[0]?.message?.content || "{}") as RawSummaryPayload;
+        pauseError = null;
+      } catch (error: unknown) {
+        entry.tokens = 0;
+        if (isAiProviderPausedError(error)) {
+          pauseError = error;
+        } else if (isRateLimitError(error) || isQuotaExceededError(error)) {
+          const quota = isQuotaExceededError(error);
+          const delayMs = quota
+            ? 300_000
+            : parseRetryDelayMs(error, 30_000);
+          slot.cooldownUntil = Date.now() + delayMs;
+          slot.cooldownReason = quota ? "quota_exceeded" : "rate_limited";
+          pauseError = new AiProviderPausedError(
+            quota ? "quota_exceeded" : "rate_limited",
+            Math.ceil(delayMs / 1000),
+            "groq",
+          );
+        }
+        parsed = null;
+      }
+    }
+  } else if (!parsed && Date.now() + callOpts.minRemainingMs >= callOpts.deadlineMs) {
+    pauseError = new AiProviderPausedError("timeout", 20, "batch");
   }
 
   const out: Record<string, AiSummaryResponse> = {};
@@ -1037,15 +1384,29 @@ async function generateMultiItemChunk(
     out[id] = normalized;
   }
 
-  return out;
+  return { items: out, pauseError };
 }
 
 export async function generateListingSummariesBatch(
   items: BatchSummaryItemInput[],
-  options?: { useCache?: boolean; mode?: SeoLanguageMode },
+  options?: BatchSummaryOptions,
 ): Promise<BatchSummaryResult> {
   const useCache = options?.useCache !== false;
   const mode: SeoLanguageMode = options?.mode || items[0]?.mode || "vi_only";
+  const budgetMs =
+    typeof options?.budgetMs === "number" && options.budgetMs > 0
+      ? options.budgetMs
+      : SEO_BATCH_SERVER_BUDGET_MS;
+  const perCallTimeoutMs = Math.min(
+    typeof options?.perCallTimeoutMs === "number" && options.perCallTimeoutMs > 0
+      ? options.perCallTimeoutMs
+      : SEO_BATCH_CALL_TIMEOUT_MS,
+    budgetMs,
+  );
+  const failFast = options?.failFast !== false;
+  const deadlineMs = Date.now() + budgetMs;
+  const minRemainingMs = budgetMs >= 10_000 ? MIN_REMAINING_CALL_MS : 20;
+
   const results: Record<string, AiSummaryResponse> = {};
   const errors: Record<string, string> = {};
 
@@ -1106,6 +1467,13 @@ export async function generateListingSummariesBatch(
 
   const concurrency = Math.min(3, Math.max(1, getGroqSlots().length || (isGeminiAvailable() ? 2 : 1)));
 
+  let batchPauseError: AiProviderPausedError | null = null;
+  const recordPause = (err: AiProviderPausedError) => {
+    if (!batchPauseError) {
+      batchPauseError = err;
+    }
+  };
+
   const assignGroupResult = (group: (typeof uniqueEntries)[number], res: AiSummaryResponse) => {
     for (const targetId of group.ids) {
       results[targetId] = cloneSummary(res);
@@ -1119,16 +1487,32 @@ export async function generateListingSummariesBatch(
   };
 
   const processChunk = async (chunk: typeof uniqueEntries) => {
+    if (batchPauseError) {
+      for (const group of chunk) {
+        assignGroupError(group, batchPauseError.message);
+      }
+      return;
+    }
+    if (Date.now() + minRemainingMs >= deadlineMs) {
+      const timeoutErr = new AiProviderPausedError("timeout", 20, "batch");
+      recordPause(timeoutErr);
+      for (const group of chunk) {
+        assignGroupError(group, timeoutErr.message);
+      }
+      return;
+    }
+
     let missing = chunk;
     if (chunk.length >= 2) {
       try {
         const batchOut = await generateMultiItemChunk(
           chunk.map((g) => ({ item: g.representative, prepared: g.prepared })),
           mode,
+          { deadlineMs, perCallTimeoutMs, failFast, minRemainingMs },
         );
         const stillMissing: typeof uniqueEntries = [];
         for (const group of chunk) {
-          const res = batchOut[group.representative.id];
+          const res = batchOut.items[group.representative.id];
           if (res) {
             assignGroupResult(group, res);
           } else {
@@ -1136,7 +1520,23 @@ export async function generateListingSummariesBatch(
           }
         }
         missing = stillMissing;
-      } catch {
+
+        // Nếu nhà cung cấp đã báo 429/quota/timeout thì dừng ngay, KHÔNG rơi xuống gọi lẻ từng căn
+        if (batchOut.pauseError && missing.length > 0) {
+          recordPause(batchOut.pauseError);
+          for (const group of missing) {
+            assignGroupError(group, batchOut.pauseError.message);
+          }
+          return;
+        }
+      } catch (err) {
+        if (isAiProviderPausedError(err)) {
+          recordPause(err);
+          for (const group of chunk) {
+            assignGroupError(group, err.message);
+          }
+          return;
+        }
         missing = chunk;
       }
     }
@@ -1144,12 +1544,28 @@ export async function generateListingSummariesBatch(
     if (missing.length > 0) {
       await Promise.all(
         missing.map(async (group) => {
+          if (batchPauseError) {
+            assignGroupError(group, batchPauseError.message);
+            return;
+          }
+          if (Date.now() + minRemainingMs >= deadlineMs) {
+            const timeoutErr = new AiProviderPausedError("timeout", 20, "batch");
+            recordPause(timeoutErr);
+            assignGroupError(group, timeoutErr.message);
+            return;
+          }
           try {
             const res = await generateListingSummary(group.representative, {
               useCache,
+              deadlineMs,
+              perCallTimeoutMs,
+              failFast,
             });
             assignGroupResult(group, res);
           } catch (err) {
+            if (isAiProviderPausedError(err)) {
+              recordPause(err);
+            }
             assignGroupError(
               group,
               err instanceof Error ? err.message : "Không thể tạo nội dung AI.",
@@ -1169,5 +1585,17 @@ export async function generateListingSummariesBatch(
   });
   await Promise.all(workers);
 
-  return { results, errors };
+  const finalPause = batchPauseError as AiProviderPausedError | null;
+  return {
+    results,
+    errors,
+    ...(finalPause
+      ? {
+          paused: true,
+          pauseReason: finalPause.reason,
+          retryAfterSec: finalPause.retryAfterSec,
+          pauseMessage: finalPause.message,
+        }
+      : {}),
+  };
 }

@@ -100,13 +100,13 @@ function createMockNextServer() {
   };
 }
 
-test("1. apphosting.yaml sets minInstances: 0, maxInstances: 1, concurrency: 80, cpu: 1, memoryMiB: 512 and preserves env", () => {
+test("1. apphosting.yaml sets minInstances: 0, maxInstances: 1, concurrency: 80, cpu: 1, memoryMiB: 1024 and preserves env", () => {
   const yaml = fs.readFileSync(path.join(rootDir, "apphosting.yaml"), "utf8");
   assert.match(yaml, /runConfig:\s*\r?\n\s+minInstances:\s*0\b/);
   assert.match(yaml, /\bmaxInstances:\s*1\b/);
   assert.match(yaml, /\bconcurrency:\s*80\b/);
   assert.match(yaml, /\bcpu:\s*1\b/);
-  assert.match(yaml, /\bmemoryMiB:\s*512\b/);
+  assert.match(yaml, /\bmemoryMiB:\s*1024\b/);
   assert.match(yaml, /NEXT_PUBLIC_BASE_URL/);
   assert.match(yaml, /NEXT_PUBLIC_ADMIN_SECRET_PATH/);
   assert.match(yaml, /secret:\s*REVALIDATE_SECRET/);

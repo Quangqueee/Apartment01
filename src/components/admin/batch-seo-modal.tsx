@@ -21,6 +21,11 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { auth } from "@/firebase";
 import type { SeoLanguageMode } from "@/ai/flows/generate-listing-summary";
+import {
+  SEO_BATCH_CLIENT_FETCH_TIMEOUT_MS,
+  SEO_BATCH_MAX_CONSECUTIVE_FAILURES,
+  evaluateSeoBatchStep,
+} from "@/lib/seo-batch-guard";
 import { cn } from "@/lib/utils";
 
 interface BatchSeoModalProps {
@@ -52,6 +57,9 @@ interface SeoAuditResponse {
 
 interface SeoBatchResponse {
   ok?: boolean;
+  paused?: boolean;
+  pauseReason?: string;
+  retryAfterSec?: number;
   succeededIds?: string[];
   failedIds?: string[];
   errors?: Record<string, string>;
@@ -153,6 +161,12 @@ export function BatchSeoModal({
   }, []);
 
   useEffect(() => {
+    return () => {
+      stopRef.current = true;
+    };
+  }, []);
+
+  useEffect(() => {
     if (!open) return;
     stopRef.current = false;
     setFinished(false);
@@ -197,6 +211,8 @@ export function BatchSeoModal({
     let localProcessed = 0;
     let localSucceeded = 0;
     let localFailed = 0;
+    let consecutiveFailures = 0;
+    let autoStopMessage: string | null = null;
 
     try {
       const batchSize = mode === "both" ? 2 : 4;
@@ -219,11 +235,13 @@ export function BatchSeoModal({
           localProcessed += batchIds.length;
           setProcessed(localProcessed);
           setFailed(localFailed);
+          autoStopMessage = "Phiên đăng nhập hết hạn. Vui lòng đăng nhập lại.";
           toast({
             variant: "destructive",
             title: "Phiên đăng nhập hết hạn",
             description: "Vui lòng đăng nhập lại trước khi tiếp tục.",
           });
+          stopRef.current = true;
           setStopped(true);
           break;
         }
@@ -231,6 +249,15 @@ export function BatchSeoModal({
         let batchOk = false;
         let batchData: SeoBatchResponse = {};
         let batchStatus = 0;
+        let retryAfterHeader: string | null = null;
+        let abortedByClientTimeout = false;
+        let networkError = false;
+
+        const controller = new AbortController();
+        const fetchTimer = setTimeout(() => {
+          abortedByClientTimeout = true;
+          controller.abort();
+        }, SEO_BATCH_CLIENT_FETCH_TIMEOUT_MS);
 
         try {
           const res = await fetch("/api/admin/seo-batch", {
@@ -240,81 +267,109 @@ export function BatchSeoModal({
               "Content-Type": "application/json",
             },
             cache: "no-store",
+            signal: controller.signal,
             body: JSON.stringify({ ids: batchIds, mode }),
           });
           batchStatus = res.status;
+          retryAfterHeader = res.headers.get("retry-after");
           batchData = (await res.json().catch(() => ({}))) as SeoBatchResponse;
           batchOk = res.ok;
         } catch {
           batchOk = false;
+          networkError = !abortedByClientTimeout;
+        } finally {
+          clearTimeout(fetchTimer);
         }
 
-        if (!batchOk) {
-          localFailed += batchIds.length;
-          localProcessed += batchIds.length;
-          setProcessed(localProcessed);
-          setFailed(localFailed);
+        const summaryList = Array.isArray(batchData.resultsSummary)
+          ? batchData.resultsSummary
+          : [];
+        const batchSucceeded = Array.isArray(batchData.succeededIds)
+          ? batchData.succeededIds
+          : [];
+        const batchFailed = Array.isArray(batchData.failedIds)
+          ? batchData.failedIds
+          : [];
 
-          if (batchStatus === 401 || batchStatus === 403) {
-            toast({
-              variant: "destructive",
-              title: "Không có quyền hoặc phiên hết hạn",
-              description: batchData.error || "Vui lòng đăng nhập lại.",
+        if (summaryList.length > 0) {
+          const summaryById = new Map(summaryList.map((s) => [s.id, s]));
+          setItems((prevItems) => {
+            const nextItems = prevItems.map((item) => {
+              const s = summaryById.get(item.id);
+              if (!s) return item;
+              const hasVi = Boolean(s.hasSeoVi);
+              const hasEn = Boolean(s.hasSeoEn);
+              const hasLegacyRoot = Boolean(s.hasLegacyRoot);
+              return {
+                ...item,
+                hasLegacyRoot,
+                missingVi: !hasVi || hasLegacyRoot,
+                missingEn: !hasEn,
+                missingBoth: !hasVi && !hasEn,
+              };
             });
-            setStopped(true);
-            break;
-          }
-        } else {
-          const batchSucceeded = Array.isArray(batchData.succeededIds)
-            ? batchData.succeededIds
-            : [];
-          const batchFailed = Array.isArray(batchData.failedIds)
-            ? batchData.failedIds
-            : [];
-          const summaryList = Array.isArray(batchData.resultsSummary)
-            ? batchData.resultsSummary
-            : [];
 
-          localSucceeded += batchSucceeded.length;
-          localFailed += batchFailed.length;
-          localProcessed += batchIds.length;
+            let missingVi = 0;
+            let missingEn = 0;
+            let missingBoth = 0;
+            let legacy = 0;
+            for (const it of nextItems) {
+              if (it.missingVi) missingVi += 1;
+              if (it.missingEn) missingEn += 1;
+              if (it.missingBoth) missingBoth += 1;
+              if (it.hasLegacyRoot) legacy += 1;
+            }
+            setCounts({ missingVi, missingEn, missingBoth, legacy });
+            return nextItems;
+          });
+        }
 
-          if (summaryList.length > 0) {
-            const summaryById = new Map(summaryList.map((s) => [s.id, s]));
-            setItems((prevItems) => {
-              const nextItems = prevItems.map((item) => {
-                const s = summaryById.get(item.id);
-                if (!s) return item;
-                const hasVi = Boolean(s.hasSeoVi);
-                const hasEn = Boolean(s.hasSeoEn);
-                const hasLegacyRoot = Boolean(s.hasLegacyRoot);
-                return {
-                  ...item,
-                  hasLegacyRoot,
-                  missingVi: !hasVi || hasLegacyRoot,
-                  missingEn: !hasEn,
-                  missingBoth: !hasVi && !hasEn,
-                };
-              });
+        const stepSucceededCount = batchSucceeded.length;
+        const stepFailedCount =
+          batchSucceeded.length > 0 || batchFailed.length > 0
+            ? batchFailed.length
+            : batchOk
+              ? 0
+              : batchIds.length;
 
-              let missingVi = 0;
-              let missingEn = 0;
-              let missingBoth = 0;
-              let legacy = 0;
-              for (const it of nextItems) {
-                if (it.missingVi) missingVi += 1;
-                if (it.missingEn) missingEn += 1;
-                if (it.missingBoth) missingBoth += 1;
-                if (it.hasLegacyRoot) legacy += 1;
-              }
-              setCounts({ missingVi, missingEn, missingBoth, legacy });
-              return nextItems;
-            });
-          }
+        localSucceeded += stepSucceededCount;
+        localFailed += stepFailedCount;
+        localProcessed += batchIds.length;
+        setProcessed(localProcessed);
+        setSucceeded(localSucceeded);
+        setFailed(localFailed);
 
-          setProcessed(localProcessed);
-          setSucceeded(localSucceeded);
-          setFailed(localFailed);
+        const decision = evaluateSeoBatchStep({
+          httpStatus: batchStatus,
+          ok: batchOk,
+          abortedByClientTimeout,
+          networkError,
+          retryAfterHeader,
+          paused: Boolean(batchData.paused),
+          pauseReason: batchData.pauseReason ?? null,
+          retryAfterSec: batchData.retryAfterSec ?? null,
+          serverMessage: batchData.error ?? null,
+          succeededCount: stepSucceededCount,
+          failedCount: stepFailedCount,
+          consecutiveFailures,
+          maxConsecutiveFailures: SEO_BATCH_MAX_CONSECUTIVE_FAILURES,
+        });
+        consecutiveFailures = decision.nextConsecutiveFailures;
+
+        if (decision.shouldStop) {
+          autoStopMessage =
+            decision.message || "Đã tự động tạm dừng đợt chạy SEO AI.";
+          stopRef.current = true;
+          setStopped(true);
+          toast({
+            variant: "destructive",
+            title:
+              decision.stopReason === "auth"
+                ? "Không có quyền hoặc phiên hết hạn"
+                : "Đã tự động tạm dừng đợt chạy SEO AI",
+            description: autoStopMessage,
+          });
+          break;
         }
 
         if (i + batchSize < targetIds.length && !stopRef.current) {
@@ -343,16 +398,20 @@ export function BatchSeoModal({
 
       setFinished(true);
       setStatusLabel(
-        stopRef.current
-          ? "Đã dừng theo yêu cầu."
-          : "Hoàn tất lượt xử lý SEO AI.",
+        autoStopMessage
+          ? autoStopMessage
+          : stopRef.current
+            ? "Đã dừng theo yêu cầu."
+            : "Hoàn tất lượt xử lý SEO AI.",
       );
-      toast({
-        variant:
-          localFailed > 0 && localSucceeded === 0 ? "destructive" : "default",
-        title: stopRef.current ? "Đã dừng lô SEO AI" : "Hoàn tất tạo SEO AI",
-        description: `Thành công: ${localSucceeded} căn · Lỗi: ${localFailed} căn.`,
-      });
+      if (!autoStopMessage) {
+        toast({
+          variant:
+            localFailed > 0 && localSucceeded === 0 ? "destructive" : "default",
+          title: stopRef.current ? "Đã dừng lô SEO AI" : "Hoàn tất tạo SEO AI",
+          description: `Thành công: ${localSucceeded} căn · Lỗi: ${localFailed} căn.`,
+        });
+      }
     } catch (err) {
       toast({
         variant: "destructive",

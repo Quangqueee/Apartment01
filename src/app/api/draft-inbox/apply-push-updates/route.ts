@@ -3,9 +3,18 @@ import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import { z } from "zod";
 import {
   generateListingSummariesBatch,
+  isAiProviderPausedError,
   type BatchSummaryItemInput,
+  type BatchSummaryResult,
 } from "@/ai/flows/generate-listing-summary";
 import { adminDb } from "@/firebase/admin-init";
+import {
+  SEO_BATCH_CALL_TIMEOUT_MS,
+  formatSeoPauseMessage,
+  normalizeRetryAfterSec,
+  resolveSeoBatchBudgetMs,
+  type SeoBatchPauseReason,
+} from "@/lib/seo-batch-guard";
 import { todayVietnamIso } from "@/lib/apartment-availability";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
 import { toApartment } from "@/lib/apartment-doc-mapper";
@@ -385,11 +394,16 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // 2. Nếu chọn Tạo lại SEO VI & EN: gọi luồng AI song ngữ tiết kiệm có sẵn cho toàn lô nhỏ
+    // 2. Nếu chọn Tạo lại SEO VI & EN: gọi luồng AI song ngữ tiết kiệm có sẵn với chốt chặn chống treo (45–60s)
     const generatedSeoByDraftId = new Map<
       string,
       ReturnType<typeof sanitizeBilingualSeoForPublic>
     >();
+    let aiPauseInfo: {
+      reason: SeoBatchPauseReason;
+      retryAfterSec: number;
+      message: string;
+    } | null = null;
 
     if (actionMode === "update_seo_push" && readyTasks.length > 0) {
       const aiInputs: BatchSummaryItemInput[] = readyTasks.map((task) => {
@@ -423,10 +437,70 @@ export async function POST(request: NextRequest) {
         };
       });
 
-      const batchAi = await generateListingSummariesBatch(aiInputs, {
-        useCache: true,
-        mode: "both",
-      });
+      const budgetMs = resolveSeoBatchBudgetMs(process.env.SEO_BATCH_BUDGET_MS);
+      const timeoutSentinel = Symbol("push_seo_deadline");
+      let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+      let batchAi: BatchSummaryResult = { results: {}, errors: {} };
+
+      try {
+        const raced = await Promise.race([
+          generateListingSummariesBatch(aiInputs, {
+            useCache: true,
+            mode: "both",
+            budgetMs,
+            perCallTimeoutMs: Math.min(SEO_BATCH_CALL_TIMEOUT_MS, budgetMs),
+            failFast: true,
+          }),
+          new Promise<typeof timeoutSentinel>((resolve) => {
+            deadlineTimer = setTimeout(() => resolve(timeoutSentinel), budgetMs);
+            if (typeof deadlineTimer.unref === "function") deadlineTimer.unref();
+          }),
+        ]);
+        if (raced === timeoutSentinel) {
+          const retryAfterSec = 20;
+          aiPauseInfo = {
+            reason: "timeout",
+            retryAfterSec,
+            message: formatSeoPauseMessage("timeout", retryAfterSec),
+          };
+        } else {
+          batchAi = raced;
+          if (raced.paused) {
+            const reason: SeoBatchPauseReason =
+              raced.pauseReason || "rate_limited";
+            const retryAfterSec = normalizeRetryAfterSec(
+              raced.retryAfterSec,
+              reason === "timeout" ? 20 : 30,
+            );
+            aiPauseInfo = {
+              reason,
+              retryAfterSec,
+              message:
+                raced.pauseMessage ||
+                formatSeoPauseMessage(reason, retryAfterSec),
+            };
+          }
+        }
+      } catch (err) {
+        if (isAiProviderPausedError(err)) {
+          aiPauseInfo = {
+            reason: err.reason,
+            retryAfterSec: err.retryAfterSec,
+            message: err.message,
+          };
+        } else {
+          const errMsg =
+            err instanceof Error && err.message
+              ? err.message
+              : "Lỗi gọi AI tạo nội dung SEO song ngữ.";
+          batchAi = {
+            results: {},
+            errors: Object.fromEntries(aiInputs.map((i) => [i.id, errMsg])),
+          };
+        }
+      } finally {
+        if (deadlineTimer) clearTimeout(deadlineTimer);
+      }
 
       const survivingTasks: PreparedTask[] = [];
       for (const task of readyTasks) {
@@ -435,9 +509,10 @@ export async function POST(request: NextRequest) {
           failedItems.push({
             draftId: task.draftId,
             apartmentId: task.apartmentId,
-            code: "AI_GENERATION_FAILED",
+            code: aiPauseInfo ? "AI_PAUSED" : "AI_GENERATION_FAILED",
             reason:
               batchAi.errors[task.draftId] ||
+              aiPauseInfo?.message ||
               "Không tạo đủ nội dung SEO song ngữ VI + EN. Dữ liệu cũ được giữ nguyên an toàn.",
           });
           continue;
@@ -492,6 +567,29 @@ export async function POST(request: NextRequest) {
     }
 
     if (readyTasks.length === 0) {
+      if (aiPauseInfo) {
+        const status = aiPauseInfo.reason === "timeout" ? 503 : 429;
+        return NextResponse.json(
+          {
+            ok: false,
+            paused: true,
+            pauseReason: aiPauseInfo.reason,
+            retryAfterSec: aiPauseInfo.retryAfterSec,
+            error: aiPauseInfo.message,
+            updatedApartmentIds: [],
+            pushedApartmentIds: [],
+            resolvedDrafts: [],
+            failedItems,
+          },
+          {
+            status,
+            headers: {
+              ...NO_STORE_HEADERS,
+              "Retry-After": String(aiPauseInfo.retryAfterSec),
+            },
+          },
+        );
+      }
       return NextResponse.json(
         {
           ok: failedItems.length === 0,
@@ -500,7 +598,7 @@ export async function POST(request: NextRequest) {
           resolvedDrafts: [],
           failedItems,
         },
-        { status: failedItems.length > 0 ? 200 : 200, headers: NO_STORE_HEADERS },
+        { status: 200, headers: NO_STORE_HEADERS },
       );
     }
 
@@ -830,14 +928,29 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json(
       {
-        ok: true,
+        ok: !aiPauseInfo,
+        ...(aiPauseInfo
+          ? {
+              paused: true,
+              pauseReason: aiPauseInfo.reason,
+              retryAfterSec: aiPauseInfo.retryAfterSec,
+              error: aiPauseInfo.message,
+            }
+          : {}),
         actionMode,
         updatedApartmentIds,
         pushedApartmentIds,
         resolvedDrafts,
         failedItems,
       },
-      { headers: NO_STORE_HEADERS },
+      {
+        headers: aiPauseInfo
+          ? {
+              ...NO_STORE_HEADERS,
+              "Retry-After": String(aiPauseInfo.retryAfterSec),
+            }
+          : NO_STORE_HEADERS,
+      },
     );
   } catch (error) {
     if (error instanceof z.ZodError) {

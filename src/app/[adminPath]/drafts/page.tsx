@@ -65,6 +65,11 @@ import {
   DEFAULT_MINIMUM_LEASE,
 } from "@/lib/lease-terms-extractor";
 import { normalizePhoneListString } from "@/lib/phone-list";
+import {
+  SEO_BATCH_CLIENT_FETCH_TIMEOUT_MS,
+  SEO_BATCH_MAX_CONSECUTIVE_FAILURES,
+  evaluateSeoBatchStep,
+} from "@/lib/seo-batch-guard";
 import { sanitizeDisplayAddressFromExact } from "@/lib/seo-content-cleaner";
 import type {
   AiContent,
@@ -1133,6 +1138,8 @@ export default function AdminDraftInboxPage() {
     let succeededCount = 0;
     let pushedTotal = 0;
     let seoTotal = 0;
+    let consecutiveWaveFailures = 0;
+    let autoPauseMessage: string | null = null;
 
     try {
       const token = await user.getIdToken();
@@ -1155,34 +1162,88 @@ export default function AdminDraftInboxPage() {
 
         const pushIfAvailable =
           actionMode === "update_keep_seo" ? pushWhenKeepSeo : true;
-        const res = await fetch("/api/draft-inbox/apply-push-updates", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            actionMode,
-            pushIfAvailable,
-            allowOverwriteManualSeo: confirmOverwriteManualSeo,
-            items: wave.map((w) => ({
-              draftId: w.draftId,
-              apartmentId: w.apartmentId,
-              publicNumber: w.publicNumber,
-            })),
-          }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
+        const controller = new AbortController();
+        let abortedByClientTimeout = false;
+        let networkError = false;
+        const waveTimer = setTimeout(() => {
+          abortedByClientTimeout = true;
+          controller.abort();
+        }, SEO_BATCH_CLIENT_FETCH_TIMEOUT_MS);
+
+        let waveOk = false;
+        let waveStatus = 0;
+        let retryAfterHeader: string | null = null;
+        let data: Record<string, unknown> = {};
+
+        try {
+          const res = await fetch("/api/draft-inbox/apply-push-updates", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            signal: controller.signal,
+            body: JSON.stringify({
+              actionMode,
+              pushIfAvailable,
+              allowOverwriteManualSeo: confirmOverwriteManualSeo,
+              items: wave.map((w) => ({
+                draftId: w.draftId,
+                apartmentId: w.apartmentId,
+                publicNumber: w.publicNumber,
+              })),
+            }),
+          });
+          waveOk = res.ok;
+          waveStatus = res.status;
+          retryAfterHeader = res.headers.get("retry-after");
+          data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        } catch {
+          waveOk = false;
+          networkError = !abortedByClientTimeout;
+        } finally {
+          clearTimeout(waveTimer);
+        }
+
+        let waveSucceededCount = 0;
+        let waveFailedCount = 0;
+
+        if (!waveOk) {
           const msg =
-            data?.error || "Không thể áp dụng cập nhật Gợi ý Push ở lô này.";
-          for (const w of wave) {
-            failedAcc.push({
-              draftId: w.draftId,
-              apartmentId: w.apartmentId,
-              label: `${w.codeLabel} — ${w.title}`,
-              reason: msg,
-            });
+            (typeof data?.error === "string" && data.error) ||
+            (abortedByClientTimeout
+              ? "Lô xử lý quá thời gian chờ an toàn. Đã tự động dừng."
+              : "Không thể áp dụng cập nhật Gợi ý Push ở lô này.");
+          const failedList = Array.isArray(data.failedItems)
+            ? (data.failedItems as Array<{
+                draftId: string;
+                apartmentId: string;
+                reason: string;
+              }>)
+            : [];
+          if (failedList.length > 0) {
+            for (const f of failedList) {
+              const meta = targetByDraftId.get(f.draftId);
+              failedAcc.push({
+                draftId: f.draftId,
+                apartmentId: f.apartmentId,
+                label: meta
+                  ? `${meta.codeLabel} — ${meta.title}`
+                  : f.apartmentId,
+                reason: f.reason || msg,
+              });
+            }
+            waveFailedCount = failedList.length;
+          } else {
+            for (const w of wave) {
+              failedAcc.push({
+                draftId: w.draftId,
+                apartmentId: w.apartmentId,
+                label: `${w.codeLabel} — ${w.title}`,
+                reason: msg,
+              });
+            }
+            waveFailedCount = wave.length;
           }
           doneCount += wave.length;
         } else {
@@ -1192,15 +1253,30 @@ export default function AdminDraftInboxPage() {
             publicNumber: number | null;
             pushed: boolean;
             seoRegenerated: boolean;
-          }> = Array.isArray(data.resolvedDrafts) ? data.resolvedDrafts : [];
+          }> = Array.isArray(data.resolvedDrafts)
+            ? (data.resolvedDrafts as Array<{
+                draftId: string;
+                apartmentId: string;
+                publicNumber: number | null;
+                pushed: boolean;
+                seoRegenerated: boolean;
+              }>)
+            : [];
           const failedList: Array<{
             draftId: string;
             apartmentId: string;
             reason: string;
-          }> = Array.isArray(data.failedItems) ? data.failedItems : [];
+          }> = Array.isArray(data.failedItems)
+            ? (data.failedItems as Array<{
+                draftId: string;
+                apartmentId: string;
+                reason: string;
+              }>)
+            : [];
 
           for (const r of resolvedList) {
             succeededCount += 1;
+            waveSucceededCount += 1;
             if (r.pushed) {
               pushedTotal += 1;
               pushedAptIdsAcc.push(r.apartmentId);
@@ -1220,6 +1296,7 @@ export default function AdminDraftInboxPage() {
             });
           }
           for (const f of failedList) {
+            waveFailedCount += 1;
             const meta = targetByDraftId.get(f.draftId);
             failedAcc.push({
               draftId: f.draftId,
@@ -1245,6 +1322,37 @@ export default function AdminDraftInboxPage() {
               }
             : prev,
         );
+
+        const decision = evaluateSeoBatchStep({
+          httpStatus: waveStatus,
+          ok: waveOk,
+          abortedByClientTimeout,
+          networkError,
+          retryAfterHeader,
+          paused: Boolean(data.paused),
+          pauseReason:
+            typeof data.pauseReason === "string" ? data.pauseReason : null,
+          retryAfterSec:
+            typeof data.retryAfterSec === "number" ? data.retryAfterSec : null,
+          serverMessage: typeof data.error === "string" ? data.error : null,
+          succeededCount: waveSucceededCount,
+          failedCount: waveFailedCount,
+          consecutiveFailures: consecutiveWaveFailures,
+          maxConsecutiveFailures: SEO_BATCH_MAX_CONSECUTIVE_FAILURES,
+        });
+        consecutiveWaveFailures = decision.nextConsecutiveFailures;
+
+        if (decision.shouldStop) {
+          autoPauseMessage =
+            decision.message || "Đã tự động tạm dừng đợt xử lý Gợi ý Push.";
+          pushUpdateStopRef.current = true;
+          toast({
+            variant: "destructive",
+            title: "Đã tự động tạm dừng Gợi ý Push",
+            description: autoPauseMessage,
+          });
+          break;
+        }
       }
 
       if (pushedAptIdsAcc.length > 0) {
@@ -1277,9 +1385,11 @@ export default function AdminDraftInboxPage() {
               running: false,
               finished: true,
               stopped: pushUpdateStopRef.current,
-              currentLabel: pushUpdateStopRef.current
-                ? "Đã dừng theo yêu cầu"
-                : "Hoàn tất xử lý",
+              currentLabel: autoPauseMessage
+                ? autoPauseMessage
+                : pushUpdateStopRef.current
+                  ? "Đã dừng theo yêu cầu"
+                  : "Hoàn tất xử lý",
             }
           : prev,
       );

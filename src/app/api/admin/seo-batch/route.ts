@@ -4,7 +4,9 @@ import { z } from "zod";
 import { adminDb } from "@/firebase/admin-init";
 import {
   generateListingSummariesBatch,
+  isAiProviderPausedError,
   type BatchSummaryItemInput,
+  type BatchSummaryResult,
   type SeoLanguageMode,
 } from "@/ai/flows/generate-listing-summary";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
@@ -13,6 +15,13 @@ import {
   patchCachedApartments,
   type CachedApartmentPatchItem,
 } from "@/lib/apartment-snapshot";
+import {
+  SEO_BATCH_CALL_TIMEOUT_MS,
+  formatSeoPauseMessage,
+  normalizeRetryAfterSec,
+  resolveSeoBatchBudgetMs,
+  type SeoBatchPauseReason,
+} from "@/lib/seo-batch-guard";
 import {
   cleanSeoTitle,
   dedupeApartmentHighlights,
@@ -36,8 +45,88 @@ const seoBatchRequestSchema = z.object({
   mode: z.enum(["en_only", "vi_only", "both"]),
 });
 
-function noStoreJson(data: unknown, status = 200): NextResponse {
-  return NextResponse.json(data, { status, headers: NO_STORE_HEADERS });
+function noStoreJson(
+  data: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>,
+): NextResponse {
+  return NextResponse.json(data, {
+    status,
+    headers: extraHeaders
+      ? { ...NO_STORE_HEADERS, ...extraHeaders }
+      : NO_STORE_HEADERS,
+  });
+}
+
+async function runBatchAiWithDeadline(
+  aiInputs: BatchSummaryItemInput[],
+  mode: SeoLanguageMode,
+  budgetMs: number,
+): Promise<{
+  batchResult: BatchSummaryResult;
+  pauseInfo: {
+    reason: SeoBatchPauseReason;
+    retryAfterSec: number;
+    message: string;
+  } | null;
+}> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutSentinel = Symbol("seo_batch_deadline");
+
+  try {
+    const raced = await Promise.race([
+      generateListingSummariesBatch(aiInputs, {
+        useCache: true,
+        mode,
+        budgetMs,
+        perCallTimeoutMs: Math.min(SEO_BATCH_CALL_TIMEOUT_MS, budgetMs),
+        failFast: true,
+      }),
+      new Promise<typeof timeoutSentinel>((resolve) => {
+        timer = setTimeout(() => resolve(timeoutSentinel), budgetMs);
+        if (typeof timer.unref === "function") timer.unref();
+      }),
+    ]);
+
+    if (raced === timeoutSentinel) {
+      const retryAfterSec = 20;
+      const message = formatSeoPauseMessage("timeout", retryAfterSec);
+      return {
+        batchResult: { results: {}, errors: {} },
+        pauseInfo: { reason: "timeout", retryAfterSec, message },
+      };
+    }
+
+    if (raced.paused) {
+      const reason: SeoBatchPauseReason = raced.pauseReason || "rate_limited";
+      const retryAfterSec = normalizeRetryAfterSec(
+        raced.retryAfterSec,
+        reason === "timeout" ? 20 : 30,
+      );
+      const message =
+        raced.pauseMessage || formatSeoPauseMessage(reason, retryAfterSec);
+      return {
+        batchResult: raced,
+        pauseInfo: { reason, retryAfterSec, message },
+      };
+    }
+
+    return { batchResult: raced, pauseInfo: null };
+  } catch (err) {
+    if (isAiProviderPausedError(err)) {
+      return {
+        batchResult: { results: {}, errors: {} },
+        pauseInfo: {
+          reason: err.reason,
+          retryAfterSec: err.retryAfterSec,
+          message: err.message,
+        },
+      };
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -367,13 +456,19 @@ export async function POST(request: NextRequest) {
       });
     }
 
+    let pauseInfo: {
+      reason: SeoBatchPauseReason;
+      retryAfterSec: number;
+      message: string;
+    } | null = null;
+
     if (aiInputs.length > 0) {
-      let batchResult: Awaited<ReturnType<typeof generateListingSummariesBatch>>;
+      const budgetMs = resolveSeoBatchBudgetMs(process.env.SEO_BATCH_BUDGET_MS);
+      let batchResult: BatchSummaryResult;
       try {
-        batchResult = await generateListingSummariesBatch(aiInputs, {
-          useCache: true,
-          mode,
-        });
+        const aiRun = await runBatchAiWithDeadline(aiInputs, mode, budgetMs);
+        batchResult = aiRun.batchResult;
+        pauseInfo = aiRun.pauseInfo;
       } catch (err) {
         const msg =
           err instanceof Error && err.message
@@ -393,7 +488,9 @@ export async function POST(request: NextRequest) {
           if (!ai) {
             failedIds.push(unit.id);
             errors[unit.id] =
-              batchResult.errors[unit.id] || "AI không trả về nội dung hợp lệ.";
+              batchResult.errors[unit.id] ||
+              pauseInfo?.message ||
+              "AI không trả về nội dung hợp lệ.";
             continue;
           }
 
@@ -683,6 +780,27 @@ export async function POST(request: NextRequest) {
         scope: "public_listing",
         ramPatched: true,
       });
+    }
+
+    if (pauseInfo) {
+      const status = pauseInfo.reason === "timeout" ? 503 : 429;
+      return noStoreJson(
+        {
+          ok: false,
+          paused: true,
+          pauseReason: pauseInfo.reason,
+          retryAfterSec: pauseInfo.retryAfterSec,
+          error: pauseInfo.message,
+          mode,
+          succeededIds,
+          failedIds,
+          errors,
+          resultsSummary,
+          countsDelta,
+        },
+        status,
+        { "Retry-After": String(pauseInfo.retryAfterSec) },
+      );
     }
 
     return noStoreJson({
