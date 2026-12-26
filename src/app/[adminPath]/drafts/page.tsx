@@ -35,6 +35,7 @@ import {
   Zap,
 } from "lucide-react";
 import { useAuth } from "@/context/auth-context";
+import { useDebounce } from "@/hooks/use-debounce";
 import { useToast } from "@/hooks/use-toast";
 import { auth } from "@/firebase";
 import {
@@ -76,9 +77,14 @@ import {
   removeAdminBroadCacheItem,
 } from "@/lib/admin-apartments-client";
 import {
-  readDraftInboxClientCache,
-  recomputeDraftInboxStats,
-  writeDraftInboxClientCache,
+  buildDraftInboxQueryKey,
+  clearDraftInboxClientCache,
+  patchDraftInboxClientCacheItem,
+  readCachedDraftDetail,
+  readDraftInboxQueryCache,
+  removeDraftInboxClientCacheItems,
+  writeCachedDraftDetail,
+  writeDraftInboxQueryCache,
   writePendingDraftQueue,
 } from "@/lib/draft-inbox-client-cache";
 import {
@@ -116,30 +122,23 @@ import type { DuplicateMatchItem } from "@/lib/apartment-duplicate";
 import { ADMIN_PATH, HANOI_DISTRICTS, ROOM_TYPES } from "@/lib/constants";
 import {
   formatBytesReadable,
+  isDraftQuickApprovable,
+  isFullDraftInboxItem,
+  normalizeDraftPhoneDigitsSet,
   type DraftBatchSummary,
+  type DraftCleanPushCandidate,
+  type DraftCleanPushSummary,
   type DraftFeedbackDecision,
   type DraftInboxCounts,
   type DraftInboxItem,
   type DraftInboxStatus,
+  type DraftStatusTabFilter,
 } from "@/lib/draft-inbox";
 import { getPublicListingCode } from "@/lib/source-code";
 import { copyTextNow } from "@/lib/web-share";
-import { cn, normalizeSearchText, tokenizeSearchKeywords } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 
-function normalizePhoneDigitsSet(raw?: string): string {
-  if (!raw) return "";
-  const list = raw
-    .split(/[,;\n/|]+/)
-    .map((part) => {
-      let d = part.replace(/\D/g, "");
-      if (d.startsWith("84") && d.length >= 10 && d.length <= 12) {
-        d = `0${d.slice(2)}`;
-      }
-      return d;
-    })
-    .filter((d) => d.length >= 8);
-  return Array.from(new Set(list)).sort().join(",");
-}
+const normalizePhoneDigitsSet = normalizeDraftPhoneDigitsSet;
 
 const ROOM_TYPE_LABELS = new Map<string, string>(
   ROOM_TYPES.map((item) => [item.value, item.label]),
@@ -166,18 +165,6 @@ function formatDateTimeVi(iso?: string): string {
     month: "2-digit",
     year: "numeric",
   });
-}
-
-function extractItemIsoDate(item: DraftInboxItem): string {
-  // Ưu tiên ngày đăng trên app TP Source ("10:51 05/12/2026"), fallback ngày kéo về
-  const m = /(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(item.sourcePostedAt || "");
-  if (m) {
-    return `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
-  }
-  if (item.createdAt && item.createdAt.length >= 10) {
-    return item.createdAt.slice(0, 10);
-  }
-  return "";
 }
 
 function StatusBadge({ status }: { status: DraftInboxStatus }) {
@@ -233,26 +220,7 @@ const VALID_QUICK_CATEGORIES = new Set<ApartmentCategory>([
   "office",
 ]);
 
-function isQuickApprovable(item: DraftInboxItem): boolean {
-  const a = item.apartment;
-  const hasTitleOrAddr = Boolean((a.title || a.address || "").trim());
-  const hasSourceCode = Boolean((a.sourceCode || "").trim());
-  const hasDistrict = Boolean((a.district || "").trim());
-  const hasAddress = Boolean((a.address || "").trim());
-  const hasImages =
-    Array.isArray(a.imageUrls) &&
-    a.imageUrls.some((u) => String(u || "").trim().length > 0);
-  return (
-    item.reviewStatus === "pending" &&
-    item.entryType !== "push_suggestion" &&
-    (!Array.isArray(item.duplicateWarnings) || item.duplicateWarnings.length === 0) &&
-    hasTitleOrAddr &&
-    hasSourceCode &&
-    hasDistrict &&
-    hasAddress &&
-    hasImages
-  );
-}
+const isQuickApprovable = isDraftQuickApprovable;
 
 type QuickApproveSkipInfo = {
   reason: string;
@@ -318,16 +286,29 @@ export default function AdminDraftInboxPage() {
   const [cleaningOrphans, setCleaningOrphans] = useState(false);
 
   const [fetching, setFetching] = useState(true);
-  const [statusFilter, setStatusFilter] = useState<
-    "all" | "push_suggestions" | DraftInboxStatus
-  >("pending");
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<DraftStatusTabFilter>("pending");
   const [districtFilter, setDistrictFilter] = useState<string>("all");
   const [batchFilter, setBatchFilter] = useState<string>("all");
   const [onlyDuplicates, setOnlyDuplicates] = useState(false);
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
-  const [visibleCount, setVisibleCount] = useState(DRAFT_PAGE_SIZE);
+  const debouncedSearchTerm = useDebounce(searchTerm, 220);
+  const [totalFiltered, setTotalFiltered] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [filteredIds, setFilteredIds] = useState<string[]>([]);
+  const [quickApprovableIds, setQuickApprovableIds] = useState<string[]>([]);
+  const [serverCleanPushSummary, setServerCleanPushSummary] =
+    useState<DraftCleanPushSummary>({
+      cleanMatches: [],
+      skippedCount: 0,
+      partialImageCount: 0,
+    });
+  const [hydratingDetailId, setHydratingDetailId] = useState<string | null>(null);
+  const [hydratingBatchQuick, setHydratingBatchQuick] = useState(false);
+  const fullDetailsMapRef = useRef<Map<string, DraftInboxItem>>(new Map());
+  const loadSeqRef = useRef(0);
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -380,76 +361,414 @@ export default function AdminDraftInboxPage() {
   const isAdmin =
     userData?.role === "admin" || userData?.role === "director";
 
-  const applyItemsAndSyncCache = useCallback((nextItems: DraftInboxItem[]) => {
-    const computed = recomputeDraftInboxStats(nextItems);
-    setItems(nextItems);
-    setCounts(computed.counts);
-    setBatches(computed.batches);
-    setTotalUploadedBytes(computed.totalUploadedBytes);
-    writeDraftInboxClientCache(nextItems, computed);
-  }, []);
+  const activeQueryFilter = useMemo(
+    () => ({
+      status: statusFilter,
+      district: districtFilter,
+      batchId: batchFilter,
+      onlyDuplicates,
+      dateFrom,
+      dateTo,
+      q: debouncedSearchTerm,
+    }),
+    [
+      statusFilter,
+      districtFilter,
+      batchFilter,
+      onlyDuplicates,
+      dateFrom,
+      dateTo,
+      debouncedSearchTerm,
+    ],
+  );
+
+  const activeQueryKey = useMemo(
+    () => buildDraftInboxQueryKey(activeQueryFilter),
+    [activeQueryFilter],
+  );
+
+  const hydrateFullDraftItem = useCallback(
+    async (itemOrId: DraftInboxItem | string): Promise<DraftInboxItem | null> => {
+      const id = typeof itemOrId === "string" ? itemOrId : itemOrId.id;
+      if (!id) return null;
+      if (typeof itemOrId !== "string" && isFullDraftInboxItem(itemOrId)) {
+        fullDetailsMapRef.current.set(id, itemOrId);
+        return itemOrId;
+      }
+      const memHit = fullDetailsMapRef.current.get(id);
+      if (memHit && isFullDraftInboxItem(memHit)) return memHit;
+      const sessionHit = readCachedDraftDetail(id);
+      if (sessionHit && isFullDraftInboxItem(sessionHit)) {
+        fullDetailsMapRef.current.set(id, sessionHit);
+        return sessionHit;
+      }
+      if (!user) return typeof itemOrId === "string" ? null : itemOrId;
+      const token = await user.getIdToken();
+      const res = await fetch(`/api/draft-inbox/${encodeURIComponent(id)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return typeof itemOrId === "string" ? null : itemOrId;
+      const data = await res.json().catch(() => ({}));
+      const full = data?.item as DraftInboxItem | undefined;
+      if (full && isFullDraftInboxItem(full)) {
+        fullDetailsMapRef.current.set(id, full);
+        writeCachedDraftDetail(full);
+        return full;
+      }
+      return typeof itemOrId === "string" ? null : itemOrId;
+    },
+    [user],
+  );
+
+  const hydrateFullDraftItemsBatch = useCallback(
+    async (ids: string[]): Promise<DraftInboxItem[]> => {
+      const cleanIds = Array.from(new Set(ids.filter(Boolean)));
+      if (cleanIds.length === 0 || !user) return [];
+      const missingIds: string[] = [];
+      for (const id of cleanIds) {
+        const memHit = fullDetailsMapRef.current.get(id);
+        if (memHit && isFullDraftInboxItem(memHit)) continue;
+        const sessionHit = readCachedDraftDetail(id);
+        if (sessionHit && isFullDraftInboxItem(sessionHit)) {
+          fullDetailsMapRef.current.set(id, sessionHit);
+          continue;
+        }
+        missingIds.push(id);
+      }
+      if (missingIds.length > 0) {
+        const token = await user.getIdToken();
+        for (let i = 0; i < missingIds.length; i += 50) {
+          const chunk = missingIds.slice(i, i + 50);
+          const res = await fetch(
+            `/api/draft-inbox?ids=${encodeURIComponent(chunk.join(","))}`,
+            { headers: { Authorization: `Bearer ${token}` } },
+          );
+          if (res.ok) {
+            const data = await res.json().catch(() => ({}));
+            const fetched: DraftInboxItem[] = Array.isArray(data?.items)
+              ? data.items
+              : [];
+            for (const f of fetched) {
+              if (f?.id) fullDetailsMapRef.current.set(f.id, f);
+            }
+          }
+        }
+      }
+      return cleanIds
+        .map(
+          (id) =>
+            fullDetailsMapRef.current.get(id) ||
+            items.find((it) => it.id === id) ||
+            null,
+        )
+        .filter((it): it is DraftInboxItem => Boolean(it));
+    },
+    [user, items],
+  );
+
+  const openPreviewModal = useCallback(
+    (item: DraftInboxItem, initialCover?: string | null) => {
+      const existingFull = fullDetailsMapRef.current.get(item.id);
+      const seed = existingFull || item;
+      setPreviewItem(seed);
+      setActivePhoto(initialCover ?? seed.apartment.imageUrls?.[0] ?? null);
+      if (!isFullDraftInboxItem(seed)) {
+        setHydratingDetailId(item.id);
+        void hydrateFullDraftItem(seed)
+          .then((full) => {
+            if (!full) return;
+            setPreviewItem((cur) => (cur?.id === item.id ? full : cur));
+            setActivePhoto((cur) => cur || full.apartment.imageUrls?.[0] || null);
+          })
+          .finally(() => {
+            setHydratingDetailId((cur) => (cur === item.id ? null : cur));
+          });
+      }
+    },
+    [hydrateFullDraftItem],
+  );
+
+  const openCompareModal = useCallback(
+    (item: DraftInboxItem, initialMatchId: string) => {
+      const existingFull = fullDetailsMapRef.current.get(item.id);
+      const seed = existingFull || item;
+      setCompareTarget({ draftItem: seed, initialMatchId });
+      if (!isFullDraftInboxItem(seed)) {
+        void hydrateFullDraftItem(seed).then((full) => {
+          if (!full) return;
+          setCompareTarget((cur) =>
+            cur?.draftItem.id === item.id ? { ...cur, draftItem: full } : cur,
+          );
+        });
+      }
+    },
+    [hydrateFullDraftItem],
+  );
+
+  const applyLocalDraftPatches = useCallback(
+    (patchesById: Map<string, Partial<DraftInboxItem>>) => {
+      if (patchesById.size === 0) return;
+      patchesById.forEach((patch, id) => {
+        patchDraftInboxClientCacheItem(id, patch);
+        const mem = fullDetailsMapRef.current.get(id);
+        if (mem) fullDetailsMapRef.current.set(id, { ...mem, ...patch });
+      });
+
+      const cachedAfter = readDraftInboxQueryCache(activeQueryKey);
+      if (cachedAfter) {
+        setCounts(cachedAfter.counts);
+      }
+
+      const removedFromActiveTab = new Set<string>();
+      setItems((prev) => {
+        const out: DraftInboxItem[] = [];
+        for (const it of prev) {
+          const patch = patchesById.get(it.id);
+          if (!patch) {
+            out.push(it);
+            continue;
+          }
+          const merged = { ...it, ...patch };
+          const isPush = merged.entryType === "push_suggestion";
+          const belongs =
+            statusFilter === "all" ||
+            (statusFilter === "push_suggestions" &&
+              merged.reviewStatus === "pending" &&
+              isPush) ||
+            (statusFilter === "pending" &&
+              merged.reviewStatus === "pending" &&
+              !isPush) ||
+            merged.reviewStatus === statusFilter;
+          if (belongs) out.push(merged);
+          else removedFromActiveTab.add(it.id);
+        }
+        return out;
+      });
+
+      patchesById.forEach((patch, id) => {
+        if (patch.reviewStatus && statusFilter !== "all" && patch.reviewStatus !== statusFilter) {
+          removedFromActiveTab.add(id);
+        }
+      });
+
+      if (removedFromActiveTab.size > 0) {
+        setFilteredIds((prev) => {
+          const next = prev.filter((id) => !removedFromActiveTab.has(id));
+          setTotalFiltered(next.length);
+          return next;
+        });
+        setQuickApprovableIds((prev) =>
+          prev.filter((id) => !removedFromActiveTab.has(id)),
+        );
+        setServerCleanPushSummary((prev) => ({
+          ...prev,
+          cleanMatches: prev.cleanMatches.filter(
+            (m) => !removedFromActiveTab.has(m.draftId),
+          ),
+        }));
+      }
+    },
+    [activeQueryKey, statusFilter],
+  );
+
+  const applyLocalDraftRemovals = useCallback(
+    (removedIds: string[]) => {
+      if (removedIds.length === 0) return;
+      const rmSet = new Set(removedIds);
+      removeDraftInboxClientCacheItems(rmSet);
+      removedIds.forEach((id) => fullDetailsMapRef.current.delete(id));
+      const cachedAfter = readDraftInboxQueryCache(activeQueryKey);
+      if (cachedAfter) {
+        setCounts(cachedAfter.counts);
+      }
+      setItems((prev) => prev.filter((it) => !rmSet.has(it.id)));
+      setFilteredIds((prev) => {
+        const next = prev.filter((id) => !rmSet.has(id));
+        setTotalFiltered(next.length);
+        return next;
+      });
+      setQuickApprovableIds((prev) => prev.filter((id) => !rmSet.has(id)));
+      setServerCleanPushSummary((prev) => ({
+        ...prev,
+        cleanMatches: prev.cleanMatches.filter((m) => !rmSet.has(m.draftId)),
+      }));
+    },
+    [activeQueryKey],
+  );
 
   const loadDrafts = useCallback(
-    async (options?: { forceFresh?: boolean; bypassClientCache?: boolean }) => {
+    async (options?: {
+      forceFresh?: boolean;
+      bypassClientCache?: boolean;
+      appendOffset?: number;
+      appendLimit?: number;
+    }) => {
       if (!user || !isAdmin) {
         setFetching(false);
         return;
       }
       const forceFresh = Boolean(options?.forceFresh);
-      const bypassClientCache = forceFresh || Boolean(options?.bypassClientCache);
+      const isAppend = typeof options?.appendOffset === "number" && options.appendOffset > 0;
+      const bypassClientCache =
+        forceFresh || isAppend || Boolean(options?.bypassClientCache);
+
+      if (forceFresh) {
+        clearDraftInboxClientCache();
+        fullDetailsMapRef.current.clear();
+      }
 
       if (!bypassClientCache) {
-        const cached = readDraftInboxClientCache();
+        const cached = readDraftInboxQueryCache(activeQueryKey);
         if (cached) {
-          setItems(cached.items);
+          setItems(cached.page.items);
           setCounts(cached.counts);
           setBatches(cached.batches);
           setTotalUploadedBytes(cached.totalUploadedBytes);
+          setTotalFiltered(cached.page.totalFiltered);
+          setHasMore(cached.page.hasMore);
+          setFilteredIds(cached.page.filteredIds);
+          setQuickApprovableIds(cached.page.quickApprovableIds);
+          setServerCleanPushSummary(cached.page.cleanPushSummary);
+          if (cached.pendingQueueIds.length > 0) {
+            writePendingDraftQueue(cached.pendingQueueIds);
+          }
           setFetching(false);
           return;
         }
       }
 
-      setFetching(true);
+      const seq = ++loadSeqRef.current;
+      if (isAppend) setLoadingMore(true);
+      else setFetching(true);
+
       try {
         const token = await user.getIdToken();
-        const qs = forceFresh
-          ? "?status=all&limit=2000&fresh=1"
-          : "?status=all&limit=2000";
-        const res = await fetch(`/api/draft-inbox${qs}`, {
+        const offset = isAppend ? options!.appendOffset! : 0;
+        const limit = options?.appendLimit ?? DRAFT_PAGE_SIZE;
+        const params = new URLSearchParams({
+          status: activeQueryFilter.status,
+          limit: String(limit),
+          offset: String(offset),
+          lite: "1",
+        });
+        if (activeQueryFilter.district !== "all") {
+          params.set("district", activeQueryFilter.district);
+        }
+        if (activeQueryFilter.batchId !== "all") {
+          params.set("batchId", activeQueryFilter.batchId);
+        }
+        if (activeQueryFilter.onlyDuplicates) {
+          params.set("onlyDuplicates", "1");
+        }
+        if (activeQueryFilter.dateFrom) {
+          params.set("dateFrom", activeQueryFilter.dateFrom);
+        }
+        if (activeQueryFilter.dateTo) {
+          params.set("dateTo", activeQueryFilter.dateTo);
+        }
+        if (activeQueryFilter.q.trim()) {
+          params.set("q", activeQueryFilter.q.trim());
+        }
+        if (forceFresh) {
+          params.set("fresh", "1");
+        }
+
+        const res = await fetch(`/api/draft-inbox?${params.toString()}`, {
           headers: { Authorization: `Bearer ${token}` },
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Không thể tải hộp thư nháp.");
-        const nextItems: DraftInboxItem[] = Array.isArray(data.items)
+        if (seq !== loadSeqRef.current) return;
+
+        const nextPageItems: DraftInboxItem[] = Array.isArray(data.items)
           ? data.items
           : [];
-        const stats = data.counts
-          ? {
-              counts: data.counts as DraftInboxCounts,
-              batches: Array.isArray(data.batches)
-                ? (data.batches as DraftBatchSummary[])
-                : [],
-              totalUploadedBytes: Number(data.totalUploadedBytes) || 0,
+        const nextCounts: DraftInboxCounts = data.counts || {
+          pending: 0,
+          pushSuggestions: 0,
+          published: 0,
+          dismissed: 0,
+          total: 0,
+          withDuplicates: 0,
+        };
+        const nextBatches: DraftBatchSummary[] = Array.isArray(data.batches)
+          ? data.batches
+          : [];
+        const nextBytes = Number(data.totalUploadedBytes) || 0;
+        const nextTotalFiltered = Number.isFinite(Number(data.totalFiltered))
+          ? Number(data.totalFiltered)
+          : nextPageItems.length;
+        const nextHasMore = Boolean(data.hasMore);
+        const nextFilteredIds: string[] = Array.isArray(data.filteredIds)
+          ? data.filteredIds
+          : nextPageItems.map((i) => i.id);
+        const nextPendingQueue: string[] = Array.isArray(data.pendingQueueIds)
+          ? data.pendingQueueIds
+          : [];
+        const nextQuickIds: string[] = Array.isArray(data.quickApprovableIds)
+          ? data.quickApprovableIds
+          : [];
+        const nextCleanPush: DraftCleanPushSummary = data.cleanPushSummary || {
+          cleanMatches: [],
+          skippedCount: 0,
+          partialImageCount: 0,
+        };
+
+        setCounts(nextCounts);
+        setBatches(nextBatches);
+        setTotalUploadedBytes(nextBytes);
+        setTotalFiltered(nextTotalFiltered);
+        setHasMore(nextHasMore);
+        setFilteredIds(nextFilteredIds);
+        setQuickApprovableIds(nextQuickIds);
+        setServerCleanPushSummary(nextCleanPush);
+        writePendingDraftQueue(nextPendingQueue);
+
+        if (isAppend) {
+          setItems((prev) => {
+            const seen = new Set(prev.map((p) => p.id));
+            const merged = [...prev];
+            for (const it of nextPageItems) {
+              if (!seen.has(it.id)) {
+                seen.add(it.id);
+                merged.push(it);
+              }
             }
-          : recomputeDraftInboxStats(nextItems);
-        setItems(nextItems);
-        setCounts(stats.counts);
-        setBatches(stats.batches);
-        setTotalUploadedBytes(stats.totalUploadedBytes);
-        writeDraftInboxClientCache(nextItems, stats);
-        setSelectedIds(new Set());
+            return merged;
+          });
+        } else {
+          setItems(nextPageItems);
+          setSelectedIds(new Set());
+          writeDraftInboxQueryCache({
+            queryKey: activeQueryKey,
+            status: activeQueryFilter.status,
+            items: nextPageItems,
+            totalFiltered: nextTotalFiltered,
+            hasMore: nextHasMore,
+            filteredIds: nextFilteredIds,
+            quickApprovableIds: nextQuickIds,
+            cleanPushSummary: nextCleanPush,
+            counts: nextCounts,
+            batches: nextBatches,
+            totalUploadedBytes: nextBytes,
+            pendingQueueIds: nextPendingQueue,
+          });
+        }
       } catch (err) {
+        if (seq !== loadSeqRef.current) return;
         toast({
           variant: "destructive",
           title: "Lỗi tải hộp thư nháp",
           description: err instanceof Error ? err.message : "Vui lòng thử lại.",
         });
       } finally {
-        setFetching(false);
+        if (seq === loadSeqRef.current) {
+          setFetching(false);
+          setLoadingMore(false);
+        }
       }
     },
-    [user, isAdmin, toast],
+    [user, isAdmin, activeQueryKey, activeQueryFilter, toast],
   );
 
   const checkStorageStats = useCallback(async () => {
@@ -508,115 +827,9 @@ export default function AdminDraftInboxPage() {
     if (!loading) void loadDrafts();
   }, [loading, loadDrafts]);
 
-  const filteredItems = useMemo(() => {
-    const qRaw = searchTerm.trim();
-    const qTokens = qRaw ? tokenizeSearchKeywords(qRaw) : [];
-    const qDigits = qRaw.replace(/\D/g, "");
-    return items.filter((item) => {
-      const isPushSuggestion = item.entryType === "push_suggestion";
-      if (statusFilter === "push_suggestions") {
-        if (!(item.reviewStatus === "pending" && isPushSuggestion)) return false;
-      } else if (statusFilter === "pending") {
-        if (!(item.reviewStatus === "pending" && !isPushSuggestion)) return false;
-      } else if (statusFilter !== "all" && item.reviewStatus !== statusFilter) {
-        return false;
-      }
-      if (
-        districtFilter !== "all" &&
-        item.apartment.district !== districtFilter
-      ) {
-        return false;
-      }
-      if (batchFilter !== "all" && (item.syncBatchId || "") !== batchFilter) {
-        return false;
-      }
-      if (
-        onlyDuplicates &&
-        (!Array.isArray(item.duplicateWarnings) ||
-          item.duplicateWarnings.length === 0)
-      ) {
-        return false;
-      }
-      if (dateFrom || dateTo) {
-        const d = extractItemIsoDate(item);
-        if (!d) return false;
-        if (dateFrom && d < dateFrom) return false;
-        if (dateTo && d > dateTo) return false;
-      }
-      if (qTokens.length === 0) return true;
-      const a = item.apartment;
-      const rawHaystack = [
-        a.title,
-        a.address,
-        a.sourceCode,
-        a.roomName,
-        a.district,
-        a.landlordPhoneNumber,
-        a.commission,
-        item.syncBatchId,
-        item.sourcePostedAt,
-        ...(item.duplicateWarnings || []).flatMap((w) => [
-          w.sourceCode,
-          w.title,
-          w.landlordPhoneNumber,
-          w.publicNumber ? `HR-${String(w.publicNumber).padStart(6, "0")}` : "",
-        ]),
-        item.rawText,
-      ]
-        .filter(Boolean)
-        .join(" ");
-      if (qDigits.length >= 6 && rawHaystack.replace(/\D/g, "").includes(qDigits)) {
-        return true;
-      }
-      // Khớp token đã tách dấu "/", "\\", chữ dính số -> gõ "12 đào tấn" ra cả "12/34/5 Đào Tấn"
-      const normHay = normalizeSearchText(rawHaystack);
-      const hayWords = normHay.split(" ");
-      const hasAlpha = qTokens.some((t) => /[a-z]/.test(t));
-      return qTokens.every((tok) => {
-        if (hayWords.includes(tok)) return true;
-        if (/^\d{1,3}$/.test(tok) && hasAlpha) {
-          const letterHouse = new RegExp(`^${tok}[a-z]$`);
-          return hayWords.some((w) => letterHouse.test(w));
-        }
-        return hayWords.some((w) => w.includes(tok));
-      });
-    });
-  }, [
-    items,
-    statusFilter,
-    districtFilter,
-    batchFilter,
-    onlyDuplicates,
-    dateFrom,
-    dateTo,
-    searchTerm,
-  ]);
-
-  useEffect(() => {
-    setVisibleCount(DRAFT_PAGE_SIZE);
-  }, [statusFilter, districtFilter, batchFilter, onlyDuplicates, dateFrom, dateTo, searchTerm]);
-
-  useEffect(() => {
-    const queueIds =
-      statusFilter === "pending"
-        ? filteredItems.map((it) => it.id)
-        : items
-            .filter(
-              (it) =>
-                it.reviewStatus === "pending" &&
-                it.entryType !== "push_suggestion",
-            )
-            .map((it) => it.id);
-    if (items.length > 0) {
-      writePendingDraftQueue(queueIds);
-    }
-  }, [items, filteredItems, statusFilter]);
-
-  const displayedItems = useMemo(
-    () => filteredItems.slice(0, visibleCount),
-    [filteredItems, visibleCount],
-  );
-  const remainingCount = Math.max(0, filteredItems.length - displayedItems.length);
+  const filteredItems = items;
+  const displayedItems = items;
+  const remainingCount = Math.max(0, totalFiltered - displayedItems.length);
 
   // Tự tải ảnh hiện có trên web cho các căn "Gợi ý Push" (vốn không upload lại ảnh trùng)
   useEffect(() => {
@@ -661,73 +874,25 @@ export default function AdminDraftInboxPage() {
     };
   }, [displayedItems, user, isAdmin]);
 
-  // Tính danh sách "Gợi ý Push" khớp sạch (đúng 1 căn live, đủ full ảnh, không lệch giá/SĐT) để cho phép Push nhanh
+  // Tính danh sách "Gợi ý Push" khớp sạch trên toàn tập dữ liệu đã lọc (từ server summary + trạng thái xử lý cục bộ)
   const quickPushSummary = useMemo(() => {
-    const cleanMatches: Array<{
-      draftItem: DraftInboxItem;
-      target: NonNullable<DraftInboxItem["duplicateWarnings"]>[number];
-    }> = [];
-    let skippedCount = 0;
-    let partialImageCount = 0;
-
-    for (const item of filteredItems) {
-      if (item.reviewStatus !== "pending" || item.entryType !== "push_suggestion") {
-        continue;
-      }
-      const liveTargets = (item.duplicateWarnings || []).filter(
-        (d) =>
-          Boolean(
-            d.id &&
-              !d.id.startsWith("tp_") &&
-              !deletedAptIds.has(d.id) &&
-              !pushedAptIds.has(d.id),
-          ),
-      );
-      if (liveTargets.length !== 1) {
-        skippedCount += 1;
-        continue;
-      }
-      const target = liveTargets[0];
-      const matchImgCount = Number(target.imageMatchCount ?? item.imageMatchCount ?? 0);
-      const totalImgCount = Number(item.downloadedImageCount || 0);
-      if (matchImgCount > 0 && totalImgCount > 0 && matchImgCount < totalImgCount) {
-        skippedCount += 1;
-        partialImageCount += 1;
-        continue;
-      }
-
-      const oldPhone = (target.landlordPhoneNumber || "").trim();
-      const newPhone = (item.apartment.landlordPhoneNumber || "").trim();
-      const wasAutoFilled = item.autoPhoneBackfilled?.apartmentId === target.id;
-      const hasPhoneDiff =
-        Boolean(newPhone) &&
-        !wasAutoFilled &&
-        normalizePhoneDigitsSet(oldPhone) !== normalizePhoneDigitsSet(newPhone);
-
-      const oldPrice = Number(target.price) || 0;
-      const newPrice = Number(item.apartment.price) || 0;
-      const hasPriceDiff =
-        oldPrice > 0 && newPrice > 0 && Math.abs(oldPrice - newPrice) > 0.05;
-
-      if (hasPhoneDiff || hasPriceDiff) {
-        skippedCount += 1;
-        continue;
-      }
-      cleanMatches.push({ draftItem: item, target });
-    }
-    const selectedCleanMatches = cleanMatches.filter((m) =>
-      selectedIds.has(m.draftItem.id),
+    const cleanMatches = serverCleanPushSummary.cleanMatches.filter(
+      (m) =>
+        !deletedAptIds.has(m.apartmentId) && !pushedAptIds.has(m.apartmentId),
     );
-    return { cleanMatches, selectedCleanMatches, skippedCount, partialImageCount };
-  }, [filteredItems, deletedAptIds, pushedAptIds, selectedIds]);
+    const selectedCleanMatches = cleanMatches.filter((m) =>
+      selectedIds.has(m.draftId),
+    );
+    return {
+      cleanMatches,
+      selectedCleanMatches,
+      skippedCount: serverCleanPushSummary.skippedCount,
+      partialImageCount: serverCleanPushSummary.partialImageCount,
+    };
+  }, [serverCleanPushSummary, deletedAptIds, pushedAptIds, selectedIds]);
 
   const handleBatchQuickPushClean = useCallback(
-    async (
-      overrideTargets?: Array<{
-        draftItem: DraftInboxItem;
-        target: NonNullable<DraftInboxItem["duplicateWarnings"]>[number];
-      }>,
-    ) => {
+    async (overrideTargets?: DraftCleanPushCandidate[]) => {
       const targets = overrideTargets ?? quickPushSummary.cleanMatches;
       if (!user || batchQuickPushing || targets.length === 0) {
         return;
@@ -753,10 +918,10 @@ export default function AdminDraftInboxPage() {
               Authorization: `Bearer ${token}`,
             },
             body: JSON.stringify({
-              items: chunk.map(({ draftItem, target }) => ({
-                draftId: draftItem.id,
-                apartmentId: target.id,
-                publicNumber: target.publicNumber ?? null,
+              items: chunk.map((candidate) => ({
+                draftId: candidate.draftId,
+                apartmentId: candidate.apartmentId,
+                publicNumber: candidate.publicNumber ?? null,
                 reviewNotes: "Push nhanh (khớp sạch · làm mới 20 ngày)",
               })),
             }),
@@ -803,18 +968,16 @@ export default function AdminDraftInboxPage() {
           });
         }
         if (resolvedMap.size > 0) {
-          const nextItems = items.map((it) => {
-            const resolved = resolvedMap.get(it.id);
-            if (!resolved) return it;
-            return {
-              ...it,
+          const patches = new Map<string, Partial<DraftInboxItem>>();
+          resolvedMap.forEach((resolved, draftId) => {
+            patches.set(draftId, {
               reviewStatus: "published" as const,
               publishedApartmentId: resolved.apartmentId,
               publishedPublicNumber: resolved.publicNumber,
               feedbackDecision: "confirmed_dup_push" as DraftFeedbackDecision,
-            };
+            });
           });
-          applyItemsAndSyncCache(nextItems);
+          applyLocalDraftPatches(patches);
           setSelectedIds((prev) => {
             const next = new Set(prev);
             resolvedMap.forEach((_v, draftId) => next.delete(draftId));
@@ -857,21 +1020,20 @@ export default function AdminDraftInboxPage() {
       user,
       batchQuickPushing,
       quickPushSummary,
-      items,
-      applyItemsAndSyncCache,
+      applyLocalDraftPatches,
       toast,
     ],
   );
 
   const allVisibleSelected =
-    filteredItems.length > 0 &&
-    filteredItems.every((item) => selectedIds.has(item.id));
+    filteredIds.length > 0 &&
+    filteredIds.every((id) => selectedIds.has(id));
 
   const toggleSelectAllVisible = () => {
     if (allVisibleSelected) {
       setSelectedIds(new Set());
     } else {
-      setSelectedIds(new Set(filteredItems.map((i) => i.id)));
+      setSelectedIds(new Set(filteredIds));
     }
   };
 
@@ -992,18 +1154,19 @@ export default function AdminDraftInboxPage() {
         });
 
         if (shouldResolve && feedbackOk) {
-          const nextItems = items.map((it) =>
-            it.id === draftItem.id
-              ? {
-                  ...it,
+          applyLocalDraftPatches(
+            new Map([
+              [
+                draftItem.id,
+                {
                   reviewStatus: "published" as const,
                   publishedApartmentId: aptId,
                   publishedPublicNumber: publicNumber ?? null,
                   feedbackDecision: decision,
-                }
-              : it,
+                },
+              ],
+            ]),
           );
-          applyItemsAndSyncCache(nextItems);
         }
 
         toast({
@@ -1023,7 +1186,7 @@ export default function AdminDraftInboxPage() {
         setPushingAptId((cur) => (cur === opKey ? null : cur));
       }
     },
-    [pushingAptId, recordDraftFeedback, toast, items, applyItemsAndSyncCache],
+    [pushingAptId, recordDraftFeedback, toast, applyLocalDraftPatches],
   );
 
   const handleConfirmDeleteDuplicate = useCallback(async () => {
@@ -1097,10 +1260,8 @@ export default function AdminDraftInboxPage() {
         });
         const nextStatus: DraftInboxStatus =
           action === "dismiss" ? "dismissed" : "pending";
-        applyItemsAndSyncCache(
-          items.map((it) =>
-            it.id === item.id ? { ...it, reviewStatus: nextStatus } : it,
-          ),
+        applyLocalDraftPatches(
+          new Map([[item.id, { reviewStatus: nextStatus }]]),
         );
         if (previewItem?.id === item.id) setPreviewItem(null);
       } catch (err) {
@@ -1113,7 +1274,7 @@ export default function AdminDraftInboxPage() {
         setBusyId(null);
       }
     },
-    [user, toast, items, applyItemsAndSyncCache, previewItem?.id],
+    [user, toast, applyLocalDraftPatches, previewItem?.id],
   );
 
   const handleConfirmDelete = useCallback(async () => {
@@ -1158,7 +1319,7 @@ export default function AdminDraftInboxPage() {
         next.delete(removedId);
         return next;
       });
-      applyItemsAndSyncCache(items.filter((it) => it.id !== removedId));
+      applyLocalDraftRemovals([removedId]);
     } catch (err) {
       toast({
         variant: "destructive",
@@ -1174,8 +1335,7 @@ export default function AdminDraftInboxPage() {
     alsoDeleteApartment,
     deleteConfirmText,
     toast,
-    items,
-    applyItemsAndSyncCache,
+    applyLocalDraftRemovals,
     previewItem?.id,
   ]);
 
@@ -1281,24 +1441,21 @@ export default function AdminDraftInboxPage() {
     () => items.filter((i) => selectedIds.has(i.id)),
     [items, selectedIds],
   );
-  const quickApprovableSelected = useMemo(
-    () => selectedItems.filter(isQuickApprovable),
-    [selectedItems],
+  const quickApprovableSet = useMemo(
+    () => new Set(quickApprovableIds),
+    [quickApprovableIds],
   );
-  const quickApprovableVisible = useMemo(
-    () =>
-      filteredItems.filter(
-        (item) => isQuickApprovable(item) && !quickApproveSkippedMap[item.id],
-      ),
-    [filteredItems, quickApproveSkippedMap],
+  const quickApprovableSelectedIds = useMemo(
+    () => Array.from(selectedIds).filter((id) => quickApprovableSet.has(id)),
+    [selectedIds, quickApprovableSet],
+  );
+  const quickApprovableVisibleIds = useMemo(
+    () => quickApprovableIds.filter((id) => !quickApproveSkippedMap[id]),
+    [quickApprovableIds, quickApproveSkippedMap],
   );
   const skippedQuickApproveCount = useMemo(
-    () =>
-      items.filter(
-        (item) =>
-          item.reviewStatus === "pending" && Boolean(quickApproveSkippedMap[item.id]),
-      ).length,
-    [items, quickApproveSkippedMap],
+    () => Object.keys(quickApproveSkippedMap).length,
+    [quickApproveSkippedMap],
   );
   const selectedBatchMeta = useMemo(
     () => batches.find((b) => b.batchId === batchFilter) || null,
@@ -1564,7 +1721,8 @@ export default function AdminDraftInboxPage() {
       setQuickApprovingId(item.id);
       try {
         const token = await user.getIdToken();
-        const res = await publishDraftQuick(item, {
+        const fullItem = (await hydrateFullDraftItem(item)) || item;
+        const res = await publishDraftQuick(fullItem, {
           withAi: quickApproveWithAi,
           token,
           checkLiveDuplicate: quickApproveCheckLiveDup,
@@ -1595,36 +1753,37 @@ export default function AdminDraftInboxPage() {
           delete next[item.id];
           return next;
         });
-        const nextItems = items.map((it) =>
-          it.id === item.id
-            ? {
-                ...it,
+        applyLocalDraftPatches(
+          new Map([
+            [
+              item.id,
+              {
                 reviewStatus: "published" as const,
                 publishedApartmentId: res.id,
                 publishedPublicNumber: res.publicNumber ?? null,
                 partnerSyncStatus: res.partnerSyncStatus || "",
-              }
-            : it,
+              },
+            ],
+          ]),
         );
-        applyItemsAndSyncCache(nextItems);
         setSelectedIds((prev) => {
           if (!prev.has(item.id)) return prev;
           const next = new Set(prev);
           next.delete(item.id);
           return next;
         });
-        if (res.id) {
-          void revalidateCacheWithAuth(res.id);
-        }
+        // POST /api/apartments/create đã cập nhật in-place RAM cache & revalidate đúng căn vừa tạo -> không quét lại kho
         const hrLabel = res.publicNumber
           ? getPublicListingCode(res.id || "", res.publicNumber)
           : res.id || "";
         const syncNote =
           res.partnerSyncStatus === "sent"
             ? " · Đã bắn đối tác"
-            : res.partnerSyncStatus === "failed"
-              ? " · Gửi đối tác thất bại"
-              : "";
+            : res.partnerSyncStatus === "queued"
+              ? " · Đang gửi đối tác nền"
+              : res.partnerSyncStatus === "failed"
+                ? " · Gửi đối tác thất bại"
+                : "";
         const aiNote = res.aiSkipped ? " (Bỏ qua AI do quá tải)" : "";
         toast({
           title: `⚡ Đã duyệt nhanh ${item.apartment.sourceCode || ""} (${hrLabel})`,
@@ -1652,29 +1811,42 @@ export default function AdminDraftInboxPage() {
       batchQuickApproveState?.running,
       quickApproveWithAi,
       quickApproveCheckLiveDup,
+      hydrateFullDraftItem,
       publishDraftQuick,
-      items,
-      applyItemsAndSyncCache,
+      applyLocalDraftPatches,
       toast,
     ],
   );
 
-  const openBatchQuickApprove = useCallback((candidates: DraftInboxItem[]) => {
-    const clean = candidates.filter(isQuickApprovable).slice(0, MAX_BATCH_QUICK_APPROVE);
-    if (clean.length === 0) return;
-    batchQuickApproveStopRef.current = false;
-    setBatchQuickApproveState({
-      open: true,
-      running: false,
-      finished: false,
-      stopped: false,
-      targets: clean,
-      done: 0,
-      succeeded: 0,
-      failed: [],
-      currentLabel: "",
-    });
-  }, []);
+  const openBatchQuickApproveByIds = useCallback(
+    async (candidateIds: string[]) => {
+      const targetIds = candidateIds.slice(0, MAX_BATCH_QUICK_APPROVE);
+      if (targetIds.length === 0 || hydratingBatchQuick) return;
+      setHydratingBatchQuick(true);
+      try {
+        const hydrated = await hydrateFullDraftItemsBatch(targetIds);
+        const clean = hydrated
+          .filter(isQuickApprovable)
+          .slice(0, MAX_BATCH_QUICK_APPROVE);
+        if (clean.length === 0) return;
+        batchQuickApproveStopRef.current = false;
+        setBatchQuickApproveState({
+          open: true,
+          running: false,
+          finished: false,
+          stopped: false,
+          targets: clean,
+          done: 0,
+          succeeded: 0,
+          failed: [],
+          currentLabel: "",
+        });
+      } finally {
+        setHydratingBatchQuick(false);
+      }
+    },
+    [hydrateFullDraftItemsBatch, hydratingBatchQuick],
+  );
 
   const runBatchQuickApprove = useCallback(async () => {
     if (!user || !batchQuickApproveState || batchQuickApproveState.running) return;
@@ -1697,7 +1869,6 @@ export default function AdminDraftInboxPage() {
         : prev,
     );
 
-    let workingItems = items;
     const publishedIdsSet = new Set<string>();
     const skippedDraftIdsSet = new Set<string>();
     const createdLiveIdsThisRun = new Set<string>();
@@ -2016,18 +2187,19 @@ export default function AdminDraftInboxPage() {
                 delete next[cur.id];
                 return next;
               });
-              workingItems = workingItems.map((it) =>
-                it.id === cur.id
-                  ? {
-                      ...it,
+              applyLocalDraftPatches(
+                new Map([
+                  [
+                    cur.id,
+                    {
                       reviewStatus: "published" as const,
                       publishedApartmentId: res.id,
                       publishedPublicNumber: res.publicNumber ?? null,
                       partnerSyncStatus: res.partnerSyncStatus || "",
-                    }
-                  : it,
+                    },
+                  ],
+                ]),
               );
-              applyItemsAndSyncCache(workingItems);
             } else {
               const reason = res.reason || "Không đủ điều kiện duyệt nhanh";
               skippedDraftIdsSet.add(cur.id);
@@ -2085,9 +2257,8 @@ export default function AdminDraftInboxPage() {
           return next;
         });
       }
-      if (publishedIdsSet.size > 0) {
-        void revalidateCacheWithAuth();
-      }
+      // Không gọi revalidateCacheWithAuth() tổng ở cuối đợt để tuyệt đối không kích hoạt quét lại toàn kho
+      // (mỗi căn vừa tạo qua /api/apartments/create đã tự vá RAM & revalidate đúng căn/quận tương ứng).
 
       setBatchQuickApproveState((prev) =>
         prev
@@ -2112,11 +2283,10 @@ export default function AdminDraftInboxPage() {
   }, [
     user,
     batchQuickApproveState,
-    items,
     quickApproveWithAi,
     quickApproveCheckLiveDup,
     publishDraftQuick,
-    applyItemsAndSyncCache,
+    applyLocalDraftPatches,
     toast,
   ]);
 
@@ -2333,13 +2503,13 @@ export default function AdminDraftInboxPage() {
         {/* Row 2: Toggles & Contextual Batch Actions */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/40 px-3.5 py-2.5 text-xs">
           <div className="flex flex-wrap items-center gap-2">
-            {filteredItems.length > 0 && (
+            {totalFiltered > 0 && (
               <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 font-medium text-slate-700 hover:bg-slate-50">
                 <Checkbox
                   checked={allVisibleSelected}
                   onCheckedChange={toggleSelectAllVisible}
                 />
-                <span>Chọn tất cả ({filteredItems.length})</span>
+                <span>Chọn tất cả ({totalFiltered})</span>
               </label>
             )}
             <label
@@ -2423,34 +2593,53 @@ export default function AdminDraftInboxPage() {
                     : " lệch giá/SĐT"}
                 </span>
               )}
-            {quickApprovableSelected.length > 0 && (
+            {quickApprovableSelectedIds.length > 0 && (
               <Button
                 type="button"
                 size="sm"
                 className="h-8 rounded-lg bg-emerald-600 text-xs font-semibold text-white hover:bg-emerald-700"
-                disabled={Boolean(batchQuickApproveState?.running)}
-                onClick={() => openBatchQuickApprove(quickApprovableSelected)}
+                disabled={
+                  Boolean(batchQuickApproveState?.running) || hydratingBatchQuick
+                }
+                onClick={() =>
+                  void openBatchQuickApproveByIds(quickApprovableSelectedIds)
+                }
               >
-                <Zap className="mr-1 h-3.5 w-3.5" />
-                Duyệt nhanh đã chọn ({quickApprovableSelected.length})
+                {hydratingBatchQuick ? (
+                  <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Zap className="mr-1 h-3.5 w-3.5" />
+                )}
+                Duyệt nhanh đã chọn ({quickApprovableSelectedIds.length})
               </Button>
             )}
             {selectedIds.size === 0 &&
               statusFilter === "pending" &&
-              quickApprovableVisible.length > 0 && (
+              quickApprovableVisibleIds.length > 0 && (
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
                   className="h-8 rounded-lg border-emerald-300 bg-emerald-50 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
-                  disabled={Boolean(batchQuickApproveState?.running)}
-                  onClick={() => openBatchQuickApprove(quickApprovableVisible)}
+                  disabled={
+                    Boolean(batchQuickApproveState?.running) || hydratingBatchQuick
+                  }
+                  onClick={() =>
+                    void openBatchQuickApproveByIds(quickApprovableVisibleIds)
+                  }
                 >
-                  <Zap className="mr-1 h-3.5 w-3.5 text-emerald-600" />
+                  {hydratingBatchQuick ? (
+                    <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin text-emerald-600" />
+                  ) : (
+                    <Zap className="mr-1 h-3.5 w-3.5 text-emerald-600" />
+                  )}
                   Duyệt nhanh không trùng (
-                  {Math.min(quickApprovableVisible.length, MAX_BATCH_QUICK_APPROVE)}
-                  {quickApprovableVisible.length > MAX_BATCH_QUICK_APPROVE
-                    ? `/${quickApprovableVisible.length}`
+                  {Math.min(
+                    quickApprovableVisibleIds.length,
+                    MAX_BATCH_QUICK_APPROVE,
+                  )}
+                  {quickApprovableVisibleIds.length > MAX_BATCH_QUICK_APPROVE
+                    ? `/${quickApprovableVisibleIds.length}`
                     : ""}
                   )
                 </Button>
@@ -2694,10 +2883,7 @@ export default function AdminDraftInboxPage() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => {
-                      setPreviewItem(item);
-                      setActivePhoto(cover || null);
-                    }}
+                    onClick={() => openPreviewModal(item, cover || null)}
                     className="group relative block aspect-[4/3] w-full overflow-hidden rounded-xl border border-slate-200/80 bg-slate-100"
                   >
                     {cover ? (
@@ -2722,7 +2908,7 @@ export default function AdminDraftInboxPage() {
                         <ImageIcon className="h-3 w-3" />
                         {isUsingWebPreview
                           ? matchedWebPhotos.length
-                          : a.imageUrls?.length || 0}
+                          : (item.totalImageCount ?? a.imageUrls?.length ?? 0)}
                         {!isUsingWebPreview && item.expectedMediaCount > 0
                           ? `/${item.expectedMediaCount}`
                           : ""}
@@ -2829,10 +3015,13 @@ export default function AdminDraftInboxPage() {
                         </span>
                       )}
                       {item.reviewStatus === "published" &&
-                        item.partnerSyncStatus === "sent" && (
+                        (item.partnerSyncStatus === "sent" ||
+                          item.partnerSyncStatus === "queued") && (
                           <span className="inline-flex h-6 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-medium text-emerald-700">
                             <Send className="h-2.5 w-2.5" />
-                            Đã bắn đối tác
+                            {item.partnerSyncStatus === "queued"
+                              ? "Đang gửi đối tác"
+                              : "Đã bắn đối tác"}
                           </span>
                         )}
                     </div>
@@ -2979,10 +3168,9 @@ export default function AdminDraftInboxPage() {
                                             <button
                                               key={`${d.id}-thumb-${tIdx}`}
                                               type="button"
-                                              onClick={() => {
-                                                setPreviewItem(item);
-                                                setActivePhoto(thumbUrl);
-                                              }}
+                                              onClick={() =>
+                                                openPreviewModal(item, thumbUrl)
+                                              }
                                               title="Bấm xem ảnh lớn của căn hộ trên web"
                                               className="h-11 w-14 shrink-0 overflow-hidden rounded border border-orange-300/80 bg-white hover:ring-2 hover:ring-indigo-400"
                                             >
@@ -2997,13 +3185,13 @@ export default function AdminDraftInboxPage() {
                                           5 && (
                                           <button
                                             type="button"
-                                            onClick={() => {
-                                              setPreviewItem(item);
-                                              setActivePhoto(
+                                            onClick={() =>
+                                              openPreviewModal(
+                                                item,
                                                 webPreviewImages[d.id]?.[5] ||
                                                   null,
-                                              );
-                                            }}
+                                              )
+                                            }
                                             className="inline-flex h-11 items-center rounded border border-orange-300/80 bg-white/90 px-2 text-[11px] font-bold text-indigo-800 hover:bg-indigo-50"
                                           >
                                             +
@@ -3027,10 +3215,7 @@ export default function AdminDraftInboxPage() {
                                     <button
                                       type="button"
                                       onClick={() =>
-                                        setCompareTarget({
-                                          draftItem: item,
-                                          initialMatchId: d.id,
-                                        })
+                                        openCompareModal(item, d.id)
                                       }
                                       title="So sánh nhanh toàn bộ ảnh nháp và căn cũ cạnh nhau"
                                       className="inline-flex h-6 items-center gap-1 rounded border border-indigo-300 bg-indigo-50 px-2 text-[11px] font-semibold text-indigo-800 transition-colors hover:bg-indigo-600 hover:text-white"
@@ -3192,10 +3377,9 @@ export default function AdminDraftInboxPage() {
                             <button
                               type="button"
                               className="font-semibold underline hover:text-orange-950"
-                              onClick={() => {
-                                setPreviewItem(item);
-                                setActivePhoto(cover || null);
-                              }}
+                              onClick={() =>
+                                openPreviewModal(item, cover || null)
+                              }
                             >
                               Xem nhanh
                             </button>{" "}
@@ -3292,10 +3476,7 @@ export default function AdminDraftInboxPage() {
                         variant="outline"
                         size="sm"
                         className="h-8 text-xs"
-                        onClick={() => {
-                          setPreviewItem(item);
-                          setActivePhoto(cover || null);
-                        }}
+                        onClick={() => openPreviewModal(item, cover || null)}
                       >
                         <Eye className="mr-1 h-3.5 w-3.5" />
                         Xem nhanh
@@ -3400,26 +3581,33 @@ export default function AdminDraftInboxPage() {
               </div>
             );
           })}
-          {filteredItems.length > DRAFT_PAGE_SIZE && (
+          {(totalFiltered > DRAFT_PAGE_SIZE || hasMore) && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white px-4 py-3 text-xs text-gray-600">
               <span>
                 Đang hiển thị{" "}
                 <strong className="text-gray-900">{displayedItems.length}</strong> /{" "}
-                <strong className="text-gray-900">{filteredItems.length}</strong> bản nháp
-                (50 căn/trang để mượt &amp; tiết kiệm reads).
+                <strong className="text-gray-900">{totalFiltered}</strong> bản nháp
+                (tải gọn 50 căn/lượt theo tab).
               </span>
-              {remainingCount > 0 && (
+              {(hasMore || remainingCount > 0) && (
                 <div className="flex items-center gap-2">
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
                     className="h-8 text-xs"
+                    disabled={loadingMore}
                     onClick={() =>
-                      setVisibleCount((prev) => prev + DRAFT_PAGE_SIZE)
+                      void loadDrafts({
+                        appendOffset: displayedItems.length,
+                        appendLimit: DRAFT_PAGE_SIZE,
+                      })
                     }
                   >
-                    Xem thêm {Math.min(DRAFT_PAGE_SIZE, remainingCount)} căn
+                    {loadingMore && (
+                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                    )}
+                    Xem thêm {Math.min(DRAFT_PAGE_SIZE, Math.max(1, remainingCount))} căn
                   </Button>
                   {remainingCount > DRAFT_PAGE_SIZE && (
                     <Button
@@ -3427,9 +3615,15 @@ export default function AdminDraftInboxPage() {
                       variant="ghost"
                       size="sm"
                       className="h-8 text-xs text-gray-600"
-                      onClick={() => setVisibleCount(filteredItems.length)}
+                      disabled={loadingMore}
+                      onClick={() =>
+                        void loadDrafts({
+                          appendOffset: displayedItems.length,
+                          appendLimit: remainingCount,
+                        })
+                      }
                     >
-                      Hiện tất cả ({filteredItems.length})
+                      Hiện tất cả ({totalFiltered})
                     </Button>
                   )}
                 </div>
@@ -3578,7 +3772,10 @@ export default function AdminDraftInboxPage() {
                       Mô tả thô sẽ điền vào form (đã ẩn địa chỉ &amp; SĐT)
                     </span>
                     <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded-lg border border-amber-200 bg-amber-50/40 p-3 font-sans text-xs leading-relaxed text-gray-800">
-                      {previewItem.apartment.details || "(Trống)"}
+                      {hydratingDetailId === previewItem.id &&
+                      !isFullDraftInboxItem(previewItem)
+                        ? "Đang tải nội dung đầy đủ..."
+                        : previewItem.apartment.details || "(Trống)"}
                     </pre>
                   </div>
                   <div className="space-y-1.5">
@@ -3591,6 +3788,10 @@ export default function AdminDraftInboxPage() {
                         variant="outline"
                         size="sm"
                         className="h-6 text-[11px]"
+                        disabled={
+                          hydratingDetailId === previewItem.id &&
+                          !isFullDraftInboxItem(previewItem)
+                        }
                         onClick={() => void handleCopyRaw(previewItem.rawText)}
                       >
                         <Copy className="mr-1 h-3 w-3" />
@@ -3598,7 +3799,10 @@ export default function AdminDraftInboxPage() {
                       </Button>
                     </div>
                     <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded-lg border border-gray-200 bg-gray-50 p-3 font-sans text-xs leading-relaxed text-gray-700">
-                      {previewItem.rawText || "(Trống)"}
+                      {hydratingDetailId === previewItem.id &&
+                      !isFullDraftInboxItem(previewItem)
+                        ? "Đang tải tin gốc..."
+                        : previewItem.rawText || "(Trống)"}
                     </pre>
                   </div>
                 </div>
@@ -3666,7 +3870,7 @@ export default function AdminDraftInboxPage() {
             <DialogDescription>
               {deleteTarget?.reviewStatus === "published"
                 ? "Mặc định chỉ xóa bản ghi trong Hộp thư nháp và giữ nguyên căn hộ đã đăng live."
-                : `Xóa vĩnh viễn "${deleteTarget?.apartment.title || ""}" và dọn sạch ${deleteTarget?.storagePaths?.length || 0} ảnh trên Firebase Storage.`}
+                : `Xóa vĩnh viễn "${deleteTarget?.apartment.title || ""}" và dọn sạch ${deleteTarget?.storagePaths?.length || deleteTarget?.uploadedImageCount || deleteTarget?.totalImageCount || 0} ảnh trên Firebase Storage.`}
             </DialogDescription>
           </DialogHeader>
 
@@ -3902,18 +4106,18 @@ export default function AdminDraftInboxPage() {
                 reviewNotes: "Push lên đầu từ So sánh ảnh (làm mới 20 ngày)",
               }).then((ok) => {
                 if (!ok) return;
-                applyItemsAndSyncCache(
-                  items.map((it) =>
-                    it.id === currentDraft.id
-                      ? {
-                          ...it,
-                          reviewStatus: "published" as const,
-                          publishedApartmentId: aptId,
-                          publishedPublicNumber: matched?.publicNumber ?? null,
-                          feedbackDecision: "confirmed_dup_push" as DraftFeedbackDecision,
-                        }
-                      : it,
-                  ),
+                applyLocalDraftPatches(
+                  new Map([
+                    [
+                      currentDraft.id,
+                      {
+                        reviewStatus: "published" as const,
+                        publishedApartmentId: aptId,
+                        publishedPublicNumber: matched?.publicNumber ?? null,
+                        feedbackDecision: "confirmed_dup_push" as DraftFeedbackDecision,
+                      },
+                    ],
+                  ]),
                 );
               });
             }
@@ -4063,16 +4267,19 @@ export default function AdminDraftInboxPage() {
                   >
                     Đóng
                   </Button>
-                  {quickApprovableVisible.length > 0 && (
+                  {quickApprovableVisibleIds.length > 0 && (
                     <Button
                       type="button"
                       className="bg-emerald-600 text-white hover:bg-emerald-700"
-                      onClick={() => openBatchQuickApprove(quickApprovableVisible)}
+                      disabled={hydratingBatchQuick}
+                      onClick={() =>
+                        void openBatchQuickApproveByIds(quickApprovableVisibleIds)
+                      }
                     >
                       <Zap className="mr-1.5 h-4 w-4" />
                       Duyệt tiếp{" "}
                       {Math.min(
-                        quickApprovableVisible.length,
+                        quickApprovableVisibleIds.length,
                         MAX_BATCH_QUICK_APPROVE,
                       )}{" "}
                       căn kế tiếp

@@ -446,6 +446,87 @@ export function patchBaseSnapshotRecordInPlace(
   return true;
 }
 
+/**
+ * Thêm mới hoặc cập nhật 1 bản ghi trực tiếp vào `__hrBaseSnapshot` đang warm trong RAM
+ * mà không thay đổi tham chiếu object snapshot gốc và không cần quét lại Firestore.
+ */
+export function upsertBaseSnapshotRecordInPlace(
+  record: BaseApartmentRecord,
+): boolean {
+  const cleanId = typeof record?.id === "string" ? record.id.trim() : "";
+  const snapshot = globalSnapshotStore.__hrBaseSnapshot;
+  if (
+    !cleanId ||
+    !snapshot ||
+    !(snapshot.byId instanceof Map) ||
+    !Array.isArray(snapshot.items)
+  ) {
+    return false;
+  }
+  const normalized: BaseApartmentRecord = { ...record, id: cleanId };
+  const existed = snapshot.byId.has(cleanId);
+  snapshot.byId.set(cleanId, normalized);
+  if (existed) {
+    const idx = snapshot.items.findIndex((item) => item.id === cleanId);
+    if (idx >= 0) {
+      snapshot.items[idx] = normalized;
+    } else {
+      snapshot.items.unshift(normalized);
+    }
+  } else {
+    snapshot.items.unshift(normalized);
+  }
+  return true;
+}
+
+/**
+ * Gỡ 1 bản ghi đã xóa khỏi `__hrBaseSnapshot` đang warm trong RAM.
+ */
+export function removeBaseSnapshotRecordInPlace(id: string): boolean {
+  const cleanId = id.trim();
+  const snapshot = globalSnapshotStore.__hrBaseSnapshot;
+  if (
+    !cleanId ||
+    !snapshot ||
+    !(snapshot.byId instanceof Map) ||
+    !Array.isArray(snapshot.items)
+  ) {
+    return false;
+  }
+  if (!snapshot.byId.has(cleanId)) return false;
+  snapshot.byId.delete(cleanId);
+  const idx = snapshot.items.findIndex((item) => item.id === cleanId);
+  if (idx >= 0) {
+    snapshot.items.splice(idx, 1);
+  }
+  return true;
+}
+
+/**
+ * Trả về danh sách bản ghi kho căn hộ đã áp RuntimeOverlay NẾU `__hrBaseSnapshot`
+ * đang có sẵn và còn hạn trong RAM (0 Firestore reads). Trả về `null` khi bộ đệm lạnh.
+ */
+export function getWarmBaseSnapshotRecordsWithOverlay(
+  nowMs = Date.now(),
+): BaseApartmentRecord[] | null {
+  const snapshot = globalSnapshotStore.__hrBaseSnapshot;
+  if (
+    !snapshot ||
+    typeof snapshot.fetchedAt !== "number" ||
+    nowMs - snapshot.fetchedAt >= BASE_SNAPSHOT_TTL_MS ||
+    !Array.isArray(snapshot.items)
+  ) {
+    return null;
+  }
+  const overlayMap = getRuntimeOverlaySnapshot();
+  const out: BaseApartmentRecord[] = [];
+  for (const rawRecord of snapshot.items) {
+    const merged = applyOverlayToRecord(rawRecord, overlayMap.get(rawRecord.id));
+    if (merged) out.push(merged);
+  }
+  return out;
+}
+
 function isHiddenFromPublicOverlay(
   apt: Partial<Apartment>,
   overlay?: RuntimeOverlayEntry,

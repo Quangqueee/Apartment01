@@ -12,7 +12,9 @@ import {
   getPrivateParentApartmentId,
 } from "@/lib/apartment-pii";
 import { getFullApartmentServer } from "@/lib/apartment-pii-server";
+import { getWarmBaseSnapshotRecordsWithOverlay } from "@/lib/apartment-snapshot";
 import {
+  baseRecordToDuplicateLiteCandidate,
   getDuplicateDistrictCandidates,
   toDuplicateLiteCandidate,
 } from "@/lib/duplicate-candidates-cache";
@@ -63,65 +65,90 @@ async function handlePOST(request: NextRequest) {
     const canSeeInternal = actor.role === "admin" || actor.role === "director";
 
     const candidateMap = new Map<string, ExistingApartmentLite>();
-
-    const queries: Promise<void>[] = [];
-
-    // 1. Tra cứu trực tiếp theo sourceCode qua collectionGroup("private")
     const cleanCode = body.sourceCode.trim();
     const upperCode = normalizeSourceCode(cleanCode);
-    if (canSeeInternal && cleanCode.length >= 3) {
-      const codeVariants = Array.from(new Set([cleanCode, upperCode]));
-      for (const variant of codeVariants) {
-        queries.push(
-          adminDb
-            .collectionGroup("private")
-            .where("sourceCode", "==", variant)
-            .limit(20)
-            .get()
-            .then(async (snap) => {
-              const parentIds = Array.from(
-                new Set(
-                  snap.docs
-                    .map((doc) => getPrivateParentApartmentId(doc, "apartments"))
-                    .filter((id): id is string => Boolean(id)),
-                ),
-              );
-              const hydrated = await Promise.all(
-                parentIds.map((id) => getFullApartmentServer(id)),
-              );
-              for (const apt of hydrated) {
-                if (!apt) continue;
-                candidateMap.set(
-                  apt.id,
-                  toDuplicateLiteCandidate(apt.id, { ...apt }),
+    const districtKey = body.district.trim();
+
+    // Ưu tiên số 1: Tái sử dụng BaseSnapshot + RuntimeOverlay sẵn có trong RAM server (0 Firestore reads)
+    const warmRecords = getWarmBaseSnapshotRecordsWithOverlay();
+    if (warmRecords !== null) {
+      for (const record of warmRecords) {
+        const matchByCode =
+          canSeeInternal &&
+          cleanCode.length >= 3 &&
+          Boolean(record.sourceCode) &&
+          (record.sourceCode.trim() === cleanCode ||
+            normalizeSourceCode(record.sourceCode) === upperCode);
+        const matchByDistrict =
+          Boolean(districtKey) &&
+          (record.apt.district || "").trim() === districtKey;
+
+        if (matchByCode || matchByDistrict) {
+          candidateMap.set(
+            record.id,
+            baseRecordToDuplicateLiteCandidate(record),
+          );
+        }
+      }
+    } else {
+      const queries: Promise<void>[] = [];
+
+      // Fallback khi BaseSnapshot chưa sẵn sàng:
+      // 1. Tra cứu trực tiếp theo sourceCode qua collectionGroup("private")
+      if (canSeeInternal && cleanCode.length >= 3) {
+        const codeVariants = Array.from(new Set([cleanCode, upperCode]));
+        for (const variant of codeVariants) {
+          queries.push(
+            adminDb
+              .collectionGroup("private")
+              .where("sourceCode", "==", variant)
+              .limit(20)
+              .get()
+              .then(async (snap) => {
+                const parentIds = Array.from(
+                  new Set(
+                    snap.docs
+                      .map((doc) => getPrivateParentApartmentId(doc, "apartments"))
+                      .filter((id): id is string => Boolean(id)),
+                  ),
                 );
-              }
+                const hydrated = await Promise.all(
+                  parentIds.map((id) => getFullApartmentServer(id)),
+                );
+                for (const apt of hydrated) {
+                  if (!apt) continue;
+                  candidateMap.set(
+                    apt.id,
+                    toDuplicateLiteCandidate(apt.id, { ...apt }),
+                  );
+                }
+              })
+              .catch((err) => {
+                console.warn("check-duplicate sourceCode query failed:", err);
+              }),
+          );
+        }
+      }
+
+      // 2. Tra cứu các căn cùng quận từ cache độc lập 15 phút
+      if (districtKey) {
+        queries.push(
+          getDuplicateDistrictCandidates(districtKey)
+            .then((items) => {
+              items.forEach((item) => {
+                if (!candidateMap.has(item.id)) {
+                  candidateMap.set(item.id, item);
+                }
+              });
             })
             .catch((err) => {
-              console.warn("check-duplicate sourceCode query failed:", err);
+              console.warn("check-duplicate district query failed:", err);
             }),
         );
       }
-    }
 
-    // 2. Tra cứu các căn cùng quận từ cache độc lập 15 phút (RAM + Data Cache, không bị bust mỗi khi đăng 1 căn)
-    if (body.district) {
-      queries.push(
-        getDuplicateDistrictCandidates(body.district)
-          .then((items) => {
-            items.forEach((item) => {
-              if (!candidateMap.has(item.id)) {
-                candidateMap.set(item.id, item);
-              }
-            });
-          })
-          .catch((err) => {
-            console.warn("check-duplicate district query failed:", err);
-          }),
-      );
+      await Promise.all(queries);
     }
-
-    await Promise.all(queries);
 
     const rawMatches = findDuplicateApartments(
       {

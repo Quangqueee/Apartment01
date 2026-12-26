@@ -1,8 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
+import { adminDb } from "@/firebase/admin-init";
 import {
-  type DraftBatchSummary,
-  type DraftInboxCounts,
-  type DraftInboxStatus,
+  DRAFT_INBOX_COLLECTION,
+  computeDraftCleanPushSummary,
+  computeDraftInboxGlobalStats,
+  filterDraftInboxItems,
+  isDraftQuickApprovable,
+  toLiteDraftInboxItem,
+  type DraftInboxItem,
+  type DraftStatusTabFilter,
 } from "@/lib/draft-inbox";
 import { getCachedDraftInboxItems } from "@/lib/draft-inbox-cache";
 import { requireDraftAdmin } from "@/lib/draft-inbox-server";
@@ -10,13 +16,15 @@ import { requireDraftAdmin } from "@/lib/draft-inbox-server";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const VALID_FILTERS = new Set([
+const VALID_FILTERS = new Set<DraftStatusTabFilter>([
   "all",
   "pending",
   "push_suggestions",
   "published",
   "dismissed",
 ]);
+
+const DOC_ID_RE = /^[a-zA-Z0-9_-]{3,128}$/;
 
 export async function GET(request: NextRequest) {
   const response = await handleGET(request);
@@ -32,98 +40,117 @@ async function handleGET(request: NextRequest) {
     if ("error" in auth) return auth.error;
 
     const sp = request.nextUrl.searchParams;
+    const forceFresh = sp.get("fresh") === "1";
+
+    // Chế độ nạp chi tiết đầy đủ theo danh sách ID (phục vụ Duyệt nhanh hàng loạt từ RAM cache 0 reads)
+    const idsParam = (sp.get("ids") || "").trim();
+    if (idsParam) {
+      const requestedIds = Array.from(
+        new Set(
+          idsParam
+            .split(",")
+            .map((id) => id.trim())
+            .filter((id) => DOC_ID_RE.test(id)),
+        ),
+      ).slice(0, 60);
+
+      if (requestedIds.length === 0) {
+        return NextResponse.json({ items: [], fromCache: true });
+      }
+
+      const { items: allItems, fromCache } = await getCachedDraftInboxItems({
+        forceFresh,
+      });
+      const byId = new Map(allItems.map((it) => [it.id, it]));
+      const missingIds = requestedIds.filter((id) => !byId.has(id));
+      if (missingIds.length > 0) {
+        const refs = missingIds.map((id) =>
+          adminDb.doc(`${DRAFT_INBOX_COLLECTION}/${id}`),
+        );
+        const snaps = await adminDb.getAll(...refs);
+        for (const snap of snaps) {
+          if (snap.exists) {
+            byId.set(snap.id, {
+              ...(snap.data() as Omit<DraftInboxItem, "id">),
+              id: snap.id,
+            });
+          }
+        }
+      }
+
+      const hydrated = requestedIds
+        .map((id) => byId.get(id))
+        .filter((it): it is DraftInboxItem => Boolean(it));
+      return NextResponse.json({ items: hydrated, fromCache });
+    }
+
     const statusParam = (sp.get("status") || "all").toLowerCase();
-    const statusFilter = VALID_FILTERS.has(statusParam)
-      ? (statusParam as "all" | "push_suggestions" | DraftInboxStatus)
+    const statusFilter: DraftStatusTabFilter = VALID_FILTERS.has(
+      statusParam as DraftStatusTabFilter,
+    )
+      ? (statusParam as DraftStatusTabFilter)
       : "all";
 
-    const forceFresh = sp.get("fresh") === "1";
-    const rawLimit = Number(sp.get("limit") || "2000");
+    const isLite = sp.get("lite") === "1";
+    const defaultLimit = isLite ? "50" : "2000";
+    const rawLimit = Number(sp.get("limit") || defaultLimit);
     const limit = Number.isFinite(rawLimit)
       ? Math.max(1, Math.min(2000, Math.floor(rawLimit)))
-      : 2000;
+      : isLite
+        ? 50
+        : 2000;
     const rawOffset = Number(sp.get("offset") || "0");
     const offset = Number.isFinite(rawOffset)
       ? Math.max(0, Math.floor(rawOffset))
       : 0;
     const excludeId = (sp.get("excludeId") || "").trim();
+    const district = (sp.get("district") || "all").trim();
+    const batchId = (sp.get("batchId") || "all").trim();
+    const onlyDuplicates =
+      sp.get("onlyDuplicates") === "1" || sp.get("onlyDuplicates") === "true";
+    const dateFrom = (sp.get("dateFrom") || "").trim();
+    const dateTo = (sp.get("dateTo") || "").trim();
+    const q = (sp.get("q") || "").trim();
 
     const { items: allItems, fromCache } = await getCachedDraftInboxItems({
       forceFresh,
     });
 
-    const counts: DraftInboxCounts = {
-      pending: 0,
-      pushSuggestions: 0,
-      published: 0,
-      dismissed: 0,
-      total: allItems.length,
-      withDuplicates: 0,
-    };
+    const { counts, batches, totalUploadedBytes } =
+      computeDraftInboxGlobalStats(allItems);
 
-    const batchMap = new Map<string, DraftBatchSummary>();
-    let totalUploadedBytes = 0;
-
-    for (const item of allItems) {
-      const bytes = Math.max(0, Number(item.uploadedBytes) || 0);
-      totalUploadedBytes += bytes;
-      const isPushSuggestion = item.entryType === "push_suggestion";
-
-      if (item.reviewStatus === "pending") {
-        if (isPushSuggestion) counts.pushSuggestions += 1;
-        else counts.pending += 1;
-      } else if (item.reviewStatus === "published") counts.published += 1;
-      else if (item.reviewStatus === "dismissed") counts.dismissed += 1;
-
-      if (
-        item.reviewStatus === "pending" &&
-        !isPushSuggestion &&
-        Array.isArray(item.duplicateWarnings) &&
-        item.duplicateWarnings.length > 0
-      ) {
-        counts.withDuplicates += 1;
-      }
-
-      if (item.syncBatchId) {
-        const prev = batchMap.get(item.syncBatchId) || {
-          batchId: item.syncBatchId,
-          total: 0,
-          pending: 0,
-          published: 0,
-          dismissed: 0,
-          uploadedBytes: 0,
-          latestAt: item.createdAt || "",
-        };
-        prev.total += 1;
-        prev.uploadedBytes += bytes;
-        if (item.reviewStatus === "pending") prev.pending += 1;
-        else if (item.reviewStatus === "published") prev.published += 1;
-        else if (item.reviewStatus === "dismissed") prev.dismissed += 1;
-        if ((item.createdAt || "") > prev.latestAt) {
-          prev.latestAt = item.createdAt || "";
-        }
-        batchMap.set(item.syncBatchId, prev);
-      }
-    }
-
-    const batches = Array.from(batchMap.values()).sort((a, b) =>
-      b.latestAt.localeCompare(a.latestAt),
-    );
-
-    const filtered = allItems.filter((item) => {
-      if (excludeId && item.id === excludeId) return false;
-      const isPush = item.entryType === "push_suggestion";
-      if (statusFilter === "all") return true;
-      if (statusFilter === "push_suggestions") {
-        return item.reviewStatus === "pending" && isPush;
-      }
-      if (statusFilter === "pending") {
-        return item.reviewStatus === "pending" && !isPush;
-      }
-      return item.reviewStatus === statusFilter;
+    const filtered = filterDraftInboxItems(allItems, {
+      status: statusFilter,
+      district,
+      batchId,
+      onlyDuplicates,
+      dateFrom,
+      dateTo,
+      q,
+      excludeId,
     });
 
-    const items = filtered.slice(offset, offset + limit);
+    const filteredIds = filtered.map((item) => item.id);
+    const pendingQueueIds =
+      statusFilter === "pending"
+        ? filteredIds
+        : allItems
+            .filter(
+              (it) =>
+                it.reviewStatus === "pending" &&
+                it.entryType !== "push_suggestion",
+            )
+            .map((it) => it.id);
+    const quickApprovableIds = filtered
+      .filter(isDraftQuickApprovable)
+      .map((item) => item.id);
+    const cleanPushSummary =
+      statusFilter === "push_suggestions" || statusFilter === "all"
+        ? computeDraftCleanPushSummary(filtered)
+        : { cleanMatches: [], skippedCount: 0, partialImageCount: 0 };
+
+    const sliced = filtered.slice(offset, offset + limit);
+    const items = isLite ? sliced.map(toLiteDraftInboxItem) : sliced;
     const hasMore = offset + items.length < filtered.length;
 
     return NextResponse.json({
@@ -133,6 +160,10 @@ async function handleGET(request: NextRequest) {
       totalUploadedBytes,
       totalFiltered: filtered.length,
       hasMore,
+      filteredIds,
+      pendingQueueIds,
+      quickApprovableIds,
+      cleanPushSummary,
       fromCache,
     });
   } catch (error) {

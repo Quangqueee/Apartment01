@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { after } from "next/server";
 import {
   adminDb,
   adminStorage,
@@ -393,7 +394,7 @@ export function buildOutboundApartmentPayload(params: {
 }
 
 export interface DispatchResult {
-  status: "sent" | "failed" | "skipped";
+  status: "queued" | "sent" | "failed" | "skipped";
   targetUrl?: string;
   triedUrls?: string[];
   httpStatus?: number;
@@ -428,12 +429,14 @@ export async function dispatchApartmentToPartner(params: {
   publicNumber?: number | null;
   apartmentData: Record<string, unknown>;
   forceRecordOnDisabled?: boolean;
+  alreadyHydrated?: boolean;
 }): Promise<DispatchResult> {
   const {
     apartmentId,
     publicNumber,
     apartmentData: callerApartmentData,
     forceRecordOnDisabled = false,
+    alreadyHydrated = false,
   } = params;
   const config = getPartnerSyncConfig();
 
@@ -462,11 +465,13 @@ export async function dispatchApartmentToPartner(params: {
   const attempts = (Number(prevData.attempts) || 0) + 1;
   const nowIso = new Date().toISOString();
 
-  // Luôn ghép `/private/{contact,staff}` trước khi đóng gói: root `apartments` không còn PII sau migrate.
-  const apartmentData = await hydrateApartmentDataForPartnerSync(
-    apartmentId,
-    callerApartmentData,
-  );
+  // Ghép `/private/{contact,staff}` trước khi đóng gói nếu caller chưa truyền bản đủ PII.
+  const apartmentData = alreadyHydrated
+    ? callerApartmentData
+    : await hydrateApartmentDataForPartnerSync(
+        apartmentId,
+        callerApartmentData,
+      );
 
   const payload = buildOutboundApartmentPayload({
     apartmentId,
@@ -621,6 +626,134 @@ export async function dispatchApartmentToPartner(params: {
   });
 
   return finalResult;
+}
+
+/**
+ * Xếp hàng đẩy căn hộ sang đối tác chạy nền sau khi đã trả HTTP response cho Admin:
+ * - Nếu chưa bật đồng bộ hoặc không đủ điều kiện: trả ngay `{ status: "skipped" }` (0ms).
+ * - Nếu đủ điều kiện: ghi sẵn trạng thái hàng đợi vào `partner_sync_outbox/{apartmentId}`,
+ *   chạy `dispatchApartmentToPartner` ở nền (`after`), và đảm bảo mọi lỗi đều được ghi đầy đủ
+ *   vào `partner_sync_outbox` + `console.error` để có thể thử lại bất kỳ lúc nào.
+ */
+export function scheduleApartmentPartnerSyncInBackground(params: {
+  apartmentId: string;
+  publicNumber?: number | null;
+  apartmentData: Record<string, unknown>;
+  alreadyHydrated?: boolean;
+  scheduleAfter?: (fn: () => Promise<void> | void) => void;
+}): DispatchResult {
+  const {
+    apartmentId,
+    publicNumber,
+    apartmentData,
+    alreadyHydrated = true,
+    scheduleAfter,
+  } = params;
+  const config = getPartnerSyncConfig();
+
+  if (!isEligibleForOutboundPartnerSync(apartmentData, config.siteId)) {
+    return {
+      status: "skipped",
+      error: "Căn hộ có nguồn từ đối tác nên không bắn ngược lại.",
+    };
+  }
+
+  if (!config.enabled || config.targetUrls.length === 0 || !config.secret) {
+    return { status: "skipped" };
+  }
+
+  const runAfter =
+    scheduleAfter ??
+    ((fn: () => Promise<void> | void) => {
+      try {
+        after(fn);
+      } catch {
+        void Promise.resolve().then(fn);
+      }
+    });
+
+  runAfter(async () => {
+    const nowIso = new Date().toISOString();
+    const outboxRef =
+      adminDb && typeof adminDb.doc === "function"
+        ? adminDb.doc(`partner_sync_outbox/${apartmentId}`)
+        : null;
+
+    if (outboxRef && typeof outboxRef.set === "function") {
+      await outboxRef
+        .set(
+          {
+            id: apartmentId,
+            apartmentId,
+            publicNumber:
+              typeof publicNumber === "number" ? publicNumber : null,
+            title:
+              String(apartmentData.title || "").trim() || "Căn hộ cho thuê",
+            sourceCode: String(apartmentData.sourceCode || "").trim(),
+            district: String(apartmentData.district || "").trim() || "Hà Nội",
+            price: Math.max(0, Number(apartmentData.price) || 0),
+            targetUrl: config.targetUrl,
+            status: "queued",
+            lastError: "",
+            attempts: 0,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          } satisfies PartnerSyncOutboxItem,
+          { merge: true },
+        )
+        .catch((err) => {
+          console.error("Failed queuing partner_sync_outbox:", err);
+        });
+    }
+
+    try {
+      await dispatchApartmentToPartner({
+        apartmentId,
+        publicNumber,
+        apartmentData,
+        alreadyHydrated,
+      });
+    } catch (syncError) {
+      const errMsg =
+        syncError instanceof Error
+          ? syncError.message
+          : "Lỗi không xác định khi đẩy dữ liệu đối tác ở nền.";
+      console.error("partner outbound background sync failed:", syncError);
+      if (outboxRef && typeof outboxRef.set === "function") {
+        await outboxRef
+          .set(
+            {
+              id: apartmentId,
+              apartmentId,
+              publicNumber:
+                typeof publicNumber === "number" ? publicNumber : null,
+              title:
+                String(apartmentData.title || "").trim() || "Căn hộ cho thuê",
+              sourceCode: String(apartmentData.sourceCode || "").trim(),
+              district: String(apartmentData.district || "").trim() || "Hà Nội",
+              price: Math.max(0, Number(apartmentData.price) || 0),
+              targetUrl: config.targetUrl,
+              status: "failed",
+              lastError: errMsg,
+              attempts: 1,
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true },
+          )
+          .catch((writeErr) => {
+            console.error(
+              "Failed persisting background sync error to partner_sync_outbox:",
+              writeErr,
+            );
+          });
+      }
+    }
+  });
+
+  return {
+    status: "queued",
+    targetUrl: config.targetUrl,
+  };
 }
 
 /**

@@ -89,7 +89,7 @@ export type LandlordApartmentWriteInput = {
 };
 
 export type PartnerSyncCreateResult = {
-  status?: "sent" | "failed" | "skipped";
+  status?: "queued" | "sent" | "failed" | "skipped";
   targetUrl?: string;
   httpStatus?: number;
   partnerInboxId?: string;

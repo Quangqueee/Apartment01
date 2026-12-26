@@ -30,7 +30,8 @@ import type { DraftInboxItem } from "@/lib/draft-inbox";
 import {
   advancePendingDraftQueue,
   patchDraftInboxClientCacheItem,
-  readDraftInboxClientCache,
+  readCachedDraftDetail,
+  writeCachedDraftDetail,
 } from "@/lib/draft-inbox-client-cache";
 import type { PartnerSyncCreateResult } from "@/lib/apartments-write-client";
 import { getPublicListingCode } from "@/lib/source-code";
@@ -66,11 +67,10 @@ function NewApartmentPageContent() {
       return;
     }
 
-    // Đọc trước từ sessionStorage cache của Hộp thư nháp (0 network / 0 Firestore reads)
-    const cachedList = readDraftInboxClientCache();
-    const cachedHit = cachedList?.items.find((it) => it.id === draftId);
-    if (cachedHit) {
-      setDraft(cachedHit);
+    // Chỉ dùng ngay bộ đệm trình duyệt nếu đã lưu bản chi tiết đầy đủ (có đủ ảnh, tin gốc & mô tả dài)
+    const cachedDetail = readCachedDraftDetail(draftId);
+    if (cachedDetail) {
+      setDraft(cachedDetail);
       setDraftError(null);
       setLoadingDraft(false);
       return;
@@ -93,8 +93,10 @@ function NewApartmentPageContent() {
         if (!res.ok) {
           throw new Error(data.error || "Không thể tải bản nháp.");
         }
+        const loadedItem = data.item as DraftInboxItem;
+        writeCachedDraftDetail(loadedItem);
         if (!cancelled) {
-          setDraft(data.item as DraftInboxItem);
+          setDraft(loadedItem);
         }
       } catch (err) {
         if (!cancelled) {

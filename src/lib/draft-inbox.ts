@@ -5,6 +5,7 @@ import type {
   FeatureTag,
   RoomType,
 } from "./types";
+import { normalizeSearchText, tokenizeSearchKeywords } from "./utils";
 
 export const DRAFT_INBOX_COLLECTION = "apartment_draft_inbox";
 
@@ -111,6 +112,10 @@ export interface DraftInboxItem {
   reviewedAt?: string;
   createdAt: string;
   updatedAt: string;
+  /** Cờ đánh dấu bản ghi rút gọn cho thẻ danh sách (chưa kèm rawText, details dài, toàn bộ imageUrls). */
+  isLite?: boolean;
+  /** Tổng số ảnh thực tế trong apartment.imageUrls trước khi rút gọn còn ảnh bìa. */
+  totalImageCount?: number;
 }
 
 export interface DraftInboxCounts {
@@ -212,4 +217,341 @@ export function formatBytesReadable(bytes: number | undefined): string {
   if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
   if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(2)} MB`;
   return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export type DraftStatusTabFilter = "all" | "push_suggestions" | DraftInboxStatus;
+
+export interface DraftInboxQueryFilter {
+  status?: DraftStatusTabFilter;
+  district?: string;
+  batchId?: string;
+  onlyDuplicates?: boolean;
+  dateFrom?: string;
+  dateTo?: string;
+  q?: string;
+  excludeId?: string;
+}
+
+export interface DraftCleanPushCandidate {
+  draftId: string;
+  apartmentId: string;
+  publicNumber: number | null;
+}
+
+export interface DraftCleanPushSummary {
+  cleanMatches: DraftCleanPushCandidate[];
+  skippedCount: number;
+  partialImageCount: number;
+}
+
+const VALID_QUICK_APPROVE_ROOM_TYPES = new Set<RoomType>([
+  "studio",
+  "1n1k",
+  "2n1k",
+  "3n1k",
+  "4n1k",
+  "duplex",
+  "penthouse",
+  "other",
+]);
+
+export function normalizeDraftPhoneDigitsSet(raw?: string): string {
+  if (!raw) return "";
+  const list = raw
+    .split(/[,;\n/|]+/)
+    .map((part) => {
+      let d = part.replace(/\D/g, "");
+      if (d.startsWith("84") && d.length >= 10 && d.length <= 12) {
+        d = `0${d.slice(2)}`;
+      }
+      return d;
+    })
+    .filter((d) => d.length >= 8);
+  return Array.from(new Set(list)).sort().join(",");
+}
+
+export function extractDraftItemIsoDate(item: DraftInboxItem): string {
+  const m = /(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(item.sourcePostedAt || "");
+  if (m) {
+    return `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+  }
+  if (item.createdAt && item.createdAt.length >= 10) {
+    return item.createdAt.slice(0, 10);
+  }
+  return "";
+}
+
+export function isDraftQuickApprovable(item: DraftInboxItem): boolean {
+  const a = item.apartment;
+  if (!a) return false;
+  const hasTitleOrAddr = Boolean((a.title || a.address || "").trim());
+  const hasSourceCode = Boolean((a.sourceCode || "").trim());
+  const hasDistrict = Boolean((a.district || "").trim());
+  const hasAddress = Boolean((a.address || "").trim());
+  const imageCount =
+    typeof item.totalImageCount === "number"
+      ? item.totalImageCount
+      : Array.isArray(a.imageUrls)
+        ? a.imageUrls.filter((u) => String(u || "").trim().length > 0).length
+        : 0;
+  const hasImages =
+    imageCount > 0 ||
+    (Array.isArray(a.imageUrls) &&
+      a.imageUrls.some((u) => String(u || "").trim().length > 0));
+  return (
+    item.reviewStatus === "pending" &&
+    item.entryType !== "push_suggestion" &&
+    (!Array.isArray(item.duplicateWarnings) || item.duplicateWarnings.length === 0) &&
+    hasTitleOrAddr &&
+    hasSourceCode &&
+    hasDistrict &&
+    hasAddress &&
+    hasImages &&
+    (Boolean(a.roomType) || VALID_QUICK_APPROVE_ROOM_TYPES.has("studio"))
+  );
+}
+
+export function computeDraftInboxGlobalStats(items: DraftInboxItem[]): {
+  counts: DraftInboxCounts;
+  batches: DraftBatchSummary[];
+  totalUploadedBytes: number;
+} {
+  const counts: DraftInboxCounts = {
+    pending: 0,
+    pushSuggestions: 0,
+    published: 0,
+    dismissed: 0,
+    total: items.length,
+    withDuplicates: 0,
+  };
+  const batchMap = new Map<string, DraftBatchSummary>();
+  let totalUploadedBytes = 0;
+
+  for (const item of items) {
+    const bytes = Math.max(0, Number(item.uploadedBytes) || 0);
+    totalUploadedBytes += bytes;
+    const isPushSuggestion = item.entryType === "push_suggestion";
+
+    if (item.reviewStatus === "pending") {
+      if (isPushSuggestion) counts.pushSuggestions += 1;
+      else counts.pending += 1;
+    } else if (item.reviewStatus === "published") {
+      counts.published += 1;
+    } else if (item.reviewStatus === "dismissed") {
+      counts.dismissed += 1;
+    }
+
+    if (
+      item.reviewStatus === "pending" &&
+      !isPushSuggestion &&
+      Array.isArray(item.duplicateWarnings) &&
+      item.duplicateWarnings.length > 0
+    ) {
+      counts.withDuplicates += 1;
+    }
+
+    if (item.syncBatchId) {
+      const prev = batchMap.get(item.syncBatchId) || {
+        batchId: item.syncBatchId,
+        total: 0,
+        pending: 0,
+        published: 0,
+        dismissed: 0,
+        uploadedBytes: 0,
+        latestAt: item.createdAt || "",
+      };
+      prev.total += 1;
+      prev.uploadedBytes += bytes;
+      if (item.reviewStatus === "pending") prev.pending += 1;
+      else if (item.reviewStatus === "published") prev.published += 1;
+      else if (item.reviewStatus === "dismissed") prev.dismissed += 1;
+      if ((item.createdAt || "") > prev.latestAt) {
+        prev.latestAt = item.createdAt || "";
+      }
+      batchMap.set(item.syncBatchId, prev);
+    }
+  }
+
+  const batches = Array.from(batchMap.values()).sort((a, b) =>
+    b.latestAt.localeCompare(a.latestAt),
+  );
+  return { counts, batches, totalUploadedBytes };
+}
+
+export function filterDraftInboxItems(
+  items: DraftInboxItem[],
+  filter: DraftInboxQueryFilter,
+): DraftInboxItem[] {
+  const statusFilter = filter.status || "all";
+  const districtFilter = (filter.district || "all").trim();
+  const batchFilter = (filter.batchId || "all").trim();
+  const onlyDuplicates = Boolean(filter.onlyDuplicates);
+  const dateFrom = (filter.dateFrom || "").trim();
+  const dateTo = (filter.dateTo || "").trim();
+  const excludeId = (filter.excludeId || "").trim();
+  const qRaw = (filter.q || "").trim();
+  const qTokens = qRaw ? tokenizeSearchKeywords(qRaw) : [];
+  const qDigits = qRaw.replace(/\D/g, "");
+  const hasAlpha = qTokens.some((t) => /[a-z]/.test(t));
+
+  return items.filter((item) => {
+    if (excludeId && item.id === excludeId) return false;
+    const isPushSuggestion = item.entryType === "push_suggestion";
+    if (statusFilter === "push_suggestions") {
+      if (!(item.reviewStatus === "pending" && isPushSuggestion)) return false;
+    } else if (statusFilter === "pending") {
+      if (!(item.reviewStatus === "pending" && !isPushSuggestion)) return false;
+    } else if (statusFilter !== "all" && item.reviewStatus !== statusFilter) {
+      return false;
+    }
+
+    const a = item.apartment || ({} as DraftApartmentData);
+    if (districtFilter && districtFilter !== "all" && a.district !== districtFilter) {
+      return false;
+    }
+    if (batchFilter && batchFilter !== "all" && (item.syncBatchId || "") !== batchFilter) {
+      return false;
+    }
+    if (
+      onlyDuplicates &&
+      (!Array.isArray(item.duplicateWarnings) || item.duplicateWarnings.length === 0)
+    ) {
+      return false;
+    }
+    if (dateFrom || dateTo) {
+      const d = extractDraftItemIsoDate(item);
+      if (!d) return false;
+      if (dateFrom && d < dateFrom) return false;
+      if (dateTo && d > dateTo) return false;
+    }
+    if (qTokens.length === 0) return true;
+
+    const rawHaystack = [
+      a.title,
+      a.address,
+      a.sourceCode,
+      a.roomName,
+      a.district,
+      a.landlordPhoneNumber,
+      a.commission,
+      a.details,
+      item.cardSummary,
+      item.syncBatchId,
+      item.sourcePostedAt,
+      ...(item.duplicateWarnings || []).flatMap((w) => [
+        w.sourceCode,
+        w.title,
+        w.landlordPhoneNumber,
+        w.publicNumber ? `HR-${String(w.publicNumber).padStart(6, "0")}` : "",
+      ]),
+      item.rawText,
+    ]
+      .filter(Boolean)
+      .join(" ");
+
+    if (qDigits.length >= 6 && rawHaystack.replace(/\D/g, "").includes(qDigits)) {
+      return true;
+    }
+
+    const normHay = normalizeSearchText(rawHaystack);
+    const hayWords = normHay.split(" ");
+    return qTokens.every((tok) => {
+      if (hayWords.includes(tok)) return true;
+      if (/^\d{1,3}$/.test(tok) && hasAlpha) {
+        const letterHouse = new RegExp(`^${tok}[a-z]$`);
+        return hayWords.some((w) => letterHouse.test(w));
+      }
+      return hayWords.some((w) => w.includes(tok));
+    });
+  });
+}
+
+export function computeDraftCleanPushSummary(
+  items: DraftInboxItem[],
+): DraftCleanPushSummary {
+  const cleanMatches: DraftCleanPushCandidate[] = [];
+  let skippedCount = 0;
+  let partialImageCount = 0;
+
+  for (const item of items) {
+    if (item.reviewStatus !== "pending" || item.entryType !== "push_suggestion") {
+      continue;
+    }
+    const liveTargets = (item.duplicateWarnings || []).filter((d) =>
+      Boolean(d.id && !d.id.startsWith("tp_")),
+    );
+    if (liveTargets.length !== 1) {
+      skippedCount += 1;
+      continue;
+    }
+    const target = liveTargets[0];
+    const matchImgCount = Number(target.imageMatchCount ?? item.imageMatchCount ?? 0);
+    const totalImgCount = Number(item.downloadedImageCount || 0);
+    if (matchImgCount > 0 && totalImgCount > 0 && matchImgCount < totalImgCount) {
+      skippedCount += 1;
+      partialImageCount += 1;
+      continue;
+    }
+
+    const oldPhone = (target.landlordPhoneNumber || "").trim();
+    const newPhone = (item.apartment?.landlordPhoneNumber || "").trim();
+    const wasAutoFilled = item.autoPhoneBackfilled?.apartmentId === target.id;
+    const hasPhoneDiff =
+      Boolean(newPhone) &&
+      !wasAutoFilled &&
+      normalizeDraftPhoneDigitsSet(oldPhone) !==
+        normalizeDraftPhoneDigitsSet(newPhone);
+
+    const oldPrice = Number(target.price) || 0;
+    const newPrice = Number(item.apartment?.price) || 0;
+    const hasPriceDiff =
+      oldPrice > 0 && newPrice > 0 && Math.abs(oldPrice - newPrice) > 0.05;
+
+    if (hasPhoneDiff || hasPriceDiff) {
+      skippedCount += 1;
+      continue;
+    }
+    cleanMatches.push({
+      draftId: item.id,
+      apartmentId: target.id,
+      publicNumber: target.publicNumber ?? null,
+    });
+  }
+
+  return { cleanMatches, skippedCount, partialImageCount };
+}
+
+/**
+ * Rút gọn bản nháp chỉ giữ các trường nhẹ cần thiết cho thẻ danh sách,
+ * giảm ~88-92% dung lượng JSON truyền qua mạng và lưu trong sessionStorage.
+ */
+export function toLiteDraftInboxItem(item: DraftInboxItem): DraftInboxItem {
+  if (item.isLite) return item;
+  const apt = item.apartment || ({} as DraftApartmentData);
+  const fullImages = Array.isArray(apt.imageUrls)
+    ? apt.imageUrls.filter((u) => typeof u === "string" && u.trim().length > 0)
+    : [];
+  const coverOnly = fullImages.length > 0 ? [fullImages[0]] : [];
+
+  return {
+    ...item,
+    isLite: true,
+    totalImageCount: fullImages.length,
+    rawText: "",
+    cardSummary: (item.cardSummary || "").slice(0, 240),
+    storagePaths: [],
+    apartment: {
+      ...apt,
+      details: "",
+      imageUrls: coverOnly,
+      notes: apt.notes ? apt.notes.slice(0, 220) : apt.notes,
+      furniture: apt.furniture ? apt.furniture.slice(0, 220) : apt.furniture,
+    },
+  };
+}
+
+export function isFullDraftInboxItem(
+  item: DraftInboxItem | null | undefined,
+): item is DraftInboxItem {
+  return Boolean(item && !item.isLite);
 }

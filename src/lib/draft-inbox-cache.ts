@@ -5,7 +5,7 @@ import {
 } from "@/lib/draft-inbox";
 
 const DRAFT_CACHE_TTL_MS = 5 * 60 * 1000; // 5 phút; cập nhật in-place trên PATCH/DELETE -> 0 reads khi duyệt liên tiếp
-const DRAFT_CACHE_FETCH_LIMIT = 2000;
+export const DRAFT_CACHE_FETCH_LIMIT = 2000;
 
 type DraftCacheEntry = {
   fetchedAt: number;
@@ -48,6 +48,19 @@ export function findCachedDraftInboxItem(id: string): DraftInboxItem | null {
   if (!existing) return null;
   if (Date.now() - existing.fetchedAt >= DRAFT_CACHE_TTL_MS) return null;
   return existing.items.find((item) => item.id === id) || null;
+}
+
+export function peekWarmDraftInboxItems(): {
+  items: DraftInboxItem[];
+  isComplete: boolean;
+} | null {
+  const existing = globalDraftStore.__hrDraftInboxCache;
+  if (!existing) return null;
+  if (Date.now() - existing.fetchedAt >= DRAFT_CACHE_TTL_MS) return null;
+  return {
+    items: existing.items,
+    isComplete: existing.items.length < DRAFT_CACHE_FETCH_LIMIT,
+  };
 }
 
 export function patchDraftInboxCacheItem(

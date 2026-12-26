@@ -1691,15 +1691,22 @@ export default function ApartmentForm({
       }
       createRequestIdRef.current = null;
 
-      const cacheToken = await auth.currentUser?.getIdToken();
-      if (cacheToken) {
-        await revalidateApartmentCacheAction(cacheToken, apartment?.id).catch(
-          (err) => {
+      // Khi tạo mới căn quản trị, POST /api/apartments/create đã vá trực tiếp căn mới vào RAM
+      // và revalidate đúng căn/quận đó. Chỉ cần gọi revalidate action khi CẬP NHẬT căn đã tồn tại.
+      if (apartment?.id) {
+        const cacheToken = await auth.currentUser?.getIdToken();
+        if (cacheToken) {
+          const affectedDistricts = Array.from(
+            new Set([values.district, apartment.district].filter(Boolean)),
+          );
+          await revalidateApartmentCacheAction(cacheToken, apartment.id, {
+            districts: affectedDistricts,
+          }).catch((err) => {
             console.warn("revalidateApartmentCacheAction:", err);
-          },
-        );
-      } else {
-        console.warn("revalidateApartmentCacheAction skipped: missing auth token");
+          });
+        } else {
+          console.warn("revalidateApartmentCacheAction skipped: missing auth token");
+        }
       }
 
       const shouldOpenNext = publishAndNextRef.current;
@@ -1740,9 +1747,11 @@ export default function ApartmentForm({
       const createDescription =
         syncStatus === "sent"
           ? "Đã đăng căn hộ và tự động gửi sang website đối tác."
-          : syncStatus === "failed"
-            ? "Đã đăng căn hộ (gửi đối tác thất bại — có thể thử lại ở mục Đồng bộ đối tác)."
-            : "Đã thêm căn hộ mới.";
+          : syncStatus === "queued"
+            ? "Đã đăng căn hộ (đang đồng bộ ngầm sang website đối tác)."
+            : syncStatus === "failed"
+              ? "Đã đăng căn hộ (gửi đối tác thất bại — có thể thử lại ở mục Đồng bộ đối tác)."
+              : "Đã thêm căn hộ mới.";
 
       toast({
         title: "Thành công",

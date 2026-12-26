@@ -92,12 +92,17 @@ export async function revalidateApartmentCacheAction(
         return { success: true };
       }
 
-      if (ids.length === 0 && effectiveScope === "public_listing") {
-        await loadPublicApartmentsIndex({
-          forceRebuild: true,
-          reason: "revalidate_action_public_listing",
-        });
-        await syncApartmentsIndexNow({ rebuildFromFirestore: false });
+      if (
+        ids.length === 0 &&
+        effectiveScope === "public_listing"
+      ) {
+        if (options?.force) {
+          await loadPublicApartmentsIndex({
+            forceRebuild: true,
+            reason: "revalidate_action_public_listing_forced",
+          });
+          await syncApartmentsIndexNow({ rebuildFromFirestore: false });
+        }
         ramPatched = true;
       }
 

@@ -363,12 +363,13 @@ export async function terminatePartnershipClient(targetUid: string) {
       role: "user",
       approveLandlord: false,
     });
+    const deletedIds = snapshot.docs.map((apt) => apt.id).filter(Boolean);
     const token = await auth.currentUser?.getIdToken();
-    if (token) {
-      await revalidateApartmentCacheAction(token).catch((err) => {
+    if (token && deletedIds.length > 0) {
+      await revalidateApartmentCacheAction(token, deletedIds).catch((err) => {
         console.warn("revalidateApartmentCacheAction:", err);
       });
-    } else {
+    } else if (!token) {
       console.warn("revalidateApartmentCacheAction skipped: missing auth token");
     }
     await createNotification({

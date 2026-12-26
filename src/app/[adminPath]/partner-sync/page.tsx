@@ -1727,6 +1727,10 @@ function AdminPartnerSyncPageInner() {
                             <CheckCircle2 className="h-3 w-3" /> Đã gửi
                             {row.duplicateOnPartner ? " (đã có)" : ""}
                           </span>
+                        ) : row.status === "queued" ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 px-2.5 py-0.5 font-bold text-sky-800">
+                            <Loader2 className="h-3 w-3 animate-spin" /> Đang gửi nền
+                          </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 font-bold text-rose-800">
                             <AlertCircle className="h-3 w-3" /> Lỗi gửi
@@ -1739,9 +1743,11 @@ function AdminPartnerSyncPageInner() {
                       </td>
                       <td className="px-4 py-3 max-w-xs truncate text-stone-600">
                         {row.lastError ||
-                          (row.partnerInboxId
-                            ? `Inbox đối tác: ${row.partnerInboxId}`
-                            : "Thành công")}
+                          (row.status === "queued"
+                            ? "Đang gửi ngầm sang đối tác..."
+                            : row.partnerInboxId
+                              ? `Inbox đối tác: ${row.partnerInboxId}`
+                              : "Thành công")}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap text-stone-500">
                         {row.updatedAt

@@ -7,7 +7,7 @@ import { splitApartmentWritePayload } from "@/lib/apartment-pii";
 import { todayVietnamIso } from "@/lib/apartment-availability";
 import { isValidHanoiCoords } from "@/lib/hanoi-geo";
 import { getPartnerSyncConfig } from "@/lib/partner-sync";
-import { dispatchApartmentToPartner } from "@/lib/partner-sync-server";
+import { scheduleApartmentPartnerSyncInBackground } from "@/lib/partner-sync-server";
 import {
   buildApartmentRawInfo,
   notifyTelegramPendingSubmission,
@@ -260,23 +260,30 @@ export async function POST(request: NextRequest) {
 
     // Chiều gửi đi: chỉ tự động gửi khi Admin/Giám đốc tạo mới căn gốc trực tiếp
     // (không gửi tin từ /submit-apartment và không làm lỗi giao dịch tạo căn nội bộ).
-    let partnerSync: Awaited<ReturnType<typeof dispatchApartmentToPartner>> | null = null;
+    let partnerSync: ReturnType<
+      typeof scheduleApartmentPartnerSyncInBackground
+    > | null = null;
     if (input.kind === "admin" && result.created) {
       try {
-        const { patchCachedApartments } = await import("@/lib/apartment-snapshot");
+        const {
+          patchCachedApartments,
+          upsertBaseSnapshotRecordInPlace,
+        } = await import("@/lib/apartment-snapshot");
+        const { toApartment } = await import("@/lib/apartment-mapper");
         const { revalidateApartmentListings } = await import("@/lib/apartment-cache");
         const nowSec = Math.floor(Date.now() / 1000);
+        const createdRaw = {
+          ...(payload as Record<string, unknown>),
+          id: result.id,
+          publicNumber: result.publicNumber,
+          createdAt: { seconds: nowSec, nanoseconds: 0 },
+          updatedAt: { seconds: nowSec, nanoseconds: 0 },
+        };
         patchCachedApartments(
           [
             {
               id: result.id,
-              aptPatch: {
-                ...(payload as Record<string, unknown>),
-                id: result.id,
-                publicNumber: result.publicNumber,
-                createdAt: { seconds: nowSec, nanoseconds: 0 },
-                updatedAt: { seconds: nowSec, nanoseconds: 0 },
-              },
+              aptPatch: createdRaw,
               privatePatch: {
                 address: String(payload.address || ""),
                 rawTitle: String(payload.title || ""),
@@ -288,6 +295,18 @@ export async function POST(request: NextRequest) {
           ],
           { reason: "api_create_apartment" },
         );
+        upsertBaseSnapshotRecordInPlace({
+          id: result.id,
+          apt: toApartment({ id: result.id, data: () => createdRaw }),
+          rawTitle: String(payload.title || "").trim(),
+          address: String(payload.address || "").trim(),
+          sourceCode: String(payload.sourceCode || "").trim(),
+          commission: payload.commission as number | string | undefined,
+          landlordPhoneNumber: String(payload.landlordPhoneNumber || "").trim(),
+          rawData: {},
+          isPublished: true,
+          isTelesaleEligible: true,
+        });
         const createdDistrict =
           typeof payload.district === "string" && payload.district.trim()
             ? [payload.district.trim()]
@@ -301,13 +320,14 @@ export async function POST(request: NextRequest) {
         console.warn("revalidateApartmentListings failed:", revalError);
       }
       try {
-        partnerSync = await dispatchApartmentToPartner({
+        partnerSync = scheduleApartmentPartnerSyncInBackground({
           apartmentId: result.id,
           publicNumber: result.publicNumber,
           apartmentData: payload,
+          alreadyHydrated: true,
         });
       } catch (syncError) {
-        console.error("partner outbound sync failed:", syncError);
+        console.error("partner outbound sync schedule failed:", syncError);
       }
     }
 

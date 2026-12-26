@@ -1,6 +1,10 @@
 import { unstable_cache } from "next/cache";
 import { adminDb } from "@/firebase/admin-init";
 import { hydrateApartmentsWithPrivateServer } from "@/lib/apartment-pii-server";
+import {
+  getWarmBaseSnapshotRecordsWithOverlay,
+  type BaseApartmentRecord,
+} from "@/lib/apartment-snapshot";
 import type { ExistingApartmentLite } from "@/lib/apartment-duplicate";
 
 export const DUPLICATE_CANDIDATES_CACHE_TAG = "duplicate-district-candidates";
@@ -94,15 +98,54 @@ const getNextCachedDistrictCandidates = unstable_cache(
   },
 );
 
+export function baseRecordToDuplicateLiteCandidate(
+  record: BaseApartmentRecord,
+): ExistingApartmentLite {
+  const apt = record.apt;
+  const firstImage =
+    Array.isArray(apt.imageUrls) && typeof apt.imageUrls[0] === "string"
+      ? apt.imageUrls[0]
+      : undefined;
+
+  return {
+    id: record.id,
+    title: record.rawTitle || apt.title || undefined,
+    address: record.address || apt.address || undefined,
+    district: apt.district || undefined,
+    sourceCode: record.sourceCode || apt.sourceCode || undefined,
+    publicNumber:
+      typeof apt.publicNumber === "number" ? apt.publicNumber : undefined,
+    price: typeof apt.price === "number" ? apt.price : Number(apt.price) || 0,
+    area: typeof apt.area === "number" ? apt.area : Number(apt.area) || 0,
+    roomType: apt.roomType || undefined,
+    category: apt.category || undefined,
+    status: apt.status || undefined,
+    submissionStatus: apt.submissionStatus || undefined,
+    landlordPhoneNumber: record.landlordPhoneNumber
+      ? record.landlordPhoneNumber.trim()
+      : apt.landlordPhoneNumber?.trim() || undefined,
+    imageUrls: firstImage ? [firstImage] : [],
+  };
+}
+
 /**
- * Lấy danh sách ứng viên check trùng theo quận (ưu tiên RAM Map 15 phút -> Next Data Cache 15 phút).
- * Không bị xóa mỗi khi tạo/push 1 căn nhờ cập nhật in-place qua upsert/remove bên dưới.
+ * Lấy danh sách ứng viên check trùng theo quận:
+ * Ưu tiên số 1: Tái sử dụng BaseSnapshot + RuntimeOverlay đang warm sẵn trong RAM server (0 Firestore reads).
+ * Ưu tiên số 2: RAM Map 15 phút -> Next Data Cache 15 phút khi BaseSnapshot chưa nạp.
  */
 export async function getDuplicateDistrictCandidates(
   district: string,
 ): Promise<ExistingApartmentLite[]> {
   const key = district.trim();
   if (!key) return [];
+
+  const warmRecords = getWarmBaseSnapshotRecordsWithOverlay();
+  if (warmRecords !== null) {
+    return warmRecords
+      .filter((record) => (record.apt.district || "").trim() === key)
+      .map(baseRecordToDuplicateLiteCandidate);
+  }
+
   const map = getMemoryMap();
   const now = Date.now();
   const cached = map.get(key);

@@ -14,9 +14,12 @@ import {
 } from "@/lib/draft-inbox";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
 import {
+  getRuntimeOverlaySnapshot,
   loadApartmentBaseSnapshotSingleflight,
   patchCachedApartments,
+  removeBaseSnapshotRecordInPlace,
 } from "@/lib/apartment-snapshot";
+import { peekWarmDraftInboxItems } from "@/lib/draft-inbox-cache";
 import { removeDuplicateCandidateFromCache } from "@/lib/duplicate-candidates-cache";
 
 export interface DraftAdminActor {
@@ -55,16 +58,28 @@ export async function loadLiveApartmentDraftImagePaths(): Promise<Set<string>> {
   const snapshot = await loadApartmentBaseSnapshotSingleflight({
     reason: "draft_image_paths",
   });
+  const overlayMap = getRuntimeOverlaySnapshot();
   const protectedPaths = new Set<string>();
-  for (const record of snapshot.items) {
-    const imgs = record.apt.imageUrls;
-    if (!Array.isArray(imgs)) continue;
+  const collectUrls = (imgs: unknown) => {
+    if (!Array.isArray(imgs)) return;
     for (const u of imgs) {
       const p = extractStorageObjectPathFromUrl(String(u || ""));
       if (p && isDraftInboxStoragePath(p)) {
         protectedPaths.add(p);
       }
     }
+  };
+  for (const record of snapshot.items) {
+    const ov = overlayMap.get(record.id);
+    if (ov?.deleted) continue;
+    collectUrls(record.apt.imageUrls);
+    if (ov?.aptPatch?.imageUrls) {
+      collectUrls(ov.aptPatch.imageUrls);
+    }
+  }
+  for (const ov of overlayMap.values()) {
+    if (ov.deleted || !ov.aptPatch?.imageUrls) continue;
+    collectUrls(ov.aptPatch.imageUrls);
   }
   return protectedPaths;
 }
@@ -171,6 +186,7 @@ export async function purgeDraftRecord(
       await aptRef.delete();
       deletedApartmentId = aptId;
       removeDuplicateCandidateFromCache(aptId);
+      removeBaseSnapshotRecordInPlace(aptId);
       await adminDb
         .doc(`landlordContacts/apartments~${aptId}`)
         .delete()
@@ -239,20 +255,26 @@ export interface DraftStorageStats {
 
 export async function inspectDraftStorage(): Promise<DraftStorageStats> {
   const bucket = adminStorage.bucket(adminStorageBucketName);
-  const [files] = await bucket.getFiles({ prefix: "apartments/draft-inbox/" });
+  const warmDrafts = peekWarmDraftInboxItems();
 
-  const referenced = new Set<string>();
-
-  const [draftsSnap, apartmentsSnap] = await Promise.all([
-    adminDb
-      .collection(DRAFT_INBOX_COLLECTION)
-      .select("storagePaths", "apartment.imageUrls")
-      .get(),
-    adminDb.collection("apartments").select("imageUrls").get(),
+  const [[files], liveDraftImagePaths, draftsSnap] = await Promise.all([
+    bucket.getFiles({ prefix: "apartments/draft-inbox/" }),
+    // Tái sử dụng BaseSnapshot + RuntimeOverlay sẵn có trong RAM server (0 Firestore reads khi warm)
+    loadLiveApartmentDraftImagePaths(),
+    warmDrafts && warmDrafts.isComplete
+      ? Promise.resolve(null)
+      : adminDb
+          .collection(DRAFT_INBOX_COLLECTION)
+          .select("storagePaths", "apartment.imageUrls")
+          .get(),
   ]);
 
-  for (const doc of draftsSnap.docs) {
-    const data = doc.data() || {};
+  const referenced = new Set<string>(liveDraftImagePaths);
+
+  const collectDraftRefs = (data: {
+    storagePaths?: unknown;
+    apartment?: { imageUrls?: unknown };
+  }) => {
     if (Array.isArray(data.storagePaths)) {
       for (const p of data.storagePaths) {
         if (typeof p === "string") referenced.add(p);
@@ -265,15 +287,18 @@ export async function inspectDraftStorage(): Promise<DraftStorageStats> {
         if (p) referenced.add(p);
       }
     }
-  }
+  };
 
-  for (const doc of apartmentsSnap.docs) {
-    const data = doc.data() || {};
-    if (Array.isArray(data.imageUrls)) {
-      for (const u of data.imageUrls) {
-        const p = extractStorageObjectPathFromUrl(String(u || ""));
-        if (p && isDraftInboxStoragePath(p)) referenced.add(p);
-      }
+  if (warmDrafts && warmDrafts.isComplete) {
+    for (const item of warmDrafts.items) {
+      collectDraftRefs(item);
+    }
+  } else if (draftsSnap) {
+    for (const doc of draftsSnap.docs) {
+      collectDraftRefs((doc.data() || {}) as {
+        storagePaths?: unknown;
+        apartment?: { imageUrls?: unknown };
+      });
     }
   }
 

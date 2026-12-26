@@ -262,7 +262,7 @@ export interface PartnerSyncOutboxItem {
   price?: number;
   targetUrl: string;
   triedUrls?: string[];
-  status: "sent" | "failed" | "skipped";
+  status: "queued" | "sent" | "failed" | "skipped";
   duplicateOnPartner?: boolean;
   partnerInboxId?: string;
   httpStatus?: number;
