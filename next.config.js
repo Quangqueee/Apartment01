@@ -15,10 +15,46 @@ const nextConfig = {
   // Safari/iOS PWA reads <head> from the first HTML chunk. Streaming metadata
   // into <body> makes Add to Home Screen open in Safari instead of standalone.
   htmlLimitedBots: /.*/,
+  // Giữ RAM Data Cache ở mức hợp lý (32 MiB, tuyệt đối không tắt về 0) cho container 512 MiB
+  // và chặn ghi file ISR vào tmpfs trên RAM của Cloud Run để tránh OOM / crash-loop.
+  cacheMaxMemorySize: 32 * 1024 * 1024,
   experimental: {
+    isrFlushToDisk: false,
     serverActions: {
       bodySizeLimit: '150mb',
     },
+  },
+  async redirects() {
+    /** Query params thuộc về /tim-kiem — giữ `/` tĩnh cho ISR & Cloud CDN (thay thế middleware). */
+    const searchKeys = [
+      "query",
+      "q",
+      "category",
+      "district",
+      "price",
+      "roomType",
+      "available",
+      "tags",
+      "sort",
+      "page",
+      "cursor",
+      "before",
+    ];
+
+    return [
+      {
+        source: "/:path*",
+        has: [{ type: "host", value: "www.hanoiresidences.site" }],
+        destination: "https://hanoiresidences.site/:path*",
+        statusCode: 301,
+      },
+      ...searchKeys.map((key) => ({
+        source: "/",
+        has: [{ type: "query", key }],
+        destination: "/tim-kiem",
+        statusCode: 307,
+      })),
+    ];
   },
   async headers() {
     const adminSecretPath =
@@ -74,6 +110,15 @@ const nextConfig = {
     ];
 
     return [
+      {
+        source: "/sitemap.xml",
+        headers: [
+          {
+            key: "Cache-Control",
+            value: "public, s-maxage=3600, stale-while-revalidate=86400",
+          },
+        ],
+      },
       {
         source: "/manifest.json",
         headers: [

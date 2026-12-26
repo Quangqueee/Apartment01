@@ -113,30 +113,50 @@ test("1. apphosting.yaml sets minInstances: 0, maxInstances: 1, concurrency: 80,
   assert.match(yaml, /secret:\s*PARTNER_SYNC_SECRET/);
 });
 
-test("2. robots.ts allows Googlebot/Bingbot and disallows Bytespider/AhrefsBot/SemrushBot/MJ12bot", () => {
+test("2. robots.ts allows search/AI-search bots, disallows /tim-kiem?* and training scrapers", () => {
   const robotsMod = loadTsModule("src/app/robots.ts", {});
   const config = robotsMod.default();
   assert.ok(Array.isArray(config.rules));
 
   const googleRule = config.rules.find((r) => r.userAgent === "Googlebot");
   const bingRule = config.rules.find((r) => r.userAgent === "Bingbot");
+  const wildcardRule = config.rules.find((r) => r.userAgent === "*");
   assert.ok(googleRule, "Googlebot rule must exist");
   assert.ok(bingRule, "Bingbot rule must exist");
+  assert.ok(wildcardRule, "Wildcard rule must exist");
   assert.ok(googleRule.allow.includes("/"));
   assert.ok(bingRule.allow.includes("/"));
   assert.ok(googleRule.disallow.includes("/api/"));
+  assert.ok(googleRule.disallow.includes("/tim-kiem?*"), "must disallow filtered /tim-kiem?*");
+  assert.ok(bingRule.disallow.includes("/tim-kiem?*"), "must disallow filtered /tim-kiem?*");
+  assert.ok(wildcardRule.disallow.includes("/tim-kiem?*"), "must disallow filtered /tim-kiem?*");
+  assert.equal(googleRule.disallow.includes("/tim-kiem"), false, "root /tim-kiem must remain crawlable");
 
   const aiRule = config.rules.find(
-    (r) => Array.isArray(r.userAgent) && r.userAgent.includes("GPTBot"),
+    (r) => Array.isArray(r.userAgent) && r.userAgent.includes("OAI-SearchBot"),
   );
-  assert.ok(aiRule, "AI crawler rule must exist");
-  assert.equal(aiRule.userAgent.includes("Bytespider"), false);
+  assert.ok(aiRule, "AI search crawler rule must exist");
+  for (const searchBot of ["OAI-SearchBot", "PerplexityBot", "Claude-SearchBot"]) {
+    assert.ok(aiRule.userAgent.includes(searchBot), `${searchBot} must remain allowed`);
+  }
+  assert.ok(aiRule.disallow.includes("/tim-kiem?*"));
+  for (const blockedBot of ["Bytespider", "CCBot", "Amazonbot", "meta-externalagent"]) {
+    assert.equal(aiRule.userAgent.includes(blockedBot), false, `${blockedBot} must not be in allowed AI rule`);
+  }
 
   const blockedRule = config.rules.find(
     (r) => Array.isArray(r.userAgent) && r.userAgent.includes("Bytespider"),
   );
   assert.ok(blockedRule, "Blocked scraper rule must exist");
-  for (const bot of ["Bytespider", "AhrefsBot", "SemrushBot", "MJ12bot"]) {
+  for (const bot of [
+    "Bytespider",
+    "AhrefsBot",
+    "SemrushBot",
+    "MJ12bot",
+    "CCBot",
+    "Amazonbot",
+    "meta-externalagent",
+  ]) {
     assert.ok(blockedRule.userAgent.includes(bot), `${bot} must be blocked`);
   }
   assert.ok(blockedRule.disallow.includes("/"));
@@ -147,7 +167,7 @@ test("2. robots.ts allows Googlebot/Bingbot and disallows Bytespider/AhrefsBot/S
 test("3. sitemap.ts reads loadPublicApartmentsIndex (>2,000 items, real lastmod, district max lastmod, build fallback)", async () => {
   const sitemapSrc = fs.readFileSync(path.join(rootDir, "src/app/sitemap.ts"), "utf8");
   assert.equal(sitemapSrc.includes("adminDb"), false, "sitemap.ts must not query Firestore");
-  assert.match(sitemapSrc, /export const revalidate = 600;/);
+  assert.match(sitemapSrc, /export const revalidate = 3600;/);
 
   const items = [];
   for (let i = 1; i <= 2505; i += 1) {
@@ -180,7 +200,7 @@ test("3. sitemap.ts reads loadPublicApartmentsIndex (>2,000 items, real lastmod,
     },
   });
 
-  assert.equal(sitemapMod.revalidate, 600);
+  assert.equal(sitemapMod.revalidate, 3600);
   const entries = await sitemapMod.default();
   assert.equal(loaderCalls, 1);
 
@@ -326,7 +346,7 @@ test("6. Upload metadata includes cacheControl: public, max-age=31536000, immuta
   }
 });
 
-test("7. Public SSR pages set revalidate = 600 and have zero cookies()/headers() auth reads; middleware is cookie-free", async () => {
+test("7. Public SSR pages set revalidate = 600, have zero cookies()/headers() reads, and no middleware.ts forces Cloud CDN no-store", async () => {
   const revalidate600Files = [
     "src/app/page.tsx",
     "src/app/apartments/[id]/page.tsx",
@@ -360,31 +380,65 @@ test("7. Public SSR pages set revalidate = 600 and have zero cookies()/headers()
     assert.equal(content.includes("next/headers"), false, `${rel} must not import next/headers`);
   }
 
-  const mwSrc = fs.readFileSync(path.join(rootDir, "src/middleware.ts"), "utf8");
-  assert.equal(mwSrc.includes("cookies"), false, "middleware.ts must not read cookies");
+  // Không dùng src/middleware.ts vì Firebase App Hosting ép Cache-Control: no-store lên mọi route đi qua middleware
+  assert.equal(
+    fs.existsSync(path.join(rootDir, "src/middleware.ts")),
+    false,
+    "src/middleware.ts must be removed so App Hosting Cloud CDN caches public HTML routes",
+  );
+  assert.equal(
+    fs.existsSync(path.join(rootDir, "middleware.ts")),
+    false,
+    "root middleware.ts must not exist",
+  );
 
-  // Verify middleware redirects www -> apex and /?district=... -> /tim-kiem?district=...
-  const nextServer = createMockNextServer();
-  const mwMod = loadTsModule("src/middleware.ts", { "next/server": nextServer });
-  const makeNextRequest = (rawUrl, host = "hanoiresidences.site") => {
-    const nextUrl = new URL(rawUrl);
-    nextUrl.clone = () => new URL(nextUrl.toString());
-    return {
-      headers: new Headers({ host }),
-      nextUrl,
-    };
-  };
+  // Verify declarative redirects in next.config.js replace middleware cleanly
+  const configPath = path.join(rootDir, "next.config.js");
+  delete require.cache[require.resolve(configPath)];
+  const nextConfig = require(configPath);
+  const redirects = await nextConfig.redirects();
 
-  const wwwRes = mwMod.middleware(makeNextRequest("https://www.hanoiresidences.site/ba-dinh", "www.hanoiresidences.site"));
-  assert.equal(wwwRes.status, 301);
-  assert.equal(wwwRes.headers.get("Location"), "https://hanoiresidences.site/ba-dinh");
+  const wwwRule = redirects.find(
+    (r) =>
+      r.source === "/:path*" &&
+      r.has?.some((h) => h.type === "host" && h.value === "www.hanoiresidences.site"),
+  );
+  assert.ok(wwwRule, "www -> apex permanent redirect must exist in next.config.js");
+  assert.equal(wwwRule.destination, "https://hanoiresidences.site/:path*");
+  assert.equal(wwwRule.statusCode, 301);
 
-  const searchIntentRes = mwMod.middleware(makeNextRequest("https://hanoiresidences.site/?district=cau-giay"));
-  assert.equal(searchIntentRes.status, 307);
-  assert.equal(searchIntentRes.headers.get("Location"), "https://hanoiresidences.site/tim-kiem?district=cau-giay");
+  const expectedSearchKeys = [
+    "query",
+    "q",
+    "category",
+    "district",
+    "price",
+    "roomType",
+    "available",
+    "tags",
+    "sort",
+    "page",
+    "cursor",
+    "before",
+  ];
+  for (const key of expectedSearchKeys) {
+    const rule = redirects.find(
+      (r) =>
+        r.source === "/" &&
+        r.destination === "/tim-kiem" &&
+        r.has?.some((h) => h.type === "query" && h.key === key),
+    );
+    assert.ok(rule, `home search-intent redirect for query "${key}" must exist`);
+    assert.equal(rule.statusCode, 307);
+  }
 
-  const cleanHomeRes = mwMod.middleware(makeNextRequest("https://hanoiresidences.site/"));
-  assert.equal(cleanHomeRes.headers.get("x-middleware-next"), "1");
+  // Marketing/tracking query params must NOT redirect away from home
+  for (const marketingKey of ["utm_source", "utm_medium", "fbclid", "gclid"]) {
+    const badRule = redirects.find((r) =>
+      r.has?.some((h) => h.type === "query" && h.key === marketingKey),
+    );
+    assert.equal(badRule, undefined, `marketing param "${marketingKey}" must not trigger redirect`);
+  }
 });
 
 test("8. Stream C non-public/write API routes enforce Cache-Control: private, no-store", async () => {
@@ -426,8 +480,29 @@ test("8. Stream C non-public/write API routes enforce Cache-Control: private, no
   walk(apiRoot);
 
   assert.ok(routeFiles.length >= 25);
+  const opsSyncAuthSrc = fs.readFileSync(
+    path.join(rootDir, "src/lib/ops-sync-auth.ts"),
+    "utf8",
+  );
+  assert.match(
+    opsSyncAuthSrc,
+    /"Cache-Control":\s*"private, no-store"/,
+    "src/lib/ops-sync-auth.ts must enforce Cache-Control: private, no-store",
+  );
+
   for (const rel of routeFiles) {
     const content = fs.readFileSync(path.join(apiRoot, rel), "utf8");
+    if (rel.startsWith("internal/ops-sync/")) {
+      assert.match(
+        content,
+        /from\s+["']@\/lib\/ops-sync-auth["']/,
+        `src/app/api/${rel} must delegate responses/headers through @/lib/ops-sync-auth`,
+      );
+      assert.match(content, /\bverifyOpsSyncAuth\(/);
+      assert.match(content, /\brespondWithOpsEtag\(/);
+      assert.match(content, /\bopsSyncErrorResponse\(/);
+      continue;
+    }
     assert.match(
       content,
       /private,\s*no-store/,
@@ -488,6 +563,16 @@ test("9. next.config.js sets images.unoptimized === true and emits expected publ
     process.env.NEXT_PUBLIC_ADMIN_SECRET_PATH = "custom-admin-path";
     const nextConfig = loadNextConfigFresh();
     assert.equal(nextConfig.images?.unoptimized, true);
+    assert.equal(nextConfig.experimental?.isrFlushToDisk, false);
+    assert.ok(
+      typeof nextConfig.cacheMaxMemorySize === "number" &&
+        nextConfig.cacheMaxMemorySize > 0,
+      "cacheMaxMemorySize must stay enabled (> 0)",
+    );
+    assert.ok(
+      nextConfig.htmlLimitedBots instanceof RegExp,
+      "htmlLimitedBots must remain configured for iOS PWA",
+    );
 
     const rules = await nextConfig.headers();
     const getCacheControl = (source) => {
@@ -498,6 +583,12 @@ test("9. next.config.js sets images.unoptimized === true and emits expected publ
       );
       return header?.value;
     };
+
+    assert.equal(
+      getCacheControl("/sitemap.xml"),
+      "public, s-maxage=3600, stale-while-revalidate=86400",
+      "/sitemap.xml must emit 1-hour public CDN SWR Cache-Control",
+    );
 
     const expectedPublicRoutes = [
       "/",

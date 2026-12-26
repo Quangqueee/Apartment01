@@ -4,8 +4,8 @@ import { buildApartmentPath } from "@/lib/apartment-url";
 import { DISTRICT_LANDINGS } from "@/lib/districts";
 import { SITE, SITE_PATHS, absoluteUrl } from "@/lib/site";
 
-/** Tự làm mới tối đa mỗi 10 phút + đồng bộ từ public index snapshot (0 lượt đọc Firestore). Literal bắt buộc — Next.js không theo dõi import (invalid-page-config). */
-export const revalidate = 600;
+/** Tự làm mới tối đa mỗi 1 giờ + đồng bộ từ public index snapshot (0 lượt đọc Firestore). Literal bắt buộc — Next.js không theo dõi import (invalid-page-config). */
+export const revalidate = 3600;
 
 const SAFE_FALLBACK_DATE = new Date("2026-01-01T00:00:00.000Z");
 

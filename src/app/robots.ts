@@ -16,6 +16,7 @@ export default function robots(): MetadataRoute.Robots {
     "/so-sanh",
     "/de-xuat/",
     "/huong-dan-cong-viec",
+    "/tim-kiem?*",
   ];
 
   const aiUserAgents = [
@@ -31,9 +32,6 @@ export default function robots(): MetadataRoute.Robots {
     "Google-Extended",
     "GoogleOther",
     "Applebot-Extended",
-    "Amazonbot",
-    "CCBot",
-    "meta-externalagent",
     "DuckAssistBot",
     "MistralAI-User",
     "YouBot",
@@ -44,6 +42,9 @@ export default function robots(): MetadataRoute.Robots {
     "AhrefsBot",
     "SemrushBot",
     "MJ12bot",
+    "CCBot",
+    "Amazonbot",
+    "meta-externalagent",
   ];
 
   return {
