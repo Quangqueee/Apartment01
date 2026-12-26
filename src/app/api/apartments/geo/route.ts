@@ -2,7 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { adminDb } from "@/firebase/admin-init";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
-import { patchApartmentRuntimeOverlay } from "@/lib/apartment-snapshot";
+import {
+  patchApartmentRuntimeOverlay,
+  patchBaseSnapshotRecordInPlace,
+} from "@/lib/apartment-snapshot";
+import { clearGeocodeSkippedIdsBestEffort } from "@/lib/geocode-skipped-server";
 import { isValidHanoiCoords } from "@/lib/hanoi-geo";
 import { authErrorResponse, requireAdmin } from "@/lib/server-auth";
 import type { ApartmentGeo } from "@/lib/types";
@@ -54,7 +58,9 @@ export async function POST(request: NextRequest) {
 
     await aptRef.update({ geo });
 
+    patchBaseSnapshotRecordInPlace(apartmentId, { aptPatch: { geo } });
     patchApartmentRuntimeOverlay(apartmentId, { aptPatch: { geo } });
+    await clearGeocodeSkippedIdsBestEffort([apartmentId]);
     await revalidateApartmentListings(apartmentId, {
       scope: "map_pins",
       ramPatched: true,

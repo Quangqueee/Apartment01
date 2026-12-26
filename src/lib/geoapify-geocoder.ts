@@ -82,6 +82,8 @@ export interface GeocodeFallbackResult {
   geo: ApartmentGeo | null;
   creditsSpent: number;
   stoppedByLimit: boolean;
+  /** True khi gặp lỗi tạm thời (mạng, timeout, 429, 5xx, hết hạn mức) — tuyệt đối không đánh dấu Tạm bỏ qua. */
+  transientError?: boolean;
   error?: string;
   /** Có ít nhất 1 truy vấn bị quá thời gian chờ. */
   timedOut?: boolean;
@@ -282,6 +284,7 @@ export async function geocodeAddressWithFallback(params: {
   let creditsSpent = 0;
 
   let timedOut = false;
+  let hadTransientFailure = false;
   let okResponses = 0;
   let lastFailure = "";
 
@@ -291,6 +294,7 @@ export async function geocodeAddressWithFallback(params: {
   for (const candidate of limitedQueries) {
     if (Date.now() >= deadlineAt) {
       timedOut = true;
+      hadTransientFailure = true;
       lastFailure = lastFailure || "Quá thời gian tra cứu địa chỉ này.";
       break;
     }
@@ -300,6 +304,7 @@ export async function geocodeAddressWithFallback(params: {
         geo: null,
         creditsSpent,
         stoppedByLimit: true,
+        transientError: true,
       };
     }
 
@@ -323,6 +328,7 @@ export async function geocodeAddressWithFallback(params: {
       });
 
       if (!response.ok) {
+        hadTransientFailure = true;
         lastFailure = `Geoapify trả về HTTP ${response.status}`;
         if (response.status === 401 || response.status === 403 || response.status === 429) {
           return {
@@ -330,6 +336,7 @@ export async function geocodeAddressWithFallback(params: {
             geo: null,
             creditsSpent,
             stoppedByLimit: response.status === 429,
+            transientError: true,
             error: `Geoapify trả về HTTP ${response.status}`,
           };
         }
@@ -436,6 +443,7 @@ export async function geocodeAddressWithFallback(params: {
         (err.name === "TimeoutError" || err.name === "AbortError")
       ) {
         timedOut = true;
+        hadTransientFailure = true;
         lastFailure = "Geoapify phản hồi quá chậm (timeout).";
         continue;
       }
@@ -444,6 +452,7 @@ export async function geocodeAddressWithFallback(params: {
         geo: null,
         creditsSpent,
         stoppedByLimit: false,
+        transientError: true,
         error: err instanceof Error ? err.message : "Lỗi mạng khi gọi Geoapify.",
       };
     }
@@ -455,6 +464,9 @@ export async function geocodeAddressWithFallback(params: {
     creditsSpent,
     stoppedByLimit: false,
     ...(timedOut ? { timedOut: true } : {}),
-    ...(okResponses === 0 && lastFailure ? { error: lastFailure } : {}),
+    ...(hadTransientFailure ? { transientError: true } : {}),
+    ...((okResponses === 0 || hadTransientFailure) && lastFailure
+      ? { error: lastFailure }
+      : {}),
   };
 }

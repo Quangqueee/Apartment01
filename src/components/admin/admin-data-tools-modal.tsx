@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -10,6 +10,7 @@ import {
   MapPin,
   Play,
   ReceiptText,
+  RotateCcw,
 } from "lucide-react";
 import {
   Dialog,
@@ -22,6 +23,8 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/context/auth-context";
+import { patchAdminBroadCacheItem } from "@/lib/admin-apartments-client";
+import { touchMapPinsCacheSyncedAt } from "@/lib/map-pins-cache";
 import { cn } from "@/lib/utils";
 import {
   GEOCODE_BATCH_SIZE_OPTIONS,
@@ -30,6 +33,17 @@ import {
   planGeocodeDryRunChunks,
   type GeocodeBatchSizeOption,
 } from "@/lib/geocode-batch";
+import {
+  GEOCODE_SKIP_REASON_LABEL,
+  applyConfirmedUpdatesToGeoStats,
+  applyDryRunUpdatesToGeoStats,
+  applyRequeueUpdatesToGeoStats,
+  type AppliedGeocodeResultItem,
+  type GeocodeDryRunMode,
+  type GeocodeSkipReason,
+  type GeocodeSkippedItemView,
+  type GeocodeStatsView,
+} from "@/lib/geocode-queue";
 
 async function fetchJsonWithTimeout(
   url: string,
@@ -121,40 +135,7 @@ const FEE_ORIGIN_BADGE: Record<
   },
 };
 
-interface GeocodeDistrictSummary {
-  district: string;
-  total: number;
-  missing: number;
-  valid: number;
-  manual: number;
-  bad: number;
-}
-
-interface GeocodeMissingItem {
-  id: string;
-  publicNumber: number | null;
-  district: string;
-  addressPreview: string;
-  hasRawAddress: boolean;
-  primaryQuery: string;
-}
-
-interface GeocodeExistingItem {
-  id: string;
-  publicNumber: number | null;
-  district: string;
-  addressPreview: string;
-  lat: number;
-  lng: number;
-  precision: string;
-  source: string;
-  confidence: number | null;
-  status: "valid" | "manual" | "bad";
-  reasons: string[];
-  clusterCount: number;
-  clusterDistinctAddresses: number;
-  queryUsed: string;
-}
+type GeocodeStats = GeocodeStatsView;
 
 type GeocodeProviderBadgeKey = "internal_inherit" | "goong" | "geoapify";
 
@@ -176,27 +157,11 @@ const GEO_PROVIDER_META: Record<
   },
 };
 
-interface GeocodeStats {
-  totalApartments: number;
-  geocodedCount: number;
-  missingGeoCount: number;
-  manualCount?: number;
-  badGeoCount?: number;
-  suspectClusterCount?: number;
-  dateKey: string;
-  usedCreditsToday: number;
-  dailyLimit: number;
-  remainingCredits: number;
-  hasApiKey?: boolean;
-  hasGoongApiKey?: boolean;
-  hasGeoapifyApiKey?: boolean;
-  primaryProvider?: "goong" | "geoapify" | "internal_only";
-  districts?: GeocodeDistrictSummary[];
-  selectedDistrict?: string | null;
-  selectedSummary?: GeocodeDistrictSummary | null;
-  missingItems?: GeocodeMissingItem[];
-  existingItems?: GeocodeExistingItem[];
-}
+const GEO_SKIP_REASON_BADGE: Record<GeocodeSkipReason, string> = {
+  low_confidence: "border-amber-200 bg-amber-50 text-amber-800",
+  not_found: "border-rose-200 bg-rose-50 text-rose-700",
+  empty_address: "border-stone-300 bg-stone-100 text-stone-700",
+};
 
 interface GeocodeGeoPayload {
   lat: number;
@@ -220,6 +185,8 @@ interface GeocodeDryRunItem {
   newGeo: GeocodeGeoPayload | null;
   distanceMeters: number | null;
   lowConfidence: boolean;
+  transientError?: boolean;
+  skipReason?: GeocodeSkipReason | null;
   apiCalls?: number;
   creditsSpent: number;
   error?: string;
@@ -279,27 +246,42 @@ export function AdminDataToolsModal({
   const [feeLastAppliedNote, setFeeLastAppliedNote] = useState<string | null>(null);
   const [feePreviewItems, setFeePreviewItems] = useState<FeePreviewRow[]>([]);
 
-  // Geocode state (quy trình 2 bước theo quận cũ)
+  // Geocode state (quy trình 2 bước theo quận cũ, tách rõ Chưa quét mới & Tạm bỏ qua)
   const [geoStats, setGeoStats] = useState<GeocodeStats | null>(null);
   const [geoDistrict, setGeoDistrict] = useState<string>("");
-  const [geoListTab, setGeoListTab] = useState<"missing" | "existing">("missing");
-  const [geoMode, setGeoMode] = useState<"missing_only" | "bad_only" | "regeocode_all">("missing_only");
+  const [geoListTab, setGeoListTab] = useState<"missing" | "skipped" | "existing">("missing");
+  const [geoMode, setGeoMode] = useState<GeocodeDryRunMode>("missing_only");
   const [geoBatchSize, setGeoBatchSize] = useState<GeocodeBatchSizeOption>(25);
   const [geoLoading, setGeoLoading] = useState(false);
   const [geoRunning, setGeoRunning] = useState(false);
   const [geoProgress, setGeoProgress] = useState<{ done: number; total: number } | null>(null);
   const [geoApplying, setGeoApplying] = useState(false);
+  const [geoRequeuing, setGeoRequeuing] = useState(false);
   const [geoError, setGeoError] = useState<string | null>(null);
   const [geoDryRunItems, setGeoDryRunItems] = useState<GeocodeDryRunItem[]>([]);
   const [geoSelectedIds, setGeoSelectedIds] = useState<Set<string>>(new Set());
   const [geoLastSpent, setGeoLastSpent] = useState(0);
   const [geoLastAppliedNote, setGeoLastAppliedNote] = useState<string | null>(null);
+  const geoDirtyOnCloseRef = useRef(false);
+
+  const handleDialogOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      if (!nextOpen && geoDirtyOnCloseRef.current) {
+        geoDirtyOnCloseRef.current = false;
+        // Đồng bộ nhẹ cache bản đồ nội bộ trên trình duyệt khi đóng công cụ (0 lượt đọc Firestore)
+        void touchMapPinsCacheSyncedAt(0);
+      }
+      onOpenChange(nextOpen);
+    },
+    [onOpenChange],
+  );
 
   useEffect(() => {
     if (open) {
       setActiveTab(initialTab);
       setGeoError(null);
       setFeeError(null);
+      geoDirtyOnCloseRef.current = false;
     }
   }, [open, initialTab]);
 
@@ -464,7 +446,7 @@ export function AdminDataToolsModal({
     }
   };
 
-  const handleGeoDryRun = async () => {
+  const handleGeoDryRun = async (modeOverride?: GeocodeDryRunMode) => {
     if (!geoDistrict) {
       toast({
         variant: "destructive",
@@ -472,6 +454,10 @@ export function AdminDataToolsModal({
         description: "Hãy chọn 1 quận cụ thể trước khi chạy thử dry-run.",
       });
       return;
+    }
+    const effectiveMode = modeOverride ?? geoMode;
+    if (modeOverride && modeOverride !== geoMode) {
+      setGeoMode(modeOverride);
     }
     setGeoRunning(true);
     setGeoError(null);
@@ -486,38 +472,53 @@ export function AdminDataToolsModal({
         Authorization: `Bearer ${token}`,
       };
 
-      // Danh sách căn ứng viên lấy từ Bước 1 (0 credit) → gom nhóm theo địa chỉ chuẩn hóa
-      // rồi chia lô nhỏ giới hạn số địa chỉ duy nhất/lô để có tiến độ thực tế, gom trùng tối đa
-      // và mỗi lô luôn phản hồi nhanh (không chạm timeout máy chủ 90s / ngân sách 45s).
+      // Danh sách căn ứng viên lấy từ Bước 1 (0 credit) → ưu tiên tuyệt đối Chưa quét mới,
+      // gom nhóm theo địa chỉ chuẩn hóa rồi chia lô nhỏ giới hạn số địa chỉ duy nhất/lô.
       const missingList = geoStats?.missingItems ?? [];
+      const skippedList = geoStats?.skippedItems ?? [];
       const existingList = geoStats?.existingItems ?? [];
       const candidatePool =
-        geoMode === "missing_only"
+        effectiveMode === "missing_only"
           ? missingList.map((i) => ({
               id: i.id,
               address: i.addressPreview,
               primaryQuery: i.primaryQuery,
             }))
-          : geoMode === "bad_only"
-            ? existingList
-                .filter((i) => i.status === "bad")
-                .map((i) => ({
-                  id: i.id,
-                  address: i.addressPreview,
-                }))
-            : [
-                ...missingList.map((i) => ({
-                  id: i.id,
-                  address: i.addressPreview,
-                  primaryQuery: i.primaryQuery,
-                })),
-                ...existingList
-                  .filter((i) => i.status !== "manual")
+          : effectiveMode === "skipped_only"
+            ? skippedList.map((i) => ({
+                id: i.id,
+                address: i.addressPreview,
+              }))
+            : effectiveMode === "bad_only"
+              ? existingList
+                  .filter((i) => i.status === "bad")
                   .map((i) => ({
                     id: i.id,
                     address: i.addressPreview,
+                  }))
+              : [
+                  ...missingList.map((i) => ({
+                    id: i.id,
+                    address: i.addressPreview,
+                    primaryQuery: i.primaryQuery,
                   })),
-              ];
+                  ...existingList
+                    .filter((i) => i.status === "bad")
+                    .map((i) => ({
+                      id: i.id,
+                      address: i.addressPreview,
+                    })),
+                  ...skippedList.map((i) => ({
+                    id: i.id,
+                    address: i.addressPreview,
+                  })),
+                  ...existingList
+                    .filter((i) => i.status === "valid")
+                    .map((i) => ({
+                      id: i.id,
+                      address: i.addressPreview,
+                    })),
+                ];
 
       const planned = planGeocodeDryRunChunks(candidatePool, geoBatchSize, {
         maxDistinctKeysPerChunk: GEOCODE_CHUNK_MAX_DISTINCT_KEYS,
@@ -527,7 +528,10 @@ export function AdminDataToolsModal({
       if (geoStats && planned.targetIds.length === 0) {
         toast({
           title: "Không có căn nào cần xử lý",
-          description: "Không có căn phù hợp với chế độ đã chọn trong quận này.",
+          description:
+            effectiveMode === "missing_only" && skippedList.length > 0
+              ? `Đã quét hết căn mới ở ${geoDistrict} (còn ${skippedList.length} căn ở nhóm Tạm bỏ qua).`
+              : "Không có căn phù hợp với chế độ đã chọn trong quận này.",
         });
         return;
       }
@@ -539,6 +543,7 @@ export function AdminDataToolsModal({
 
       const allItems: GeocodeDryRunItem[] = [];
       let totalSpent = 0;
+      let totalNewlySkipped = 0;
       let lastData: Record<string, unknown> = {};
       let stopReason: string | null = null;
 
@@ -554,7 +559,7 @@ export function AdminDataToolsModal({
               body: JSON.stringify({
                 action: "dry_run",
                 district: geoDistrict,
-                mode: geoMode,
+                mode: effectiveMode,
                 batchSize: chunk ? chunk.length : geoBatchSize,
                 ...(chunk ? { ids: chunk } : {}),
               }),
@@ -576,33 +581,56 @@ export function AdminDataToolsModal({
           const items = Array.isArray(result.data.items)
             ? (result.data.items as GeocodeDryRunItem[])
             : [];
+          const newlySkippedItems = Array.isArray(result.data.newlySkippedItems)
+            ? (result.data.newlySkippedItems as GeocodeSkippedItemView[])
+            : [];
+          const clearedSkipIds = Array.isArray(result.data.clearedSkipIds)
+            ? (result.data.clearedSkipIds as string[])
+            : [];
           allItems.push(...items);
+          totalNewlySkipped += newlySkippedItems.length;
           totalSpent += Number(
             result.data.apiCallsThisRun ?? result.data.creditsSpentThisRun ?? 0,
           );
+
+          // Cập nhật tức thì số lượng & nhóm Chưa quét mới / Tạm bỏ qua tại chỗ (0 refetch)
           setGeoStats((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  dateKey: String(result.data.dateKey ?? prev.dateKey),
-                  usedCreditsToday: Number(
-                    result.data.usedCreditsToday ?? prev.usedCreditsToday,
-                  ),
-                  dailyLimit: Number(result.data.dailyLimit ?? prev.dailyLimit),
-                  remainingCredits: Number(
-                    result.data.remainingCredits ?? prev.remainingCredits,
-                  ),
-                }
-              : prev,
+            applyDryRunUpdatesToGeoStats(prev, {
+              newlySkippedItems,
+              clearedSkipIds,
+              quota: {
+                dateKey:
+                  typeof result.data.dateKey === "string"
+                    ? result.data.dateKey
+                    : undefined,
+                usedCreditsToday:
+                  typeof result.data.usedCreditsToday === "number"
+                    ? result.data.usedCreditsToday
+                    : undefined,
+                dailyLimit:
+                  typeof result.data.dailyLimit === "number"
+                    ? result.data.dailyLimit
+                    : undefined,
+                remainingCredits:
+                  typeof result.data.remainingCredits === "number"
+                    ? result.data.remainingCredits
+                    : undefined,
+              },
+            }),
           );
           if (result.data.stoppedByLimit === true) {
-            stopReason = "Đã chạm hạn mức lượt gọi an toàn trong ngày — dừng sớm.";
+            stopReason =
+              "Đã chạm hạn mức / giới hạn tốc độ Goong — dừng an toàn (các căn chưa xong vẫn giữ trong hàng đợi, không đưa vào Tạm bỏ qua).";
+          } else if (result.data.stoppedByTransientError === true) {
+            stopReason =
+              "Tạm dừng an toàn do lỗi mạng / máy chủ tra cứu tạm thời (không đưa vào nhóm Tạm bỏ qua).";
           }
         } else {
           // Luôn hiển thị lý do cụ thể cho từng căn của lô lỗi thay vì thất bại trắng trơn
           for (const id of chunk ?? []) {
             const known =
-              (geoStats?.missingItems ?? []).find((i) => i.id === id) ??
+              missingList.find((i) => i.id === id) ??
+              skippedList.find((i) => i.id === id) ??
               existingList.find((i) => i.id === id);
             allItems.push({
               id,
@@ -610,12 +638,13 @@ export function AdminDataToolsModal({
               district: known?.district ?? geoDistrict,
               addressPreview: known?.addressPreview ?? "",
               status: "error",
+              transientError: true,
               oldGeo: null,
               newGeo: null,
               distanceMeters: null,
               lowConfidence: false,
               creditsSpent: 0,
-              error: chunkError ?? "Lô tra cứu thất bại.",
+              error: chunkError ?? "Lô tra cứu thất bại tạm thời.",
             } as GeocodeDryRunItem);
           }
           stopReason = chunkError;
@@ -677,7 +706,7 @@ export function AdminDataToolsModal({
       toast({
         variant: errorCount > 0 && readyCount === 0 ? "destructive" : undefined,
         title: `Dry-run xong (${geoDistrict})`,
-        description: `${readyCount} hợp lệ (Kế thừa ${inheritedCount} · Goong ${goongCount} · Geoapify ${geoapifyCount}${lowConfCount > 0 ? ` · ${lowConfCount} tin cậy thấp đã bỏ chọn sẵn` : ""}) · ${notFoundCount} không thấy · ${totalSpent} lượt gọi API. Chưa ghi Firebase.`,
+        description: `${readyCount} hợp lệ (Kế thừa ${inheritedCount} · Goong ${goongCount} · Geoapify ${geoapifyCount}${lowConfCount > 0 ? ` · ${lowConfCount} tin cậy thấp bỏ chọn sẵn` : ""}) · ${notFoundCount} không thấy${totalNewlySkipped > 0 ? ` · ${totalNewlySkipped} đưa vào Tạm bỏ qua` : ""} · ${totalSpent} lượt gọi API. Chưa ghi tọa độ thật.`,
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Thử lại sau.";
@@ -694,9 +723,10 @@ export function AdminDataToolsModal({
   };
 
   const handleGeoApplyConfirmed = async () => {
-    const confirmed = geoDryRunItems
-      .filter((i) => i.status === "ready" && i.newGeo && geoSelectedIds.has(i.id))
-      .map((i) => ({ id: i.id, geo: i.newGeo! }));
+    const confirmedRows = geoDryRunItems.filter(
+      (i) => i.status === "ready" && i.newGeo && geoSelectedIds.has(i.id),
+    );
+    const confirmed = confirmedRows.map((i) => ({ id: i.id, geo: i.newGeo! }));
     if (confirmed.length === 0) return;
 
     setGeoApplying(true);
@@ -730,18 +760,86 @@ export function AdminDataToolsModal({
       const appliedCount = Number(data.appliedCount ?? 0);
       const skippedManualCount = Number(data.skippedManualCount ?? 0);
       const rejectedCount = Number(data.rejectedCount ?? 0);
+      const rawResults = Array.isArray(data.results)
+        ? (data.results as Array<{
+            id: string;
+            status: "applied" | "skipped_manual" | "rejected" | "not_found";
+            error?: string;
+          }>)
+        : [];
+      const rowById = new Map(confirmedRows.map((row) => [row.id, row]));
+      const appliedItemsFromServer: AppliedGeocodeResultItem[] = Array.isArray(
+        data.appliedItems,
+      )
+        ? (data.appliedItems as AppliedGeocodeResultItem[]).map((item) => {
+            const localRow = rowById.get(item.id);
+            return {
+              ...item,
+              publicNumber: item.publicNumber ?? localRow?.publicNumber ?? null,
+              addressPreview: item.addressPreview ?? localRow?.addressPreview ?? "",
+            };
+          })
+        : confirmedRows.map((row) => ({
+            id: row.id,
+            publicNumber: row.publicNumber,
+            district: row.district || geoDistrict,
+            addressPreview: row.addressPreview,
+            geo: row.newGeo!,
+          }));
+
+      const handledIds = new Set(
+        rawResults.length > 0
+          ? rawResults
+              .filter(
+                (r) =>
+                  r.status === "applied" ||
+                  r.status === "skipped_manual" ||
+                  r.status === "not_found",
+              )
+              .map((r) => r.id)
+          : appliedItemsFromServer.map((item) => item.id),
+      );
+      const rejectedErrorById = new Map(
+        rawResults
+          .filter((r) => r.status === "rejected" && r.error)
+          .map((r) => [r.id, r.error!]),
+      );
+
+      // 1. Gỡ ngay các dòng vừa xử lý xong khỏi danh sách kết quả đang chờ (0 refetch)
+      setGeoDryRunItems((prev) =>
+        prev
+          .filter((item) => !handledIds.has(item.id))
+          .map((item) =>
+            rejectedErrorById.has(item.id)
+              ? { ...item, error: rejectedErrorById.get(item.id) }
+              : item,
+          ),
+      );
+      setGeoSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of handledIds) next.delete(id);
+        return next;
+      });
+
+      // 2. Cập nhật tức thì số lượng & các tab danh sách tại chỗ + vá RAM cache admin
+      if (appliedItemsFromServer.length > 0) {
+        setGeoStats((prev) =>
+          applyConfirmedUpdatesToGeoStats(prev, appliedItemsFromServer),
+        );
+        for (const applied of appliedItemsFromServer) {
+          patchAdminBroadCacheItem(applied.id, { geo: applied.geo });
+        }
+        geoDirtyOnCloseRef.current = true;
+      }
+
       setGeoLastAppliedNote(
         `Đã ghi đè ${appliedCount} căn lên Firebase (0 credit thêm)${skippedManualCount ? ` · bỏ qua ${skippedManualCount} căn ghim tay` : ""}${rejectedCount ? ` · từ chối ${rejectedCount} căn không đạt chuẩn` : ""}.`,
       );
-      setGeoDryRunItems([]);
-      setGeoSelectedIds(new Set());
       toast({
         title: `Đã cập nhật tọa độ ${appliedCount} căn`,
-        description: `Quận ${geoDistrict} · không tốn thêm credit Geoapify.`,
+        description: `Quận ${geoDistrict} · cập nhật tức thì tại chỗ (không tải lại toàn kho).`,
         className: "bg-emerald-50 text-emerald-900 border-emerald-200",
       });
-      await loadGeoStats(geoDistrict);
-      await onDataChanged?.();
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Thử lại sau.";
       setGeoError(msg);
@@ -755,6 +853,59 @@ export function AdminDataToolsModal({
     }
   };
 
+  const handleRequeueSkipped = async (ids?: string[]) => {
+    if (!geoDistrict && (!ids || ids.length === 0)) return;
+    setGeoRequeuing(true);
+    setGeoError(null);
+    try {
+      const token = await getToken();
+      const { ok, data } = await fetchJsonWithTimeout(
+        "/api/apartments/geocode",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            action: "requeue_skipped",
+            district: geoDistrict || undefined,
+            ...(ids && ids.length > 0 ? { ids } : {}),
+          }),
+        },
+        45_000,
+      );
+      if (!ok) {
+        throw new Error(
+          typeof data.error === "string"
+            ? data.error
+            : "Không thể đưa căn về lại hàng đợi mới.",
+        );
+      }
+      const requeuedIds = Array.isArray(data.requeuedIds)
+        ? (data.requeuedIds as string[])
+        : [];
+      if (requeuedIds.length > 0) {
+        setGeoStats((prev) => applyRequeueUpdatesToGeoStats(prev, requeuedIds));
+      }
+      toast({
+        title: `Đã đưa ${requeuedIds.length} căn về hàng đợi Chưa quét mới`,
+        description: "0 credit sử dụng — có thể chạy thử lại ngay.",
+        className: "bg-emerald-50 text-emerald-900 border-emerald-200",
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "Thử lại sau.";
+      setGeoError(msg);
+      toast({
+        variant: "destructive",
+        title: "Lỗi đưa lại hàng đợi",
+        description: msg,
+      });
+    } finally {
+      setGeoRequeuing(false);
+    }
+  };
+
   const toggleGeoSelectedId = (id: string) => {
     setGeoSelectedIds((prev) => {
       const next = new Set(prev);
@@ -765,7 +916,7 @@ export function AdminDataToolsModal({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleDialogOpenChange}>
       <DialogContent className="z-[100] max-h-[88dvh] overflow-y-auto rounded-2xl bg-white shadow-2xl sm:max-w-[700px]">
         <DialogHeader>
           <DialogTitle className="text-lg font-bold text-[#1E332A]">
@@ -1099,11 +1250,23 @@ export function AdminDataToolsModal({
             )}
 
             {/* Thống kê tổng quan & quota */}
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
               <div className="rounded-xl border border-stone-200 bg-[#F7F8F5] p-2.5">
-                <p className="text-[10px] font-medium text-stone-500">Chưa cắm</p>
+                <p className="text-[10px] font-medium text-stone-500">Chưa quét mới</p>
                 <p className="text-base font-bold tabular-nums text-stone-900">
-                  {geoStats ? geoStats.missingGeoCount.toLocaleString("vi-VN") : "..."}
+                  {geoStats
+                    ? (
+                        geoStats.missingUnscannedCount ?? geoStats.missingGeoCount
+                      ).toLocaleString("vi-VN")
+                    : "..."}
+                </p>
+              </div>
+              <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-2.5">
+                <p className="text-[10px] font-medium text-amber-800">Tạm bỏ qua</p>
+                <p className="text-base font-bold tabular-nums text-amber-950">
+                  {geoStats
+                    ? (geoStats.skippedGeoCount ?? 0).toLocaleString("vi-VN")
+                    : "..."}
                 </p>
               </div>
               <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-2.5">
@@ -1118,7 +1281,7 @@ export function AdminDataToolsModal({
                   {geoStats ? (geoStats.manualCount ?? 0).toLocaleString("vi-VN") : "..."}
                 </p>
               </div>
-              <div className="rounded-xl border border-[#CDA533]/40 bg-[#FAF7EE] p-2.5">
+              <div className="col-span-2 rounded-xl border border-[#CDA533]/40 bg-[#FAF7EE] p-2.5 sm:col-span-1">
                 <p className="text-[10px] font-medium text-amber-800">Credits hôm nay</p>
                 <p className="text-base font-bold tabular-nums text-[#1E332A]">
                   {geoStats
@@ -1149,7 +1312,7 @@ export function AdminDataToolsModal({
                     <option value="">-- Chọn quận để quét --</option>
                     {(geoStats?.districts ?? []).map((d) => (
                       <option key={d.district} value={d.district}>
-                        {d.district} (thiếu {d.missing} · lỗi {d.bad} · chuẩn {d.valid + d.manual})
+                        {d.district} (mới {d.missingUnscanned ?? d.missing} · bỏ qua {d.skipped ?? 0} · lỗi {d.bad} · chuẩn {d.valid + d.manual})
                       </option>
                     ))}
                   </select>
@@ -1157,7 +1320,7 @@ export function AdminDataToolsModal({
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={geoLoading || geoRunning || geoApplying}
+                    disabled={geoLoading || geoRunning || geoApplying || geoRequeuing}
                     onClick={() => void loadGeoStats(geoDistrict)}
                     className="h-8 border-[#2D4A3E]/30 px-2.5 text-xs text-[#2D4A3E]"
                   >
@@ -1177,7 +1340,10 @@ export function AdminDataToolsModal({
                     {geoStats.selectedSummary.district} ({geoStats.selectedSummary.total} căn):
                   </span>
                   <span className="rounded-full bg-stone-200 px-2 py-0.5 font-semibold text-stone-800">
-                    Chưa cắm: {geoStats.selectedSummary.missing}
+                    Chưa quét mới: {geoStats.selectedSummary.missingUnscanned ?? geoStats.selectedSummary.missing}
+                  </span>
+                  <span className="rounded-full bg-amber-100 px-2 py-0.5 font-semibold text-amber-900">
+                    Tạm bỏ qua: {geoStats.selectedSummary.skipped ?? 0}
                   </span>
                   <span className="rounded-full bg-rose-100 px-2 py-0.5 font-semibold text-rose-800">
                     Nghi lỗi/dồn tâm: {geoStats.selectedSummary.bad}
@@ -1192,33 +1358,45 @@ export function AdminDataToolsModal({
               )}
             </div>
 
-            {/* 2 nhóm tách bạch: (a) Chưa cắm map & (b) Đã cắm map */}
+            {/* 3 nhóm tách bạch: (a) Chưa quét mới, (b) Tạm bỏ qua & (c) Đã cắm map */}
             {geoDistrict && geoStats && (
               <div className="space-y-2 rounded-xl border border-stone-200 bg-white p-2.5">
-                <div className="flex gap-1 rounded-lg bg-stone-100 p-0.5 text-xs font-semibold">
+                <div className="flex gap-1 rounded-lg bg-stone-100 p-0.5 text-[11px] font-semibold sm:text-xs">
                   <button
                     type="button"
                     onClick={() => setGeoListTab("missing")}
                     className={cn(
-                      "flex-1 rounded-md px-2.5 py-1.5 transition-colors",
+                      "flex-1 rounded-md px-2 py-1.5 transition-colors",
                       geoListTab === "missing"
                         ? "bg-white text-[#1E332A] shadow-xs"
                         : "text-stone-600 hover:text-stone-900",
                     )}
                   >
-                    (a) Chưa cắm map ({(geoStats.missingItems ?? []).length})
+                    (a) Chưa quét mới ({(geoStats.missingItems ?? []).length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGeoListTab("skipped")}
+                    className={cn(
+                      "flex-1 rounded-md px-2 py-1.5 transition-colors",
+                      geoListTab === "skipped"
+                        ? "bg-white text-amber-900 shadow-xs"
+                        : "text-stone-600 hover:text-stone-900",
+                    )}
+                  >
+                    (b) Tạm bỏ qua ({(geoStats.skippedItems ?? []).length})
                   </button>
                   <button
                     type="button"
                     onClick={() => setGeoListTab("existing")}
                     className={cn(
-                      "flex-1 rounded-md px-2.5 py-1.5 transition-colors",
+                      "flex-1 rounded-md px-2 py-1.5 transition-colors",
                       geoListTab === "existing"
                         ? "bg-white text-[#1E332A] shadow-xs"
                         : "text-stone-600 hover:text-stone-900",
                     )}
                   >
-                    (b) Đã cắm map ({(geoStats.existingItems ?? []).length})
+                    (c) Đã cắm map ({(geoStats.existingItems ?? []).length})
                   </button>
                 </div>
 
@@ -1226,7 +1404,9 @@ export function AdminDataToolsModal({
                   <div className="max-h-[160px] space-y-1 overflow-y-auto pr-1">
                     {(geoStats.missingItems ?? []).length === 0 ? (
                       <p className="py-3 text-center text-xs text-stone-500">
-                        Không còn căn chưa cắm map ở quận {geoDistrict}.
+                        {(geoStats.skippedItems ?? []).length > 0
+                          ? `Đã quét hết căn mới ở ${geoDistrict} (còn ${(geoStats.skippedItems ?? []).length} căn ở tab Tạm bỏ qua).`
+                          : `Không còn căn chưa cắm map ở quận ${geoDistrict}.`}
                       </p>
                     ) : (
                       (geoStats.missingItems ?? []).slice(0, 100).map((item) => (
@@ -1243,11 +1423,100 @@ export function AdminDataToolsModal({
                             </span>
                           </div>
                           <span className="shrink-0 rounded-full bg-stone-200 px-2 py-0.5 text-[10px] font-semibold text-stone-700">
-                            Chưa cắm
+                            Chưa quét
                           </span>
                         </div>
                       ))
                     )}
+                  </div>
+                ) : geoListTab === "skipped" ? (
+                  <div className="space-y-2">
+                    {(geoStats.skippedItems ?? []).length > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/60 px-2.5 py-1.5 text-[11px]">
+                        <span className="text-amber-900">
+                          Tự động quay lại hàng đợi <strong>Chưa quét mới</strong> khi sửa địa chỉ/quận.
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={geoRunning || geoApplying || geoRequeuing}
+                            onClick={() => void handleGeoDryRun("skipped_only")}
+                            className="h-7 border-amber-300 bg-white px-2 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                          >
+                            <Eye className="mr-1 h-3 w-3" />
+                            Quét lại nhóm tạm bỏ qua
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={geoRunning || geoApplying || geoRequeuing}
+                            onClick={() => void handleRequeueSkipped()}
+                            className="h-7 border-stone-300 bg-white px-2 text-[11px] font-semibold text-stone-700 hover:bg-stone-100"
+                          >
+                            {geoRequeuing ? (
+                              <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                            ) : (
+                              <RotateCcw className="mr-1 h-3 w-3" />
+                            )}
+                            Đưa lại hàng đợi mới
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                    <div className="max-h-[160px] space-y-1 overflow-y-auto pr-1">
+                      {(geoStats.skippedItems ?? []).length === 0 ? (
+                        <p className="py-3 text-center text-xs text-stone-500">
+                          Không có căn nào đang tạm bỏ qua ở quận {geoDistrict}.
+                        </p>
+                      ) : (
+                        (geoStats.skippedItems ?? []).slice(0, 100).map((item) => (
+                          <div
+                            key={item.id}
+                            className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-amber-100 bg-amber-50/30 px-2.5 py-1.5 text-[11px]"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <span className="font-bold text-[#1E332A]">
+                                {formatHrCode(item.publicNumber, item.id)}
+                              </span>
+                              <span className="ml-1.5 text-stone-600">
+                                {item.addressPreview || "(Chưa có địa chỉ)"}
+                              </span>
+                              <p className="text-[10px] text-stone-400">
+                                Đã thử {item.attemptCount} lần
+                                {item.lastPrecision
+                                  ? ` · mức ${PRECISION_LABEL[item.lastPrecision] || item.lastPrecision}`
+                                  : ""}
+                                {typeof item.lastConfidence === "number"
+                                  ? ` · tin cậy ${Math.round(item.lastConfidence * 100)}%`
+                                  : ""}
+                              </p>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <span
+                                className={cn(
+                                  "rounded-full border px-2 py-0.5 text-[10px] font-semibold",
+                                  GEO_SKIP_REASON_BADGE[item.reason],
+                                )}
+                              >
+                                {GEOCODE_SKIP_REASON_LABEL[item.reason]}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={geoRunning || geoApplying || geoRequeuing}
+                                onClick={() => void handleRequeueSkipped([item.id])}
+                                title="Đưa căn này quay lại hàng đợi Chưa quét mới"
+                                className="rounded-md border border-stone-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-stone-600 hover:border-stone-400 hover:text-stone-900 disabled:opacity-50"
+                              >
+                                Đưa lại
+                              </button>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
                   </div>
                 ) : (
                   <div className="max-h-[160px] space-y-1 overflow-y-auto pr-1">
@@ -1304,19 +1573,18 @@ export function AdminDataToolsModal({
               </div>
             )}
 
-            {/* Bước 2: Dry-run gọi Geoapify thật (chưa ghi Firebase) */}
+            {/* Bước 2: Dry-run gọi Goong / Geoapify (chưa ghi tọa độ thật lên Firebase) */}
             <div className="space-y-2.5 rounded-xl border border-stone-200 bg-white p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="font-bold text-[#1E332A]">Bước 2 — Dry-run:</span>
                   <select
                     value={geoMode}
-                    onChange={(e) =>
-                      setGeoMode(e.target.value as "missing_only" | "bad_only" | "regeocode_all")
-                    }
+                    onChange={(e) => setGeoMode(e.target.value as GeocodeDryRunMode)}
                     className="h-8 rounded-lg border border-stone-300 bg-white px-2 text-xs font-medium text-stone-800"
                   >
-                    <option value="missing_only">Chỉ căn chưa cắm</option>
+                    <option value="missing_only">Chưa quét mới (ưu tiên)</option>
+                    <option value="skipped_only">Quét lại nhóm Tạm bỏ qua</option>
                     <option value="bad_only">Chỉ căn nghi lỗi / dồn tâm</option>
                     <option value="regeocode_all">Cắm lại cả quận (trừ ghim tay)</option>
                   </select>
@@ -1346,7 +1614,8 @@ export function AdminDataToolsModal({
                     !geoDistrict ||
                     geoRunning ||
                     geoApplying ||
-                    geoLoading
+                    geoLoading ||
+                    geoRequeuing
                   }
                   onClick={() => void handleGeoDryRun()}
                   className="border-[#2D4A3E]/40 text-[#2D4A3E]"

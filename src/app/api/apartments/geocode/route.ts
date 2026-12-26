@@ -7,18 +7,16 @@ import { revalidateApartmentListings } from "@/lib/apartment-cache";
 import {
   loadApartmentBaseSnapshotSingleflight,
   patchApartmentRuntimeOverlay,
+  patchBaseSnapshotRecordInPlace,
 } from "@/lib/apartment-snapshot";
-import { fetchApartmentPrivateMapsByIdsServer } from "@/lib/apartment-pii-server";
 import {
   getGeoapifyApiKey,
-  getGeocodeDailyLimit,
   getVietnamDateKey,
   hasValidApartmentGeo,
 } from "@/lib/geoapify-geocoder";
 import {
   GOONG_DEFAULT_RATE_LIMIT_RPS,
   GOONG_DEFAULT_REQUEST_TIMEOUT_MS,
-  buildInternalGeoIndex,
   buildNormalizedAddressKeys,
   createRateLimiter,
   geocodeAddress3Tier,
@@ -28,14 +26,34 @@ import {
   type ThreeTierGeocodeResult,
 } from "@/lib/goong-geocoder";
 import {
-  detectSuspectCoordClusters,
   diagnoseInternalGeo,
   haversineDistanceMeters,
   isPreciseInternalGeo,
   normalizeDistrictKey,
 } from "@/lib/hanoi-geo";
-import { buildGeocodeQueries } from "@/lib/vietnamese-address-parser";
 import { GEOCODE_MAX_BATCH_SIZE } from "@/lib/geocode-batch";
+import {
+  buildGeocodeAddressFingerprint,
+  classifyDryRunSkipOutcome,
+  isActiveGeocodeSkip,
+  isLowConfidenceGeoResult,
+  type AppliedGeocodeResultItem,
+  type GeocodeDistrictSummaryView,
+  type GeocodeExistingItemView,
+  type GeocodeMissingItemView,
+  type GeocodeSkipReason,
+  type GeocodeSkippedEntry,
+  type GeocodeSkippedItemView,
+} from "@/lib/geocode-queue";
+import {
+  bumpGeocodeQuotaCache,
+  clearGeocodeSkippedIdsBestEffort,
+  getGeocodeDerivedState,
+  getGeocodeQuotaStateCached,
+  loadGeocodeSkippedMap,
+  mutateGeocodeSkippedEntries,
+  resolveEffectiveBaseRecords,
+} from "@/lib/geocode-skipped-server";
 import type { ApartmentGeo } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -53,7 +71,7 @@ const GEOCODE_REQUEST_TIMEOUT_MS = 5_500;
 const GEOCODE_CONCURRENCY = 4;
 const GOONG_MAX_QUERIES_PER_ADDRESS = 3;
 const MAX_QUERIES_PER_ADDRESS = 4;
-const PRIVATE_LOOKUP_TIMEOUT_MS = 12_000;
+const MAX_CONSECUTIVE_TRANSIENT_ERRORS = 3;
 const ALLOWED_APPLY_SOURCES = new Set<GeocodeProviderName>([
   "internal_inherit",
   "goong",
@@ -71,25 +89,11 @@ interface GeocodePreviewItem {
   newGeo: ApartmentGeo | null;
   distanceMeters: number | null;
   lowConfidence: boolean;
+  transientError?: boolean;
+  skipReason?: GeocodeSkipReason | null;
   apiCalls: number;
   creditsSpent: number;
   error?: string;
-}
-
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(null), ms);
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      () => {
-        clearTimeout(timer);
-        resolve(null);
-      },
-    );
-  });
 }
 
 const geoSchema = z.object({
@@ -107,7 +111,9 @@ const dryRunSchema = z.object({
   action: z.literal("dry_run").optional(),
   dryRun: z.boolean().optional(),
   district: z.string().trim().optional(),
-  mode: z.enum(["missing_only", "bad_only", "regeocode_all"]).default("missing_only"),
+  mode: z
+    .enum(["missing_only", "skipped_only", "bad_only", "regeocode_all"])
+    .default("missing_only"),
   batchSize: z.number().int().min(1).max(MAX_BATCH_SIZE).default(25),
   ids: z.array(z.string().trim().min(1)).max(MAX_BATCH_SIZE).optional(),
 });
@@ -126,25 +132,20 @@ const applyConfirmedSchema = z.object({
     .max(MAX_BATCH_SIZE),
 });
 
+const requeueSkippedSchema = z.object({
+  action: z.literal("requeue_skipped"),
+  district: z.string().trim().optional(),
+  ids: z.array(z.string().trim().min(1)).max(500).optional(),
+});
+
 function isProtectedManualGeo(rawGeo: unknown): boolean {
   return Boolean(
     rawGeo &&
       typeof rawGeo === "object" &&
-      (rawGeo as Record<string, unknown>).source === "manual",
+      String((rawGeo as Record<string, unknown>).source || "")
+        .trim()
+        .toLowerCase() === "manual",
   );
-}
-
-async function getQuotaState(dateKey: string) {
-  const ref = adminDb.doc(`system_meta/geocode_quota_${dateKey}`);
-  const snap = await ref.get();
-  const data = snap.exists ? snap.data() || {} : {};
-  const usedCredits =
-    typeof data.usedCredits === "number" && Number.isFinite(data.usedCredits)
-      ? Math.max(0, Math.floor(data.usedCredits))
-      : 0;
-  const dailyLimit = getGeocodeDailyLimit();
-  const remainingCredits = Math.max(0, dailyLimit - usedCredits);
-  return { ref, usedCredits, dailyLimit, remainingCredits };
 }
 
 function matchesDistrict(docDistrict: string, targetDistrict: string): boolean {
@@ -154,8 +155,8 @@ function matchesDistrict(docDistrict: string, targetDistrict: string): boolean {
 
 /**
  * GET /api/apartments/geocode?district=Cầu+Giấy
- * Bước 1 (0 credit): Quét và thống kê theo từng quận cũ Hà Nội,
- * tách rõ 2 nhóm: (a) chưa cắm map (missingItems) và (b) đã cắm map (existingItems kèm trạng thái nghi lệch/dồn tâm).
+ * Bước 1 (0 credit): Quét và thống kê theo từng quận cũ Hà Nội từ BaseSnapshot + RuntimeOverlay,
+ * tách rõ 3 nhóm: (a) Chưa quét mới (missingItems), (b) Tạm bỏ qua (skippedItems) và (c) Đã cắm map (existingItems).
  */
 export async function GET(request: NextRequest) {
   try {
@@ -164,87 +165,46 @@ export async function GET(request: NextRequest) {
     const selectedDistrict = (searchParams.get("district") || "").trim();
     const dateKey = getVietnamDateKey();
 
-    const [baseSnapshot, quota] = await Promise.all([
+    const [baseSnapshot, quota, skippedMap] = await Promise.all([
       loadApartmentBaseSnapshotSingleflight({ reason: "admin_geocode_get" }),
-      getQuotaState(dateKey),
+      getGeocodeQuotaStateCached(dateKey),
+      loadGeocodeSkippedMap(),
     ]);
 
-    // Phát hiện cụm tọa độ dồn bất thường (>= 5 căn, >= 3 địa chỉ khác nhau trong ~11m)
-    const coordEntries: Array<{ id: string; lat: number; lng: number; address: string }> = [];
-    for (const record of baseSnapshot.items) {
-      const geo = record.apt.geo;
-      if (!geo || !hasValidApartmentGeo(geo) || isProtectedManualGeo(geo)) continue;
-      coordEntries.push({
-        id: record.id,
-        lat: geo.lat,
-        lng: geo.lng,
-        address: record.address || record.apt.address || "",
-      });
-    }
-    const suspectClusters = detectSuspectCoordClusters(coordEntries, {
-      minCount: 5,
-      minDistinctAddresses: 3,
-      gridDigits: 4,
+    const effectiveRecords = resolveEffectiveBaseRecords(baseSnapshot);
+    const derived = getGeocodeDerivedState(baseSnapshot, effectiveRecords, {
+      needInternalIndex: false,
     });
-    const clusterByDocId = new Map<string, { count: number; distinctAddressCount: number }>();
-    for (const cluster of suspectClusters.values()) {
-      for (const docId of cluster.docIds) {
-        clusterByDocId.set(docId, {
-          count: cluster.count,
-          distinctAddressCount: cluster.distinctAddressCount,
-        });
-      }
-    }
+    const { suspectClusters, clusterByDocId } = derived;
 
-    const districtStatsMap = new Map<
-      string,
-      {
-        district: string;
-        total: number;
-        missing: number;
-        valid: number;
-        manual: number;
-        bad: number;
-      }
-    >();
+    const districtStatsMap = new Map<string, GeocodeDistrictSummaryView>();
 
     let totalMissing = 0;
+    let totalMissingUnscanned = 0;
+    let totalSkipped = 0;
     let totalGeocoded = 0;
     let totalManual = 0;
     let totalBad = 0;
 
-    const missingItems: Array<{
-      id: string;
-      publicNumber: number | null;
-      district: string;
-      addressPreview: string;
-      hasRawAddress: boolean;
-      primaryQuery: string;
-    }> = [];
+    const missingItems: GeocodeMissingItemView[] = [];
+    const skippedItems: GeocodeSkippedItemView[] = [];
+    const existingItems: GeocodeExistingItemView[] = [];
 
-    const existingItems: Array<{
-      id: string;
-      publicNumber: number | null;
-      district: string;
-      addressPreview: string;
-      lat: number;
-      lng: number;
-      precision: string;
-      source: string;
-      confidence: number | null;
-      status: "valid" | "manual" | "bad";
-      reasons: string[];
-      clusterCount: number;
-      clusterDistinctAddresses: number;
-      queryUsed: string;
-    }> = [];
-
-    for (const record of baseSnapshot.items) {
+    for (const record of effectiveRecords) {
       const apt = record.apt;
       const distName = (apt.district || "").trim() || "(Trống)";
       let stat = districtStatsMap.get(distName);
       if (!stat) {
-        stat = { district: distName, total: 0, missing: 0, valid: 0, manual: 0, bad: 0 };
+        stat = {
+          district: distName,
+          total: 0,
+          missing: 0,
+          missingUnscanned: 0,
+          skipped: 0,
+          valid: 0,
+          manual: 0,
+          bad: 0,
+        };
         districtStatsMap.set(distName, stat);
       }
       stat.total += 1;
@@ -258,16 +218,44 @@ export async function GET(request: NextRequest) {
       if (!geo || !hasValidApartmentGeo(geo)) {
         stat.missing += 1;
         totalMissing += 1;
-        if (inSelectedDistrict) {
-          const queries = buildGeocodeQueries(rawAddress, distName);
-          missingItems.push({
-            id: record.id,
-            publicNumber: typeof apt.publicNumber === "number" ? apt.publicNumber : null,
-            district: distName,
-            addressPreview: rawAddress,
-            hasRawAddress: Boolean(rawAddress),
-            primaryQuery: queries[0]?.query || "",
-          });
+
+        const skipEntry = skippedMap.get(record.id);
+        const isSkipped = isActiveGeocodeSkip(skipEntry, rawAddress, distName);
+        if (isSkipped && skipEntry) {
+          stat.skipped += 1;
+          totalSkipped += 1;
+          if (inSelectedDistrict) {
+            skippedItems.push({
+              id: record.id,
+              publicNumber:
+                typeof apt.publicNumber === "number" ? apt.publicNumber : null,
+              district: distName,
+              addressPreview: rawAddress,
+              hasRawAddress: Boolean(rawAddress),
+              reason: skipEntry.r,
+              attemptCount: skipEntry.c,
+              lastTriedAt: skipEntry.at,
+              lastProvider: skipEntry.p ?? null,
+              lastPrecision: skipEntry.pr ?? null,
+              lastConfidence:
+                typeof skipEntry.cf === "number" ? skipEntry.cf : null,
+              detail: skipEntry.d ?? null,
+            });
+          }
+        } else {
+          stat.missingUnscanned += 1;
+          totalMissingUnscanned += 1;
+          if (inSelectedDistrict) {
+            missingItems.push({
+              id: record.id,
+              publicNumber:
+                typeof apt.publicNumber === "number" ? apt.publicNumber : null,
+              district: distName,
+              addressPreview: rawAddress,
+              hasRawAddress: Boolean(rawAddress),
+              primaryQuery: "",
+            });
+          }
         }
         continue;
       }
@@ -280,7 +268,8 @@ export async function GET(request: NextRequest) {
         if (inSelectedDistrict) {
           existingItems.push({
             id: record.id,
-            publicNumber: typeof apt.publicNumber === "number" ? apt.publicNumber : null,
+            publicNumber:
+              typeof apt.publicNumber === "number" ? apt.publicNumber : null,
             district: distName,
             addressPreview: rawAddress,
             lat: geo.lat,
@@ -318,7 +307,8 @@ export async function GET(request: NextRequest) {
       if (inSelectedDistrict) {
         existingItems.push({
           id: record.id,
-          publicNumber: typeof apt.publicNumber === "number" ? apt.publicNumber : null,
+          publicNumber:
+            typeof apt.publicNumber === "number" ? apt.publicNumber : null,
           district: distName,
           addressPreview: rawAddress,
           lat: geo.lat,
@@ -341,6 +331,13 @@ export async function GET(request: NextRequest) {
       return rank(a.status) - rank(b.status) || b.clusterCount - a.clusterCount;
     });
 
+    // Sắp xếp Tạm bỏ qua: low_confidence lên trước (có thể duyệt lại), sau đó not_found, empty_address
+    skippedItems.sort((a, b) => {
+      const rank = (r: GeocodeSkipReason) =>
+        r === "low_confidence" ? 0 : r === "not_found" ? 1 : 2;
+      return rank(a.reason) - rank(b.reason) || b.lastTriedAt.localeCompare(a.lastTriedAt);
+    });
+
     const districts = Array.from(districtStatsMap.values()).sort(
       (a, b) => b.total - a.total,
     );
@@ -351,6 +348,8 @@ export async function GET(request: NextRequest) {
           district: selectedDistrict,
           total: 0,
           missing: 0,
+          missingUnscanned: 0,
+          skipped: 0,
           valid: 0,
           manual: 0,
           bad: 0,
@@ -367,9 +366,11 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json(
       {
-        totalApartments: baseSnapshot.items.length,
+        totalApartments: effectiveRecords.length,
         geocodedCount: totalGeocoded,
         missingGeoCount: totalMissing,
+        missingUnscannedCount: totalMissingUnscanned,
+        skippedGeoCount: totalSkipped,
         manualCount: totalManual,
         badGeoCount: totalBad,
         suspectClusterCount: suspectClusters.size,
@@ -385,6 +386,7 @@ export async function GET(request: NextRequest) {
         selectedDistrict: selectedDistrict || null,
         selectedSummary,
         missingItems,
+        skippedItems,
         existingItems,
       },
       { headers: NO_STORE_HEADERS },
@@ -402,15 +404,58 @@ export async function GET(request: NextRequest) {
 
 /**
  * POST /api/apartments/geocode
- * - action: "dry_run" → Gọi Geoapify thật (tốn credit), KHÔNG ghi Firebase, trả diff cũ → mới để admin duyệt.
+ * - action: "dry_run" → Tra cứu 3 tầng (Kế thừa nội bộ → Goong → Geoapify), KHÔNG ghi tọa độ thật vào `apartments/*`.
  * - action: "apply_confirmed" → Ghi đúng danh sách tọa độ admin đã xác nhận (0 credit thêm), bảo vệ tuyệt đối source="manual".
+ * - action: "requeue_skipped" → Đưa các căn từ Tạm bỏ qua về lại hàng đợi Chưa quét mới (0 credit).
  */
 export async function POST(request: NextRequest) {
   try {
     await requireAdmin(request, "Chỉ Admin hoặc Giám đốc mới được dùng công cụ này.");
     const rawBody = (await request.json().catch(() => ({}))) as Record<string, unknown>;
 
-    // === BƯỚC 3: XÁC NHẬN GHI ĐÈ LÊN FIREBASE (0 CREDIT GEOAPIFY) ===
+    // === HÀNH ĐỘNG ĐƯA NHÓM TẠM BỎ QUA LẠI HÀNG ĐỢI CHƯA QUÉT MỚI (0 CREDIT) ===
+    if (rawBody?.action === "requeue_skipped") {
+      const parsed = requeueSkippedSchema.parse(rawBody);
+      const skippedMap = await loadGeocodeSkippedMap();
+      let requeuedIds: string[] = [];
+
+      if (parsed.ids && parsed.ids.length > 0) {
+        requeuedIds = Array.from(new Set(parsed.ids)).filter((id) =>
+          skippedMap.has(id),
+        );
+      } else if (parsed.district) {
+        const baseSnapshot = await loadApartmentBaseSnapshotSingleflight({
+          reason: "admin_geocode_requeue",
+        });
+        const effectiveRecords = resolveEffectiveBaseRecords(baseSnapshot);
+        for (const record of effectiveRecords) {
+          if (!skippedMap.has(record.id)) continue;
+          const distName = (record.apt.district || "").trim();
+          if (!matchesDistrict(distName, parsed.district)) continue;
+          const geo = record.apt.geo;
+          if (geo && hasValidApartmentGeo(geo)) continue;
+          requeuedIds.push(record.id);
+        }
+      } else {
+        requeuedIds = Array.from(skippedMap.keys());
+      }
+
+      if (requeuedIds.length > 0) {
+        await mutateGeocodeSkippedEntries({ deleteIds: requeuedIds });
+      }
+
+      return NextResponse.json(
+        {
+          success: true,
+          action: "requeue_skipped",
+          requeuedCount: requeuedIds.length,
+          requeuedIds,
+        },
+        { headers: NO_STORE_HEADERS },
+      );
+    }
+
+    // === BƯỚC 3: XÁC NHẬN GHI ĐÈ LÊN FIREBASE (0 CREDIT) ===
     if (rawBody?.action === "apply_confirmed") {
       const parsed = applyConfirmedSchema.parse(rawBody);
       const ids = parsed.items.map((item) => item.id);
@@ -419,7 +464,8 @@ export async function POST(request: NextRequest) {
 
       const batch = adminDb.batch();
       const updatedIds: string[] = [];
-      const appliedEntries: Array<{ id: string; geo: ApartmentGeo }> = [];
+      const skippedManualIds: string[] = [];
+      const appliedItems: AppliedGeocodeResultItem[] = [];
       let skippedManualCount = 0;
       let rejectedCount = 0;
       const results: Array<{
@@ -438,10 +484,12 @@ export async function POST(request: NextRequest) {
         const data = snap.data() || {};
         if (isProtectedManualGeo(data.geo)) {
           skippedManualCount += 1;
+          skippedManualIds.push(entry.id);
           results.push({ id: entry.id, status: "skipped_manual" });
           continue;
         }
-        const district = typeof data.district === "string" ? data.district : parsed.district || "";
+        const district =
+          typeof data.district === "string" ? data.district : parsed.district || "";
         const rawSource =
           typeof entry.geo.source === "string"
             ? entry.geo.source.trim().toLowerCase()
@@ -475,23 +523,39 @@ export async function POST(request: NextRequest) {
           });
           continue;
         }
+        // Chỉ cập nhật trường `geo`, tuyệt đối không sửa `updatedAt` công khai.
         batch.update(snap.ref, { geo: candidateGeo });
         updatedIds.push(entry.id);
-        appliedEntries.push({ id: entry.id, geo: candidateGeo });
+        appliedItems.push({
+          id: entry.id,
+          publicNumber:
+            typeof data.publicNumber === "number" ? data.publicNumber : null,
+          district,
+          geo: candidateGeo,
+        });
         results.push({ id: entry.id, status: "applied" });
       }
 
       if (updatedIds.length > 0) {
         await batch.commit();
-        for (const applied of appliedEntries) {
+        for (const applied of appliedItems) {
+          patchBaseSnapshotRecordInPlace(applied.id, {
+            aptPatch: { geo: applied.geo },
+          });
           patchApartmentRuntimeOverlay(applied.id, {
             aptPatch: { geo: applied.geo },
           });
         }
+        await clearGeocodeSkippedIdsBestEffort([
+          ...updatedIds,
+          ...skippedManualIds,
+        ]);
         await revalidateApartmentListings(
           updatedIds.length <= MAX_BATCH_SIZE ? updatedIds : undefined,
           { scope: "map_pins", ramPatched: true },
         );
+      } else if (skippedManualIds.length > 0) {
+        await clearGeocodeSkippedIdsBestEffort(skippedManualIds);
       }
 
       return NextResponse.json(
@@ -501,13 +565,14 @@ export async function POST(request: NextRequest) {
           appliedCount: updatedIds.length,
           skippedManualCount,
           rejectedCount,
+          appliedItems,
           results,
         },
         { headers: NO_STORE_HEADERS },
       );
     }
 
-    // === BƯỚC 2: CHẠY THỬ DRY-RUN 3 TẦNG (KẾ THỪA NỘI BỘ → GOONG → GEOAPIFY, KHÔNG GHI FIRESTORE) ===
+    // === BƯỚC 2: CHẠY THỬ DRY-RUN 3 TẦNG (KẾ THỪA NỘI BỘ → GOONG → GEOAPIFY, KHÔNG GHI TỌA ĐỘ THẬT) ===
     const { district = "", mode, batchSize, ids } = dryRunSchema.parse(rawBody);
     const goongApiKey = getGoongApiKey();
     const geoapifyApiKey = getGeoapifyApiKey();
@@ -518,62 +583,41 @@ export async function POST(request: NextRequest) {
         : "internal_only";
 
     const dateKey = getVietnamDateKey();
-    const [baseSnapshot, quota] = await Promise.all([
+    const [baseSnapshot, quota, skippedMap] = await Promise.all([
       loadApartmentBaseSnapshotSingleflight({ reason: "admin_geocode_dry_run" }),
-      getQuotaState(dateKey),
+      getGeocodeQuotaStateCached(dateKey),
+      loadGeocodeSkippedMap(),
     ]);
 
-    // Xây dựng danh sách điểm dồn cụm động toàn DB để chặn kết quả mới rơi trùng cụm xấu
-    const allCoordEntries: Array<{ id: string; lat: number; lng: number; address: string }> = [];
-    for (const record of baseSnapshot.items) {
-      const geo = record.apt.geo;
-      if (!geo || !hasValidApartmentGeo(geo) || isProtectedManualGeo(geo)) continue;
-      allCoordEntries.push({
-        id: record.id,
-        lat: geo.lat,
-        lng: geo.lng,
-        address: record.address || record.apt.address || "",
-      });
-    }
-    const suspectClusters = detectSuspectCoordClusters(allCoordEntries, {
-      minCount: 5,
-      minDistinctAddresses: 3,
-      gridDigits: 4,
+    const effectiveRecords = resolveEffectiveBaseRecords(baseSnapshot);
+    const derived = getGeocodeDerivedState(baseSnapshot, effectiveRecords, {
+      needInternalIndex: true,
     });
-    const blockedClusterPoints = Array.from(suspectClusters.values()).map((c) => ({
-      lat: c.lat,
-      lng: c.lng,
-    }));
-    const clusterDocIds = new Set<string>();
-    for (const c of suspectClusters.values()) {
-      for (const id of c.docIds) clusterDocIds.add(id);
-    }
-
-    // Tầng 0: Chỉ mục kế thừa nội bộ (0 lượt gọi API) ưu tiên căn ghim tay & căn đã định vị chuẩn.
-    const internalGeoIndex = buildInternalGeoIndex(
-      baseSnapshot.items.map((record) => ({
-        id: record.id,
-        publicNumber:
-          typeof record.apt.publicNumber === "number"
-            ? record.apt.publicNumber
-            : null,
-        district: record.apt.district || "",
-        address: record.address || record.apt.address || "",
-        geo: record.apt.geo,
-      })),
-      clusterDocIds,
-    );
+    const { blockedClusterPoints, clusterDocIds } = derived;
+    const internalGeoIndex = derived.internalGeoIndex!;
 
     const idFilterSet = ids && ids.length > 0 ? new Set(ids) : null;
-    const candidates = baseSnapshot.items.filter((record) => {
+    const rawCandidates = effectiveRecords.filter((record) => {
       if (idFilterSet && !idFilterSet.has(record.id)) return false;
       const distName = (record.apt.district || "").trim();
       if (district && !matchesDistrict(distName, district)) return false;
       const geo = record.apt.geo;
       if (isProtectedManualGeo(geo)) return false;
       const hasGeo = Boolean(geo && hasValidApartmentGeo(geo));
+      const rawAddress = (record.address || record.apt.address || "").trim();
+      const activeSkip = isActiveGeocodeSkip(
+        skippedMap.get(record.id),
+        rawAddress,
+        distName,
+      );
 
-      if (mode === "missing_only") return !hasGeo;
+      if (mode === "missing_only") {
+        // Ưu tiên tuyệt đối hàng đợi Chưa quét mới (tự động bỏ qua nhóm Tạm bỏ qua hiện hành)
+        return !hasGeo && !activeSkip;
+      }
+      if (mode === "skipped_only") {
+        return !hasGeo && activeSkip;
+      }
       if (mode === "bad_only") {
         if (!hasGeo) return false;
         const diag = diagnoseInternalGeo(geo, distName);
@@ -583,21 +627,31 @@ export async function POST(request: NextRequest) {
       return true;
     });
 
+    // Giữ thứ tự ưu tiên rõ ràng cho regeocode_all: Chưa quét mới → Nghi lỗi → Tạm bỏ qua → Đã hợp lệ
+    const candidates =
+      mode === "regeocode_all"
+        ? [...rawCandidates].sort((a, b) => {
+            const rankOf = (rec: (typeof rawCandidates)[number]) => {
+              const dist = (rec.apt.district || "").trim();
+              const addr = (rec.address || rec.apt.address || "").trim();
+              const geo = rec.apt.geo;
+              const hasGeo = Boolean(geo && hasValidApartmentGeo(geo));
+              if (!hasGeo) {
+                return isActiveGeocodeSkip(skippedMap.get(rec.id), addr, dist)
+                  ? 2
+                  : 0;
+              }
+              const diag = diagnoseInternalGeo(geo, dist);
+              return !diag.valid || clusterDocIds.has(rec.id) ? 1 : 3;
+            };
+            return rankOf(a) - rankOf(b);
+          })
+        : rawCandidates;
+
     const targetRecords = candidates.slice(0, batchSize);
-    const emptyContactMap = new Map<string, Record<string, unknown>>();
-    const privateMaps =
-      targetRecords.length > 0
-        ? await withTimeout(
-            fetchApartmentPrivateMapsByIdsServer(
-              targetRecords.map((r) => r.id),
-              "apartments",
-            ),
-            PRIVATE_LOOKUP_TIMEOUT_MS,
-          )
-        : null;
-    const contactMap = privateMaps?.contactMap ?? emptyContactMap;
 
     // === Chạy song song có giới hạn + điều tiết tốc độ Goong (~5 req/s) + gom trùng địa chỉ chuẩn hóa ===
+    // Địa chỉ chính xác đã nằm sẵn trong BaseSnapshot + RuntimeOverlay (0 lượt đọc private/contact thừa).
     const startedAt = Date.now();
     const deadlineAt = startedAt + DRY_RUN_BUDGET_MS;
     const goongRateLimiter = createRateLimiter(GOONG_DEFAULT_RATE_LIMIT_RPS);
@@ -607,20 +661,18 @@ export async function POST(request: NextRequest) {
     let reserved = 0;
     let creditsSpentThisRun = 0;
     let stoppedByLimit = false;
+    let stoppedByTransientError = false;
+    let consecutiveTransientErrors = 0;
     let dedupedCount = 0;
     let timedOutCount = 0;
 
     const inflight = new Map<string, Promise<ThreeTierGeocodeResult>>();
     const results: GeocodePreviewItem[] = new Array(targetRecords.length);
 
-    const processRecord = async (record: (typeof targetRecords)[number]): Promise<GeocodePreviewItem> => {
-      const contact = contactMap.get(record.id);
-      const rawAddress = (
-        (typeof contact?.address === "string" && contact.address.trim()) ||
-        record.address ||
-        record.apt.address ||
-        ""
-      ).trim();
+    const processRecord = async (
+      record: (typeof targetRecords)[number],
+    ): Promise<GeocodePreviewItem> => {
+      const rawAddress = (record.address || record.apt.address || "").trim();
       const distName = (record.apt.district || "").trim();
       const oldGeo =
         record.apt.geo && hasValidApartmentGeo(record.apt.geo)
@@ -633,7 +685,9 @@ export async function POST(request: NextRequest) {
       const base = {
         id: record.id,
         publicNumber:
-          typeof record.apt.publicNumber === "number" ? record.apt.publicNumber : null,
+          typeof record.apt.publicNumber === "number"
+            ? record.apt.publicNumber
+            : null,
         district: distName,
         addressPreview: rawAddress,
         provider: null as GeocodeProviderName | null,
@@ -646,7 +700,13 @@ export async function POST(request: NextRequest) {
       };
 
       if (!rawAddress) {
-        return { ...base, status: "error", error: "Căn hộ chưa có địa chỉ để tra cứu." };
+        return {
+          ...base,
+          status: "error",
+          transientError: false,
+          skipReason: "empty_address",
+          error: "Căn hộ chưa có địa chỉ để tra cứu.",
+        };
       }
 
       // Tầng 0: Kế thừa trực tiếp từ căn hộ đã có tọa độ chuẩn / ghim tay cùng tòa/số nhà (0đ)
@@ -658,7 +718,12 @@ export async function POST(request: NextRequest) {
       });
       if (inheritedGeo) {
         const distanceMeters = oldGeo
-          ? haversineDistanceMeters(oldGeo.lat, oldGeo.lng, inheritedGeo.lat, inheritedGeo.lng)
+          ? haversineDistanceMeters(
+              oldGeo.lat,
+              oldGeo.lng,
+              inheritedGeo.lat,
+              inheritedGeo.lng,
+            )
           : null;
         return {
           ...base,
@@ -672,12 +737,33 @@ export async function POST(request: NextRequest) {
         };
       }
 
+      if (stoppedByLimit) {
+        return {
+          ...base,
+          status: "stopped_limit",
+          transientError: true,
+          error: "Đã dừng an toàn do chạm hạn mức / giới hạn tốc độ tra cứu.",
+        };
+      }
+
+      if (stoppedByTransientError) {
+        return {
+          ...base,
+          status: "error",
+          transientError: true,
+          error:
+            "Tạm dừng an toàn do lỗi mạng / máy chủ tra cứu tạm thời (không đánh dấu tạm bỏ qua).",
+        };
+      }
+
       if (Date.now() >= deadlineAt) {
         timedOutCount += 1;
         return {
           ...base,
           status: "error",
-          error: "Hết thời gian xử lý lượt này nên chưa tra cứu — hãy chạy lại căn này.",
+          transientError: true,
+          error:
+            "Hết thời gian xử lý lượt này nên chưa tra cứu — căn vẫn giữ trong hàng đợi.",
         };
       }
 
@@ -694,10 +780,22 @@ export async function POST(request: NextRequest) {
           return {
             ...base,
             status: "error",
+            transientError: true,
             error:
               "Không tìm thấy căn trùng để kế thừa nội bộ và chưa cấu hình GOONG_API_KEY hay GEOAPIFY_API_KEY.",
           };
         }
+        if (goongDisabled && !geoapifyApiKey) {
+          stoppedByLimit = true;
+          return {
+            ...base,
+            status: "stopped_limit",
+            transientError: true,
+            error:
+              "Goong Maps tạm ngưng do vượt giới hạn hoặc từ chối truy cập — dừng an toàn.",
+          };
+        }
+
         const maxPerAddress =
           (goongApiKey && !goongDisabled ? GOONG_MAX_QUERIES_PER_ADDRESS : 0) +
           (geoapifyApiKey ? MAX_QUERIES_PER_ADDRESS : 0);
@@ -707,6 +805,7 @@ export async function POST(request: NextRequest) {
           return {
             ...base,
             status: "stopped_limit",
+            transientError: true,
             error: "Đã chạm hạn mức lượt gọi an toàn trong ngày.",
           };
         }
@@ -734,7 +833,8 @@ export async function POST(request: NextRequest) {
             apiCalls: 0,
             creditsSpent: 0,
             stoppedByLimit: false,
-            error: err instanceof Error ? err.message : "Lỗi không xác định khi tra cứu.",
+            transientError: true,
+            error: err instanceof Error ? err.message : "Lỗi mạng khi tra cứu.",
           }),
         );
         inflight.set(dedupeKey, promise);
@@ -748,6 +848,17 @@ export async function POST(request: NextRequest) {
         if (outcome.usedFallbackFromGoong) {
           goongFallbackTriggered = true;
         }
+        if (outcome.stoppedByLimit) {
+          stoppedByLimit = true;
+          consecutiveTransientErrors = 0;
+        } else if (outcome.transientError || outcome.timedOut || outcome.error) {
+          consecutiveTransientErrors += 1;
+          if (consecutiveTransientErrors >= MAX_CONSECUTIVE_TRANSIENT_ERRORS) {
+            stoppedByTransientError = true;
+          }
+        } else {
+          consecutiveTransientErrors = 0;
+        }
       }
 
       const spent = isDuplicate ? 0 : outcome.apiCalls;
@@ -755,12 +866,14 @@ export async function POST(request: NextRequest) {
 
       if (outcome.found && outcome.geo) {
         const distanceMeters = oldGeo
-          ? haversineDistanceMeters(oldGeo.lat, oldGeo.lng, outcome.geo.lat, outcome.geo.lng)
+          ? haversineDistanceMeters(
+              oldGeo.lat,
+              oldGeo.lng,
+              outcome.geo.lat,
+              outcome.geo.lng,
+            )
           : null;
-        const lowConfidence =
-          outcome.geo.precision === "street" ||
-          outcome.geo.precision === "district" ||
-          (typeof outcome.geo.confidence === "number" && outcome.geo.confidence < 0.5);
+        const lowConfidence = isLowConfidenceGeoResult(outcome.geo);
         return {
           ...base,
           status: "ready",
@@ -768,6 +881,7 @@ export async function POST(request: NextRequest) {
           newGeo: outcome.geo,
           distanceMeters,
           lowConfidence,
+          ...(lowConfidence ? { skipReason: "low_confidence" as const } : {}),
           apiCalls: spent,
           creditsSpent: spent,
         };
@@ -777,23 +891,29 @@ export async function POST(request: NextRequest) {
         return {
           ...base,
           status: "stopped_limit",
+          transientError: true,
           apiCalls: spent,
           creditsSpent: spent,
           error: outcome.error || "Đã chạm hạn mức lượt gọi an toàn trong ngày.",
         };
       }
-      if (outcome.error) {
+      if (outcome.transientError || outcome.timedOut || outcome.error) {
         return {
           ...base,
           status: "error",
+          transientError: true,
           apiCalls: spent,
           creditsSpent: spent,
-          error: outcome.error,
+          error:
+            outcome.error ||
+            "Lỗi mạng hoặc quá thời gian tra cứu (không đưa vào nhóm tạm bỏ qua).",
         };
       }
       return {
         ...base,
         status: "not_found",
+        transientError: false,
+        skipReason: "not_found",
         apiCalls: spent,
         creditsSpent: spent,
       };
@@ -812,10 +932,13 @@ export async function POST(request: NextRequest) {
           results[idx] = {
             id: record.id,
             publicNumber:
-              typeof record.apt.publicNumber === "number" ? record.apt.publicNumber : null,
+              typeof record.apt.publicNumber === "number"
+                ? record.apt.publicNumber
+                : null,
             district: (record.apt.district || "").trim(),
             addressPreview: record.address || record.apt.address || "",
             status: "error",
+            transientError: true,
             provider: null,
             oldGeo: null,
             newGeo: null,
@@ -823,16 +946,86 @@ export async function POST(request: NextRequest) {
             lowConfidence: false,
             apiCalls: 0,
             creditsSpent: 0,
-            error: err instanceof Error ? err.message : "Lỗi không xác định khi xử lý căn này.",
+            error:
+              err instanceof Error
+                ? err.message
+                : "Lỗi tạm thời khi xử lý căn này.",
           };
         }
       }
     };
     await Promise.all(
-      Array.from({ length: Math.min(GEOCODE_CONCURRENCY, targetRecords.length) }, worker),
+      Array.from(
+        { length: Math.min(GEOCODE_CONCURRENCY, targetRecords.length) },
+        worker,
+      ),
     );
 
     const previewItems = results.filter(Boolean);
+
+    // Ghi nhận nhóm Tạm bỏ qua vào `system_meta/geocode_skipped_v1` (tuyệt đối KHÔNG chạm `apartments/*`!).
+    // Chỉ áp dụng cho các căn chưa có tọa độ hợp lệ (mode missing_only / skipped_only / căn chưa cắm trong regeocode_all),
+    // và TUYỆT ĐỐI không đánh dấu Tạm bỏ qua khi gặp lỗi tạm thời (mạng, timeout, 429, hết quota).
+    const skipUpserts = new Map<string, GeocodeSkippedEntry>();
+    const clearedSkipIds: string[] = [];
+    const newlySkippedItems: GeocodeSkippedItemView[] = [];
+    const nowIso = new Date().toISOString();
+
+    for (const item of previewItems) {
+      if (item.oldGeo) continue; // Căn đã có tọa độ cũ (bad_only / regeocode_all) không vào nhóm Tạm bỏ qua của thiếu tọa độ
+      const decision = classifyDryRunSkipOutcome({
+        status: item.status,
+        lowConfidence: item.lowConfidence,
+        transientError: item.transientError,
+        emptyAddress: item.skipReason === "empty_address",
+        newGeo: item.newGeo,
+      });
+
+      if (decision === "clear") {
+        if (skippedMap.has(item.id)) {
+          clearedSkipIds.push(item.id);
+        }
+        continue;
+      }
+
+      if (decision) {
+        const prevEntry = skippedMap.get(item.id);
+        const fp = buildGeocodeAddressFingerprint(
+          item.addressPreview,
+          item.district,
+        );
+        const nextCount =
+          prevEntry && prevEntry.fp === fp ? prevEntry.c + 1 : 1;
+        const entry: GeocodeSkippedEntry = {
+          r: decision,
+          fp,
+          at: nowIso,
+          c: nextCount,
+          ...(item.provider ? { p: item.provider } : {}),
+          ...(item.newGeo?.precision ? { pr: item.newGeo.precision } : {}),
+          ...(typeof item.newGeo?.confidence === "number"
+            ? { cf: item.newGeo.confidence }
+            : {}),
+          ...(item.error ? { d: item.error.slice(0, 120) } : {}),
+        };
+        skipUpserts.set(item.id, entry);
+        newlySkippedItems.push({
+          id: item.id,
+          publicNumber: item.publicNumber,
+          district: item.district,
+          addressPreview: item.addressPreview,
+          hasRawAddress: Boolean(item.addressPreview),
+          reason: decision,
+          attemptCount: nextCount,
+          lastTriedAt: nowIso,
+          lastProvider: entry.p ?? null,
+          lastPrecision: entry.pr ?? null,
+          lastConfidence: typeof entry.cf === "number" ? entry.cf : null,
+          detail: entry.d ?? null,
+        });
+      }
+    }
+
     const readyCount = previewItems.filter((i) => i.status === "ready").length;
     const notFoundCount = previewItems.filter((i) => i.status === "not_found").length;
     const errorCount = previewItems.filter((i) => i.status === "error").length;
@@ -849,19 +1042,36 @@ export async function POST(request: NextRequest) {
       (i) => i.status === "ready" && i.lowConfidence,
     ).length;
 
-    if (creditsSpentThisRun > 0) {
-      await quota.ref.set(
-        {
-          dateKey,
-          usedCredits: FieldValue.increment(creditsSpentThisRun),
-          dailyLimit: quota.dailyLimit,
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true },
+    const persistTasks: Array<Promise<unknown>> = [];
+    if (skipUpserts.size > 0 || clearedSkipIds.length > 0) {
+      persistTasks.push(
+        mutateGeocodeSkippedEntries({
+          upserts: skipUpserts,
+          deleteIds: clearedSkipIds,
+        }),
       );
+    }
+    if (creditsSpentThisRun > 0) {
+      persistTasks.push(
+        quota.ref.set(
+          {
+            dateKey,
+            usedCredits: FieldValue.increment(creditsSpentThisRun),
+            dailyLimit: quota.dailyLimit,
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true },
+        ),
+      );
+    }
+    if (persistTasks.length > 0) {
+      await Promise.all(persistTasks);
     }
 
     const nextUsedCredits = quota.usedCredits + creditsSpentThisRun;
+    if (creditsSpentThisRun > 0) {
+      bumpGeocodeQuotaCache(dateKey, creditsSpentThisRun, nextUsedCredits);
+    }
 
     return NextResponse.json(
       {
@@ -874,6 +1084,7 @@ export async function POST(request: NextRequest) {
         readyCount,
         notFoundCount,
         stoppedByLimit,
+        stoppedByTransientError,
         errorCount,
         inheritedCount,
         goongCount,
@@ -890,6 +1101,8 @@ export async function POST(request: NextRequest) {
         usedCreditsToday: nextUsedCredits,
         dailyLimit: quota.dailyLimit,
         remainingCredits: Math.max(0, quota.dailyLimit - nextUsedCredits),
+        newlySkippedItems,
+        clearedSkipIds,
         items: previewItems,
       },
       { headers: NO_STORE_HEADERS },

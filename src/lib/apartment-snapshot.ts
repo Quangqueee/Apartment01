@@ -392,6 +392,60 @@ export function patchApartmentRuntimeOverlay(
     (globalSnapshotStore.__hrOverlayVersion ?? 0) + 1;
 }
 
+/**
+ * Thay thế an toàn 1 bản ghi trong `__hrBaseSnapshot` (nếu đã nạp trong RAM) bằng shallow copy
+ * mới mà không mutate object cũ. Đảm bảo các cập nhật tọa độ (`geo`) hay thông tin nội bộ
+ * không bao giờ bị hết hạn sớm sau `OVERLAY_TTL_MS` (60 phút) trong suốt chu kỳ 12h của BaseSnapshot.
+ */
+export function patchBaseSnapshotRecordInPlace(
+  id: string,
+  patch: {
+    aptPatch?: Partial<Apartment>;
+    privatePatch?: BaseApartmentPrivatePatch;
+  },
+): boolean {
+  const cleanId = id.trim();
+  const snapshot = globalSnapshotStore.__hrBaseSnapshot;
+  if (!cleanId || !snapshot) return false;
+
+  const existing = snapshot.byId.get(cleanId);
+  if (!existing) return false;
+
+  const nextApt: Apartment = patch.aptPatch
+    ? { ...existing.apt, ...patch.aptPatch }
+    : existing.apt;
+  const nextSubmission = String(nextApt.submissionStatus ?? "");
+  const priv = patch.privatePatch;
+  const nextRecord: BaseApartmentRecord = {
+    ...existing,
+    apt: nextApt,
+    rawTitle:
+      typeof priv?.rawTitle === "string" ? priv.rawTitle : existing.rawTitle,
+    address:
+      typeof priv?.address === "string" ? priv.address : existing.address,
+    sourceCode:
+      typeof priv?.sourceCode === "string"
+        ? priv.sourceCode
+        : existing.sourceCode,
+    commission:
+      priv?.commission !== undefined ? priv.commission : existing.commission,
+    landlordPhoneNumber:
+      typeof priv?.landlordPhoneNumber === "string"
+        ? priv.landlordPhoneNumber
+        : existing.landlordPhoneNumber,
+    isPublished: nextSubmission === "published",
+    isTelesaleEligible:
+      nextSubmission !== "rejected" && nextSubmission !== "pending",
+  };
+
+  snapshot.byId.set(cleanId, nextRecord);
+  const idx = snapshot.items.findIndex((item) => item.id === cleanId);
+  if (idx >= 0) {
+    snapshot.items[idx] = nextRecord;
+  }
+  return true;
+}
+
 function isHiddenFromPublicOverlay(
   apt: Partial<Apartment>,
   overlay?: RuntimeOverlayEntry,
@@ -631,7 +685,9 @@ async function defaultFirestoreBaseLoader(): Promise<{
       sourceCode,
       commission,
       landlordPhoneNumber,
-      rawData,
+      // Giữ object rỗng để tránh giữ bản sao thứ 2 của toàn bộ document Firestore trong RAM 512 MiB
+      // (mọi trường cần thiết đã được chuẩn hóa đầy đủ trên `apt`).
+      rawData: {},
       isPublished: subStatus === "published",
       isTelesaleEligible: subStatus !== "rejected" && subStatus !== "pending",
     });

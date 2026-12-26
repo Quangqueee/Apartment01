@@ -452,6 +452,8 @@ export interface GoongGeocodeResult {
   stoppedByLimit: boolean;
   /** True khi Goong bị lỗi key / chạm quota nên chuyển thẳng sang dự phòng cho phần còn lại của lô. */
   disableGoongForBatch?: boolean;
+  /** True khi gặp lỗi tạm thời (mạng, timeout, 429, 5xx, hết hạn mức) — tuyệt đối không đánh dấu Tạm bỏ qua. */
+  transientError?: boolean;
   timedOut?: boolean;
   error?: string;
 }
@@ -525,6 +527,7 @@ export async function geocodeAddressWithGoong(params: {
 
   let apiCalls = 0;
   let timedOut = false;
+  let hadTransientFailure = false;
   let okResponses = 0;
   let lastFailure = "";
   let bestStreetFallback: ApartmentGeo | null = null;
@@ -533,6 +536,7 @@ export async function geocodeAddressWithGoong(params: {
     const candidate = limitedQueries[qIdx];
     if (Date.now() >= deadlineAt) {
       timedOut = true;
+      hadTransientFailure = true;
       lastFailure = lastFailure || "Quá thời gian tra cứu Goong Maps.";
       break;
     }
@@ -542,6 +546,7 @@ export async function geocodeAddressWithGoong(params: {
         geo: bestStreetFallback,
         apiCalls,
         stoppedByLimit: !bestStreetFallback,
+        ...(!bestStreetFallback ? { transientError: true } : {}),
       };
     }
 
@@ -549,6 +554,7 @@ export async function geocodeAddressWithGoong(params: {
       const slotOk = await params.rateLimiter.acquire(deadlineAt);
       if (!slotOk) {
         timedOut = true;
+        hadTransientFailure = true;
         lastFailure = lastFailure || "Quá thời gian chờ giới hạn tốc độ Goong.";
         break;
       }
@@ -570,6 +576,7 @@ export async function geocodeAddressWithGoong(params: {
       });
 
       if (!response.ok) {
+        hadTransientFailure = true;
         lastFailure = `Goong trả về HTTP ${response.status}`;
         if (
           response.status === 401 ||
@@ -582,6 +589,7 @@ export async function geocodeAddressWithGoong(params: {
             apiCalls,
             stoppedByLimit: response.status === 429,
             disableGoongForBatch: true,
+            transientError: true,
             error: lastFailure,
           };
         }
@@ -598,6 +606,7 @@ export async function geocodeAddressWithGoong(params: {
           apiCalls,
           stoppedByLimit: status === "OVER_QUERY_LIMIT",
           disableGoongForBatch: true,
+          transientError: true,
           error: payload?.error_message || `Goong trả về trạng thái ${status}`,
         };
       }
@@ -673,6 +682,7 @@ export async function geocodeAddressWithGoong(params: {
         (err.name === "TimeoutError" || err.name === "AbortError")
       ) {
         timedOut = true;
+        hadTransientFailure = true;
         lastFailure = "Goong Maps phản hồi quá chậm (timeout).";
         continue;
       }
@@ -681,6 +691,7 @@ export async function geocodeAddressWithGoong(params: {
         geo: bestStreetFallback,
         apiCalls,
         stoppedByLimit: false,
+        transientError: !bestStreetFallback,
         error: err instanceof Error ? err.message : "Lỗi mạng khi gọi Goong Maps.",
       };
     }
@@ -701,7 +712,10 @@ export async function geocodeAddressWithGoong(params: {
     apiCalls,
     stoppedByLimit: false,
     ...(timedOut ? { timedOut: true } : {}),
-    ...(okResponses === 0 && lastFailure ? { error: lastFailure } : {}),
+    ...(hadTransientFailure ? { transientError: true } : {}),
+    ...((okResponses === 0 || hadTransientFailure) && lastFailure
+      ? { error: lastFailure }
+      : {}),
   };
 }
 
@@ -716,6 +730,8 @@ export interface ThreeTierGeocodeResult {
   stoppedByLimit: boolean;
   goongDisabledForBatch?: boolean;
   usedFallbackFromGoong?: boolean;
+  /** True khi gặp lỗi tạm thời (mạng, timeout, 429, 5xx, hết hạn mức) — tuyệt đối không đánh dấu Tạm bỏ qua. */
+  transientError?: boolean;
   timedOut?: boolean;
   error?: string;
 }
@@ -788,6 +804,8 @@ export async function geocodeAddress3Tier(params: {
   let goongAttempted = false;
   let goongError: string | undefined;
   let goongTimedOut = false;
+  let goongStoppedByLimit = false;
+  let goongTransientError = false;
 
   // === TẦNG 1: GOONG MAPS FORWARD GEOCODING ===
   if (goongKey && !goongDisabledForBatch && remainingBudget > 0) {
@@ -809,6 +827,8 @@ export async function geocodeAddress3Tier(params: {
     if (goongRes.disableGoongForBatch) {
       goongDisabledForBatch = true;
     }
+    if (goongRes.stoppedByLimit) goongStoppedByLimit = true;
+    if (goongRes.transientError) goongTransientError = true;
     if (goongRes.timedOut) goongTimedOut = true;
     if (goongRes.error) goongError = goongRes.error;
 
@@ -853,15 +873,24 @@ export async function geocodeAddress3Tier(params: {
       };
     }
 
+    const combinedTransient = Boolean(
+      geoapifyRes.transientError ||
+        geoapifyRes.stoppedByLimit ||
+        geoapifyRes.timedOut ||
+        goongTransientError ||
+        goongStoppedByLimit ||
+        goongTimedOut,
+    );
     return {
       found: false,
       geo: null,
       provider: null,
       apiCalls: totalApiCalls,
       creditsSpent: totalApiCalls,
-      stoppedByLimit: geoapifyRes.stoppedByLimit,
+      stoppedByLimit: Boolean(geoapifyRes.stoppedByLimit),
       ...(goongDisabledForBatch ? { goongDisabledForBatch: true } : {}),
       ...(goongAttempted ? { usedFallbackFromGoong: true } : {}),
+      ...(combinedTransient ? { transientError: true } : {}),
       ...(geoapifyRes.timedOut || goongTimedOut ? { timedOut: true } : {}),
       ...(geoapifyRes.error || goongError
         ? { error: geoapifyRes.error || goongError }
@@ -878,10 +907,21 @@ export async function geocodeAddress3Tier(params: {
       apiCalls: 0,
       creditsSpent: 0,
       stoppedByLimit: false,
+      transientError: true,
       error:
         "Không tìm thấy căn trùng để kế thừa nội bộ và chưa cấu hình GOONG_API_KEY hay GEOAPIFY_API_KEY.",
     };
   }
+
+  const finalStoppedByLimit =
+    goongStoppedByLimit || (remainingBudget <= 0 && !goongError);
+  const finalTransient = Boolean(
+    finalStoppedByLimit ||
+      goongTransientError ||
+      goongTimedOut ||
+      (goongDisabledForBatch && !geoapifyKey) ||
+      Date.now() >= deadlineAt,
+  );
 
   return {
     found: false,
@@ -889,8 +929,9 @@ export async function geocodeAddress3Tier(params: {
     provider: null,
     apiCalls: totalApiCalls,
     creditsSpent: totalApiCalls,
-    stoppedByLimit: remainingBudget <= 0 && !goongError,
+    stoppedByLimit: finalStoppedByLimit,
     ...(goongDisabledForBatch ? { goongDisabledForBatch: true } : {}),
+    ...(finalTransient ? { transientError: true } : {}),
     ...(goongTimedOut ? { timedOut: true } : {}),
     ...(goongError ? { error: goongError } : {}),
   };
