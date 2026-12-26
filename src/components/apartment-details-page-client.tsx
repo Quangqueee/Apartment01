@@ -1,7 +1,5 @@
 "use client";
-import JSZip from "jszip";
 import dynamic from "next/dynamic";
-import { Progress } from "@/components/ui/progress";
 import { formatPrice, timestampSeconds } from "@/lib/utils";
 import { useLocaleCurrency } from "@/context/locale-currency-context";
 import {
@@ -47,6 +45,7 @@ import {
   getPublicListingCode,
 } from "@/lib/source-code";
 import { ADMIN_PATH, ROOM_TYPES, getApartmentCategoryMeta } from "@/lib/constants";
+import { hasCtvAccess } from "@/lib/rbac";
 import {
   getApartmentAvailabilityStatus,
   todayVietnamIso,
@@ -100,6 +99,11 @@ const ShareModal = dynamic(() => import("@/components/share-modal"), {
   ssr: false,
 });
 
+const BulkImageDownloadDialog = dynamic(
+  () => import("@/components/bulk-image-download-dialog"),
+  { ssr: false },
+);
+
 export default function ApartmentDetailsPageClient({
   initialApartment,
   initialRelated,
@@ -123,8 +127,7 @@ export default function ApartmentDetailsPageClient({
 
   const [apartment, setApartment] = useState<Apartment>(initialApartment);
   const isAdmin = userData?.role === "admin" || userData?.role === "director";
-  const isCollaborator =
-    userData?.role === "collaborator" || userData?.role === "agent" || isAdmin;
+  const isCollaborator = hasCtvAccess(userData?.role);
   const canHydrateFull = Boolean(
     user && (isCollaborator || userData?.role === "landlord"),
   );
@@ -156,13 +159,23 @@ export default function ApartmentDetailsPageClient({
   const [proposalOpen, setProposalOpen] = useState(false);
   const [zaloCopied, setZaloCopied] = useState(false);
   const [isGalleryLightboxOpen, setIsGalleryLightboxOpen] = useState(false);
-  const [isDownloading, setIsDownloading] = useState(false);
+  const [bulkDownloadMounted, setBulkDownloadMounted] = useState(false);
+  const [bulkDownloadOpen, setBulkDownloadOpen] = useState(false);
   const [adminStatusSaving, setAdminStatusSaving] =
     useState<ApartmentAvailabilityState | null>(null);
   const [adminPushing, setAdminPushing] = useState(false);
   const infoCopyRef = useRef<HTMLTextAreaElement>(null);
   const infoCopyLockRef = useRef(false);
   const lastTrackedViewIdRef = useRef<string | null>(null);
+  const openDownloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (openDownloadTimerRef.current) {
+        clearTimeout(openDownloadTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     ensureCopyField();
@@ -344,218 +357,22 @@ export default function ApartmentDetailsPageClient({
     }
   };
 
-  const handleDownloadImages = async () => {
-    const images = apartment.imageUrls;
-    const apartmentCode = downloadListingCode;
+  const handleDownloadImages = () => {
+    if (!isCollaborator || !apartment.imageUrls?.length) return;
+    setBulkDownloadMounted(true);
+    setBulkDownloadOpen(true);
+  };
 
-    if (!images || images.length === 0) return;
-
-    setIsDownloading(true);
-
-    const { id, update, dismiss } = toast({
-      title: "Đang chuẩn bị tải xuống...",
-      duration: 100000,
-      className:
-        "w-full [&>div]:flex-1 bg-white text-gray-800 border border-[#cda533]/30 shadow-[0_20px_50px_rgba(205,165,51,0.15)] rounded-[1.5rem] px-6 py-4 data-[state=open]:animate-in data-[state=open]:fade-in data-[state=open]:zoom-in-90 data-[state=open]:duration-500",
-      description: (
-        <div className="mt-3 w-full flex flex-col gap-4">
-          <div className="flex flex-col gap-1.5">
-            <div className="flex justify-between items-center text-xs font-medium text-gray-500">
-              <span>Đang lấy dữ liệu (0/{images.length})</span>
-              <span>0%</span>
-            </div>
-            <Progress value={0} className="h-1.5 w-full bg-gray-100" />
-          </div>
-          <div className="flex flex-col gap-1.5 opacity-50">
-            <div className="flex justify-between items-center text-xs font-medium text-gray-400">
-              <span>Đang chờ nén tệp...</span>
-              <span>0%</span>
-            </div>
-            <Progress value={0} className="h-1.5 w-full bg-gray-100" />
-          </div>
-        </div>
-      ),
-    });
-
-    try {
-      const zip = new JSZip();
-      let hasError = false;
-
-      for (let i = 0; i < images.length; i++) {
-        const imageUrl = images[i];
-        const proxyUrl = `/api/download-image?url=${encodeURIComponent(imageUrl)}`;
-
-        const downloadPercent = Math.round(((i + 1) / images.length) * 100);
-
-        update({
-          id,
-          title: "Đang tải ảnh xuống...",
-          className: "w-full [&>div]:flex-1",
-          description: (
-            <div className="mt-3 w-full flex flex-col gap-4">
-              <div className="flex flex-col gap-1.5">
-                <div className="flex justify-between items-center text-xs font-medium text-gray-600">
-                  <span>
-                    Tải ảnh ({i + 1}/{images.length})
-                  </span>
-                  <span className="text-[#cda533]">{downloadPercent}%</span>
-                </div>
-                <Progress
-                  value={downloadPercent}
-                  className="h-1.5 w-full bg-gray-100 [&>div]:bg-[#cda533]"
-                />
-              </div>
-              <div className="flex flex-col gap-1.5 opacity-50">
-                <div className="flex justify-between items-center text-xs font-medium text-gray-400">
-                  <span>Đang chờ nén tệp...</span>
-                  <span>0%</span>
-                </div>
-                <Progress value={0} className="h-1.5 w-full bg-gray-100" />
-              </div>
-            </div>
-          ),
-        });
-
-        try {
-          const response = await fetch(proxyUrl);
-          if (!response.ok) {
-            hasError = true;
-            continue;
-          }
-
-          const blob = await response.blob();
-          const prefix = apartmentCode || "can-ho";
-          const fileName = `${prefix}-${i + 1}.jpeg`;
-
-          zip.file(fileName, blob);
-        } catch (fetchError) {
-          console.error(`Lỗi khi tải ảnh thứ ${i + 1}:`, fetchError);
-          hasError = true;
-        }
-      }
-
-      const zipBlob = await zip.generateAsync({ type: "blob" }, (metadata) => {
-        const compressPercent = Math.round(metadata.percent);
-
-        update({
-          id,
-          title: "Đang xử lý file nén...",
-          className: "w-full [&>div]:flex-1",
-          description: (
-            <div className="mt-3 w-full flex flex-col gap-4">
-              <div className="flex flex-col gap-1.5">
-                <div className="flex justify-between items-center text-xs font-medium text-gray-600">
-                  <span>Tải ảnh (Hoàn tất)</span>
-                  <span className="text-green-600">100%</span>
-                </div>
-                <Progress
-                  value={100}
-                  className="h-1.5 w-full bg-gray-100 [&>div]:bg-green-500"
-                />
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <div className="flex justify-between items-center text-xs font-medium text-gray-600">
-                  <span>Đang nén tệp ZIP</span>
-                  <span className="text-[#cda533]">{compressPercent}%</span>
-                </div>
-                <Progress
-                  value={compressPercent}
-                  className="h-1.5 w-full bg-gray-100 [&>div]:bg-[#cda533]"
-                />
-              </div>
-            </div>
-          ),
-        });
-      });
-
-      const zipUrl = window.URL.createObjectURL(zipBlob);
-
-      const link = document.createElement("a");
-      link.href = zipUrl;
-      const prefix = (apartmentCode || "can-ho")
-        .trim()
-        .replace(/[^A-Za-z0-9._-]/g, "-");
-
-      link.setAttribute("download", `${prefix}.zip`);
-      link.style.display = "none";
-      document.body.appendChild(link);
-      link.click();
-
-      setTimeout(() => {
-        document.body.removeChild(link);
-        window.URL.revokeObjectURL(zipUrl);
-      }, 150);
-
-      let countdown = 3;
-
-      const renderSuccessToast = (timeLeft: number) => {
-        update({
-          id,
-          title: "Hoàn tất!",
-          description: (
-            <div className="mt-2 flex flex-col gap-1.5">
-              <p className="text-sm font-medium">
-                {hasError
-                  ? "Đã nén xong, nhưng có vài ảnh bị lỗi."
-                  : "Toàn bộ ảnh đã được nén và tải về máy."}
-              </p>
-              <p className="text-xs text-green-700/60 text-right italic animate-pulse">
-                Tự động đóng sau {timeLeft}s...
-              </p>
-            </div>
-          ),
-          className:
-            "w-full [&>div]:flex-1 bg-green-50 text-green-700 border border-green-300 shadow-[0_20px_50px_rgba(34,197,94,0.25)] rounded-[1.5rem] px-6 py-4",
-        });
-      };
-
-      renderSuccessToast(countdown);
-
-      const interval = setInterval(() => {
-        countdown -= 1;
-        if (countdown <= 0) {
-          clearInterval(interval);
-          dismiss();
-        } else {
-          renderSuccessToast(countdown);
-        }
-      }, 1000);
-    } catch (error) {
-      let errCountdown = 3;
-
-      const renderErrorToast = (timeLeft: number) => {
-        update({
-          id,
-          title: "Lỗi hệ thống",
-          description: (
-            <div className="mt-2 flex flex-col gap-1.5">
-              <p className="text-sm font-medium">
-                Đã xảy ra lỗi trong quá trình tạo file nén. Vui lòng thử lại.
-              </p>
-              <p className="text-xs text-red-600/60 text-right italic animate-pulse">
-                Tự động đóng sau {timeLeft}s...
-              </p>
-            </div>
-          ),
-          className:
-            "w-full [&>div]:flex-1 bg-red-50 text-red-600 border border-red-100 rounded-[1.5rem] shadow-[0_20px_50px_rgba(239,68,68,0.1)] px-6 py-4",
-        });
-      };
-
-      renderErrorToast(errCountdown);
-
-      const errInterval = setInterval(() => {
-        errCountdown -= 1;
-        if (errCountdown <= 0) {
-          clearInterval(errInterval);
-          dismiss();
-        } else {
-          renderErrorToast(errCountdown);
-        }
-      }, 1000);
-    } finally {
-      setIsDownloading(false);
+  const handleRequestDownloadFromLightbox = () => {
+    if (!isCollaborator || !apartment.imageUrls?.length) return;
+    if (openDownloadTimerRef.current) {
+      clearTimeout(openDownloadTimerRef.current);
     }
+    openDownloadTimerRef.current = setTimeout(() => {
+      openDownloadTimerRef.current = null;
+      setBulkDownloadMounted(true);
+      setBulkDownloadOpen(true);
+    }, 80);
   };
 
   const formatCommission = (commissionValue: Apartment["commission"]) => {
@@ -907,6 +724,16 @@ export default function ApartmentDetailsPageClient({
         />
       )}
 
+      {isCollaborator && bulkDownloadMounted && (
+        <BulkImageDownloadDialog
+          open={bulkDownloadOpen}
+          onOpenChange={setBulkDownloadOpen}
+          images={apartment.imageUrls}
+          apartmentCode={downloadListingCode}
+          canDownload={isCollaborator}
+        />
+      )}
+
       <main className="flex-1 bg-white min-h-screen font-body text-[#222222] overflow-x-clip pb-[calc(9.5rem+var(--safe-bottom))] md:pb-0">
         {/* Breadcrumb bar kiểu Nestliving đặt gọn trên ảnh */}
         <div className="hidden md:block border-b border-stone-100 bg-[#faf9f6]">
@@ -972,19 +799,19 @@ export default function ApartmentDetailsPageClient({
               videoUrl={apartment.videoUrl}
               floorPlanUrl={apartment.floorPlanUrl}
               onLightboxChange={setIsGalleryLightboxOpen}
+              onRequestBulkDownload={
+                isCollaborator ? handleRequestDownloadFromLightbox : undefined
+              }
             >
-              {isCollaborator && (
+              {isCollaborator && apartment.imageUrls?.length > 0 && (
                 <div className="md:hidden absolute top-4 left-4 z-10 flex items-center gap-2">
                   <button
+                    type="button"
                     onClick={handleDownloadImages}
-                    disabled={isDownloading}
+                    aria-label={locale === "en" ? "Download photos" : "Tải ảnh"}
                     className="h-10 w-10 bg-white/90 backdrop-blur-md rounded-full shadow-sm active:scale-95 transition-all flex items-center justify-center"
                   >
-                    {isDownloading ? (
-                      <Loader2 className="h-5 w-5 animate-spin text-gray-700" />
-                    ) : (
-                      <Download className="h-5 w-5 text-gray-700" />
-                    )}
+                    <Download className="h-5 w-5 text-gray-700" />
                   </button>
                 </div>
               )}
@@ -1246,15 +1073,11 @@ export default function ApartmentDetailsPageClient({
                       <button
                         type="button"
                         onClick={handleDownloadImages}
-                        disabled={isDownloading}
+                        disabled={!apartment.imageUrls?.length}
                         className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 text-xs md:text-[13px] font-semibold text-stone-800 transition-all hover:border-[#cda533] hover:bg-[#faf7f0] hover:text-[#9b8052] active:scale-[0.98] disabled:opacity-60"
                       >
-                        {isDownloading ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
-                        ) : (
-                          <Download className="h-3.5 w-3.5 shrink-0" />
-                        )}
-                        Tải ảnh
+                        <Download className="h-3.5 w-3.5 shrink-0" />
+                        {locale === "en" ? "Download photos" : "Tải ảnh"}
                         {apartment.imageUrls?.length
                           ? ` (${apartment.imageUrls.length})`
                           : ""}

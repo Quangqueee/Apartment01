@@ -18,6 +18,7 @@ type ApartmentImageGalleryProps = {
   videoUrl?: string;
   floorPlanUrl?: string;
   onLightboxChange?: (isOpen: boolean) => void;
+  onRequestBulkDownload?: () => void;
   children?: React.ReactNode;
 };
 
@@ -30,6 +31,7 @@ export default function ApartmentImageGallery({
   videoUrl,
   floorPlanUrl,
   onLightboxChange,
+  onRequestBulkDownload,
   children,
 }: ApartmentImageGalleryProps) {
   const { locale } = useLocaleCurrency();
@@ -298,6 +300,7 @@ export default function ApartmentImageGallery({
           isOpen={lightboxOpen}
           onClose={() => setLightboxOpen(false)}
           apartmentCode={apartmentCode}
+          onRequestBulkDownload={onRequestBulkDownload}
         />
       )}
     </>

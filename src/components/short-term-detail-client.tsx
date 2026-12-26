@@ -1,12 +1,14 @@
 "use client";
 import { LandlordContact } from "@/components/landlord-contact";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import {
   BedDouble,
   CalendarDays,
   Check,
   Clock,
+  Download,
   MapPin,
   Moon,
   Ruler,
@@ -27,18 +29,63 @@ import {
   maskPublicAddressInText,
   stripSensitiveSeoText,
 } from "@/lib/seo-content-cleaner";
+import { useAuth } from "@/context/auth-context";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
+import { hasCtvAccess } from "@/lib/rbac";
 import type { ShortTermApartment } from "@/lib/types";
+
+const BulkImageDownloadDialog = dynamic(
+  () => import("@/components/bulk-image-download-dialog"),
+  { ssr: false },
+);
 
 export default function ShortTermDetailClient({
   apartment,
 }: {
   apartment: ShortTermApartment;
 }) {
+  const { userData } = useAuth();
+  const { locale } = useLocaleCurrency();
+  const canDownloadImages = hasCtvAccess(userData?.role);
+  const downloadListingCode = getDownloadListingCode(
+    apartment.id,
+    (apartment as { publicNumber?: number }).publicNumber,
+  );
+
   const [unavailableDates, setUnavailableDates] = useState<Set<string>>(
     new Set(apartment.blockedDates || []),
   );
   const [bookedIntervals, setBookedIntervals] = useState<Array<{ start: string; end: string }>>([]);
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [bulkDownloadMounted, setBulkDownloadMounted] = useState(false);
+  const [bulkDownloadOpen, setBulkDownloadOpen] = useState(false);
+  const openDownloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (openDownloadTimerRef.current) {
+        clearTimeout(openDownloadTimerRef.current);
+      }
+    };
+  }, []);
+
+  const openBulkDownload = () => {
+    if (!canDownloadImages || !apartment.imageUrls?.length) return;
+    setBulkDownloadMounted(true);
+    setBulkDownloadOpen(true);
+  };
+
+  const handleRequestDownloadFromLightbox = () => {
+    if (!canDownloadImages || !apartment.imageUrls?.length) return;
+    if (openDownloadTimerRef.current) {
+      clearTimeout(openDownloadTimerRef.current);
+    }
+    openDownloadTimerRef.current = setTimeout(() => {
+      openDownloadTimerRef.current = null;
+      setBulkDownloadMounted(true);
+      setBulkDownloadOpen(true);
+    }, 80);
+  };
 
   useEffect(() => {
     getUnavailableDatesClient(apartment.id, apartment.blockedDates || []).then(
@@ -77,25 +124,60 @@ export default function ShortTermDetailClient({
   return (
     <div className="flex min-h-screen flex-col bg-white overflow-x-clip">
       <Header />
+      {canDownloadImages && bulkDownloadMounted && (
+        <BulkImageDownloadDialog
+          open={bulkDownloadOpen}
+          onOpenChange={setBulkDownloadOpen}
+          images={apartment.imageUrls}
+          apartmentCode={downloadListingCode}
+          canDownload={canDownloadImages}
+        />
+      )}
       <main className="flex-1 container mx-auto px-0 md:px-6 pb-28 lg:pb-16 max-w-7xl overflow-x-clip">
         <div className="md:pt-6">
           <ApartmentImageGallery
             imageUrls={apartment.imageUrls}
-            apartmentCode={getDownloadListingCode(
-              apartment.id,
-              (apartment as { publicNumber?: number }).publicNumber,
-            )}
+            apartmentCode={downloadListingCode}
             onLightboxChange={setLightboxOpen}
-          />
+            onRequestBulkDownload={
+              canDownloadImages ? handleRequestDownloadFromLightbox : undefined
+            }
+          >
+            {canDownloadImages && apartment.imageUrls?.length > 0 && (
+              <div className="md:hidden absolute top-4 left-4 z-10 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={openBulkDownload}
+                  aria-label={locale === "en" ? "Download photos" : "Tải ảnh"}
+                  className="h-10 w-10 bg-white/90 backdrop-blur-md rounded-full shadow-sm active:scale-95 transition-all flex items-center justify-center"
+                >
+                  <Download className="h-5 w-5 text-gray-700" />
+                </button>
+              </div>
+            )}
+          </ApartmentImageGallery>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-10 px-5 md:px-0 pt-6">
           <div className="lg:col-span-2 space-y-8">
             <LandlordContact id={apartment.id} collection="short_term_apartments" editable />
             <div>
-              <span className="inline-block mb-2 rounded-full bg-[#cda533]/10 px-3 py-1 text-[11px] font-bold uppercase tracking-wide text-[#b88e22]">
-                Căn hộ ngắn hạn · theo giờ / đêm / tuần
-              </span>
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-block rounded-full bg-[#cda533]/10 px-3 py-1 text-[11px] font-bold uppercase tracking-wide text-[#b88e22]">
+                  Căn hộ ngắn hạn · theo giờ / đêm / tuần
+                </span>
+                {canDownloadImages && apartment.imageUrls?.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={openBulkDownload}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 text-xs md:text-[13px] font-semibold text-stone-800 transition-all hover:border-[#cda533] hover:bg-[#faf7f0] hover:text-[#9b8052] active:scale-[0.98]"
+                  >
+                    <Download className="h-3.5 w-3.5 shrink-0" />
+                    {locale === "en" ? "Download photos" : "Tải ảnh"} (
+                    {apartment.imageUrls.length})
+                  </button>
+                )}
+              </div>
               <h1 className="text-2xl md:text-3xl font-black tracking-tight text-gray-900">
                 {displayTitle}
               </h1>
