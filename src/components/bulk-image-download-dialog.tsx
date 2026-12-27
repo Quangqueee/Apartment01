@@ -508,6 +508,7 @@ export default function BulkImageDownloadDialog({
 
   const handleShareBatch = async (batch: PreparedImageBatch) => {
     setSharingBatchIndex(batch.batchIndex);
+    const isIosFlow = env.platform === "ios";
     try {
       const outcome = await sharePreparedImageFiles(
         batch.files.map((item) => item.file),
@@ -531,25 +532,39 @@ export default function BulkImageDownloadDialog({
             batch.totalBatches > 1
               ? isEn
                 ? `Completed batch ${batch.batchIndex + 1}/${batch.totalBatches} (photos ${batch.startOrder}–${batch.endOrder}).`
-                : `Đã hoàn tất đợt ${batch.batchIndex + 1}/${batch.totalBatches} (ảnh ${batch.startOrder}–${batch.endOrder}).`
+                : isIosFlow
+                  ? `Đã hoàn tất lưu đợt ${batch.batchIndex + 1}/${batch.totalBatches} (${batch.startOrder}–${batch.endOrder}).`
+                  : `Đã gửi đợt ${batch.batchIndex + 1}/${batch.totalBatches} (${batch.startOrder}–${batch.endOrder}).`
               : isEn
-                ? `Shared / saved ${batch.files.length} photos!`
-                : `Đã lưu / chia sẻ ${batch.files.length} ảnh thành công!`,
+                ? isIosFlow
+                  ? `Saved ${batch.files.length} photo${batch.files.length === 1 ? "" : "s"}.`
+                  : `Sent ${batch.files.length} photo${batch.files.length === 1 ? "" : "s"}.`
+                : isIosFlow
+                  ? `Đã lưu ${batch.files.length} ảnh.`
+                  : `Đã gửi ${batch.files.length} ảnh thành công.`,
         });
       } else if (outcome === "cancelled") {
-        // Requirement A.3: Closing the OS share sheet is normal — keep prepared files intact with no error.
+        // Requirement A.3: Closing the OS sheet is normal — keep prepared files intact with no error.
         setStatusNotice({
           tone: "neutral",
           text: isEn
-            ? "Share sheet closed. Your photos are still ready — tap again whenever you want."
-            : "Đã đóng bảng chia sẻ. Bộ ảnh vẫn sẵn sàng — bạn có thể bấm lại ngay mà không cần nạp lại.",
+            ? isIosFlow
+              ? "Options closed. Your photos are still ready — tap again anytime."
+              : "Share sheet closed. Your photos are still ready — tap again whenever you want."
+            : isIosFlow
+              ? "Đã đóng bảng tùy chọn. Bộ ảnh vẫn sẵn sàng — bấm lại ngay mà không cần tải lại."
+              : "Đã đóng bảng gửi ảnh. Bộ ảnh vẫn sẵn sàng — bạn có thể bấm lại ngay.",
         });
       } else {
         setStatusNotice({
           tone: "warning",
           text: isEn
-            ? "Your browser could not open the photo share sheet for this batch. Try saving individual photos or downloading the ZIP below."
-            : "Trình duyệt chưa mở được bảng chia sẻ cho đợt ảnh này. Bạn có thể chọn phương án lưu dự phòng bên dưới.",
+            ? isIosFlow
+              ? "Could not open save options for this batch. Try downloading the .ZIP archive below."
+              : "Your browser could not open the share sheet for this batch. Try saving individual photos or downloading the .ZIP below."
+            : isIosFlow
+              ? "Chưa mở được bảng lưu ảnh cho đợt này. Bạn có thể tải tệp .ZIP bên dưới."
+              : "Trình duyệt chưa mở được bảng gửi ảnh cho đợt này. Bạn có thể lưu ảnh rời hoặc tải tệp .ZIP bên dưới.",
         });
       }
     } finally {
@@ -566,22 +581,22 @@ export default function BulkImageDownloadDialog({
       setStatusNotice({
         tone: "success",
         text: isEn
-          ? `Shared / saved ${preparedZipFile.name}.`
-          : `Đã mở lưu tệp ${preparedZipFile.name} thành công.`,
+          ? `Saved ${preparedZipFile.name}.`
+          : `Đã mở lưu tệp ${preparedZipFile.name}.`,
       });
     } else if (delivery.status === "cancelled") {
       setStatusNotice({
         tone: "neutral",
         text: isEn
-          ? "Share sheet closed. Your ZIP archive is still ready below."
-          : "Đã đóng bảng chia sẻ. Tệp ZIP vẫn sẵn sàng — bạn có thể bấm lại bất cứ lúc nào.",
+          ? "Options closed. Your ZIP archive is still ready below."
+          : "Đã đóng bảng tùy chọn. Tệp ZIP vẫn sẵn sàng bên dưới.",
       });
     } else {
       setStatusNotice({
         tone: "warning",
         text: isEn
-          ? "Could not share the ZIP archive in standalone app mode. Please use the direct Save / Share photos option instead."
-          : "Chế độ ứng dụng toàn màn hình không mở được tệp ZIP này. Bạn hãy dùng nút Lưu / Chia sẻ ảnh trực tiếp ở trên sẽ tiện hơn nhé.",
+          ? "Could not save the ZIP archive in standalone app mode. Please use the direct Save photos option instead."
+          : "Không mở được tệp ZIP trong chế độ ứng dụng. Bạn hãy dùng nút lưu ảnh trực tiếp ở trên nhé.",
       });
     }
   };
@@ -859,16 +874,16 @@ export default function BulkImageDownloadDialog({
               {env.platform === "ios" && (
                 <p className="text-[11px] leading-relaxed text-stone-500">
                   {isEn
-                    ? "Step 1 prepares standard JPG photos, then Step 2 opens the iPhone share sheet so you can tap \"Save Images\" or send straight to Zalo / Messenger."
-                    : "Nhịp 1 chuẩn bị bộ ảnh JPG sắc nét, Nhịp 2 mở bảng chia sẻ gốc của iPhone để bạn bấm \"Lưu hình ảnh\" vào Thư viện hoặc gửi thẳng album sang Zalo / Messenger."}
+                    ? 'Photos are prepared as JPG on your device. Once ready, tap Save and choose "Save Images" to add them to Photos.'
+                    : 'Ảnh được chuẩn hóa sang JPG ngay trên máy. Sau khi chuẩn bị xong, chạm lưu rồi chọn "Lưu hình ảnh" vào Thư viện.'}
                 </p>
               )}
 
               {env.platform === "android" && (
                 <p className="text-[11px] leading-relaxed text-stone-500">
                   {isEn
-                    ? "Tip: When saving individual photos for the first time, tap \"Allow\" if Chrome asks permission to download multiple files."
-                    : "Mẹo: Khi chọn \"Lưu ảnh rời về máy\" lần đầu, nếu trình duyệt hỏi quyền tải nhiều tệp thì bạn bấm \"Cho phép\" để lưu đủ toàn bộ ảnh nhé."}
+                    ? 'Tip: The first time you save multiple photos, tap "Allow" if your browser asks permission for multiple downloads.'
+                    : 'Mẹo: Lần đầu lưu nhiều ảnh, nếu trình duyệt hỏi quyền tải nhiều tệp thì chọn "Cho phép" để lưu đủ bộ ảnh.'}
                 </p>
               )}
             </div>
@@ -892,7 +907,7 @@ export default function BulkImageDownloadDialog({
                 </p>
                 <p className="text-xs text-stone-500 max-w-xs">
                   {isEn
-                    ? "Optimizing photos to JPG right on your device for crisp gallery saving and album sharing."
+                    ? "Preparing crisp JPG photos right on your device for smooth gallery saving."
                     : "Đang nạp trực tiếp và chuẩn hóa sang ảnh JPG ngay trên thiết bị để lưu mượt vào Thư viện."}
                 </p>
               </div>
@@ -987,32 +1002,37 @@ export default function BulkImageDownloadDialog({
                 </div>
               )}
 
-              {/* Step 2 Native Share Buttons (iOS & Android Share) */}
+              {/* Step 2 Native Save / Share Buttons (iOS Save & Android Quick Send) */}
               {activeIntent === "share" && prepared.batches.length > 0 && (
                 <div className="space-y-2.5">
                   {prepared.batches.length > 1 && (
                     <p className="text-xs text-stone-600 leading-relaxed">
                       {isEn
-                        ? `Split into ${prepared.batches.length} safe batches so your phone saves every photo smoothly without memory drops:`
-                        : `Tự động chia thành ${prepared.batches.length} đợt an toàn để điện thoại lưu mượt không bị văng:`}
+                        ? `Split into ${prepared.batches.length} batches for smooth saving on your phone:`
+                        : `Tự động chia thành ${prepared.batches.length} đợt để lưu ổn định trên điện thoại:`}
                     </p>
                   )}
 
                   {prepared.batches.map((batch) => {
                     const isDone = completedBatches.has(batch.batchIndex);
                     const isBusy = sharingBatchIndex === batch.batchIndex;
+                    const isIosFlow = env.platform === "ios";
                     const batchLabel =
                       prepared.batches.length === 1
-                        ? env.platform === "ios"
+                        ? isIosFlow
                           ? isEn
-                            ? `Save to Photos / Share now (${batch.files.length})`
-                            : `Lưu vào Ảnh / Chia sẻ ngay (${batch.files.length} ảnh)`
+                            ? `Save ${batch.files.length} photo${batch.files.length === 1 ? "" : "s"} to device`
+                            : `Lưu ${batch.files.length} ảnh về máy`
                           : isEn
-                            ? `Open Share Sheet (${batch.files.length} photos)`
-                            : `Chia sẻ ngay (${batch.files.length} ảnh)`
-                        : isEn
-                          ? `Batch ${batch.batchIndex + 1}/${batch.totalBatches} · Photos ${batch.startOrder}–${batch.endOrder} (${formatFileSizeShort(batch.totalBytes)})`
-                          : `Lưu / Chia sẻ đợt ${batch.batchIndex + 1}/${batch.totalBatches} (ảnh ${batch.startOrder}–${batch.endOrder} · ${formatFileSizeShort(batch.totalBytes)})`;
+                            ? `Send ${batch.files.length} photo${batch.files.length === 1 ? "" : "s"} now`
+                            : `Gửi ngay (${batch.files.length} ảnh)`
+                        : isIosFlow
+                          ? isEn
+                            ? `Save batch ${batch.batchIndex + 1} (${batch.startOrder}–${batch.endOrder})`
+                            : `Lưu đợt ${batch.batchIndex + 1} (${batch.startOrder}–${batch.endOrder})`
+                          : isEn
+                            ? `Send batch ${batch.batchIndex + 1}/${batch.totalBatches} (${batch.startOrder}–${batch.endOrder})`
+                            : `Gửi đợt ${batch.batchIndex + 1}/${batch.totalBatches} (${batch.startOrder}–${batch.endOrder})`;
 
                     return (
                       <Button
@@ -1031,6 +1051,8 @@ export default function BulkImageDownloadDialog({
                           <Loader2 className="h-4 w-4 animate-spin" />
                         ) : isDone ? (
                           <Check className="h-4 w-4" />
+                        ) : isIosFlow ? (
+                          <Download className="h-4 w-4" />
                         ) : (
                           <Share2 className="h-4 w-4" />
                         )}
@@ -1042,14 +1064,14 @@ export default function BulkImageDownloadDialog({
                   {env.platform === "ios" && (
                     <p className="text-[11px] text-center text-stone-500">
                       {isEn
-                        ? "In the share sheet, tap \"Save Images\" for your Photos library or pick Zalo / Messenger."
-                        : "Trong bảng chia sẻ, bấm \"Lưu hình ảnh\" để lưu vào Thư viện hoặc chọn thẳng Zalo / Messenger."}
+                        ? 'Choose "Save Images" to save to Photos, or send to another app if needed.'
+                        : 'Chọn "Lưu hình ảnh" để lưu vào Thư viện, hoặc gửi qua ứng dụng khác nếu muốn.'}
                     </p>
                   )}
                 </div>
               )}
 
-              {/* iOS Standalone PWA Safe ZIP Share Step */}
+              {/* iOS Standalone PWA Safe ZIP Save Step */}
               {activeIntent === "zip" &&
                 preparedZipFile &&
                 env.os === "ios" &&
@@ -1061,8 +1083,8 @@ export default function BulkImageDownloadDialog({
                   >
                     <FolderArchive className="h-4 w-4" />
                     {isEn
-                      ? `Save ZIP via Share Sheet (${preparedZipFile.name})`
-                      : `Lưu tệp ZIP qua bảng chia sẻ (${preparedZipFile.name})`}
+                      ? `Save ZIP (${preparedZipFile.name})`
+                      : `Lưu tệp ZIP (${preparedZipFile.name})`}
                   </Button>
                 )}
 
@@ -1077,7 +1099,7 @@ export default function BulkImageDownloadDialog({
                     >
                       {isEn
                         ? "Or save individual photos to device"
-                        : "Hoặc lưu ảnh rời trực tiếp về máy"}
+                        : "Hoặc lưu ảnh rời về máy"}
                     </button>
                   )}
                   <button
@@ -1117,10 +1139,10 @@ export default function BulkImageDownloadDialog({
                     onClick={() => startPreparation("share")}
                     className="h-11 w-full gap-2 rounded-xl bg-[#2D4A3E] text-sm font-bold text-white hover:bg-[#233b31]"
                   >
-                    <Share2 className="h-4 w-4" />
+                    <Download className="h-4 w-4" />
                     {isEn
-                      ? `Prepare ${selectedCount} photo(s) to save / share`
-                      : `Chuẩn bị ${selectedCount} ảnh để lưu / chia sẻ`}
+                      ? `Prepare ${selectedCount} photo${selectedCount === 1 ? "" : "s"} to save`
+                      : `Chuẩn bị ${selectedCount} ảnh để lưu`}
                   </Button>
                   <div className="flex justify-center">
                     <button
@@ -1145,36 +1167,31 @@ export default function BulkImageDownloadDialog({
                       env.canShareFiles ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1",
                     )}
                   >
-                    {env.canShareFiles && (
-                      <Button
-                        type="button"
-                        disabled={selectedCount === 0}
-                        onClick={() => startPreparation("share")}
-                        className="h-11 w-full gap-2 rounded-xl bg-[#2D4A3E] text-sm font-bold text-white hover:bg-[#233b31]"
-                      >
-                        <Share2 className="h-4 w-4" />
-                        {isEn
-                          ? `Quick Share (${selectedCount})`
-                          : `Chia sẻ nhanh (${selectedCount})`}
-                      </Button>
-                    )}
                     <Button
                       type="button"
-                      variant={env.canShareFiles ? "outline" : "default"}
                       disabled={selectedCount === 0}
                       onClick={() => startPreparation("direct_files")}
-                      className={cn(
-                        "h-11 w-full gap-2 rounded-xl text-sm font-bold",
-                        env.canShareFiles
-                          ? "border-[#2D4A3E]/30 text-[#2D4A3E] hover:bg-[#faf7f0]"
-                          : "bg-[#2D4A3E] text-white hover:bg-[#233b31]",
-                      )}
+                      className="h-11 w-full gap-2 rounded-xl bg-[#2D4A3E] text-sm font-bold text-white hover:bg-[#233b31]"
                     >
                       <Download className="h-4 w-4" />
                       {isEn
-                        ? `Save photos directly (${selectedCount})`
-                        : `Lưu ảnh rời về máy (${selectedCount})`}
+                        ? `Save ${selectedCount} photo${selectedCount === 1 ? "" : "s"} to device`
+                        : `Lưu ${selectedCount} ảnh về máy`}
                     </Button>
+                    {env.canShareFiles && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={selectedCount === 0}
+                        onClick={() => startPreparation("share")}
+                        className="h-11 w-full gap-2 rounded-xl border-[#2D4A3E]/30 text-sm font-bold text-[#2D4A3E] hover:bg-[#faf7f0]"
+                      >
+                        <Share2 className="h-4 w-4" />
+                        {isEn
+                          ? "Send to Zalo / other apps"
+                          : "Gửi sang Zalo / ứng dụng khác"}
+                      </Button>
+                    )}
                   </div>
                   <div className="flex justify-center">
                     <button

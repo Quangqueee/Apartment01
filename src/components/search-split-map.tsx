@@ -2923,6 +2923,7 @@ export default function SearchSplitMap({
     >
       <div
         ref={containerRef}
+        data-pwa-allow-zoom="true"
         className={cn(
           "h-full min-h-[340px] w-full",
           isOsmRasterTier && "hr-map-osm-muted",

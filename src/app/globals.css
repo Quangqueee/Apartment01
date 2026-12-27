@@ -230,6 +230,26 @@ body[data-scroll-locked] {
     overscroll-behavior-y: none;
     touch-action: manipulation;
   }
+
+  /* Prevent iOS/Android standalone PWA auto-zoom on focused form controls across all widths */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="image"]):not([type="file"]):not([type="color"]),
+  select,
+  textarea {
+    font-size: max(16px, 1rem) !important;
+  }
+}
+
+html[data-pwa-standalone="true"],
+html[data-pwa-standalone="true"] body {
+  min-height: 100dvh;
+  overscroll-behavior: none;
+  touch-action: manipulation;
+}
+
+html[data-pwa-standalone="true"] input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="image"]):not([type="file"]):not([type="color"]),
+html[data-pwa-standalone="true"] select,
+html[data-pwa-standalone="true"] textarea {
+  font-size: max(16px, 1rem) !important;
 }
 
 .listing-sticky-cta {

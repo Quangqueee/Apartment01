@@ -482,6 +482,7 @@ export default function PdpLocationMapCanvas({
       ref={containerRef}
       role="region"
       aria-label={ariaLabel}
+      data-pwa-allow-zoom="true"
       className="h-full w-full"
     />
   );

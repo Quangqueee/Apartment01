@@ -14,6 +14,7 @@ import { LocaleCurrencyProvider } from "@/context/locale-currency-context";
 import { NavigationProgressProvider } from "@/components/navigation-progress";
 import { JsonLd } from "@/components/json-ld";
 import { PwaOrientationLock } from "@/components/pwa-orientation-lock";
+import { PwaZoomGuard } from "@/components/pwa-zoom-guard";
 import { cn } from "@/lib/utils";
 import { GA_MEASUREMENT_ID, GTM_ID, META_PIXEL_ID } from "@/lib/constants";
 import { SITE, SITE_PATHS, absoluteUrl } from "@/lib/site";
@@ -238,6 +239,7 @@ export default function RootLayout({
                 <MultiContact />
                 <MobileNav />
                 <PwaOrientationLock />
+                <PwaZoomGuard />
                 <ClientToaster />
                 <AttributionTracker />
               </NavigationProgressProvider>

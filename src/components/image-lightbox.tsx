@@ -16,6 +16,7 @@ import { Button } from "./ui/button";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useAuth } from "@/context/auth-context";
 import { hasCtvAccess } from "@/lib/rbac";
+import { requestPwaViewportReset } from "@/components/pwa-zoom-guard";
 import { cn } from "@/lib/utils";
 
 const BulkImageDownloadDialog = dynamic(
@@ -354,6 +355,7 @@ function LightboxZoomImage({
   return (
     <div
       ref={stageRef}
+      data-pwa-allow-zoom="true"
       className={cn(
         "flex h-full w-full items-center justify-center overflow-hidden",
         scale > 1.01 ? "[touch-action:none]" : "[touch-action:manipulation]",
@@ -438,8 +440,18 @@ export default function ImageLightbox({
     setCurrentSlide(selectedIndex);
   }, [isMobile, isOpen, selectedIndex]);
 
+  const wasOpenRef = useRef(false);
+
   useEffect(() => {
-    if (!isOpen) setIsImageZoomed(false);
+    if (isOpen) {
+      wasOpenRef.current = true;
+      return;
+    }
+    setIsImageZoomed(false);
+    if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      requestPwaViewportReset();
+    }
   }, [isOpen]);
 
   useEffect(() => {
@@ -468,7 +480,10 @@ export default function ImageLightbox({
   return (
     <>
       <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
-        <DialogContent className="lightbox-dialog max-w-none w-screen h-dvh p-0 m-0 bg-black border-none shadow-none block overflow-hidden [&>button]:hidden">
+        <DialogContent
+          data-pwa-allow-zoom="true"
+          className="lightbox-dialog max-w-none w-screen h-dvh p-0 m-0 bg-black border-none shadow-none block overflow-hidden [&>button]:hidden"
+        >
           <DialogTitle className="sr-only">Chi tiết hình ảnh</DialogTitle>
 
           {/* --- TOOLBAR --- */}

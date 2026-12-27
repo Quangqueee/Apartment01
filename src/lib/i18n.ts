@@ -448,6 +448,12 @@ export const PUBLIC_UI_COPY: Record<
       faqLink: string;
       search: string;
       categoryNav: string;
+      quickContact: string;
+      exploreSection: string;
+      tenantTools: string;
+      settingsSection: string;
+      localeCurrencyLabel: string;
+      listPropertyDesc: string;
     };
     footer: {
       tagline: string;
@@ -607,6 +613,12 @@ export const PUBLIC_UI_COPY: Record<
       faqLink: "Hỏi đáp (FAQ)",
       search: "Tìm kiếm",
       categoryNav: "Loại hình cho thuê",
+      quickContact: "Liên hệ nhanh",
+      exploreSection: "Khám phá",
+      tenantTools: "Tiện ích của bạn",
+      settingsSection: "Ngôn ngữ & Tiền tệ",
+      localeCurrencyLabel: "Chọn ngôn ngữ và tiền tệ",
+      listPropertyDesc: "Đăng căn hộ cho thuê miễn phí",
     },
     footer: {
       tagline:
@@ -772,6 +784,12 @@ export const PUBLIC_UI_COPY: Record<
       faqLink: "FAQ",
       search: "Search",
       categoryNav: "Property types",
+      quickContact: "Quick contact",
+      exploreSection: "Explore",
+      tenantTools: "Your tools",
+      settingsSection: "Language & Currency",
+      localeCurrencyLabel: "Choose language and currency",
+      listPropertyDesc: "List your apartment for free",
     },
     footer: {
       tagline:

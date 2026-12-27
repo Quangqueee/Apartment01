@@ -2,11 +2,10 @@
 
 import React, {
   createContext,
-  useCallback,
   useContext,
   useEffect,
   useMemo,
-  useState,
+  useSyncExternalStore,
 } from "react";
 import {
   CURRENCY_STORAGE_KEY,
@@ -17,24 +16,212 @@ import {
   type Locale,
 } from "@/lib/i18n";
 
-interface LocaleCurrencyContextValue {
-  locale: Locale;
-  currency: Currency;
-  hydrated: boolean;
+export interface LocaleCurrencySnapshot {
+  readonly locale: Locale;
+  readonly currency: Currency;
+  readonly hydrated: boolean;
+}
+
+interface StorageLike {
+  getItem: (key: string) => string | null;
+  setItem: (key: string, value: string) => void;
+}
+
+export interface LocaleCurrencyStoreDeps {
+  getLocalStorage?: () => StorageLike | null;
+  getSessionStorage?: () => StorageLike | null;
+}
+
+interface LocaleCurrencyContextValue extends LocaleCurrencySnapshot {
   setLocale: (next: Locale) => void;
   setCurrency: (next: Currency) => void;
   toggleLocale: () => void;
   toggleCurrency: () => void;
 }
 
+const SERVER_SNAPSHOT: LocaleCurrencySnapshot = Object.freeze({
+  locale: DEFAULT_LOCALE,
+  currency: DEFAULT_CURRENCY,
+  hydrated: false,
+});
+
+function parseLocale(raw: string | null | undefined): Locale | null {
+  return raw === "vi" || raw === "en" ? raw : null;
+}
+
+function parseCurrency(raw: string | null | undefined): Currency | null {
+  return raw === "VND" || raw === "USD" ? raw : null;
+}
+
+function defaultGetLocalStorage(): StorageLike | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function defaultGetSessionStorage(): StorageLike | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+function safeReadKey(storage: StorageLike | null, key: string): string | null {
+  if (!storage) return null;
+  try {
+    return storage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeWriteKey(storage: StorageLike | null, key: string, value: string): void {
+  if (!storage) return;
+  try {
+    storage.setItem(key, value);
+  } catch {
+    // Ignore storage quota or restricted-mode errors
+  }
+}
+
+export function createLocaleCurrencyStore(deps?: LocaleCurrencyStoreDeps) {
+  const getLocal = deps?.getLocalStorage ?? defaultGetLocalStorage;
+  const getSession = deps?.getSessionStorage ?? defaultGetSessionStorage;
+
+  let snapshot: LocaleCurrencySnapshot = SERVER_SNAPSHOT;
+  let initialized = false;
+  const listeners = new Set<() => void>();
+
+  const readStoredValues = (): { locale: Locale; currency: Currency } => {
+    const local = getLocal();
+    const session = getSession();
+
+    const locale =
+      parseLocale(safeReadKey(local, LOCALE_STORAGE_KEY)) ??
+      parseLocale(safeReadKey(session, LOCALE_STORAGE_KEY)) ??
+      DEFAULT_LOCALE;
+
+    const currency =
+      parseCurrency(safeReadKey(local, CURRENCY_STORAGE_KEY)) ??
+      parseCurrency(safeReadKey(session, CURRENCY_STORAGE_KEY)) ??
+      DEFAULT_CURRENCY;
+
+    return { locale, currency };
+  };
+
+  const emit = () => {
+    listeners.forEach((listener) => {
+      listener();
+    });
+  };
+
+  const ensureInitialized = () => {
+    if (initialized) return;
+    if (!deps && typeof window === "undefined") return;
+    initialized = true;
+    const { locale, currency } = readStoredValues();
+    snapshot = Object.freeze({ locale, currency, hydrated: true });
+  };
+
+  const getServerSnapshot = (): LocaleCurrencySnapshot => SERVER_SNAPSHOT;
+
+  const getSnapshot = (): LocaleCurrencySnapshot => {
+    ensureInitialized();
+    return snapshot;
+  };
+
+  const subscribe = (listener: () => void): (() => void) => {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  };
+
+  const persist = (key: string, value: string) => {
+    safeWriteKey(getLocal(), key, value);
+    safeWriteKey(getSession(), key, value);
+  };
+
+  const setLocale = (next: Locale) => {
+    const valid = parseLocale(next);
+    if (!valid) return;
+    ensureInitialized();
+    persist(LOCALE_STORAGE_KEY, valid);
+    if (snapshot.locale === valid && snapshot.hydrated) return;
+    snapshot = Object.freeze({
+      locale: valid,
+      currency: snapshot.currency,
+      hydrated: true,
+    });
+    emit();
+  };
+
+  const setCurrency = (next: Currency) => {
+    const valid = parseCurrency(next);
+    if (!valid) return;
+    ensureInitialized();
+    persist(CURRENCY_STORAGE_KEY, valid);
+    if (snapshot.currency === valid && snapshot.hydrated) return;
+    snapshot = Object.freeze({
+      locale: snapshot.locale,
+      currency: valid,
+      hydrated: true,
+    });
+    emit();
+  };
+
+  const toggleLocale = () => {
+    const current = getSnapshot();
+    setLocale(current.locale === "vi" ? "en" : "vi");
+  };
+
+  const toggleCurrency = () => {
+    const current = getSnapshot();
+    setCurrency(current.currency === "VND" ? "USD" : "VND");
+  };
+
+  const syncFromStorage = () => {
+    if (!deps && typeof window === "undefined") return;
+    initialized = true;
+    const { locale, currency } = readStoredValues();
+    if (
+      snapshot.hydrated &&
+      snapshot.locale === locale &&
+      snapshot.currency === currency
+    ) {
+      return;
+    }
+    snapshot = Object.freeze({ locale, currency, hydrated: true });
+    emit();
+  };
+
+  return {
+    getSnapshot,
+    getServerSnapshot,
+    subscribe,
+    setLocale,
+    setCurrency,
+    toggleLocale,
+    toggleCurrency,
+    syncFromStorage,
+  };
+}
+
+const sharedStore = createLocaleCurrencyStore();
+
 const LocaleCurrencyContext = createContext<LocaleCurrencyContextValue>({
   locale: DEFAULT_LOCALE,
   currency: DEFAULT_CURRENCY,
   hydrated: false,
-  setLocale: () => {},
-  setCurrency: () => {},
-  toggleLocale: () => {},
-  toggleCurrency: () => {},
+  setLocale: sharedStore.setLocale,
+  setCurrency: sharedStore.setCurrency,
+  toggleLocale: sharedStore.toggleLocale,
+  toggleCurrency: sharedStore.toggleCurrency,
 });
 
 export function LocaleCurrencyProvider({
@@ -42,67 +229,56 @@ export function LocaleCurrencyProvider({
 }: {
   children: React.ReactNode;
 }) {
-  // Always default to vi/VND on SSR and initial client render to avoid hydration mismatch
-  const [locale, setLocaleState] = useState<Locale>(DEFAULT_LOCALE);
-  const [currency, setCurrencyState] = useState<Currency>(DEFAULT_CURRENCY);
-  const [hydrated, setHydrated] = useState(false);
+  const snapshot = useSyncExternalStore(
+    sharedStore.subscribe,
+    sharedStore.getSnapshot,
+    sharedStore.getServerSnapshot,
+  );
 
   useEffect(() => {
-    try {
-      const savedLocale = window.localStorage.getItem(LOCALE_STORAGE_KEY);
-      if (savedLocale === "vi" || savedLocale === "en") {
-        setLocaleState(savedLocale);
-        document.documentElement.lang = savedLocale;
+    if (typeof document !== "undefined") {
+      document.documentElement.lang = snapshot.locale;
+    }
+  }, [snapshot.locale]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    const onStorage = (event: StorageEvent) => {
+      if (
+        event.key === null ||
+        event.key === LOCALE_STORAGE_KEY ||
+        event.key === CURRENCY_STORAGE_KEY
+      ) {
+        sharedStore.syncFromStorage();
       }
-      const savedCurrency = window.localStorage.getItem(CURRENCY_STORAGE_KEY);
-      if (savedCurrency === "VND" || savedCurrency === "USD") {
-        setCurrencyState(savedCurrency);
+    };
+
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        sharedStore.syncFromStorage();
       }
-    } catch {
-      // ignore storage errors
-    } finally {
-      setHydrated(true);
-    }
+    };
+
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("pageshow", onPageShow);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("pageshow", onPageShow);
+    };
   }, []);
 
-  const setLocale = useCallback((next: Locale) => {
-    setLocaleState(next);
-    try {
-      window.localStorage.setItem(LOCALE_STORAGE_KEY, next);
-      document.documentElement.lang = next;
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  const setCurrency = useCallback((next: Currency) => {
-    setCurrencyState(next);
-    try {
-      window.localStorage.setItem(CURRENCY_STORAGE_KEY, next);
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  const toggleLocale = useCallback(() => {
-    setLocale(locale === "vi" ? "en" : "vi");
-  }, [locale, setLocale]);
-
-  const toggleCurrency = useCallback(() => {
-    setCurrency(currency === "VND" ? "USD" : "VND");
-  }, [currency, setCurrency]);
-
-  const value = useMemo(
+  const value = useMemo<LocaleCurrencyContextValue>(
     () => ({
-      locale,
-      currency,
-      hydrated,
-      setLocale,
-      setCurrency,
-      toggleLocale,
-      toggleCurrency,
+      locale: snapshot.locale,
+      currency: snapshot.currency,
+      hydrated: snapshot.hydrated,
+      setLocale: sharedStore.setLocale,
+      setCurrency: sharedStore.setCurrency,
+      toggleLocale: sharedStore.toggleLocale,
+      toggleCurrency: sharedStore.toggleCurrency,
     }),
-    [locale, currency, hydrated, setLocale, setCurrency, toggleLocale, toggleCurrency],
+    [snapshot],
   );
 
   return (

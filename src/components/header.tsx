@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useAuth as useAuthContext } from "@/context/auth-context";
 import { useCompare } from "@/context/compare-context";
 import { useLocaleCurrency } from "@/context/locale-currency-context";
-import { PUBLIC_UI_COPY, type Currency } from "@/lib/i18n";
+import { PUBLIC_UI_COPY, type Currency, type Locale } from "@/lib/i18n";
 import UserNav from "./user-nav";
 import NotificationBell from "./notification-bell";
 import DistrictNav from "./district-nav";
@@ -27,6 +28,8 @@ import {
   LayoutGrid,
   KeyRound,
   ChevronDown,
+  ChevronRight,
+  Globe,
   Map,
   Scale,
   Search,
@@ -302,17 +305,133 @@ function LocaleCurrencySwitches({
   );
 }
 
+function LocaleCurrencyControlGrid({
+  onSelect,
+}: {
+  onSelect?: () => void;
+}) {
+  const { locale, currency, setLocale, setCurrency } = useLocaleCurrency();
+  const h = PUBLIC_UI_COPY[locale].header;
+
+  const localeOptions: Array<{ value: Locale; title: string; badge: string }> = [
+    { value: "vi", title: "Tiếng Việt", badge: "VI" },
+    { value: "en", title: "English", badge: "EN" },
+  ];
+
+  const currencyOptions: Array<{ value: Currency; title: string; symbol: string }> = [
+    { value: "VND", title: "VND", symbol: "₫" },
+    { value: "USD", title: "USD", symbol: "$" },
+  ];
+
+  return (
+    <div className="space-y-3">
+      <div>
+        <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-stone-500">
+          {h.language}
+        </p>
+        <div
+          role="group"
+          aria-label={h.language}
+          className="grid grid-cols-2 gap-2"
+        >
+          {localeOptions.map((opt) => {
+            const active = locale === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                aria-pressed={active}
+                onClick={() => {
+                  setLocale(opt.value);
+                  onSelect?.();
+                }}
+                className={cn(
+                  "flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-sm font-bold transition-all active:scale-[0.98]",
+                  active
+                    ? "border-[#2D4A3E] bg-[#2D4A3E] text-white shadow-xs"
+                    : "border-stone-200 bg-stone-50 text-stone-700 hover:border-stone-300 hover:bg-stone-100",
+                )}
+              >
+                <span>{opt.title}</span>
+                <span
+                  className={cn(
+                    "rounded-md px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wide",
+                    active
+                      ? "bg-white/15 text-[#F1D47E]"
+                      : "bg-stone-200/80 text-stone-600",
+                  )}
+                >
+                  {opt.badge}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div>
+        <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-stone-500">
+          {h.currency}
+        </p>
+        <div
+          role="group"
+          aria-label={h.currency}
+          className="grid grid-cols-2 gap-2"
+        >
+          {currencyOptions.map((opt) => {
+            const active = currency === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                aria-pressed={active}
+                onClick={() => {
+                  setCurrency(opt.value);
+                  onSelect?.();
+                }}
+                className={cn(
+                  "flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-sm font-bold transition-all active:scale-[0.98]",
+                  active
+                    ? "border-[#2D4A3E] bg-[#2D4A3E] text-white shadow-xs"
+                    : "border-stone-200 bg-stone-50 text-stone-700 hover:border-stone-300 hover:bg-stone-100",
+                )}
+              >
+                <span>{opt.title}</span>
+                <span
+                  className={cn(
+                    "text-xs font-semibold",
+                    active ? "text-[#F1D47E]" : "text-stone-500",
+                  )}
+                >
+                  ({opt.symbol})
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function Header({ topBanner }: { topBanner?: React.ReactNode } = {}) {
   const pathname = usePathname();
   const { user, userData, favoriteIds } = useAuthContext();
-  const { locale } = useLocaleCurrency();
+  const { locale, currency } = useLocaleCurrency();
   const h = PUBLIC_UI_COPY[locale].header;
   const {
     items: compareItems,
     viewingCartItems,
     proposalItems,
   } = useCompare();
+  const [mounted, setMounted] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [isMobileLocaleOpen, setIsMobileLocaleOpen] = useState(false);
+  const [localePopoverPos, setLocalePopoverPos] = useState<{
+    top: number;
+    right: number;
+  }>({ top: 72, right: 12 });
+  const mobileLocaleBtnRef = useRef<HTMLButtonElement>(null);
 
   const isHomePage = pathname === "/";
 
@@ -329,15 +448,91 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
   const savedCount = Array.isArray(favoriteIds) ? favoriteIds.length : 0;
 
   useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  const updateLocalePopoverPosition = useCallback(() => {
+    const btn = mobileLocaleBtnRef.current;
+    if (!btn || typeof window === "undefined") return;
+    const rect = btn.getBoundingClientRect();
+    const maxTop = Math.max(56, window.innerHeight - 240);
+    const nextTop = Math.min(Math.max(Math.round(rect.bottom + 8), 52), maxTop);
+    const nextRight = Math.max(12, Math.round(window.innerWidth - rect.right));
+    setLocalePopoverPos({ top: nextTop, right: nextRight });
+  }, []);
+
+  const closeAllMobileOverlays = useCallback(() => {
     setIsMobileMenuOpen(false);
-  }, [pathname]);
+    setIsMobileLocaleOpen(false);
+  }, []);
+
+  const handleToggleMobileMenu = useCallback(() => {
+    setIsMobileLocaleOpen(false);
+    setIsMobileMenuOpen((prev) => !prev);
+  }, []);
+
+  const handleToggleMobileLocale = useCallback(() => {
+    setIsMobileMenuOpen(false);
+    setIsMobileLocaleOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        updateLocalePopoverPosition();
+      }
+      return next;
+    });
+  }, [updateLocalePopoverPosition]);
 
   useEffect(() => {
-    if (!isMobileMenuOpen) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    closeAllMobileOverlays();
+  }, [pathname, closeAllMobileOverlays]);
+
+  // Keep mobile locale popover anchored to actual button position even with/without seasonal banner
+  useEffect(() => {
+    if (!isMobileLocaleOpen) return;
+    updateLocalePopoverPosition();
+    const onViewportChange = () => updateLocalePopoverPosition();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setIsMobileLocaleOpen(false);
+    };
+    window.addEventListener("resize", onViewportChange, { passive: true });
+    window.addEventListener("scroll", onViewportChange, { passive: true });
+    document.addEventListener("keydown", onKeyDown);
     return () => {
-      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("scroll", onViewportChange);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [isMobileLocaleOpen, updateLocalePopoverPosition]);
+
+  // Close mobile overlays cleanly if viewport expands to desktop
+  useEffect(() => {
+    if (!isMobileMenuOpen && !isMobileLocaleOpen) return;
+    const onResize = () => {
+      if (window.innerWidth >= 1024) {
+        closeAllMobileOverlays();
+      }
+    };
+    window.addEventListener("resize", onResize, { passive: true });
+    return () => {
+      window.removeEventListener("resize", onResize);
+    };
+  }, [isMobileMenuOpen, isMobileLocaleOpen, closeAllMobileOverlays]);
+
+  // Lock background scroll while mobile menu drawer is open and release cleanly on close/route change
+  useEffect(() => {
+    if (!isMobileMenuOpen) return;
+    const prevBodyOverflow = document.body.style.overflow;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    document.body.style.overflow = "hidden";
+    document.documentElement.style.overflow = "hidden";
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setIsMobileMenuOpen(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = prevBodyOverflow;
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.removeEventListener("keydown", onKeyDown);
     };
   }, [isMobileMenuOpen]);
 
@@ -440,7 +635,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
             <Link
               href="/"
               className="group flex min-w-0 shrink items-center gap-1.5 sm:shrink-0 sm:gap-2"
-              onClick={() => setIsMobileMenuOpen(false)}
+              onClick={closeAllMobileOverlays}
             >
               <svg
                 className="h-6 w-6 shrink-0 text-[#CDA533] transition-transform duration-300 group-hover:scale-105 sm:h-7 sm:w-7 md:h-8 md:w-8"
@@ -611,307 +806,576 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
               )}
             </div>
 
-            {/* Mobile right actions (gọn 1 hàng trên 360px–375px, không tràn ngang) */}
-            <div className="flex shrink-0 items-center gap-1 sm:gap-1.5 lg:hidden">
-              <LocaleCurrencySwitches />
-              <Link
-                href="/favorites"
-                aria-label={`${h.favorites} (${savedCount})`}
-                className={cn(iconBtn, "h-7 w-7 sm:h-8 sm:w-8")}
-              >
-                <Heart className="h-3.5 w-3.5" />
-                {savedCount > 0 && (
-                  <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#CDA533] px-1 text-[10px] font-bold text-[#1A2D25]">
-                    {savedCount}
-                  </span>
+            {/* Mobile right actions: tối giản chỉ giữ bộ chuyển Ngôn ngữ/Tiền tệ thoáng chạm + nút Menu */}
+            <div className="flex shrink-0 items-center gap-2.5 lg:hidden">
+              <button
+                ref={mobileLocaleBtnRef}
+                type="button"
+                onClick={handleToggleMobileLocale}
+                aria-expanded={isMobileLocaleOpen}
+                aria-haspopup="dialog"
+                aria-label={`${h.localeCurrencyLabel}: ${locale.toUpperCase()} · ${currency}`}
+                className={cn(
+                  "inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-bold tracking-wide transition-all active:scale-[0.97]",
+                  isMobileLocaleOpen
+                    ? "border-[#CDA533] bg-[#CDA533] text-[#1A2D25] shadow-sm"
+                    : "border-white/25 bg-white/10 text-white hover:border-[#CDA533]/80 hover:bg-white/15",
                 )}
-              </Link>
-              <a
-                href={HOTLINE_TEL_HREF}
-                aria-label={`${h.call} ${SITE.telephoneDisplay}`}
-                onClick={() => trackEvent("click_call", { placement: "header_mobile" })}
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#CDA533] text-[#1A2D25] shadow-sm transition-colors hover:bg-[#B89124] sm:h-8 sm:w-8"
               >
-                <Phone className="h-3.5 w-3.5" />
-              </a>
+                <Globe
+                  className={cn(
+                    "h-3.5 w-3.5 shrink-0",
+                    isMobileLocaleOpen ? "text-[#1A2D25]" : "text-[#F1D47E]",
+                  )}
+                  aria-hidden="true"
+                />
+                <span className="whitespace-nowrap">
+                  {locale.toUpperCase()} · {currency}
+                </span>
+                <ChevronDown
+                  className={cn(
+                    "h-3.5 w-3.5 shrink-0 opacity-85 transition-transform duration-200",
+                    isMobileLocaleOpen && "rotate-180",
+                  )}
+                  aria-hidden="true"
+                />
+              </button>
+
               <button
                 type="button"
-                onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+                onClick={handleToggleMobileMenu}
+                aria-expanded={isMobileMenuOpen}
+                aria-controls="mobile-navigation-drawer"
                 aria-label={isMobileMenuOpen ? h.closeMenu : h.openMenu}
-                className={cn(iconBtn, "h-7 w-7 sm:h-8 sm:w-8")}
+                className={cn(
+                  iconBtn,
+                  "h-10 w-10 border-white/25 active:scale-[0.97]",
+                  isMobileMenuOpen &&
+                    "border-[#CDA533] bg-[#CDA533] text-[#1A2D25] hover:bg-[#CDA533] hover:text-[#1A2D25]",
+                )}
               >
-                {isMobileMenuOpen ? <X size={16} /> : <Menu size={16} />}
+                {isMobileMenuOpen ? <X size={20} /> : <Menu size={20} />}
               </button>
             </div>
           </div>
         </header>
       </div>
 
-      {/* Ngăn kéo điều hướng trên di động */}
-      {isMobileMenuOpen ? (
-        <div className="fixed inset-x-0 bottom-0 top-[var(--site-header-height)] z-[59] overflow-x-hidden bg-white lg:hidden">
-          <div className="flex h-full flex-col">
-            <div className="flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-4 py-4 pb-[calc(56px+env(safe-area-inset-bottom))]">
-              {/* Liên hệ nhanh Zalo & Hotline */}
-              <div className="grid grid-cols-2 gap-2.5">
-                <a
-                  href={HEADER_ZALO_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={() => {
-                    trackEvent("click_zalo", { placement: "mobile_drawer" });
-                    setIsMobileMenuOpen(false);
-                  }}
-                  className="flex items-center justify-center gap-2 rounded-2xl bg-[#2D4A3E] px-3 py-3 text-sm font-bold text-white shadow-sm"
-                >
-                  <ZaloSvgIcon size={18} className="shrink-0" />
-                  {h.chatZalo}
-                </a>
-                <a
-                  href={HOTLINE_TEL_HREF}
-                  onClick={() => {
-                    trackEvent("click_call", { placement: "mobile_drawer" });
-                    setIsMobileMenuOpen(false);
-                  }}
-                  className="flex items-center justify-center gap-2 rounded-2xl bg-[#CDA533] px-3 py-3 text-sm font-bold text-[#1A2D25] shadow-sm"
-                >
-                  <Phone className="h-4 w-4" />
-                  <span className="tabular-nums">{SITE.telephoneDisplay}</span>
-                </a>
-              </div>
-
-              {/* 5 mục điều hướng chính */}
-              <div className="space-y-0.5">
-                <MobileNavLink
-                  href="/"
-                  icon={Home}
-                  label={h.home}
-                  onClick={() => setIsMobileMenuOpen(false)}
-                />
-                <MobileNavLink
-                  href={SITE_PATHS.search}
-                  icon={Building2}
-                  label={h.apartments}
-                  onClick={() => setIsMobileMenuOpen(false)}
-                />
-                {canViewInternalMap && (
-                  <MobileNavLink
-                    href="/ban-do"
-                    icon={Map}
-                    label={h.map}
-                    onClick={() => setIsMobileMenuOpen(false)}
-                  />
-                )}
-                {categoryPills.map((pill) => (
-                  <MobileNavLink
-                    key={pill.category}
-                    href={`${SITE_PATHS.search}?category=${pill.category}`}
-                    icon={Building}
-                    label={pill.label}
-                    onClick={() => setIsMobileMenuOpen(false)}
-                  />
-                ))}
-                <MobileNavLink
-                  href={`${SITE_PATHS.search}?category=office`}
-                  icon={BriefcaseBusiness}
-                  label={h.officeFloor}
-                  onClick={() => setIsMobileMenuOpen(false)}
-                />
-                <MobileNavLink
-                  href={SITE_PATHS.shortTerm}
-                  icon={CalendarDays}
-                  label={h.shortStay}
-                  onClick={() => setIsMobileMenuOpen(false)}
-                />
-                <DistrictNav
-                  label={h.area}
-                  variant="mobile"
-                  onNavigate={() => setIsMobileMenuOpen(false)}
-                />
-                <MobileNavLink
-                  href="/cam-nang"
-                  icon={CircleHelp}
-                  label={h.guide}
-                  onClick={() => setIsMobileMenuOpen(false)}
-                />
-                <MobileNavLink
-                  href="/submit-apartment"
-                  icon={KeyRound}
-                  label={h.listProperty}
-                  onClick={() => setIsMobileMenuOpen(false)}
-                />
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-stone-200 bg-[#F7F8F5] px-4 py-3">
-                <span className="text-xs font-bold uppercase tracking-wide text-stone-600">
-                  {h.language} / {h.currency}
-                </span>
-                <LocaleCurrencySwitches tone="light" />
-              </div>
-
-              {/* Tiện ích người thuê */}
-              <div className="space-y-0.5 border-t border-stone-100 pt-3">
-                <MobileNavLink
-                  href="/favorites"
-                  icon={Heart}
-                  label={savedCount > 0 ? `${h.favorites} (${savedCount})` : h.favorites}
-                  onClick={() => setIsMobileMenuOpen(false)}
-                />
-                <MobileNavLink
-                  href="/so-sanh"
-                  icon={Scale}
-                  label={
-                    compareItems.length > 0
-                      ? `${h.compare} (${compareItems.length})`
-                      : h.compare
-                  }
-                  onClick={() => setIsMobileMenuOpen(false)}
-                />
-                {!canSeeCollaboratorGuide ? (
-                  <MobileNavLink
-                    href="/gio-xem-nha"
-                    icon={ShoppingBag}
-                    label={
-                      viewingCartItems.length > 0
-                        ? `${h.viewingCart} (${viewingCartItems.length})`
-                        : h.viewingCart
-                    }
-                    onClick={() => setIsMobileMenuOpen(false)}
-                  />
-                ) : (
-                  <MobileNavLink
-                    href="/profile/proposals"
-                    icon={ClipboardList}
-                    label={
-                      proposalItems.length > 0
-                        ? `${h.proposalCart} (${proposalItems.length})`
-                        : h.proposalCart
-                    }
-                    onClick={() => setIsMobileMenuOpen(false)}
-                  />
-                )}
-              </div>
-
-              {/* Khu vực tài khoản / CTV */}
-              {user && (
-                <div className="space-y-0.5 border-t border-stone-100 pt-3">
-                  <p className="mb-1 px-2 text-[11px] font-bold uppercase tracking-wider text-[#2D4A3E]">
-                    {isAdminOrDirector ? "Quản lý & Vận hành" : "Tài khoản của tôi"}
-                  </p>
-                  <MobileNavLink
-                    href="/profile/apartments"
-                    icon={Building}
-                    label="Tin đã đăng của tôi"
-                    onClick={() => setIsMobileMenuOpen(false)}
-                  />
-                  <MobileNavLink
-                    href="/profile/bookings"
-                    icon={CalendarDays}
-                    label={
-                      canSeeCollaboratorGuide
-                        ? "Quản lý lịch dẫn khách"
-                        : "Quản lý lịch xem nhà"
-                    }
-                    onClick={() => setIsMobileMenuOpen(false)}
-                  />
-                  {canAccessAdminPanel && (
-                    <MobileNavLink
-                      href={`/${ADMIN_PATH}`}
-                      icon={LayoutGrid}
-                      label={
-                        userRole === "agent"
-                          ? "Khu vực dẫn khách"
-                          : "Trang quản trị"
-                      }
-                      onClick={() => setIsMobileMenuOpen(false)}
-                    />
-                  )}
-                  {canSeeCollaboratorGuide && (
-                    <MobileNavLink
-                      href={COLLABORATOR_GUIDE_URL}
-                      icon={BookOpen}
-                      label="Hướng dẫn cộng tác viên"
-                      onClick={() => setIsMobileMenuOpen(false)}
-                    />
-                  )}
-                </div>
-              )}
-
-              {/* Hỗ trợ & Pháp lý */}
-              <div className="border-t border-stone-100 pt-3">
-                <p className="mb-1 px-2 text-[11px] font-bold uppercase tracking-wider text-stone-400">
-                  {h.supportLegal}
-                </p>
-                <div className="space-y-0.5">
-                  <MobileNavLink
-                    href={SITE_PATHS.about}
-                    icon={Info}
-                    label={h.about}
-                    onClick={() => setIsMobileMenuOpen(false)}
-                  />
-                  <MobileNavLink
-                    href={SITE_PATHS.faq}
-                    icon={CircleHelp}
-                    label={h.faqLink}
-                    onClick={() => setIsMobileMenuOpen(false)}
-                  />
-                  <MobileNavLink
-                    href="/dieu-khoan-dich-vu"
-                    icon={FileText}
-                    label={h.terms}
-                    onClick={() => setIsMobileMenuOpen(false)}
-                  />
-                  <MobileNavLink
-                    href="/chinh-sach-bao-mat"
-                    icon={ShieldCheck}
-                    label={h.privacy}
-                    onClick={() => setIsMobileMenuOpen(false)}
-                  />
-                  <MobileNavLink
-                    href="/ctv-register"
-                    icon={Handshake}
-                    label={h.partner}
-                    onClick={() => setIsMobileMenuOpen(false)}
-                  />
-                </div>
-              </div>
-
-              <div className="h-px bg-stone-100" />
-
-              {!user ? (
-                <div className="grid grid-cols-2 gap-3 pt-1">
-                  <Link
-                    href="/login"
-                    onClick={() => setIsMobileMenuOpen(false)}
-                    className="flex items-center justify-center gap-2 rounded-xl bg-stone-100 py-3 text-sm font-bold text-stone-800"
+      {/* Bảng chọn Ngôn ngữ & Tiền tệ nổi từ Header Mobile (Portal z-[72]: trên Header/Banner/MobileNav, dưới Lightbox z-[75]/Dialog z-[85]/Toast z-[100]) */}
+      {mounted && isMobileLocaleOpen && typeof document !== "undefined"
+        ? createPortal(
+            <div className="lg:hidden">
+              <div
+                aria-hidden="true"
+                onClick={() => setIsMobileLocaleOpen(false)}
+                className="fixed inset-0 z-[71] bg-black/25 backdrop-blur-[1px]"
+              />
+              <div
+                role="dialog"
+                aria-label={h.settingsSection}
+                style={{
+                  top: `${localePopoverPos.top}px`,
+                  right: `${localePopoverPos.right}px`,
+                }}
+                className="fixed z-[72] w-[min(320px,calc(100vw-24px))] rounded-2xl border border-stone-200/90 bg-white p-4 shadow-2xl shadow-black/25"
+              >
+                <div className="mb-3 flex items-center justify-between gap-2 border-b border-stone-100 pb-2.5">
+                  <div className="flex items-center gap-2">
+                    <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#2D4A3E]/10 text-[#2D4A3E]">
+                      <Globe className="h-4 w-4" aria-hidden="true" />
+                    </div>
+                    <span className="text-sm font-bold text-stone-900">
+                      {h.settingsSection}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsMobileLocaleOpen(false)}
+                    aria-label={h.closeMenu}
+                    className="flex h-8 w-8 items-center justify-center rounded-full text-stone-500 transition-colors hover:bg-stone-100 hover:text-stone-900"
                   >
-                    <LogIn className="h-4 w-4" /> {h.login}
-                  </Link>
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <LocaleCurrencyControlGrid />
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
+
+      {/* Ngăn kéo điều hướng Mobile / PWA độc lập (Portal z-[70]: phủ trên Header/Banner/Sticky CTA z-[60]/MobileNav z-[65], dưới Lightbox z-[75]/Dialog z-[85]/Toast z-[100]) */}
+      {mounted && isMobileMenuOpen && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              id="mobile-navigation-drawer"
+              role="dialog"
+              aria-modal="true"
+              aria-label={h.openMenu}
+              className="fixed inset-0 z-[70] flex justify-end lg:hidden"
+            >
+              <div
+                aria-hidden="true"
+                onClick={closeAllMobileOverlays}
+                className="fixed inset-0 bg-black/50 backdrop-blur-[2px]"
+              />
+              <div className="relative z-10 flex h-full w-full max-w-[400px] flex-col bg-[#FAFAF8] shadow-2xl">
+                {/* Thanh đỉnh độc lập của Menu (luôn chuẩn safe-top, không bị lệch bởi banner Noel/Tết) */}
+                <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#CDA533]/25 bg-[#2D4A3E] px-4 pb-3.5 pt-[max(0.875rem,var(--safe-top))] text-white">
                   <Link
-                    href="/signup"
-                    onClick={() => setIsMobileMenuOpen(false)}
-                    className="flex items-center justify-center gap-2 rounded-xl bg-[#2D4A3E] py-3 text-sm font-bold text-white shadow-sm"
+                    href="/"
+                    onClick={closeAllMobileOverlays}
+                    className="flex min-w-0 items-center gap-2"
                   >
-                    <UserPlus className="h-4 w-4" /> {h.signup}
+                    <svg
+                      className="h-6 w-6 shrink-0 text-[#CDA533]"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      xmlns="http://www.w3.org/2000/svg"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M12 2L2 7V21H22V7L12 2Z"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      <path
+                        d="M12 12L2 7"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      <path
+                        d="M12 12L22 7"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      <path
+                        d="M12 12V21"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      <path
+                        d="M16 17H8V14H16V17Z"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                    <span className="truncate font-serif text-[17px] font-semibold tracking-[0.01em] text-white">
+                      Hanoi Residences
+                    </span>
                   </Link>
+                  <button
+                    type="button"
+                    onClick={closeAllMobileOverlays}
+                    aria-label={h.closeMenu}
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/25 bg-white/10 text-white transition-colors hover:border-[#CDA533] hover:bg-white/15 active:scale-[0.96]"
+                  >
+                    <X size={20} />
+                  </button>
                 </div>
-              ) : (
-                <div className="rounded-xl bg-[#F7F8F5] p-3 text-center">
-                  <p className="mb-1 text-xs text-stone-500">{h.hello}</p>
-                  <p className="font-bold text-stone-900">
-                    {user.displayName || h.member}
-                  </p>
+
+                {/* Nội dung cuộn của Menu với vùng đệm đáy chuẩn safe-bottom cho PWA iPhone */}
+                <div className="flex-1 space-y-5 overflow-y-auto overflow-x-hidden overscroll-contain px-4 pt-4 pb-[max(2rem,calc(var(--safe-bottom)+1.5rem))]">
+                  {/* 1. Cụm liên hệ nhanh Zalo & Hotline — luôn hiện trọn vẹn ở đầu menu */}
+                  <section aria-label={h.quickContact}>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <a
+                        href={HEADER_ZALO_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => {
+                          trackEvent("click_zalo", { placement: "mobile_drawer" });
+                          closeAllMobileOverlays();
+                        }}
+                        className="flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-[#2D4A3E] px-3 py-3 text-sm font-bold text-white shadow-sm transition-transform active:scale-[0.98]"
+                      >
+                        <ZaloSvgIcon size={18} className="shrink-0" />
+                        <span>{h.chatZalo}</span>
+                      </a>
+                      <a
+                        href={HOTLINE_TEL_HREF}
+                        onClick={() => {
+                          trackEvent("click_call", { placement: "mobile_drawer" });
+                          closeAllMobileOverlays();
+                        }}
+                        className="flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-[#CDA533] px-3 py-3 text-sm font-bold text-[#1A2D25] shadow-sm transition-transform active:scale-[0.98]"
+                      >
+                        <Phone className="h-4 w-4 shrink-0" />
+                        <span className="tabular-nums">{SITE.telephoneDisplay}</span>
+                      </a>
+                    </div>
+                  </section>
+
+                  {/* 2. Điều hướng chính */}
+                  <section aria-label={h.exploreSection} className="space-y-2">
+                    <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-stone-400">
+                      {h.exploreSection}
+                    </p>
+                    <div className="overflow-hidden rounded-2xl border border-stone-200/80 bg-white divide-y divide-stone-100">
+                      <MobileNavLink
+                        href="/"
+                        icon={Home}
+                        label={h.home}
+                        active={pathname === "/"}
+                        onClick={closeAllMobileOverlays}
+                      />
+                      <MobileNavLink
+                        href={SITE_PATHS.search}
+                        icon={Building2}
+                        label={h.allProperties}
+                        active={pathname === SITE_PATHS.search}
+                        onClick={closeAllMobileOverlays}
+                      />
+                      {canViewInternalMap && (
+                        <MobileNavLink
+                          href="/ban-do"
+                          icon={Map}
+                          label={h.map}
+                          active={pathname === "/ban-do"}
+                          onClick={closeAllMobileOverlays}
+                        />
+                      )}
+                    </div>
+                  </section>
+
+                  {/* 3. Loại hình bất động sản — lưới 2 cột gọn mắt */}
+                  <section aria-label={h.categoryNav} className="space-y-2">
+                    <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-stone-400">
+                      {h.categoryNav}
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      {categoryPills.map((pill) => (
+                        <Link
+                          key={pill.category}
+                          href={`${SITE_PATHS.search}?category=${pill.category}`}
+                          onClick={closeAllMobileOverlays}
+                          className="flex min-h-[54px] items-center gap-2.5 rounded-2xl border border-stone-200/80 bg-white px-3 py-2.5 text-left transition-colors hover:border-[#2D4A3E]/30 hover:bg-[#F7F8F5] active:scale-[0.98]"
+                        >
+                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#2D4A3E]/10 text-[#2D4A3E]">
+                            <Building className="h-4 w-4" />
+                          </span>
+                          <span className="min-w-0 truncate text-[13.5px] font-semibold text-stone-800">
+                            {pill.label}
+                          </span>
+                        </Link>
+                      ))}
+                      <Link
+                        href={`${SITE_PATHS.search}?category=office`}
+                        onClick={closeAllMobileOverlays}
+                        className="flex min-h-[54px] items-center gap-2.5 rounded-2xl border border-stone-200/80 bg-white px-3 py-2.5 text-left transition-colors hover:border-[#2D4A3E]/30 hover:bg-[#F7F8F5] active:scale-[0.98]"
+                      >
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#2D4A3E]/10 text-[#2D4A3E]">
+                          <BriefcaseBusiness className="h-4 w-4" />
+                        </span>
+                        <span className="min-w-0 truncate text-[13.5px] font-semibold text-stone-800">
+                          {h.officeFloor}
+                        </span>
+                      </Link>
+                      <Link
+                        href={SITE_PATHS.shortTerm}
+                        onClick={closeAllMobileOverlays}
+                        className="col-span-2 flex min-h-[52px] items-center justify-between gap-2.5 rounded-2xl border border-stone-200/80 bg-white px-3.5 py-2.5 transition-colors hover:border-[#2D4A3E]/30 hover:bg-[#F7F8F5] active:scale-[0.99]"
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#CDA533]/20 text-[#8F6D17]">
+                            <CalendarDays className="h-4 w-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <p className="truncate text-[13.5px] font-semibold text-stone-800">
+                              {h.shortStay}
+                            </p>
+                            <p className="truncate text-[11px] text-stone-500">
+                              {h.shortStayDesc}
+                            </p>
+                          </div>
+                        </div>
+                        <ChevronRight className="h-4 w-4 shrink-0 text-stone-400" />
+                      </Link>
+                    </div>
+                  </section>
+
+                  {/* 4. Khu vực Hà Nội mở rộng gọn */}
+                  <section aria-label={h.area}>
+                    <DistrictNav
+                      label={h.area}
+                      variant="mobile"
+                      onNavigate={closeAllMobileOverlays}
+                    />
+                  </section>
+
+                  {/* 5. Tiện ích người thuê / CTV */}
+                  <section aria-label={h.tenantTools} className="space-y-2">
+                    <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-stone-400">
+                      {h.tenantTools}
+                    </p>
+                    <div className="overflow-hidden rounded-2xl border border-stone-200/80 bg-white divide-y divide-stone-100">
+                      <MobileNavLink
+                        href="/favorites"
+                        icon={Heart}
+                        label={h.favorites}
+                        badge={savedCount > 0 ? savedCount : undefined}
+                        active={pathname === "/favorites"}
+                        onClick={closeAllMobileOverlays}
+                      />
+                      <MobileNavLink
+                        href="/so-sanh"
+                        icon={Scale}
+                        label={h.compare}
+                        badge={compareItems.length > 0 ? compareItems.length : undefined}
+                        active={pathname === "/so-sanh"}
+                        onClick={closeAllMobileOverlays}
+                      />
+                      {!canSeeCollaboratorGuide ? (
+                        <MobileNavLink
+                          href="/gio-xem-nha"
+                          icon={ShoppingBag}
+                          label={h.viewingCart}
+                          badge={
+                            viewingCartItems.length > 0
+                              ? viewingCartItems.length
+                              : undefined
+                          }
+                          active={pathname === "/gio-xem-nha"}
+                          onClick={closeAllMobileOverlays}
+                        />
+                      ) : (
+                        <MobileNavLink
+                          href="/profile/proposals"
+                          icon={ClipboardList}
+                          label={h.proposalCart}
+                          badge={
+                            proposalItems.length > 0
+                              ? proposalItems.length
+                              : undefined
+                          }
+                          active={pathname === "/profile/proposals"}
+                          onClick={closeAllMobileOverlays}
+                        />
+                      )}
+                    </div>
+                  </section>
+
+                  {/* 6. Khu vực tài khoản / CTV / Quản trị (giữ 100% phân quyền theo vai trò) */}
+                  {user ? (
+                    <section className="space-y-2">
+                      <div className="flex items-center justify-between px-1">
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-[#2D4A3E]">
+                          {isAdminOrDirector ? "Quản lý & Vận hành" : h.account}
+                        </p>
+                        <span className="max-w-[180px] truncate text-xs font-semibold text-stone-600">
+                          {h.hello} {user.displayName || h.member}
+                        </span>
+                      </div>
+                      <div className="overflow-hidden rounded-2xl border border-stone-200/80 bg-white divide-y divide-stone-100">
+                        <MobileNavLink
+                          href="/profile/apartments"
+                          icon={Building}
+                          label="Tin đã đăng của tôi"
+                          active={pathname === "/profile/apartments"}
+                          onClick={closeAllMobileOverlays}
+                        />
+                        <MobileNavLink
+                          href="/profile/bookings"
+                          icon={CalendarDays}
+                          label={
+                            canSeeCollaboratorGuide
+                              ? "Quản lý lịch dẫn khách"
+                              : "Quản lý lịch xem nhà"
+                          }
+                          active={pathname === "/profile/bookings"}
+                          onClick={closeAllMobileOverlays}
+                        />
+                        {canAccessAdminPanel && (
+                          <MobileNavLink
+                            href={`/${ADMIN_PATH}`}
+                            icon={LayoutGrid}
+                            label={
+                              userRole === "agent"
+                                ? "Khu vực dẫn khách"
+                                : "Trang quản trị"
+                            }
+                            active={pathname.startsWith(`/${ADMIN_PATH}`)}
+                            onClick={closeAllMobileOverlays}
+                          />
+                        )}
+                        {canSeeCollaboratorGuide && (
+                          <MobileNavLink
+                            href={COLLABORATOR_GUIDE_URL}
+                            icon={BookOpen}
+                            label="Hướng dẫn cộng tác viên"
+                            active={pathname === COLLABORATOR_GUIDE_URL}
+                            onClick={closeAllMobileOverlays}
+                          />
+                        )}
+                      </div>
+                    </section>
+                  ) : (
+                    <section className="grid grid-cols-2 gap-2.5">
+                      <Link
+                        href="/login"
+                        onClick={closeAllMobileOverlays}
+                        className="flex min-h-[46px] items-center justify-center gap-2 rounded-2xl border border-stone-200 bg-white py-3 text-sm font-bold text-stone-800 shadow-2xs transition-colors hover:bg-stone-50"
+                      >
+                        <LogIn className="h-4 w-4" /> {h.login}
+                      </Link>
+                      <Link
+                        href="/signup"
+                        onClick={closeAllMobileOverlays}
+                        className="flex min-h-[46px] items-center justify-center gap-2 rounded-2xl bg-[#2D4A3E] py-3 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#233b31]"
+                      >
+                        <UserPlus className="h-4 w-4" /> {h.signup}
+                      </Link>
+                    </section>
+                  )}
+
+                  {/* 7. Ký gửi & Trợ giúp / Pháp lý */}
+                  <section aria-label={h.supportLegal} className="space-y-2.5">
+                    <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-stone-400">
+                      {h.supportLegal}
+                    </p>
+                    <Link
+                      href="/submit-apartment"
+                      onClick={closeAllMobileOverlays}
+                      className="flex min-h-[54px] items-center justify-between gap-3 rounded-2xl border border-[#CDA533]/50 bg-[#FDF9EE] px-3.5 py-2.5 transition-colors hover:bg-[#FAF1D8]"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#CDA533] text-[#1A2D25]">
+                          <KeyRound className="h-4 w-4" />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-bold text-[#1E332A]">
+                            {h.listProperty}
+                          </p>
+                          <p className="truncate text-[11px] text-stone-600">
+                            {h.listPropertyDesc}
+                          </p>
+                        </div>
+                      </div>
+                      <ChevronRight className="h-4 w-4 shrink-0 text-[#8F6D17]" />
+                    </Link>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <MobileCompactSupportLink
+                        href="/cam-nang"
+                        icon={BookOpen}
+                        label={h.guide}
+                        onClick={closeAllMobileOverlays}
+                      />
+                      <MobileCompactSupportLink
+                        href={SITE_PATHS.about}
+                        icon={Info}
+                        label={h.about}
+                        onClick={closeAllMobileOverlays}
+                      />
+                      <MobileCompactSupportLink
+                        href={SITE_PATHS.faq}
+                        icon={CircleHelp}
+                        label={h.faqLink}
+                        onClick={closeAllMobileOverlays}
+                      />
+                      <MobileCompactSupportLink
+                        href="/ctv-register"
+                        icon={Handshake}
+                        label={h.partner}
+                        onClick={closeAllMobileOverlays}
+                      />
+                      <MobileCompactSupportLink
+                        href={SITE_PATHS.terms}
+                        icon={FileText}
+                        label={h.terms}
+                        onClick={closeAllMobileOverlays}
+                      />
+                      <MobileCompactSupportLink
+                        href={SITE_PATHS.privacy}
+                        icon={ShieldCheck}
+                        label={h.privacy}
+                        onClick={closeAllMobileOverlays}
+                      />
+                    </div>
+                  </section>
+
+                  {/* 8. Khối cài đặt Ngôn ngữ (VI | EN) & Tiền tệ (VND | USD) 1 chạm cỡ lớn */}
+                  <section
+                    aria-label={h.settingsSection}
+                    className="rounded-2xl border border-stone-200/80 bg-white p-4 shadow-2xs"
+                  >
+                    <div className="mb-3 flex items-center gap-2">
+                      <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#2D4A3E]/10 text-[#2D4A3E]">
+                        <Globe className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      <span className="text-xs font-bold uppercase tracking-wider text-stone-700">
+                        {h.settingsSection}
+                      </span>
+                    </div>
+                    <LocaleCurrencyControlGrid />
+                  </section>
                 </div>
-              )}
-            </div>
-          </div>
-        </div>
-      ) : null}
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
     </>
   );
 }
 
 const MobileNavLink = ({
+  href,
+  icon: Icon,
+  label,
+  badge,
+  active,
+  onClick,
+}: {
+  href: string;
+  icon: LucideIcon;
+  label: string;
+  badge?: number;
+  active?: boolean;
+  onClick: () => void;
+}) => (
+  <Link
+    href={href}
+    onClick={onClick}
+    className={cn(
+      "flex min-h-[52px] items-center gap-3 px-3.5 py-2.5 font-medium transition-colors active:bg-stone-50",
+      active ? "bg-[#F4F7F5] text-[#1E332A]" : "text-stone-700 hover:bg-[#FAFAF8]",
+    )}
+  >
+    <div
+      className={cn(
+        "flex h-9 w-9 shrink-0 items-center justify-center rounded-xl",
+        active
+          ? "bg-[#2D4A3E] text-white"
+          : "bg-[#2D4A3E]/10 text-[#2D4A3E]",
+      )}
+    >
+      <Icon size={18} />
+    </div>
+    <span className={cn("min-w-0 flex-1 truncate text-[15px]", active && "font-semibold")}>
+      {label}
+    </span>
+    {typeof badge === "number" && badge > 0 ? (
+      <span className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-[#CDA533] px-1.5 text-[11px] font-bold text-[#1A2D25]">
+        {badge}
+      </span>
+    ) : (
+      <ChevronRight className="h-4 w-4 shrink-0 text-stone-300" aria-hidden="true" />
+    )}
+  </Link>
+);
+
+const MobileCompactSupportLink = ({
   href,
   icon: Icon,
   label,
@@ -925,11 +1389,9 @@ const MobileNavLink = ({
   <Link
     href={href}
     onClick={onClick}
-    className="flex items-center gap-3.5 rounded-xl p-2.5 font-medium text-stone-700 transition-colors hover:bg-[#F7F8F5]"
+    className="flex min-h-[44px] items-center gap-2 rounded-xl border border-stone-200/80 bg-white px-3 py-2 text-[13px] font-medium text-stone-700 transition-colors hover:bg-stone-50 active:scale-[0.98]"
   >
-    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#2D4A3E]/10 text-[#2D4A3E]">
-      <Icon size={18} />
-    </div>
-    <span className="text-[15px]">{label}</span>
+    <Icon className="h-3.5 w-3.5 shrink-0 text-[#2D4A3E]" aria-hidden="true" />
+    <span className="truncate">{label}</span>
   </Link>
 );

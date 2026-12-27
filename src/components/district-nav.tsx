@@ -50,27 +50,27 @@ export default function DistrictNav({
 
   if (variant === "mobile") {
     return (
-      <div ref={wrapRef}>
+      <div ref={wrapRef} className="overflow-hidden rounded-2xl border border-stone-200/80 bg-white">
         <button
           type="button"
           aria-expanded={open}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={() => setOpen((value) => !value)}
-          className="flex w-full items-center gap-4 rounded-xl p-3 text-left font-medium text-gray-700 transition-colors hover:bg-gray-50"
+          className="flex min-h-[52px] w-full items-center gap-3 px-3.5 py-2.5 text-left font-semibold text-stone-800 transition-colors active:bg-stone-50"
         >
-          <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#2D4A3E]/10 text-[#2D4A3E]">
-            <MapPin size={20} />
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#2D4A3E]/10 text-[#2D4A3E]">
+            <MapPin size={18} />
           </div>
-          <span className="flex-1 text-base">{label}</span>
+          <span className="flex-1 text-[15px]">{label}</span>
           <ChevronDown
             className={cn(
-              "h-4 w-4 text-gray-400 transition-transform",
-              open && "rotate-180",
+              "h-4 w-4 text-stone-400 transition-transform duration-200",
+              open && "rotate-180 text-[#2D4A3E]",
             )}
           />
         </button>
         {open ? (
-          <div className="mb-1 ml-14 grid grid-cols-2 gap-1 pb-2">
+          <div className="grid grid-cols-2 gap-1.5 border-t border-stone-100 bg-[#FAFAF8] p-2.5">
             {DISTRICT_LANDINGS.map((item) => {
               const href = `/${item.slug}`;
               const active = pathname === href;
@@ -83,10 +83,10 @@ export default function DistrictNav({
                     onNavigate?.();
                   }}
                   className={cn(
-                    "rounded-lg px-2 py-2 text-sm",
+                    "flex min-h-[38px] items-center rounded-xl px-3 py-2 text-[13.5px] font-medium transition-colors",
                     active
-                      ? "bg-[#cda533]/10 font-semibold text-[#cda533]"
-                      : "text-gray-600 hover:bg-gray-50",
+                      ? "bg-[#2D4A3E] font-semibold text-white shadow-xs"
+                      : "bg-white text-stone-700 ring-1 ring-stone-200/70 hover:bg-stone-50",
                   )}
                 >
                   {localizeDistrictName(item.name, locale)}
