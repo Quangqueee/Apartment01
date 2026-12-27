@@ -1,4 +1,5 @@
 import { sanitizePublicDetails } from "./ctv-share-kit";
+import { getSafeInventorySheetUrl } from "./inventory-sheet";
 import {
   cleanSeoTitle,
   dedupeApartmentHighlights,
@@ -16,6 +17,7 @@ export const ROOT_PII_FORBIDDEN_FIELDS = [
   "sourceCode",
   "commission",
   "adminNotes",
+  "inventorySheetUrl",
 ] as const;
 
 export const SHORT_TERM_ROOT_PII_FORBIDDEN_FIELDS = [
@@ -342,6 +344,8 @@ export function splitApartmentWritePayload(
   }
 
   const contactDocRaw: Record<string, unknown> = {};
+  const hasLandlordOwner =
+    typeof input.landlordId === "string" && input.landlordId.trim().length > 0;
   if (input.address !== undefined) contactDocRaw.address = rawAddress;
   if (input.landlordPhoneNumber !== undefined) {
     contactDocRaw.landlordPhoneNumber = asTrimmedString(input.landlordPhoneNumber);
@@ -352,8 +356,12 @@ export function splitApartmentWritePayload(
   if (input.adminNotes !== undefined) {
     contactDocRaw.adminNotes = asString(input.adminNotes);
   }
-  if (typeof input.landlordId === "string" && input.landlordId.trim()) {
-    contactDocRaw.landlordId = input.landlordId.trim();
+  if (!hasLandlordOwner && input.inventorySheetUrl !== undefined) {
+    contactDocRaw.inventorySheetUrl =
+      getSafeInventorySheetUrl(input.inventorySheetUrl) ?? "";
+  }
+  if (hasLandlordOwner) {
+    contactDocRaw.landlordId = (input.landlordId as string).trim();
   }
   if (effectiveUpdatedAt !== undefined) {
     contactDocRaw.updatedAt = effectiveUpdatedAt;
@@ -422,6 +430,16 @@ export function mergeApartmentPrivateDocs<T extends Partial<Apartment>>(
       ? contactData.adminNotes
       : publicApt.adminNotes;
 
+  const hasLandlordOwner = Boolean(
+    (typeof contactData?.landlordId === "string" && contactData.landlordId.trim()) ||
+      (typeof publicApt.landlordId === "string" && publicApt.landlordId.trim()),
+  );
+  const inventorySheetUrl = hasLandlordOwner
+    ? undefined
+    : typeof contactData?.inventorySheetUrl === "string"
+      ? (getSafeInventorySheetUrl(contactData.inventorySheetUrl) ?? "")
+      : undefined;
+
   const sourceCode =
     typeof staffData?.sourceCode === "string"
       ? staffData.sourceCode
@@ -458,6 +476,11 @@ export function mergeApartmentPrivateDocs<T extends Partial<Apartment>>(
   if (contactPhone !== undefined) merged.contactPhone = contactPhone;
   if (adminNotes !== undefined) merged.adminNotes = adminNotes;
   if (commission !== undefined) merged.commission = commission;
+  if (inventorySheetUrl !== undefined) {
+    merged.inventorySheetUrl = inventorySheetUrl;
+  } else if ("inventorySheetUrl" in merged) {
+    delete merged.inventorySheetUrl;
+  }
 
   return merged as T;
 }

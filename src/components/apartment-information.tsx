@@ -10,7 +10,9 @@ import {
   Clock,
   Copy,
   Droplets,
+  ExternalLink,
   Eye,
+  FileSpreadsheet,
   FileText,
   Hash,
   Home,
@@ -44,6 +46,10 @@ import PdpLocationMap from "@/components/pdp-location-map";
 import { LandlordContact } from "@/components/landlord-contact";
 import { ListingReference } from "@/components/listing-reference";
 import type { ApartmentAvailabilityInfo } from "@/lib/apartment-availability";
+import {
+  getInventorySheetDisplayLabel,
+  getSafeInventorySheetUrl,
+} from "@/lib/inventory-sheet";
 import { parsePhoneList } from "@/lib/phone-list";
 import {
   dedupeApartmentHighlights,
@@ -65,7 +71,9 @@ interface ApartmentInformationProps {
   availability: ApartmentAvailabilityInfo;
   isCollaborator: boolean;
   isAdmin: boolean;
+  isAgent?: boolean;
   isDirector?: boolean;
+  inventorySheetUrl?: string | null;
   commissionLabel: string;
   onCopyInternalInfo: () => void;
   onCopyField?: (value: string, label: string) => void;
@@ -104,7 +112,9 @@ export default function ApartmentInformation({
   availability,
   isCollaborator,
   isAdmin,
+  isAgent = false,
   isDirector = false,
+  inventorySheetUrl = null,
   commissionLabel,
   onCopyInternalInfo,
   onCopyField,
@@ -224,6 +234,8 @@ export default function ApartmentInformation({
   const resolvedPublicCode = publicCode || displayCode;
   const resolvedAddress = knownValue(apartment.address);
   const displayPhones = parsePhoneList(apartment.landlordPhoneNumber);
+  const safeInventorySheetUrl =
+    isAdmin || isAgent ? getSafeInventorySheetUrl(inventorySheetUrl) : null;
 
   const overviewSection = isAdmin ? (
     <section
@@ -387,6 +399,44 @@ export default function ApartmentInformation({
             )}
           </div>
 
+          {/* Bảng hàng nội bộ (chỉ Admin, Giám đốc & CTV dẫn khách) */}
+          {safeInventorySheetUrl && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200/90 bg-emerald-50/55 px-4 py-3">
+              <div className="min-w-0 space-y-0.5">
+                <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-emerald-900/80">
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" />
+                  Bảng hàng nguồn
+                </p>
+                <p className="truncate text-xs font-medium text-emerald-950/80">
+                  {getInventorySheetDisplayLabel(safeInventorySheetUrl)}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <a
+                  href={safeInventorySheetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-800"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Mở Bảng hàng
+                </a>
+                {onCopyField && (
+                  <button
+                    type="button"
+                    aria-label="Sao chép link Bảng hàng"
+                    onClick={() =>
+                      onCopyField(safeInventorySheetUrl, "link Bảng hàng")
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-emerald-900 transition-colors hover:border-emerald-400 hover:bg-emerald-50"
+                  >
+                    <Copy className="h-3 w-3" /> Copy
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Ghi chú chi tiết & Xem trước bản SEO */}
           <div className="space-y-2.5 pt-1">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -494,6 +544,28 @@ export default function ApartmentInformation({
               <p className="text-xs font-medium text-amber-900/70">Hoa hồng CTV</p>
               <p className="mt-1 font-semibold text-stone-900">{commissionLabel}</p>
             </div>
+            {isAgent && safeInventorySheetUrl && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200/90 bg-emerald-50/55 px-4 py-3">
+                <div className="min-w-0 space-y-0.5">
+                  <p className="flex items-center gap-1.5 text-xs font-bold text-emerald-950">
+                    <FileSpreadsheet className="h-4 w-4 text-emerald-700" />
+                    Bảng hàng nguồn
+                  </p>
+                  <p className="text-xs text-emerald-900/80">
+                    {getInventorySheetDisplayLabel(safeInventorySheetUrl)} · Dành cho CTV dẫn khách
+                  </p>
+                </div>
+                <a
+                  href={safeInventorySheetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-800"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Mở Bảng hàng
+                </a>
+              </div>
+            )}
             <div className="whitespace-pre-wrap rounded-xl border border-stone-200/80 bg-stone-50/80 p-4 md:p-5 text-[14px] md:text-[15px] leading-7 text-stone-700">
               {apartment.details || "Chưa có ghi chú chi tiết."}
             </div>

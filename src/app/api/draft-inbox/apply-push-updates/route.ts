@@ -40,6 +40,10 @@ import {
   upsertDuplicateCandidateInCache,
 } from "@/lib/duplicate-candidates-cache";
 import {
+  getSafeInventorySheetUrl,
+  normalizeInventorySheetUrl,
+} from "@/lib/inventory-sheet";
+import {
   buildSubstantiveApartmentUpdateFromDraft,
   detectLiveSeoEditStatus,
   type LiveApartmentComparisonSnapshot,
@@ -71,6 +75,7 @@ const applyPushUpdatesSchema = z.object({
         draftId: z.string().trim().regex(DOC_ID_PATTERN, "Mã bản nháp không hợp lệ."),
         apartmentId: z.string().trim().regex(DOC_ID_PATTERN, "Mã căn hộ không hợp lệ."),
         publicNumber: z.number().int().positive().nullable().optional(),
+        applyInventorySheetUrl: z.boolean().optional().default(false),
       }),
     )
     .min(1)
@@ -127,6 +132,16 @@ function buildLiveSnapshotFromDocs(
         typeof contact.landlordPhoneNumber === "string"
           ? contact.landlordPhoneNumber.trim()
           : apt.landlordPhoneNumber || "",
+      inventorySheetUrl:
+        (typeof contact.landlordId === "string" && contact.landlordId.trim()) ||
+        apt.landlordId
+          ? ""
+          : (getSafeInventorySheetUrl(contact.inventorySheetUrl) ?? ""),
+      ...(typeof contact.landlordId === "string" && contact.landlordId.trim()
+        ? { landlordId: contact.landlordId.trim() }
+        : apt.landlordId
+          ? { landlordId: apt.landlordId }
+          : {}),
       commission:
         staff.commission !== undefined && staff.commission !== null
           ? (staff.commission as string | number)
@@ -319,6 +334,7 @@ export async function POST(request: NextRequest) {
       live: LiveApartmentComparisonSnapshot;
       rawData: Record<string, unknown>;
       merged?: ReturnType<typeof buildSubstantiveApartmentUpdateFromDraft>;
+      nextInventorySheetUrl?: string;
     };
 
     const readyTasks: PreparedTask[] = [];
@@ -379,6 +395,35 @@ export async function POST(request: NextRequest) {
         continue;
       }
 
+      let nextInventorySheetUrl: string | undefined;
+      if (reqItem.applyInventorySheetUrl) {
+        if (liveEntry.snapshot.landlordId?.trim()) {
+          failedItems.push({
+            draftId: reqItem.draftId,
+            apartmentId: reqItem.apartmentId,
+            code: "LANDLORD_APARTMENT_SHEET_LOCKED",
+            reason:
+              "Không thể gắn link Bảng hàng cho căn hộ do chủ nhà tự nộp.",
+          });
+          continue;
+        }
+        const checkedSheet = normalizeInventorySheetUrl(
+          draft.apartment?.inventorySheetUrl,
+        );
+        if (!checkedSheet.ok || !checkedSheet.value) {
+          failedItems.push({
+            draftId: reqItem.draftId,
+            apartmentId: reqItem.apartmentId,
+            code: "INVALID_INVENTORY_SHEET_URL",
+            reason: !checkedSheet.ok
+              ? checkedSheet.error
+              : "Thẻ Gợi ý Push không có đường dẫn Bảng hàng hợp lệ để áp dụng.",
+          });
+          continue;
+        }
+        nextInventorySheetUrl = checkedSheet.value;
+      }
+
       const merged =
         actionMode === "push_only"
           ? undefined
@@ -391,6 +436,7 @@ export async function POST(request: NextRequest) {
         live: liveEntry.snapshot,
         rawData: liveEntry.rawData,
         merged,
+        nextInventorySheetUrl,
       });
     }
 
@@ -618,6 +664,7 @@ export async function POST(request: NextRequest) {
       publicNumber: number | null;
       pushed: boolean;
       seoRegenerated: boolean;
+      inventorySheetUpdated: boolean;
     }> = [];
 
     readyTasks.forEach((task, index) => {
@@ -628,6 +675,9 @@ export async function POST(request: NextRequest) {
       if (district) affectedDistricts.add(district);
 
       const aptRef = adminDb.doc(`apartments/${task.apartmentId}`);
+      const contactRef = adminDb.doc(
+        `apartments/${task.apartmentId}/private/contact`,
+      );
       const staffRef = adminDb.doc(
         `apartments/${task.apartmentId}/private/staff`,
       );
@@ -809,15 +859,30 @@ export async function POST(request: NextRequest) {
 
       batch.update(aptRef, rootUpdate);
 
+      // CHỈ cập nhật link Bảng hàng khi người duyệt chủ động chọn áp dụng (`applyInventorySheetUrl: true`)
+      if (task.nextInventorySheetUrl !== undefined) {
+        batch.set(
+          contactRef,
+          {
+            inventorySheetUrl: task.nextInventorySheetUrl,
+            updatedAt: ts,
+          },
+          { merge: true },
+        );
+      }
+
       const feedbackDecision: DraftFeedbackDecision = shouldPush
         ? "confirmed_dup_push"
         : "confirmed_dup_price";
+      const sheetSuffix = task.nextInventorySheetUrl
+        ? " + Cập nhật Bảng hàng"
+        : "";
       const noteLabel =
         actionMode === "update_seo_push"
-          ? `Cập nhật giá/nội dung + Tạo lại SEO VI & EN${shouldPush ? " + Push lên đầu" : ""}`
+          ? `Cập nhật giá/nội dung + Tạo lại SEO VI & EN${shouldPush ? " + Push lên đầu" : ""}${sheetSuffix}`
           : actionMode === "update_keep_seo"
-            ? `Cập nhật giá/nội dung (giữ nguyên SEO cũ)${shouldPush ? " + Push lên đầu" : ""}`
-            : "Chỉ Push lên đầu (giữ nguyên nội dung & SEO cũ)";
+            ? `Cập nhật giá/nội dung (giữ nguyên SEO cũ)${shouldPush ? " + Push lên đầu" : ""}${sheetSuffix}`
+            : `Chỉ Push lên đầu (giữ nguyên nội dung & SEO cũ)${sheetSuffix}`;
 
       const draftPatch: Partial<DraftInboxItem> = {
         reviewStatus: "published",
@@ -835,25 +900,26 @@ export async function POST(request: NextRequest) {
       batch.update(draftRef, draftPatch);
 
       updatedApartmentIds.push(task.apartmentId);
+      const privatePatch =
+        task.merged || task.nextInventorySheetUrl !== undefined
+          ? {
+              ...(task.merged ? { commission: task.merged.commission } : {}),
+              ...(task.nextInventorySheetUrl !== undefined
+                ? { inventorySheetUrl: task.nextInventorySheetUrl }
+                : {}),
+            }
+          : undefined;
       cachePatchItems.push({
         id: task.apartmentId,
         aptPatch: aptCachePatch,
-        ...(task.merged
-          ? {
-              privatePatch: {
-                commission: task.merged.commission,
-              },
-            }
-          : {}),
+        ...(privatePatch ? { privatePatch } : {}),
         ...(nextSeoFlags ? { seoFlags: nextSeoFlags } : {}),
       });
 
       patchDraftInboxCacheItem(task.draftId, draftPatch);
       patchBaseSnapshotRecordInPlace(task.apartmentId, {
         aptPatch: aptCachePatch,
-        ...(task.merged
-          ? { privatePatch: { commission: task.merged.commission } }
-          : {}),
+        ...(privatePatch ? { privatePatch } : {}),
       });
       patchPushLiveComparisonCache(task.apartmentId, {
         ...(task.merged
@@ -874,6 +940,9 @@ export async function POST(request: NextRequest) {
               details: task.merged.rawDetails,
               commission: task.merged.commission,
             }
+          : {}),
+        ...(task.nextInventorySheetUrl !== undefined
+          ? { inventorySheetUrl: task.nextInventorySheetUrl }
           : {}),
         ...(aptCachePatch.aiContent
           ? { aiContent: aptCachePatch.aiContent, hasLegacyRootSeo: false }
@@ -903,6 +972,7 @@ export async function POST(request: NextRequest) {
         publicNumber,
         pushed: shouldPush,
         seoRegenerated,
+        inventorySheetUpdated: Boolean(task.nextInventorySheetUrl),
       });
     });
 

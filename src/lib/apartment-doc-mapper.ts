@@ -8,7 +8,12 @@ import type { Apartment } from "./types";
  * server-only Node built-ins (`node:crypto`) into browser bundles.
  */
 export const toApartment = (docSnap: DocumentData): Apartment => {
-  const { actualLandlordPhone: _privatePhone, ownerPhone: _ownerPhone, ...data } = docSnap.data();
+  const {
+    actualLandlordPhone: _privatePhone,
+    ownerPhone: _ownerPhone,
+    inventorySheetUrl: _inventorySheetUrl,
+    ...data
+  } = docSnap.data();
 
   const toPlainTimestamp = (ts: unknown) => {
     if (!ts || typeof ts !== "object") return { seconds: 0, nanoseconds: 0 };

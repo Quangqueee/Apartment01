@@ -15,6 +15,7 @@ import {
   ExternalLink,
   Eye,
   FileEdit,
+  FileSpreadsheet,
   Film,
   HardDrive,
   Image as ImageIcon,
@@ -59,7 +60,6 @@ import {
   saveAdminApartmentClient,
   syncDuplicateApartmentQuickClient,
 } from "@/lib/apartments-write-client";
-import { todayVietnamIso } from "@/lib/apartment-availability";
 import {
   DEFAULT_DEPOSIT,
   DEFAULT_MINIMUM_LEASE,
@@ -127,6 +127,7 @@ import type { DuplicateMatchItem } from "@/lib/apartment-duplicate";
 import { ADMIN_PATH, HANOI_DISTRICTS, ROOM_TYPES } from "@/lib/constants";
 import {
   formatBytesReadable,
+  getDraftPrefillLeaseAndAvailability,
   isDraftQuickApprovable,
   isFullDraftInboxItem,
   normalizeDraftPhoneDigitsSet,
@@ -141,8 +142,13 @@ import {
 } from "@/lib/draft-inbox";
 import type {
   LiveSeoEditStatus,
+  PushInventorySheetSuggestion,
   PushSuggestionFieldDiff,
 } from "@/lib/push-suggestion-diff";
+import {
+  getInventorySheetDisplayLabel,
+  getSafeInventorySheetUrl,
+} from "@/lib/inventory-sheet";
 import { getPublicListingCode } from "@/lib/source-code";
 import { copyTextNow } from "@/lib/web-share";
 import { cn } from "@/lib/utils";
@@ -285,6 +291,7 @@ type PushUpdateTargetView = {
   codeLabel: string;
   title: string;
   diffs: PushSuggestionFieldDiff[];
+  inventorySheetSuggestion?: PushInventorySheetSuggestion | null;
   seoEditStatus: LiveSeoEditStatus;
   hasSeoVi: boolean;
   hasSeoEn: boolean;
@@ -301,6 +308,7 @@ type PushUpdateDialogState = {
   actionMode: PushUpdateActionMode;
   pushWhenKeepSeo: boolean;
   confirmOverwriteManualSeo: boolean;
+  applySheetDraftIds: Record<string, boolean>;
   targets: PushUpdateTargetView[];
   done: number;
   succeeded: number;
@@ -369,6 +377,12 @@ export default function AdminDraftInboxPage() {
   const [bulkBusy, setBulkBusy] = useState(false);
   const [pushingAptId, setPushingAptId] = useState<string | null>(null);
   const [pushedAptIds, setPushedAptIds] = useState<Set<string>>(new Set());
+  const [applySheetDraftIds, setApplySheetDraftIds] = useState<Set<string>>(
+    new Set(),
+  );
+  const [applyingSheetDraftId, setApplyingSheetDraftId] = useState<
+    string | null
+  >(null);
   const [syncedPhoneAptIds, setSyncedPhoneAptIds] = useState<Set<string>>(
     new Set(),
   );
@@ -1014,6 +1028,7 @@ export default function AdminDraftInboxPage() {
           draft?.apartment?.title ||
           `Căn hộ ${hrCode || candidate.apartmentId}`,
         diffs: pa?.diffs || [],
+        inventorySheetSuggestion: pa?.inventorySheetSuggestion ?? null,
         seoEditStatus: pa?.seoEditStatus || "legacy_untracked",
         hasSeoVi: Boolean(pa?.hasSeoVi),
         hasSeoEn: Boolean(pa?.hasSeoEn),
@@ -1038,6 +1053,13 @@ export default function AdminDraftInboxPage() {
         .map((c) => c.draftId)
         .filter((id) => !itemMap.has(id) || !itemMap.get(id)?.pushAnalysis);
 
+      const initialSheetSelection: Record<string, boolean> = {};
+      safeCandidates.forEach((c) => {
+        if (applySheetDraftIds.has(c.draftId)) {
+          initialSheetSelection[c.draftId] = true;
+        }
+      });
+
       setPushUpdateDialog({
         open: true,
         running: false,
@@ -1047,6 +1069,7 @@ export default function AdminDraftInboxPage() {
         actionMode: initialMode,
         pushWhenKeepSeo: false,
         confirmOverwriteManualSeo: false,
+        applySheetDraftIds: initialSheetSelection,
         targets: safeCandidates.map((c) =>
           buildPushUpdateTargetView(c, itemMap),
         ),
@@ -1074,7 +1097,12 @@ export default function AdminDraftInboxPage() {
         );
       }
     },
-    [items, buildPushUpdateTargetView, hydrateFullDraftItemsBatch],
+    [
+      items,
+      applySheetDraftIds,
+      buildPushUpdateTargetView,
+      hydrateFullDraftItemsBatch,
+    ],
   );
 
   const runPushUpdateReview = useCallback(async () => {
@@ -1084,6 +1112,7 @@ export default function AdminDraftInboxPage() {
       actionMode,
       pushWhenKeepSeo,
       confirmOverwriteManualSeo,
+      applySheetDraftIds: dialogApplySheetMap,
     } = pushUpdateDialog;
     if (targets.length === 0) return;
 
@@ -1191,6 +1220,9 @@ export default function AdminDraftInboxPage() {
                 draftId: w.draftId,
                 apartmentId: w.apartmentId,
                 publicNumber: w.publicNumber,
+                applyInventorySheetUrl: Boolean(
+                  w.inventorySheetSuggestion && dialogApplySheetMap[w.draftId],
+                ),
               })),
             }),
           });
@@ -1558,6 +1590,104 @@ export default function AdminDraftInboxPage() {
       applyLocalDraftPatches,
       toast,
     ],
+  );
+
+  const toggleApplySheetDraft = useCallback(
+    (draftId: string, checked: boolean) => {
+      setApplySheetDraftIds((prev) => {
+        const next = new Set(prev);
+        if (checked) next.add(draftId);
+        else next.delete(draftId);
+        return next;
+      });
+    },
+    [],
+  );
+
+  /** Push đơn lẻ + áp dụng link Bảng hàng mới (0 gọi AI SEO, chỉ chạy khi người duyệt tích chọn). */
+  const handlePushWithOptionalSheet = useCallback(
+    async (params: {
+      draftId: string;
+      apartmentId: string;
+      publicNumber: number | null;
+      applySheet: boolean;
+      suggestedUrl: string;
+    }) => {
+      if (!user || applyingSheetDraftId) return;
+      setApplyingSheetDraftId(params.draftId);
+      try {
+        const token = await user.getIdToken();
+        const res = await fetch("/api/draft-inbox/batch-push", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            items: [
+              {
+                draftId: params.draftId,
+                apartmentId: params.apartmentId,
+                publicNumber: params.publicNumber,
+                applyInventorySheetUrl: params.applySheet,
+                reviewNotes: params.applySheet
+                  ? "Push lên đầu + Cập nhật link Bảng hàng"
+                  : "Push nhanh (giữ nguyên link Bảng hàng cũ)",
+              },
+            ],
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data?.error || "Không thể áp dụng cập nhật Push.");
+        }
+        const failed = Array.isArray(data.failedDrafts) ? data.failedDrafts[0] : null;
+        if (failed) {
+          throw new Error(failed.reason || "Không thể áp dụng cập nhật Bảng hàng.");
+        }
+        void notifyPartnerStatusChangeClient({
+          apartmentIds: [params.apartmentId],
+          action: "push",
+          nextState: "available",
+        });
+        setPushedAptIds((prev) => new Set(prev).add(params.apartmentId));
+        patchAdminBroadCacheItem(params.apartmentId, {
+          status: "available",
+          manualUnconfirmed: false,
+          ...(params.applySheet
+            ? { inventorySheetUrl: params.suggestedUrl }
+            : {}),
+        });
+        const patches = new Map<string, Partial<DraftInboxItem>>();
+        patches.set(params.draftId, {
+          reviewStatus: "published" as const,
+          publishedApartmentId: params.apartmentId,
+          publishedPublicNumber: params.publicNumber,
+          feedbackDecision: "confirmed_dup_push" as DraftFeedbackDecision,
+        });
+        applyLocalDraftPatches(patches);
+        setApplySheetDraftIds((prev) => {
+          const next = new Set(prev);
+          next.delete(params.draftId);
+          return next;
+        });
+        toast({
+          title: params.applySheet
+            ? "Đã Push lên đầu & cập nhật link Bảng hàng!"
+            : "Đã Push lên đầu (giữ nguyên link Bảng hàng cũ)!",
+          className: "bg-emerald-50 text-emerald-900 border-emerald-200",
+        });
+      } catch (err) {
+        toast({
+          variant: "destructive",
+          title: "Không thể cập nhật Gợi ý Push",
+          description: err instanceof Error ? err.message : "Vui lòng thử lại.",
+        });
+      } finally {
+        setApplyingSheetDraftId(null);
+      }
+    },
+    [user, applyingSheetDraftId, applyLocalDraftPatches, toast],
   );
 
   const allVisibleSelected =
@@ -2185,6 +2315,8 @@ export default function AdminDraftInboxPage() {
             )
             .slice(0, 2)
         : [];
+      const safeDraftSheetUrl = getSafeInventorySheetUrl(a.inventorySheetUrl);
+      const draftPrefill = getDraftPrefillLeaseAndAvailability(a);
       const created = await saveAdminApartmentClient({
         title,
         sourceCode,
@@ -2200,16 +2332,18 @@ export default function AdminDraftInboxPage() {
         landlordPhoneNumber:
           normalizePhoneListString(a.landlordPhoneNumber) ||
           (a.landlordPhoneNumber || "").trim(),
-        status: "available",
+        ...(safeDraftSheetUrl ? { inventorySheetUrl: safeDraftSheetUrl } : {}),
+        status: draftPrefill.status,
         tags,
         imageUrls,
-        serviceFees: "",
-        electricityFee: "",
-        waterFee: "",
-        internetFee: "",
+        serviceFees: draftPrefill.serviceFees,
+        electricityFee: draftPrefill.electricityFee,
+        waterFee: draftPrefill.waterFee,
+        internetFee: draftPrefill.internetFee,
         deposit: DEFAULT_DEPOSIT,
         minimumLease: DEFAULT_MINIMUM_LEASE,
-        availabilityCheckedAt: a.availabilityCheckedAt || todayVietnamIso(),
+        availabilityCheckedAt: draftPrefill.availabilityCheckedAt,
+        expectedAvailableDate: draftPrefill.expectedAvailableDate,
       });
 
       const partnerSyncStatus = created.partnerSync?.status || "";
@@ -3575,6 +3709,25 @@ export default function AdminDraftInboxPage() {
                           {a.landlordPhoneNumber}
                         </span>
                       )}
+                      {(() => {
+                        const safeSheetUrl = getSafeInventorySheetUrl(
+                          a.inventorySheetUrl,
+                        );
+                        if (!safeSheetUrl) return null;
+                        return (
+                          <a
+                            href={safeSheetUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={`Mở Bảng hàng (${getInventorySheetDisplayLabel(safeSheetUrl)})`}
+                            className="inline-flex h-6 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-semibold text-emerald-800 transition-colors hover:bg-emerald-100"
+                          >
+                            <FileSpreadsheet className="h-3 w-3 text-emerald-700" />
+                            Bảng hàng
+                            <ExternalLink className="h-2.5 w-2.5" />
+                          </a>
+                        );
+                      })()}
                       {item.entryType === "push_suggestion" && (
                         <span className="inline-flex h-6 items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 text-[11px] font-semibold text-indigo-800">
                           <BellRing className="h-3 w-3" />
@@ -3786,6 +3939,124 @@ export default function AdminDraftInboxPage() {
                           )}
                         </div>
                       )}
+
+                    {item.entryType === "push_suggestion" &&
+                      item.reviewStatus === "pending" &&
+                      item.pushAnalysis?.inventorySheetSuggestion &&
+                      item.pushAnalysis.targetApartmentId &&
+                      !deletedAptIds.has(item.pushAnalysis.targetApartmentId) &&
+                      (() => {
+                        const sheetSug =
+                          item.pushAnalysis!.inventorySheetSuggestion!;
+                        const isChecked = applySheetDraftIds.has(item.id);
+                        const isApplyingThis =
+                          applyingSheetDraftId === item.id;
+                        return (
+                          <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2.5 text-xs text-emerald-950">
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <div className="flex items-center gap-1.5 font-semibold text-emerald-900">
+                                <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" />
+                                <span>
+                                  Gợi ý cập nhật Bảng hàng (tùy chọn ·{" "}
+                                  {sheetSug.mode === "fill_empty"
+                                    ? "bổ sung cho căn đang trống"
+                                    : "khác link hiện tại"}
+                                  )
+                                </span>
+                              </div>
+                              <span className="text-[11px] text-emerald-800/80">
+                                Không tự ghi đè nếu bỏ chọn
+                              </span>
+                            </div>
+
+                            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                              <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200/80 bg-white/90 px-2.5 py-1.5 text-[11px]">
+                                <span className="font-semibold text-slate-600">
+                                  Hiện tại trên web:
+                                </span>
+                                {sheetSug.currentUrl ? (
+                                  <a
+                                    href={sheetSug.currentUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 font-semibold text-slate-700 underline-offset-2 hover:underline"
+                                  >
+                                    {getInventorySheetDisplayLabel(
+                                      sheetSug.currentUrl,
+                                    )}
+                                    <ExternalLink className="h-3 w-3" />
+                                  </a>
+                                ) : (
+                                  <span className="italic text-slate-400">
+                                    Chưa có link
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-[11px]">
+                                <span className="font-semibold text-emerald-900">
+                                  Đề xuất mới:
+                                </span>
+                                <a
+                                  href={sheetSug.suggestedUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 font-semibold text-emerald-800 underline-offset-2 hover:underline"
+                                >
+                                  Mở{" "}
+                                  {getInventorySheetDisplayLabel(
+                                    sheetSug.suggestedUrl,
+                                  )}
+                                  <ExternalLink className="h-3 w-3" />
+                                </a>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                              <label className="flex cursor-pointer items-center gap-2 text-[11px] font-medium text-emerald-950">
+                                <Checkbox
+                                  checked={isChecked}
+                                  onCheckedChange={(v) =>
+                                    toggleApplySheetDraft(item.id, Boolean(v))
+                                  }
+                                />
+                                <span>
+                                  Áp dụng cập nhật link Bảng hàng mới khi duyệt Push
+                                </span>
+                              </label>
+                              {!item.pushAnalysis!.hasSubstantiveDiff &&
+                                !item.pushAnalysis!.multipleLiveTargets && (
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      !isChecked ||
+                                      isApplyingThis ||
+                                      Boolean(pushUpdateDialog?.running)
+                                    }
+                                    onClick={() =>
+                                      void handlePushWithOptionalSheet({
+                                        draftId: item.id,
+                                        apartmentId:
+                                          item.pushAnalysis!.targetApartmentId,
+                                        publicNumber:
+                                          item.pushAnalysis!.targetPublicNumber,
+                                        applySheet: true,
+                                        suggestedUrl: sheetSug.suggestedUrl,
+                                      })
+                                    }
+                                    className="inline-flex h-7 items-center gap-1 rounded-lg bg-emerald-700 px-2.5 text-[11px] font-semibold text-white transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+                                  >
+                                    {isApplyingThis ? (
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                    ) : (
+                                      <ArrowUpToLine className="h-3 w-3" />
+                                    )}
+                                    Push + Áp dụng Bảng hàng
+                                  </button>
+                                )}
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                     {dupList.length > 0 && item.reviewStatus === "pending" && (
                       <div className="space-y-2 rounded-lg border border-orange-200 bg-orange-50/70 px-3 py-2 text-xs text-orange-900">
@@ -4518,6 +4789,31 @@ export default function AdminDraftInboxPage() {
                   );
                 })()}
 
+                {(() => {
+                  const previewSheetUrl = getSafeInventorySheetUrl(
+                    previewItem.apartment?.inventorySheetUrl,
+                  );
+                  if (!previewSheetUrl) return null;
+                  return (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-950">
+                      <span className="inline-flex items-center gap-1.5 font-semibold">
+                        <FileSpreadsheet className="h-4 w-4 text-emerald-700" />
+                        Bảng hàng nguồn (
+                        {getInventorySheetDisplayLabel(previewSheetUrl)})
+                      </span>
+                      <a
+                        href={previewSheetUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-md bg-emerald-700 px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-emerald-800"
+                      >
+                        Mở Bảng hàng
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    </div>
+                  );
+                })()}
+
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                   <div className="space-y-1.5">
                     <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">
@@ -5161,6 +5457,72 @@ export default function AdminDraftInboxPage() {
                                   </span>
                                 </span>
                               ))}
+                            </div>
+                          )}
+                          {t.inventorySheetSuggestion && (
+                            <div className="mt-1 space-y-1 rounded-lg border border-emerald-200 bg-emerald-50/70 p-2 text-[11px] text-emerald-950">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1 font-semibold text-emerald-900">
+                                  <FileSpreadsheet className="h-3 w-3 text-emerald-700" />
+                                  Gợi ý Bảng hàng (tùy chọn):
+                                </span>
+                                <div className="flex items-center gap-2">
+                                  {t.inventorySheetSuggestion.currentUrl ? (
+                                    <a
+                                      href={t.inventorySheetSuggestion.currentUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-0.5 text-slate-600 underline-offset-2 hover:underline"
+                                    >
+                                      Link cũ
+                                      <ExternalLink className="h-2.5 w-2.5" />
+                                    </a>
+                                  ) : (
+                                    <span className="italic text-slate-500">
+                                      Hiện tại: Trống
+                                    </span>
+                                  )}
+                                  <span>→</span>
+                                  <a
+                                    href={t.inventorySheetSuggestion.suggestedUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-0.5 font-semibold text-emerald-800 underline-offset-2 hover:underline"
+                                  >
+                                    Link mới
+                                    <ExternalLink className="h-2.5 w-2.5" />
+                                  </a>
+                                </div>
+                              </div>
+                              <label className="flex cursor-pointer items-center gap-1.5 font-medium">
+                                <Checkbox
+                                  disabled={
+                                    pushUpdateDialog.running ||
+                                    pushUpdateDialog.finished
+                                  }
+                                  checked={Boolean(
+                                    pushUpdateDialog.applySheetDraftIds[
+                                      t.draftId
+                                    ],
+                                  )}
+                                  onCheckedChange={(v) =>
+                                    setPushUpdateDialog((prev) =>
+                                      prev
+                                        ? {
+                                            ...prev,
+                                            applySheetDraftIds: {
+                                              ...prev.applySheetDraftIds,
+                                              [t.draftId]: Boolean(v),
+                                            },
+                                          }
+                                        : prev,
+                                    )
+                                  }
+                                />
+                                <span>
+                                  Áp dụng link Bảng hàng mới (bỏ chọn để giữ nguyên link cũ)
+                                </span>
+                              </label>
                             </div>
                           )}
                         </div>

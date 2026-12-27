@@ -22,6 +22,7 @@ export const toPublicApartment = (apt: Apartment): Apartment => {
     landlordPhoneNumber: _landlordPhoneNumber,
     contactPhone: _contactPhone,
     adminNotes: _adminNotes,
+    inventorySheetUrl: _inventorySheetUrl,
     sourceCode: _sourceCode,
     commission: _commission,
     searchKeywords: _searchKeywords,

@@ -107,12 +107,21 @@ async function hydrateSingleApartmentWithPrivate(
       : Promise.resolve(null),
   ]);
 
+  const rawContactData = contactSnap?.exists
+    ? (contactSnap.data() as Record<string, unknown>)
+    : null;
+  const contactData =
+    rawContactData && !isAdmin
+      ? (() => {
+          const { inventorySheetUrl: _hidden, ...rest } = rawContactData;
+          return rest;
+        })()
+      : rawContactData;
+
   return mergeApartmentPrivateDocs(
     apt,
-    contactSnap?.exists()
-      ? (contactSnap.data() as Record<string, unknown>)
-      : null,
-    staffSnap?.exists()
+    contactData,
+    staffSnap?.exists
       ? (staffSnap.data() as Record<string, unknown>)
       : null,
   );

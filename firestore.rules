@@ -123,7 +123,7 @@ service cloud.firestore {
     function noRootPiiFields(data) {
       return !data.keys().hasAny([
         'address', 'landlordPhoneNumber', 'contactPhone',
-        'sourceCode', 'commission', 'adminNotes'
+        'sourceCode', 'commission', 'adminNotes', 'inventorySheetUrl'
       ]);
     }
     function noShortTermRootPiiFields(data) {
@@ -327,6 +327,7 @@ service cloud.firestore {
             isAdmin()
             || (
               docId == 'contact'
+              && !('inventorySheetUrl' in request.resource.data)
               && signedIn()
               && docDataAfter(/databases/$(database)/documents/apartments/$(apartmentId)).get('landlordId', '')
                 == request.auth.uid
@@ -339,6 +340,7 @@ service cloud.firestore {
             isAdmin()
             || (
               docId == 'contact'
+              && !('inventorySheetUrl' in request.resource.data)
               && signedIn()
               && docData(/databases/$(database)/documents/apartments/$(apartmentId)).get('landlordId', '')
                 == request.auth.uid

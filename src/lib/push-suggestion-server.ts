@@ -1,6 +1,7 @@
 import { adminDb } from "@/firebase/admin-init";
 import { toApartment } from "@/lib/apartment-doc-mapper";
 import { getWarmBaseSnapshotRecordsWithOverlay } from "@/lib/apartment-snapshot";
+import { getSafeInventorySheetUrl } from "@/lib/inventory-sheet";
 import type { DraftInboxItem } from "@/lib/draft-inbox";
 import type { LiveApartmentComparisonSnapshot } from "@/lib/push-suggestion-diff";
 
@@ -121,6 +122,10 @@ export async function loadPushLiveComparisonMap(
           address: rec.address,
           sourceCode: rec.sourceCode,
           landlordPhoneNumber: rec.landlordPhoneNumber,
+          inventorySheetUrl: rec.apt.landlordId
+            ? ""
+            : (getSafeInventorySheetUrl(rec.inventorySheetUrl) ?? ""),
+          ...(rec.apt.landlordId ? { landlordId: rec.apt.landlordId } : {}),
           commission: rec.commission,
           category: rec.apt.category,
           roomType: rec.apt.roomType,
@@ -208,6 +213,16 @@ export async function loadPushLiveComparisonMap(
           typeof contact.landlordPhoneNumber === "string"
             ? contact.landlordPhoneNumber.trim()
             : apt.landlordPhoneNumber || "",
+        inventorySheetUrl:
+          (typeof contact.landlordId === "string" && contact.landlordId.trim()) ||
+          apt.landlordId
+            ? ""
+            : (getSafeInventorySheetUrl(contact.inventorySheetUrl) ?? ""),
+        ...(typeof contact.landlordId === "string" && contact.landlordId.trim()
+          ? { landlordId: contact.landlordId.trim() }
+          : apt.landlordId
+            ? { landlordId: apt.landlordId }
+            : {}),
         commission:
           staff.commission !== undefined && staff.commission !== null
             ? (staff.commission as string | number)

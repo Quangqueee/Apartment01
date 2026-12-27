@@ -18,6 +18,7 @@ import {
 import { buildApartmentPath } from "./apartment-url";
 import { normalizeApartmentCategory } from "./constants";
 import { sanitizePublicDetails } from "./ctv-share-kit";
+import { getSafeInventorySheetUrl } from "./inventory-sheet";
 import { isMissingLeaseTerms } from "./lease-terms-extractor";
 import {
   cleanSeoTitle,
@@ -171,6 +172,7 @@ export interface BaseApartmentPrivatePatch {
   sourceCode?: string;
   commission?: number | string;
   landlordPhoneNumber?: string;
+  inventorySheetUrl?: string;
 }
 
 export interface BaseApartmentRecord {
@@ -182,6 +184,8 @@ export interface BaseApartmentRecord {
   commission?: number | string;
   /** CHỈ dùng nội bộ cho Telesale; TUYỆT ĐỐI KHÔNG copy vào output public. */
   landlordPhoneNumber: string;
+  /** CHỈ dùng nội bộ cho admin/director/agent; TUYỆT ĐỐI KHÔNG copy vào output public / CTV. */
+  inventorySheetUrl?: string;
   rawData: Record<string, unknown>;
   isPublished: boolean;
   isTelesaleEligible: boolean;
@@ -433,6 +437,10 @@ export function patchBaseSnapshotRecordInPlace(
       typeof priv?.landlordPhoneNumber === "string"
         ? priv.landlordPhoneNumber
         : existing.landlordPhoneNumber,
+    inventorySheetUrl:
+      typeof priv?.inventorySheetUrl === "string"
+        ? priv.inventorySheetUrl
+        : existing.inventorySheetUrl,
     isPublished: nextSubmission === "published",
     isTelesaleEligible:
       nextSubmission !== "rejected" && nextSubmission !== "pending",
@@ -527,6 +535,75 @@ export function getWarmBaseSnapshotRecordsWithOverlay(
   return out;
 }
 
+/**
+ * Đọc non-blocking `inventorySheetUrl` từ RAM (`RuntimeOverlay` trước, rồi `BaseSnapshot` nếu còn warm).
+ * TUYỆT ĐỐI KHÔNG kích hoạt tải lại `BaseSnapshot` khi RAM đang lạnh (trả `{ hit: false }`).
+ */
+export function peekWarmApartmentInventorySheet(
+  id: string,
+  nowMs = Date.now(),
+):
+  | { hit: true; exists: boolean; inventorySheetUrl: string | null }
+  | { hit: false } {
+  const cleanId = typeof id === "string" ? id.trim() : "";
+  if (!cleanId) {
+    return { hit: true, exists: false, inventorySheetUrl: null };
+  }
+
+  const overlay = getRuntimeOverlaySnapshot().get(cleanId);
+  if (overlay?.deleted) {
+    return { hit: true, exists: false, inventorySheetUrl: null };
+  }
+  if (
+    overlay?.aptPatch &&
+    typeof overlay.aptPatch.landlordId === "string" &&
+    overlay.aptPatch.landlordId.trim()
+  ) {
+    return { hit: true, exists: true, inventorySheetUrl: null };
+  }
+  if (
+    overlay?.privatePatch &&
+    typeof overlay.privatePatch.inventorySheetUrl === "string"
+  ) {
+    return {
+      hit: true,
+      exists: true,
+      inventorySheetUrl: getSafeInventorySheetUrl(
+        overlay.privatePatch.inventorySheetUrl,
+      ),
+    };
+  }
+
+  const snapshot = globalSnapshotStore.__hrBaseSnapshot;
+  if (
+    !snapshot ||
+    typeof snapshot.fetchedAt !== "number" ||
+    nowMs - snapshot.fetchedAt >= BASE_SNAPSHOT_TTL_MS ||
+    !(snapshot.byId instanceof Map)
+  ) {
+    return { hit: false };
+  }
+
+  const record = snapshot.byId.get(cleanId);
+  if (!record) {
+    return { hit: false };
+  }
+
+  const merged = applyOverlayToRecord(record, overlay);
+  if (!merged) {
+    return { hit: true, exists: false, inventorySheetUrl: null };
+  }
+  if (merged.apt.landlordId && merged.apt.landlordId.trim()) {
+    return { hit: true, exists: true, inventorySheetUrl: null };
+  }
+
+  return {
+    hit: true,
+    exists: true,
+    inventorySheetUrl: getSafeInventorySheetUrl(merged.inventorySheetUrl),
+  };
+}
+
 function isHiddenFromPublicOverlay(
   apt: Partial<Apartment>,
   overlay?: RuntimeOverlayEntry,
@@ -584,6 +661,10 @@ export function applyOverlayToRecord(
       typeof priv?.landlordPhoneNumber === "string"
         ? priv.landlordPhoneNumber
         : record.landlordPhoneNumber,
+    inventorySheetUrl:
+      typeof priv?.inventorySheetUrl === "string"
+        ? priv.inventorySheetUrl
+        : record.inventorySheetUrl,
     isPublished,
     isTelesaleEligible,
   };
@@ -598,6 +679,7 @@ export function sanitizePublicApartmentFromRecord(apt: Apartment): Apartment {
     contactPhone: _cp,
     adminNotes: _an,
     address: _addr,
+    inventorySheetUrl: _invSheet,
     actualLandlordPhone: _alp,
     ownerPhone: _op,
     ...safe
@@ -757,6 +839,13 @@ async function defaultFirestoreBaseLoader(): Promise<{
         ? contact.landlordPhoneNumber
         : String(rawData.landlordPhoneNumber || "")
     ).trim();
+    const hasLandlordOwner = Boolean(
+      (typeof contact?.landlordId === "string" && contact.landlordId.trim()) ||
+        (typeof rawData.landlordId === "string" && rawData.landlordId.trim()),
+    );
+    const inventorySheetUrl = hasLandlordOwner
+      ? ""
+      : (getSafeInventorySheetUrl(contact?.inventorySheetUrl) ?? "");
 
     items.push({
       id: docSnap.id,
@@ -766,6 +855,7 @@ async function defaultFirestoreBaseLoader(): Promise<{
       sourceCode,
       commission,
       landlordPhoneNumber,
+      inventorySheetUrl,
       // Giữ object rỗng để tránh giữ bản sao thứ 2 của toàn bộ document Firestore trong RAM 512 MiB
       // (mọi trường cần thiết đã được chuẩn hóa đầy đủ trên `apt`).
       rawData: {},
@@ -2560,6 +2650,12 @@ export async function patchCachedApartmentsByIdsFromFirestore(
           ...(typeof contact?.landlordPhoneNumber === "string"
             ? { landlordPhoneNumber: contact.landlordPhoneNumber }
             : {}),
+          inventorySheetUrl:
+            (typeof contact?.landlordId === "string" &&
+              contact.landlordId.trim()) ||
+            (typeof rawData.landlordId === "string" && rawData.landlordId.trim())
+              ? ""
+              : (getSafeInventorySheetUrl(contact?.inventorySheetUrl) ?? ""),
         },
         seoFlags: computeSeoFlagsFromRaw(rawData),
       });

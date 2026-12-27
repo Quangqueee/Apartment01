@@ -10,6 +10,8 @@ import type {
   PushSuggestionAnalysis,
 } from "./push-suggestion-diff";
 import { analyzePushSuggestionItem } from "./push-suggestion-diff";
+import { todayVietnamIso } from "./apartment-availability";
+import { getSafeInventorySheetUrl } from "./inventory-sheet";
 import { normalizeSearchText, tokenizeSearchKeywords } from "./utils";
 
 export const DRAFT_INBOX_COLLECTION = "apartment_draft_inbox";
@@ -67,6 +69,7 @@ export interface DraftApartmentData {
   details: string;
   address: string;
   landlordPhoneNumber: string;
+  inventorySheetUrl?: string;
   status: ApartmentStatus;
   tags: FeatureTag[];
   imageUrls: string[];
@@ -77,6 +80,7 @@ export interface DraftApartmentData {
   deposit: string;
   minimumLease: string;
   availabilityCheckedAt: string;
+  expectedAvailableDate?: string;
   furniture?: string;
   notes?: string;
 }
@@ -548,6 +552,8 @@ export function toLiteDraftInboxItem(item: DraftInboxItem): DraftInboxItem {
     : [];
   const coverOnly = fullImages.length > 0 ? [fullImages[0]] : [];
 
+  const safeSheetUrl = getSafeInventorySheetUrl(apt.inventorySheetUrl);
+
   return {
     ...item,
     isLite: true,
@@ -559,6 +565,7 @@ export function toLiteDraftInboxItem(item: DraftInboxItem): DraftInboxItem {
       ...apt,
       details: "",
       imageUrls: coverOnly,
+      ...(safeSheetUrl ? { inventorySheetUrl: safeSheetUrl } : { inventorySheetUrl: "" }),
       notes: apt.notes ? apt.notes.slice(0, 220) : apt.notes,
       furniture: apt.furniture ? apt.furniture.slice(0, 220) : apt.furniture,
     },
@@ -569,4 +576,78 @@ export function isFullDraftInboxItem(
   item: DraftInboxItem | null | undefined,
 ): item is DraftInboxItem {
   return Boolean(item && !item.isLite);
+}
+
+const DRAFT_ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/**
+ * Chuẩn hóa "Dự kiến ngày trống" từ bản nháp:
+ * chỉ chấp nhận chuỗi `YYYY-MM-DD` hợp lệ theo lịch dương, mọi giá trị rỗng/rác trả về `""`.
+ */
+export function normalizeDraftExpectedAvailableDate(raw?: unknown): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  const match = DRAFT_ISO_DATE_RE.exec(trimmed);
+  if (!match) return "";
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return "";
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() !== month - 1 ||
+    dt.getUTCDate() !== day
+  ) {
+    return "";
+  }
+  return trimmed;
+}
+
+function normalizeDraftFeeField(raw?: unknown): string {
+  return typeof raw === "string" ? raw.trim() : "";
+}
+
+export interface DraftPrefillLeaseAndAvailability {
+  serviceFees: string;
+  electricityFee: string;
+  waterFee: string;
+  internetFee: string;
+  expectedAvailableDate: string;
+  availabilityCheckedAt: string;
+  status: ApartmentStatus;
+}
+
+/**
+ * Trích nguyên trạng 4 nhóm chi phí dịch vụ, ngày dự kiến trống và trạng thái từ bản nháp
+ * để nạp vào form duyệt/tạo căn hộ và luồng Duyệt nhanh (Quick Approve).
+ * Giữ nguyên chuỗi rỗng khi bản nháp không có dữ liệu, không tự điền giá trị rác.
+ */
+export function getDraftPrefillLeaseAndAvailability(
+  draft: Partial<DraftApartmentData> | null | undefined,
+  options?: { todayIso?: string },
+): DraftPrefillLeaseAndAvailability {
+  const todayIso = options?.todayIso || todayVietnamIso();
+  const expectedAvailableDate = normalizeDraftExpectedAvailableDate(
+    draft?.expectedAvailableDate,
+  );
+  const availabilityCheckedAt =
+    normalizeDraftExpectedAvailableDate(draft?.availabilityCheckedAt) ||
+    todayIso;
+  const baseStatus: ApartmentStatus =
+    draft?.status === "rented" ? "rented" : "available";
+  const status: ApartmentStatus =
+    expectedAvailableDate && expectedAvailableDate > todayIso
+      ? "rented"
+      : baseStatus;
+
+  return {
+    serviceFees: normalizeDraftFeeField(draft?.serviceFees),
+    electricityFee: normalizeDraftFeeField(draft?.electricityFee),
+    waterFee: normalizeDraftFeeField(draft?.waterFee),
+    internetFee: normalizeDraftFeeField(draft?.internetFee),
+    expectedAvailableDate,
+    availabilityCheckedAt,
+    status,
+  };
 }

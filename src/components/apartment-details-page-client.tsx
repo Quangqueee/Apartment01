@@ -45,6 +45,10 @@ import {
   getPublicListingCode,
 } from "@/lib/source-code";
 import { ADMIN_PATH, ROOM_TYPES, getApartmentCategoryMeta } from "@/lib/constants";
+import {
+  canViewInventorySheet,
+  getSafeInventorySheetUrl,
+} from "@/lib/inventory-sheet";
 import { hasCtvAccess } from "@/lib/rbac";
 import {
   getApartmentAvailabilityStatus,
@@ -126,7 +130,12 @@ export default function ApartmentDetailsPageClient({
   const router = useRouter();
 
   const [apartment, setApartment] = useState<Apartment>(initialApartment);
+  const [agentInventorySheetUrl, setAgentInventorySheetUrl] = useState<
+    string | null
+  >(null);
   const isAdmin = userData?.role === "admin" || userData?.role === "director";
+  const isAgent = userData?.role === "agent";
+  const canSeeInventorySheet = canViewInventorySheet(userData?.role);
   const isCollaborator = hasCtvAccess(userData?.role);
   const canHydrateFull = Boolean(
     user && (isCollaborator || userData?.role === "landlord"),
@@ -147,6 +156,47 @@ export default function ApartmentDetailsPageClient({
       cancelled = true;
     };
   }, [initialApartment, canHydrateFull, userData?.role]);
+
+  // Chỉ vai trò `agent` gọi đầu mối mỏng `/inventory-sheet` (admin/director đã có sẵn từ private/contact;
+  // CTV thường, landlord, user và khách tuyệt đối không gọi).
+  useEffect(() => {
+    setAgentInventorySheetUrl(null);
+    if (!isAgent || !user || !initialApartment.id) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const token = await user.getIdToken();
+        if (cancelled) return;
+        const res = await fetch(
+          `/api/internal/apartments/${encodeURIComponent(initialApartment.id)}/inventory-sheet`,
+          {
+            headers: { Authorization: `Bearer ${token}` },
+            cache: "no-store",
+          },
+        );
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { inventorySheetUrl?: unknown };
+        if (!cancelled) {
+          setAgentInventorySheetUrl(
+            getSafeInventorySheetUrl(data?.inventorySheetUrl),
+          );
+        }
+      } catch {
+        // Bỏ qua lỗi mạng nhẹ khi nạp link bảng hàng
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAgent, user, initialApartment.id]);
+
+  const effectiveInventorySheetUrl = canSeeInventorySheet
+    ? isAdmin
+      ? getSafeInventorySheetUrl(apartment.inventorySheetUrl)
+      : isAgent
+        ? agentInventorySheetUrl
+        : null
+    : null;
   const apartmentId = apartment.id;
   const compared = isCompared(apartmentId);
   const inProposalCart = isInProposalCart(apartmentId);
@@ -1165,7 +1215,9 @@ export default function ApartmentDetailsPageClient({
                 availability={availability}
                 isCollaborator={isCollaborator}
                 isAdmin={isAdmin}
+                isAgent={isAgent}
                 isDirector={userData?.role === "director"}
+                inventorySheetUrl={effectiveInventorySheetUrl}
                 commissionLabel={formatCommission(apartment.commission)}
                 onCopyInternalInfo={handleCopyInternalInfo}
                 onCopyField={copyQuickField}

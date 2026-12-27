@@ -6,6 +6,10 @@ import { adminAuth, adminDb } from "@/firebase/admin-init";
 import { splitApartmentWritePayload } from "@/lib/apartment-pii";
 import { todayVietnamIso } from "@/lib/apartment-availability";
 import { isValidHanoiCoords } from "@/lib/hanoi-geo";
+import {
+  MAX_INVENTORY_SHEET_URL_LENGTH,
+  normalizeInventorySheetUrl,
+} from "@/lib/inventory-sheet";
 import { getPartnerSyncConfig } from "@/lib/partner-sync";
 import { scheduleApartmentPartnerSyncInBackground } from "@/lib/partner-sync-server";
 import {
@@ -46,6 +50,7 @@ const schema = z.discriminatedUnion("kind", [
     sourceCode: z.string().trim().min(1).max(100),
     address: z.string().trim().min(1).max(500),
     landlordPhoneNumber: z.string().max(MAX_PHONE_LIST_LENGTH),
+    inventorySheetUrl: z.string().max(MAX_INVENTORY_SHEET_URL_LENGTH).optional(),
     tags: z.array(z.enum(["pet_friendly", "lake_view"])).max(2).optional(),
     serviceFees: z.string().max(1000).optional(),
     electricityFee: z.string().max(200).optional(),
@@ -100,7 +105,17 @@ export async function POST(request: NextRequest) {
     let payload: Record<string, unknown>;
     let actualLandlordPhone = "";
     if (input.kind === "admin") {
-      const { actualLandlordPhone: rawActualPhone, geo: rawGeo, ...data } = input.data;
+      const {
+        actualLandlordPhone: rawActualPhone,
+        geo: rawGeo,
+        inventorySheetUrl: rawInventorySheetUrl,
+        ...data
+      } = input.data;
+      const checkedSheetUrl = normalizeInventorySheetUrl(rawInventorySheetUrl);
+      if (!checkedSheetUrl.ok) {
+        throw new CreateError(400, checkedSheetUrl.error);
+      }
+      const normalizedInventorySheetUrl = checkedSheetUrl.value;
       let normalizedGeo: Record<string, unknown> | undefined;
       if (rawGeo) {
         if (!isValidHanoiCoords(rawGeo.lat, rawGeo.lng)) {
@@ -136,6 +151,9 @@ export async function POST(request: NextRequest) {
       payload = {
         ...data,
         landlordPhoneNumber: normalizedDisplayPhone,
+        ...(normalizedInventorySheetUrl
+          ? { inventorySheetUrl: normalizedInventorySheetUrl }
+          : {}),
         category: data.category || "serviced_apartment",
         commission: data.commission ?? "",
         aiContent: data.aiContent ?? null,
@@ -290,6 +308,10 @@ export async function POST(request: NextRequest) {
                 sourceCode: String(payload.sourceCode || ""),
                 commission: payload.commission as number | string | undefined,
                 landlordPhoneNumber: String(payload.landlordPhoneNumber || ""),
+                inventorySheetUrl:
+                  typeof payload.inventorySheetUrl === "string"
+                    ? payload.inventorySheetUrl
+                    : "",
               },
             },
           ],
@@ -303,6 +325,10 @@ export async function POST(request: NextRequest) {
           sourceCode: String(payload.sourceCode || "").trim(),
           commission: payload.commission as number | string | undefined,
           landlordPhoneNumber: String(payload.landlordPhoneNumber || "").trim(),
+          inventorySheetUrl:
+            typeof payload.inventorySheetUrl === "string"
+              ? payload.inventorySheetUrl
+              : "",
           rawData: {},
           isPublished: true,
           isTelesaleEligible: true,

@@ -7,6 +7,11 @@ import {
 } from "@/components/duplicate-warning-panel";
 import type { DuplicateMatchItem } from "@/lib/apartment-duplicate";
 import {
+  getInventorySheetDisplayLabel,
+  getSafeInventorySheetUrl,
+  normalizeInventorySheetUrl,
+} from "@/lib/inventory-sheet";
+import {
   normalizePhoneListString,
   validatePhoneListString,
 } from "@/lib/phone-list";
@@ -66,7 +71,10 @@ import {
   notifyPartnerStatusChangeClient,
   type PartnerSyncCreateResult,
 } from "@/lib/apartments-write-client";
-import type { DraftApartmentData } from "@/lib/draft-inbox";
+import {
+  getDraftPrefillLeaseAndAvailability,
+  type DraftApartmentData,
+} from "@/lib/draft-inbox";
 import { todayVietnamIso } from "@/lib/apartment-availability";
 import { notifyAdmins } from "@/lib/notifications";
 import { useAuth as useAppAuth } from "@/context/auth-context";
@@ -97,6 +105,7 @@ import {
   ArrowRight,
   MapPin,
   ExternalLink,
+  FileSpreadsheet,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 
@@ -193,6 +202,7 @@ const formSchema = z
     sourceCode: z.string().optional(),
     address: z.string().optional(),
     landlordPhoneNumber: z.string().optional(),
+    inventorySheetUrl: z.string().optional(),
     status: z.enum(["available", "rented"]).optional(),
     tags: z.array(z.enum(["pet_friendly", "lake_view"])).optional(),
     serviceFees: z.string().max(1000).optional(),
@@ -231,6 +241,14 @@ const formSchema = z
           path: ["landlordPhoneNumber"],
           message:
             displayPhoneCheck.error || "Vui lòng nhập số liên hệ hiển thị hợp lệ.",
+        });
+      }
+      const sheetCheck = normalizeInventorySheetUrl(data.inventorySheetUrl);
+      if (!sheetCheck.ok) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["inventorySheetUrl"],
+          message: sheetCheck.error,
         });
       }
       if (!data.status) {
@@ -584,6 +602,10 @@ export default function ApartmentForm({
   const [isSeoEnabled, setIsSeoEnabled] = useState(!apartment || hasOldSeo);
 
   const initialSeed = apartment || initialDraft;
+  const initialDraftPrefill = useMemo(
+    () => (apartment ? null : getDraftPrefillLeaseAndAvailability(initialDraft)),
+    [apartment, initialDraft],
+  );
   const initialImages = useMemo(
     () =>
       flattenImageSources(initialSeed?.imageUrls || []).slice(
@@ -656,19 +678,34 @@ export default function ApartmentForm({
 
       address: initialSeed?.address || "",
       landlordPhoneNumber: initialSeed?.landlordPhoneNumber || "",
-      status: initialSeed?.status || "available",
+      inventorySheetUrl: apartment?.landlordId
+        ? ""
+        : (initialSeed?.inventorySheetUrl || ""),
+      status: apartment
+        ? apartment.status || "available"
+        : initialDraftPrefill?.status || "available",
       tags: initialSeed?.tags || [],
       imageUrls: initialImages,
-      serviceFees: initialSeed?.serviceFees || "",
-      electricityFee: initialSeed?.electricityFee || "",
-      waterFee: initialSeed?.waterFee || "",
-      internetFee: initialSeed?.internetFee || "",
+      serviceFees: apartment
+        ? apartment.serviceFees || ""
+        : initialDraftPrefill?.serviceFees || "",
+      electricityFee: apartment
+        ? apartment.electricityFee || ""
+        : initialDraftPrefill?.electricityFee || "",
+      waterFee: apartment
+        ? apartment.waterFee || ""
+        : initialDraftPrefill?.waterFee || "",
+      internetFee: apartment
+        ? apartment.internetFee || ""
+        : initialDraftPrefill?.internetFee || "",
       deposit: !apartment ? DEFAULT_DEPOSIT : initialSeed?.deposit || "",
       minimumLease: !apartment ? DEFAULT_MINIMUM_LEASE : initialSeed?.minimumLease || "",
-      availabilityCheckedAt:
-        initialSeed?.availabilityCheckedAt ||
-        (!apartment ? todayVietnamIso() : ""),
-      expectedAvailableDate: apartment?.expectedAvailableDate || "",
+      availabilityCheckedAt: apartment
+        ? apartment.availabilityCheckedAt || ""
+        : initialDraftPrefill?.availabilityCheckedAt || todayVietnamIso(),
+      expectedAvailableDate: apartment
+        ? apartment.expectedAvailableDate || ""
+        : initialDraftPrefill?.expectedAvailableDate || "",
       contactPhone: apartment?.contactPhone || "",
     },
   });
@@ -728,6 +765,9 @@ export default function ApartmentForm({
 
         address: apartment.address || "",
         landlordPhoneNumber: apartment.landlordPhoneNumber || "",
+        inventorySheetUrl: apartment.landlordId
+          ? ""
+          : (apartment.inventorySheetUrl || ""),
         status: apartment.status || "available",
         tags: apartment.tags || [],
         imageUrls: flattenImageSources(apartment.imageUrls || []),
@@ -759,22 +799,7 @@ export default function ApartmentForm({
       0,
       MAX_APARTMENT_IMAGES,
     );
-    const draftLeaseSeed = {
-      electricityFee: initialDraft.electricityFee || "",
-      waterFee: initialDraft.waterFee || "",
-      internetFee: initialDraft.internetFee || "",
-      serviceFees: initialDraft.serviceFees || "",
-      deposit: initialDraft.deposit || "",
-      minimumLease: initialDraft.minimumLease || "",
-    };
-    const draftExtracted = extractLeaseTerms({
-      details: initialDraft.details || "",
-    });
-    const { values: autoDraftFees } = fillMissingLeaseTerms(
-      draftLeaseSeed,
-      draftExtracted,
-      { applyDefaults: true, splitLegacyWifi: true },
-    );
+    const draftPrefill = getDraftPrefillLeaseAndAvailability(initialDraft);
 
     form.reset({
       formMode: mode,
@@ -800,18 +825,18 @@ export default function ApartmentForm({
       highlightsEn: "",
       address: initialDraft.address || "",
       landlordPhoneNumber: initialDraft.landlordPhoneNumber || "",
-      status: initialDraft.status || "available",
+      inventorySheetUrl: initialDraft.inventorySheetUrl || "",
+      status: draftPrefill.status,
       tags: initialDraft.tags || [],
       imageUrls: draftImages,
-      serviceFees: "",
-      electricityFee: "",
-      waterFee: "",
-      internetFee: "",
+      serviceFees: draftPrefill.serviceFees,
+      electricityFee: draftPrefill.electricityFee,
+      waterFee: draftPrefill.waterFee,
+      internetFee: draftPrefill.internetFee,
       deposit: DEFAULT_DEPOSIT,
       minimumLease: DEFAULT_MINIMUM_LEASE,
-      availabilityCheckedAt:
-        initialDraft.availabilityCheckedAt || todayVietnamIso(),
-      expectedAvailableDate: "",
+      availabilityCheckedAt: draftPrefill.availabilityCheckedAt,
+      expectedAvailableDate: draftPrefill.expectedAvailableDate,
       contactPhone: "",
     });
     setPreviewItems(createInitialPreviewItems(draftImages));
@@ -1670,6 +1695,12 @@ export default function ApartmentForm({
           normalizePhoneListString(values.landlordPhoneNumber) ||
           values.landlordPhoneNumber ||
           "",
+        ...(apartment?.landlordId
+          ? {}
+          : {
+              inventorySheetUrl:
+                getSafeInventorySheetUrl(values.inventorySheetUrl) ?? "",
+            }),
         status: values.status || "available",
         tags: (values.tags || []).filter(
           (tag): tag is FeatureTag =>
@@ -2954,6 +2985,58 @@ export default function ApartmentForm({
                       </FormItem>
                     )}
                   />
+                  {apartment?.landlordId ? (
+                    <div className="rounded-xl border border-stone-200 bg-stone-50 px-3 py-2.5 text-xs text-stone-600">
+                      <p className="flex items-center gap-1.5 font-semibold text-stone-800">
+                        <FileSpreadsheet className="h-3.5 w-3.5 text-stone-500" />
+                        Bảng hàng nội bộ (đã khóa)
+                      </p>
+                      <p className="mt-0.5 text-[11px] leading-relaxed">
+                        Tin do chủ nhà tự nộp không hỗ trợ gắn đường dẫn Bảng hàng nội bộ để tránh rò rỉ dữ liệu nguồn.
+                      </p>
+                    </div>
+                  ) : (
+                    <FormField
+                      control={form.control}
+                      name="inventorySheetUrl"
+                      render={({ field }) => {
+                        const safeSheetUrl = getSafeInventorySheetUrl(field.value);
+                        return (
+                          <FormItem>
+                            <div className="flex items-center justify-between gap-2">
+                              <FormLabel className="flex items-center gap-1.5">
+                                <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" />
+                                Bảng hàng (Google Sheets / Drive)
+                              </FormLabel>
+                              {safeSheetUrl && (
+                                <a
+                                  href={safeSheetUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 transition-colors hover:bg-emerald-100"
+                                >
+                                  Mở {getInventorySheetDisplayLabel(safeSheetUrl)}
+                                  <ExternalLink className="h-3 w-3" />
+                                </a>
+                              )}
+                            </div>
+                            <FormControl>
+                              <Input
+                                type="url"
+                                placeholder="https://docs.google.com/spreadsheets/d/..."
+                                {...field}
+                                value={field.value || ""}
+                              />
+                            </FormControl>
+                            <FormDescription className="text-[11px]">
+                              Tùy chọn. Chỉ Admin, Giám đốc và CTV dẫn khách thấy; ẩn tuyệt đối khỏi CTV thường, chủ nhà và khách.
+                            </FormDescription>
+                            <FormMessage />
+                          </FormItem>
+                        );
+                      }}
+                    />
+                  )}
                   <LandlordContact
                     id={apartment?.id}
                     editable

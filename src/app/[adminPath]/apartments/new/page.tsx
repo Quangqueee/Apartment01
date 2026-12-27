@@ -14,6 +14,7 @@ import {
   ChevronUp,
   Copy,
   ExternalLink,
+  FileSpreadsheet,
   Inbox,
   Send,
   XCircle,
@@ -34,6 +35,10 @@ import {
   writeCachedDraftDetail,
 } from "@/lib/draft-inbox-client-cache";
 import type { PartnerSyncCreateResult } from "@/lib/apartments-write-client";
+import {
+  getInventorySheetDisplayLabel,
+  getSafeInventorySheetUrl,
+} from "@/lib/inventory-sheet";
 import { getPublicListingCode } from "@/lib/source-code";
 import { copyTextNow } from "@/lib/web-share";
 
@@ -383,6 +388,24 @@ function NewApartmentPageContent() {
                 <Send className="h-3 w-3" />
                 Tự bắn đối tác khi xác nhận đăng
               </span>
+              {(() => {
+                const safeSheetUrl = getSafeInventorySheetUrl(
+                  draft.apartment?.inventorySheetUrl,
+                );
+                if (!safeSheetUrl) return null;
+                return (
+                  <a
+                    href={safeSheetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex h-7 items-center gap-1 rounded-md border border-emerald-300 bg-white px-2.5 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-50"
+                  >
+                    <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" />
+                    Bảng hàng ({getInventorySheetDisplayLabel(safeSheetUrl)})
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                );
+              })()}
               {draft.rawText && (
                 <>
                   <Button

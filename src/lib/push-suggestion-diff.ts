@@ -1,4 +1,5 @@
 import { ROOM_TYPES, normalizeApartmentCategory } from "./constants";
+import { getSafeInventorySheetUrl } from "./inventory-sheet";
 import {
   DEFAULT_DEPOSIT,
   DEFAULT_MINIMUM_LEASE,
@@ -83,6 +84,8 @@ export interface LiveApartmentComparisonSnapshot {
   address?: string;
   sourceCode?: string;
   landlordPhoneNumber?: string;
+  inventorySheetUrl?: string;
+  landlordId?: string;
   commission?: string | number;
   category?: ApartmentCategory;
   roomType?: RoomType;
@@ -106,6 +109,12 @@ export interface LiveApartmentComparisonSnapshot {
   hasManualGeo?: boolean;
 }
 
+export interface PushInventorySheetSuggestion {
+  currentUrl: string;
+  suggestedUrl: string;
+  mode: "fill_empty" | "replace_existing";
+}
+
 export interface PushSuggestionAnalysis {
   targetApartmentId: string;
   targetPublicNumber: number | null;
@@ -117,6 +126,7 @@ export interface PushSuggestionAnalysis {
   hasPartialImages: boolean;
   multipleLiveTargets: boolean;
   diffs: PushSuggestionFieldDiff[];
+  inventorySheetSuggestion?: PushInventorySheetSuggestion | null;
   seoEditStatus: LiveSeoEditStatus;
   hasSeoVi: boolean;
   hasSeoEn: boolean;
@@ -1282,6 +1292,22 @@ export function analyzePushSuggestionItem(
         ? "clean"
         : "review_manual";
 
+  // Gợi ý cập nhật Bảng hàng (tùy chọn riêng biệt, không trộn vào diffs SEO và không tự ghi đè)
+  const hasLandlordOwner = Boolean(liveSnap?.landlordId?.trim());
+  const currentSheetUrl = getSafeInventorySheetUrl(liveSnap?.inventorySheetUrl) || "";
+  const suggestedSheetUrl = getSafeInventorySheetUrl(draftApt.inventorySheetUrl) || "";
+  const inventorySheetSuggestion: PushInventorySheetSuggestion | null =
+    liveExists &&
+    !hasLandlordOwner &&
+    Boolean(suggestedSheetUrl) &&
+    suggestedSheetUrl !== currentSheetUrl
+      ? {
+          currentUrl: currentSheetUrl,
+          suggestedUrl: suggestedSheetUrl,
+          mode: currentSheetUrl ? "replace_existing" : "fill_empty",
+        }
+      : null;
+
   return {
     targetApartmentId: primaryWarn.id,
     targetPublicNumber:
@@ -1294,6 +1320,7 @@ export function analyzePushSuggestionItem(
     hasPartialImages,
     multipleLiveTargets,
     diffs,
+    inventorySheetSuggestion,
     seoEditStatus: seoInfo.status,
     hasSeoVi: seoInfo.hasSeoVi,
     hasSeoEn: seoInfo.hasSeoEn,
@@ -1327,7 +1354,7 @@ export interface MergedSubstantiveUpdatePayload {
 /**
  * Gộp an toàn dữ liệu thực chất mới từ thẻ `Gợi ý Push` lên bản ghi căn hộ live:
  * TUYỆT ĐỐI KHÔNG đụng tới `geo`, `address`, `title`/`rawTitle`, `landlordPhoneNumber`,
- * `actualLandlordPhone`, `publicNumber`, `sourceCode`, `category`, `isFeatured`, `imageUrls`.
+ * `actualLandlordPhone`, `inventorySheetUrl`, `publicNumber`, `sourceCode`, `category`, `isFeatured`, `imageUrls`.
  */
 export function buildSubstantiveApartmentUpdateFromDraft(
   draftItem: DraftInboxItem,

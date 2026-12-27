@@ -57,6 +57,7 @@ import {
   ArrowUpDown,
   AlertTriangle,
   ExternalLink,
+  FileSpreadsheet,
   ReceiptText,
   MapPin,
   LayoutGrid,
@@ -120,6 +121,10 @@ import {
   ROOM_TYPES,
 } from "@/lib/constants";
 import { isMissingLeaseTerms } from "@/lib/lease-terms-extractor";
+import {
+  getInventorySheetDisplayLabel,
+  getSafeInventorySheetUrl,
+} from "@/lib/inventory-sheet";
 import type { Apartment, ApartmentCategory } from "@/lib/types";
 import { useAuth as useAuthContext } from "@/context/auth-context";
 import { auth, db } from "@/firebase";
@@ -2176,6 +2181,45 @@ export default function ApartmentsPage() {
                                     <p>Đẩy lên đầu &amp; đặt Đang trống</p>
                                   </TooltipContent>
                                 </Tooltip>
+
+                                {isAdminOrDirector &&
+                                  !apt.landlordId &&
+                                  (() => {
+                                    const safeSheetUrl = getSafeInventorySheetUrl(
+                                      apt.inventorySheetUrl,
+                                    );
+                                    if (!safeSheetUrl) return null;
+                                    return (
+                                      <Tooltip>
+                                        <TooltipTrigger asChild>
+                                          <Button
+                                            variant="ghost"
+                                            size="icon"
+                                            asChild
+                                            className="h-7 w-7 text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800"
+                                          >
+                                            <a
+                                              href={safeSheetUrl}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              aria-label="Mở Bảng hàng"
+                                            >
+                                              <FileSpreadsheet className="h-3.5 w-3.5" />
+                                            </a>
+                                          </Button>
+                                        </TooltipTrigger>
+                                        <TooltipContent className="bg-white z-[100] border shadow-md">
+                                          <p>
+                                            Mở Bảng hàng (
+                                            {getInventorySheetDisplayLabel(
+                                              safeSheetUrl,
+                                            )}
+                                            )
+                                          </p>
+                                        </TooltipContent>
+                                      </Tooltip>
+                                    );
+                                  })()}
 
                                 <Tooltip>
                                   <TooltipTrigger asChild>

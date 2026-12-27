@@ -27,6 +27,7 @@ import {
   sanitizeDisplayAddressFromExact,
   stripSensitiveSeoText,
 } from "@/lib/seo-content-cleaner";
+import { normalizeInventorySheetUrl } from "@/lib/inventory-sheet";
 import { generateSearchKeywords } from "@/lib/utils";
 import { notifyAdmins } from "@/lib/notifications";
 import { ADMIN_PATH } from "@/lib/constants";
@@ -55,6 +56,7 @@ export type AdminApartmentWriteInput = {
   aiContent?: AiContent | null;
   address: string;
   landlordPhoneNumber: string;
+  inventorySheetUrl?: string;
   status?: ApartmentStatus;
   tags?: FeatureTag[];
   imageUrls: string[];
@@ -149,6 +151,20 @@ export async function saveAdminApartmentClient(
     if (apartmentId) {
       const aptRef = doc(db, "apartments", apartmentId);
       const existingSnap = await getDoc(aptRef);
+      const existingData = existingSnap.exists() ? existingSnap.data() : null;
+      const existingLandlordId =
+        typeof existingData?.landlordId === "string" && existingData.landlordId.trim()
+          ? existingData.landlordId.trim()
+          : "";
+      const checkedSheetUrl = normalizeInventorySheetUrl(input.inventorySheetUrl);
+      if (!checkedSheetUrl.ok) {
+        throw new Error(checkedSheetUrl.error);
+      }
+      if (existingLandlordId && checkedSheetUrl.value) {
+        throw new Error(
+          "Không thể gắn link Bảng hàng cho tin do chủ nhà tự nộp.",
+        );
+      }
       const nowTs = serverTimestamp();
       const { publicDoc, contactDoc, staffDoc } = splitApartmentWritePayload(
         {
@@ -164,6 +180,11 @@ export async function saveAdminApartmentClient(
           aiContent: input.aiContent ?? null,
           address: input.address,
           landlordPhoneNumber: input.landlordPhoneNumber,
+          ...(existingLandlordId
+            ? { landlordId: existingLandlordId }
+            : input.inventorySheetUrl !== undefined
+              ? { inventorySheetUrl: checkedSheetUrl.value }
+              : {}),
           status: input.status || "available",
           tags: input.tags || [],
           imageUrls: input.imageUrls,
@@ -187,7 +208,7 @@ export async function saveAdminApartmentClient(
         },
         {
           publicNumber: existingSnap.exists()
-            ? (existingSnap.data()?.publicNumber ?? null)
+            ? (existingData?.publicNumber ?? null)
             : null,
           updatedAt: nowTs,
         },
@@ -201,14 +222,34 @@ export async function saveAdminApartmentClient(
         sourceCode: deleteField(),
         commission: deleteField(),
         adminNotes: deleteField(),
+        inventorySheetUrl: deleteField(),
       });
-      batch.set(doc(db, "apartments", apartmentId, "private", "contact"), contactDoc, { merge: true });
+      batch.set(
+        doc(db, "apartments", apartmentId, "private", "contact"),
+        existingLandlordId
+          ? { ...contactDoc, inventorySheetUrl: deleteField() }
+          : contactDoc,
+        { merge: true },
+      );
       batch.set(doc(db, "apartments", apartmentId, "private", "staff"), staffDoc, { merge: true });
       await batch.commit();
       return { id: apartmentId };
     }
 
     const createData: AdminApartmentWriteInput = { ...input };
+    if (createData.inventorySheetUrl !== undefined) {
+      const checkedSheetUrl = normalizeInventorySheetUrl(
+        createData.inventorySheetUrl,
+      );
+      if (!checkedSheetUrl.ok) {
+        throw new Error(checkedSheetUrl.error);
+      }
+      if (checkedSheetUrl.value) {
+        createData.inventorySheetUrl = checkedSheetUrl.value;
+      } else {
+        delete createData.inventorySheetUrl;
+      }
+    }
     if (!createData.actualLandlordPhone?.trim()) {
       delete createData.actualLandlordPhone;
     } else {

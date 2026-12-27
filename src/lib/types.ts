@@ -129,6 +129,7 @@ export interface Apartment {
   listingSummary?: string;
   address: string; // For admin use
   landlordPhoneNumber: string; // Legacy field name: display contact only, never actual landlord phone.
+  inventorySheetUrl?: string; // URL bảng hàng nội bộ (chỉ admin/director/agent; lưu tại private/contact)
   commission?: number | string;
   isFavorited?: boolean;
   imageUrls: string[];
