@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { FieldValue } from "firebase-admin/firestore";
 import { z } from "zod";
 import { adminDb } from "@/firebase/admin-init";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
@@ -56,7 +57,11 @@ export async function POST(request: NextRequest) {
       updatedAt: new Date().toISOString(),
     };
 
-    await aptRef.update({ geo });
+    const contactRef = adminDb.doc(`apartments/${apartmentId}/private/contact`);
+    const batch = adminDb.batch();
+    batch.set(contactRef, { geo }, { merge: true });
+    batch.update(aptRef, { geo: FieldValue.delete() });
+    await batch.commit();
 
     patchBaseSnapshotRecordInPlace(apartmentId, { aptPatch: { geo } });
     patchApartmentRuntimeOverlay(apartmentId, { aptPatch: { geo } });

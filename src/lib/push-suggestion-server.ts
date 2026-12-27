@@ -1,5 +1,6 @@
 import { adminDb } from "@/firebase/admin-init";
 import { toApartment } from "@/lib/apartment-doc-mapper";
+import { extractApartmentGeo } from "@/lib/apartment-pii";
 import { getWarmBaseSnapshotRecordsWithOverlay } from "@/lib/apartment-snapshot";
 import { getSafeInventorySheetUrl } from "@/lib/inventory-sheet";
 import type { DraftInboxItem } from "@/lib/draft-inbox";
@@ -191,6 +192,8 @@ export async function loadPushLiveComparisonMap(
         ? ((staffSnap.data() || {}) as Record<string, unknown>)
         : {};
 
+      const effectiveGeo =
+        extractApartmentGeo(contact.geo) ?? extractApartmentGeo(apt.geo);
       const snap: LiveApartmentComparisonSnapshot = {
         id,
         exists: true,
@@ -249,7 +252,7 @@ export async function loadPushLiveComparisonMap(
         minimumLease: apt.minimumLease,
         aiContent: apt.aiContent ?? null,
         hasLegacyRootSeo: hasLegacyRootSeoFields(rawData),
-        hasManualGeo: apt.geo?.source === "manual",
+        hasManualGeo: effectiveGeo?.source === "manual",
       };
       cacheMap.set(id, { fetchedAt: now, snapshot: snap });
       out.set(id, snap);

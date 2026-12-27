@@ -18,6 +18,7 @@ export const ROOT_PII_FORBIDDEN_FIELDS = [
   "commission",
   "adminNotes",
   "inventorySheetUrl",
+  "geo",
 ] as const;
 
 export const SHORT_TERM_ROOT_PII_FORBIDDEN_FIELDS = [
@@ -78,6 +79,22 @@ function asTrimmedString(value: unknown): string {
 
 function asString(value: unknown): string {
   return typeof value === "string" ? value : "";
+}
+
+export function extractApartmentGeo(value: unknown): Apartment["geo"] | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  const raw = value as Record<string, unknown>;
+  if (
+    typeof raw.lat !== "number" ||
+    !Number.isFinite(raw.lat) ||
+    typeof raw.lng !== "number" ||
+    !Number.isFinite(raw.lng)
+  ) {
+    return undefined;
+  }
+  return value as Apartment["geo"];
 }
 
 /**
@@ -363,6 +380,10 @@ export function splitApartmentWritePayload(
   if (hasLandlordOwner) {
     contactDocRaw.landlordId = (input.landlordId as string).trim();
   }
+  const normalizedGeo = extractApartmentGeo(input.geo);
+  if (normalizedGeo !== undefined) {
+    contactDocRaw.geo = normalizedGeo;
+  }
   if (effectiveUpdatedAt !== undefined) {
     contactDocRaw.updatedAt = effectiveUpdatedAt;
   }
@@ -464,6 +485,9 @@ export function mergeApartmentPrivateDocs<T extends Partial<Apartment>>(
       ? staffData.rawTitle.trim()
       : publicApt.title ?? "";
 
+  const geo =
+    extractApartmentGeo(contactData?.geo) ?? extractApartmentGeo(publicApt.geo);
+
   const merged: Record<string, unknown> = {
     ...publicApt,
     title,
@@ -480,6 +504,11 @@ export function mergeApartmentPrivateDocs<T extends Partial<Apartment>>(
     merged.inventorySheetUrl = inventorySheetUrl;
   } else if ("inventorySheetUrl" in merged) {
     delete merged.inventorySheetUrl;
+  }
+  if (geo !== undefined) {
+    merged.geo = geo;
+  } else if ("geo" in merged) {
+    delete merged.geo;
   }
 
   return merged as T;

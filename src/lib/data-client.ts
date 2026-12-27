@@ -107,8 +107,12 @@ async function hydrateSingleApartmentWithPrivate(
       : Promise.resolve(null),
   ]);
 
-  const rawContactData = contactSnap?.exists
-    ? (contactSnap.data() as Record<string, unknown>)
+  const hasContactDoc =
+    typeof contactSnap?.exists === "function"
+      ? contactSnap.exists()
+      : Boolean(contactSnap?.exists);
+  const rawContactData = hasContactDoc
+    ? (contactSnap?.data() as Record<string, unknown>)
     : null;
   const contactData =
     rawContactData && !isAdmin
@@ -118,11 +122,16 @@ async function hydrateSingleApartmentWithPrivate(
         })()
       : rawContactData;
 
+  const hasStaffDoc =
+    typeof staffSnap?.exists === "function"
+      ? staffSnap.exists()
+      : Boolean(staffSnap?.exists);
+
   return mergeApartmentPrivateDocs(
     apt,
     contactData,
-    staffSnap?.exists
-      ? (staffSnap.data() as Record<string, unknown>)
+    hasStaffDoc
+      ? (staffSnap?.data() as Record<string, unknown>)
       : null,
   );
 }
