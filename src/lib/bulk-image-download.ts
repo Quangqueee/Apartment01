@@ -87,10 +87,22 @@ export interface PrepareImagesProgress {
   percent: number;
 }
 
+export type BatchSplitReason =
+  | "size_limit"
+  | "browser_rejected"
+  | "android_share_limit"
+  | null;
+
+export interface PlatformPartitionResult {
+  batches: PreparedImageBatch[];
+  splitReason: BatchSplitReason;
+}
+
 export interface PrepareImagesResult {
   files: PreparedImageFile[];
   failed: FailedImageItem[];
   batches: PreparedImageBatch[];
+  splitReason?: BatchSplitReason;
   aborted: boolean;
   allCorsBlocked: boolean;
   hasCorsError: boolean;
@@ -117,7 +129,12 @@ export interface ZipDeliveryResult {
 }
 
 export const DEFAULT_MAX_FILES_PER_SHARE_BATCH = 10;
-export const DEFAULT_MAX_BYTES_PER_SHARE_BATCH = 25 * 1024 * 1024; // 25 MiB safe ceiling for iOS/Android share sheets
+export const DEFAULT_MAX_BYTES_PER_SHARE_BATCH = 25 * 1024 * 1024; // 25 MiB legacy/default ceiling
+export const IOS_SINGLE_BATCH_MAX_BYTES = 120 * 1024 * 1024; // 120 MiB safety ceiling for single-tap iOS save
+export const IOS_FALLBACK_MAX_FILES_PER_BATCH = 10;
+export const IOS_FALLBACK_MAX_BYTES_PER_BATCH = 35 * 1024 * 1024; // 35 MiB fallback batch ceiling on iOS
+export const ANDROID_SHARE_MAX_FILES_PER_BATCH = 10;
+export const ANDROID_SHARE_MAX_BYTES_PER_BATCH = 50 * 1024 * 1024; // Android Web Share API limit: 10 files / 50 MiB
 export const DEFAULT_MOBILE_CONCURRENCY = 2;
 export const DEFAULT_DESKTOP_CONCURRENCY = 3;
 export const DEFAULT_ANDROID_DIRECT_SAVE_DELAY_MS = 400;
@@ -358,6 +375,114 @@ export function partitionPreparedImages(
       endOrder,
     };
   });
+}
+
+/**
+ * Partition prepared images according to the active platform's actual capabilities:
+ * - iOS (Safari, Chrome iOS, Standalone PWA): keep ALL selected photos in ONE single batch
+ *   so CTVs tap once to save everything. Only fall back to smaller batches if total bytes
+ *   exceed the high device safety ceiling (`IOS_SINGLE_BATCH_MAX_BYTES`) or `navigator.canShare`
+ *   explicitly rejects the full bundle.
+ * - Android (secondary "Send to Zalo / other apps" share flow): respect Android Web Share API
+ *   limits (10 files / 50 MiB per share call).
+ * - Desktop / WebView: keep all files together in one batch.
+ */
+export function partitionPreparedImagesForPlatform(
+  files: PreparedImageFile[],
+  platform: DownloadPlatform,
+  options?: {
+    maxIosSingleBatchBytes?: number;
+    fallbackMaxFilesPerBatch?: number;
+    fallbackMaxBytesPerBatch?: number;
+    canShareImpl?: (data: ShareData) => boolean;
+    checkCanShare?: boolean;
+  },
+): PlatformPartitionResult {
+  if (!files || files.length === 0) {
+    return { batches: [], splitReason: null };
+  }
+
+  const totalBytes = files.reduce(
+    (sum, item) => sum + Math.max(0, item.sizeBytes || item.file.size || 0),
+    0,
+  );
+
+  const singleBatch: PreparedImageBatch[] = [
+    {
+      batchIndex: 0,
+      totalBatches: 1,
+      files,
+      totalBytes,
+      startOrder: 1,
+      endOrder: files.length,
+    },
+  ];
+
+  if (platform === "ios") {
+    const maxIosBytes = Math.max(
+      1024 * 1024,
+      options?.maxIosSingleBatchBytes ?? IOS_SINGLE_BATCH_MAX_BYTES,
+    );
+    const fallbackMaxFiles = Math.max(
+      1,
+      options?.fallbackMaxFilesPerBatch ?? IOS_FALLBACK_MAX_FILES_PER_BATCH,
+    );
+    const fallbackMaxBytes = Math.max(
+      1024 * 1024,
+      options?.fallbackMaxBytesPerBatch ?? IOS_FALLBACK_MAX_BYTES_PER_BATCH,
+    );
+
+    if (files.length > 1 && totalBytes > maxIosBytes) {
+      return {
+        batches: partitionPreparedImages(files, {
+          maxFilesPerBatch: fallbackMaxFiles,
+          maxBytesPerBatch: fallbackMaxBytes,
+        }),
+        splitReason: "size_limit",
+      };
+    }
+
+    if (files.length > 1 && options?.checkCanShare !== false) {
+      const canShareFn =
+        options?.canShareImpl ??
+        (typeof navigator !== "undefined" && typeof navigator.canShare === "function"
+          ? (data: ShareData) => navigator.canShare(data)
+          : null);
+
+      if (canShareFn) {
+        let supported = true;
+        try {
+          supported = Boolean(canShareFn({ files: files.map((item) => item.file) }));
+        } catch {
+          supported = false;
+        }
+        if (!supported) {
+          return {
+            batches: partitionPreparedImages(files, {
+              maxFilesPerBatch: fallbackMaxFiles,
+              maxBytesPerBatch: fallbackMaxBytes,
+            }),
+            splitReason: "browser_rejected",
+          };
+        }
+      }
+    }
+
+    return { batches: singleBatch, splitReason: null };
+  }
+
+  if (platform === "android") {
+    const batches = partitionPreparedImages(files, {
+      maxFilesPerBatch: ANDROID_SHARE_MAX_FILES_PER_BATCH,
+      maxBytesPerBatch: ANDROID_SHARE_MAX_BYTES_PER_BATCH,
+    });
+    return {
+      batches,
+      splitReason: batches.length > 1 ? "android_share_limit" : null,
+    };
+  }
+
+  return { batches: singleBatch, splitReason: null };
 }
 
 /**
@@ -807,9 +932,11 @@ export interface PrepareImagesOptions {
   urls: string[];
   selectedIndices?: number[];
   apartmentCode?: string | null;
+  platform?: DownloadPlatform;
   concurrency?: number;
   maxFilesPerBatch?: number;
   maxBytesPerBatch?: number;
+  canShareImpl?: (data: ShareData) => boolean;
   signal?: AbortSignal;
   onProgress?: (progress: PrepareImagesProgress) => void;
   deps?: DirectFetchDeps & JpegConverterDeps;
@@ -957,15 +1084,28 @@ export async function prepareApartmentImages(
     failedList.length > 0 &&
     failedList.every((item) => item.reason === "cors_blocked");
 
-  const batches = partitionPreparedImages(files, {
-    maxFilesPerBatch: options.maxFilesPerBatch,
-    maxBytesPerBatch: options.maxBytesPerBatch,
-  });
+  const hasExplicitBatchOverride =
+    options.maxFilesPerBatch !== undefined ||
+    options.maxBytesPerBatch !== undefined;
+
+  const partitioned =
+    options.platform && !hasExplicitBatchOverride
+      ? partitionPreparedImagesForPlatform(files, options.platform, {
+          canShareImpl: options.canShareImpl,
+        })
+      : {
+          batches: partitionPreparedImages(files, {
+            maxFilesPerBatch: options.maxFilesPerBatch,
+            maxBytesPerBatch: options.maxBytesPerBatch,
+          }),
+          splitReason: null as BatchSplitReason,
+        };
 
   return {
     files,
     failed: failedList,
-    batches,
+    batches: partitioned.batches,
+    splitReason: partitioned.splitReason,
     aborted,
     allCorsBlocked,
     hasCorsError,

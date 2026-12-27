@@ -11,6 +11,9 @@ const bulkMod = loadTs("src/lib/bulk-image-download.ts");
 const rbacMod = loadTs("src/lib/rbac.ts");
 
 const {
+  ANDROID_SHARE_MAX_BYTES_PER_BATCH,
+  ANDROID_SHARE_MAX_FILES_PER_BATCH,
+  IOS_SINGLE_BATCH_MAX_BYTES,
   buildApartmentImageFilename,
   buildPreparedImagesZipFile,
   buildSelectionRanges,
@@ -21,6 +24,7 @@ const {
   hasJpegMagicBytes,
   isDirectFetchableImageUrl,
   partitionPreparedImages,
+  partitionPreparedImagesForPlatform,
   prepareApartmentImages,
   sanitizeDownloadPrefix,
   savePreparedImagesIndividually,
@@ -729,3 +733,144 @@ test("8. Architecture, RBAC, lazy-loading, Lightbox non-nesting, PWA safe-area &
   assert.equal(fs.existsSync(path.resolve("public/manifest.json")), true);
   assert.equal(fs.existsSync(path.resolve("src/app/manifest.ts")), true);
 });
+
+test("9. Single-tap iOS save (>10 photos) with safety fallback & Android direct vs share limits", async () => {
+  const makePreparedList = (count, bytesPerFile) =>
+    Array.from({ length: count }, (_, i) => ({
+      index: i,
+      url: `https://firebasestorage.googleapis.com/v0/b/demo/o/apt-${i}.jpg?alt=media`,
+      fileName: `HR-001025-${String(i + 1).padStart(2, "0")}.jpg`,
+      file: new File([new Uint8Array(64)], `HR-001025-${String(i + 1).padStart(2, "0")}.jpg`, {
+        type: "image/jpeg",
+      }),
+      sizeBytes: bytesPerFile,
+      convertedToJpeg: false,
+      retriedWithoutCache: false,
+    }));
+
+  // 1) iOS (Safari, Chrome iOS, Standalone PWA): 25 photos (1.5 MiB each = 37.5 MiB) -> 1 single batch!
+  const ios25 = makePreparedList(25, Math.round(1.5 * 1024 * 1024));
+  const iosSingle = partitionPreparedImagesForPlatform(ios25, "ios", {
+    canShareImpl: ({ files }) => Array.isArray(files) && files.length === 25,
+  });
+  assert.equal(iosSingle.batches.length, 1);
+  assert.equal(iosSingle.batches[0].files.length, 25);
+  assert.equal(iosSingle.batches[0].startOrder, 1);
+  assert.equal(iosSingle.batches[0].endOrder, 25);
+  assert.equal(iosSingle.splitReason, null);
+
+  // Full 16-photo end-to-end prepareApartmentImages on iOS -> 1 batch, bounded concurrency, 0 proxy requests
+  const urls16 = Array.from(
+    { length: 16 },
+    (_, i) => `https://firebasestorage.googleapis.com/v0/b/demo/o/photo-${i}.jpg?alt=media`,
+  );
+  const fetchedUrls = [];
+  const iosPrep16 = await prepareApartmentImages({
+    urls: urls16,
+    apartmentCode: "HR-000999",
+    platform: "ios",
+    concurrency: 2,
+    canShareImpl: () => true,
+    deps: {
+      fetchImpl: async (url) => {
+        fetchedUrls.push(String(url));
+        return makeMockResponse({ bytes: makeJpegBytes(128) });
+      },
+    },
+  });
+  assert.equal(iosPrep16.files.length, 16);
+  assert.equal(iosPrep16.batches.length, 1);
+  assert.equal(iosPrep16.batches[0].files.length, 16);
+  assert.equal(iosPrep16.splitReason, null);
+  assert.equal(
+    fetchedUrls.some((u) => u.includes("/api/download-image")),
+    false,
+    "Must never route bulk downloads through /api/download-image",
+  );
+
+  // Sharing all 16 files on iOS invokes navigator.share ONCE with all 16 files
+  let sharedCount = 0;
+  let shareCalls = 0;
+  const shareAllRes = await sharePreparedImageFiles(
+    iosPrep16.batches[0].files.map((item) => item.file),
+    {
+      canShareImpl: () => true,
+      shareImpl: async (data) => {
+        shareCalls += 1;
+        sharedCount = data.files?.length ?? 0;
+      },
+    },
+  );
+  assert.equal(shareAllRes, "shared");
+  assert.equal(shareCalls, 1);
+  assert.equal(sharedCount, 16);
+
+  // 2) iOS safety fallback: triggers ONLY when browser explicitly rejects full bundle
+  const ios20 = makePreparedList(20, 2 * 1024 * 1024);
+  const iosRejected = partitionPreparedImagesForPlatform(ios20, "ios", {
+    canShareImpl: ({ files }) => Array.isArray(files) && files.length <= 10,
+  });
+  assert.equal(iosRejected.splitReason, "browser_rejected");
+  assert.equal(iosRejected.batches.length, 2);
+  assert.deepEqual(
+    iosRejected.batches.map((b) => b.files.length),
+    [10, 10],
+  );
+
+  // 3) iOS extreme size fallback: triggers ONLY when exceeding IOS_SINGLE_BATCH_MAX_BYTES (120 MiB)
+  const iosHuge = makePreparedList(15, 10 * 1024 * 1024); // 150 MiB > 120 MiB
+  assert.ok(15 * 10 * 1024 * 1024 > IOS_SINGLE_BATCH_MAX_BYTES);
+  const iosSizeSplit = partitionPreparedImagesForPlatform(iosHuge, "ios", {
+    canShareImpl: () => true,
+  });
+  assert.equal(iosSizeSplit.splitReason, "size_limit");
+  assert.ok(iosSizeSplit.batches.length > 1);
+
+  // 4) Android primary direct save saves ALL 18 photos in 1 flow
+  const android18 = makePreparedList(18, 1 * 1024 * 1024);
+  const savedNames = [];
+  const directRes = await savePreparedImagesIndividually(android18, {
+    delayMs: 0,
+    triggerDownloadImpl: (_blob, name) => {
+      savedNames.push(name);
+      return true;
+    },
+  });
+  assert.equal(directRes.savedCount, 18);
+  assert.equal(directRes.failedCount, 0);
+  assert.equal(savedNames.length, 18);
+
+  // 5) Android secondary share respects 10-file / 50 MiB browser limit
+  assert.equal(ANDROID_SHARE_MAX_FILES_PER_BATCH, 10);
+  assert.equal(ANDROID_SHARE_MAX_BYTES_PER_BATCH, 50 * 1024 * 1024);
+
+  const androidShareByCount = partitionPreparedImagesForPlatform(android18, "android");
+  assert.equal(androidShareByCount.splitReason, "android_share_limit");
+  assert.equal(androidShareByCount.batches.length, 2);
+  assert.deepEqual(
+    androidShareByCount.batches.map((b) => b.files.length),
+    [10, 8],
+  );
+
+  const androidHeavy8 = makePreparedList(8, 15 * 1024 * 1024); // 120 MiB > 50 MiB ceiling
+  const androidShareByBytes = partitionPreparedImagesForPlatform(androidHeavy8, "android");
+  assert.equal(androidShareByBytes.splitReason, "android_share_limit");
+  assert.equal(androidShareByBytes.batches.length, 3);
+  assert.deepEqual(
+    androidShareByBytes.batches.map((b) => b.files.length),
+    [3, 3, 2],
+  );
+
+  // 6) Dialog UI: removes unnecessary 10-photo quick-batch chips, passes platform, includes runtime iOS fallback
+  const dialogSrc = fs.readFileSync(
+    path.resolve("src/components/bulk-image-download-dialog.tsx"),
+    "utf8",
+  );
+  assert.equal(dialogSrc.includes("Quick batch:"), false);
+  assert.equal(dialogSrc.includes("Chọn nhanh:"), false);
+  assert.equal(dialogSrc.includes("buildSelectionRanges"), false);
+  assert.ok(dialogSrc.includes("platform: env.platform"));
+  assert.ok(dialogSrc.includes("IOS_FALLBACK_MAX_FILES_PER_BATCH"));
+  assert.ok(dialogSrc.includes('splitReason: "browser_rejected"'));
+});
+

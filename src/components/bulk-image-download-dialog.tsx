@@ -29,13 +29,14 @@ import { useLocaleCurrency } from "@/context/locale-currency-context";
 import { copyToClipboard, getPageShareUrl } from "@/lib/web-share";
 import {
   DEFAULT_DESKTOP_CONCURRENCY,
-  DEFAULT_MAX_FILES_PER_SHARE_BATCH,
   DEFAULT_MOBILE_CONCURRENCY,
+  IOS_FALLBACK_MAX_BYTES_PER_BATCH,
+  IOS_FALLBACK_MAX_FILES_PER_BATCH,
   buildPreparedImagesZipFile,
-  buildSelectionRanges,
   deliverZipFileSafely,
   detectDownloadEnvironment,
   formatFileSizeShort,
+  partitionPreparedImages,
   prepareApartmentImages,
   sanitizeDownloadPrefix,
   savePreparedImagesIndividually,
@@ -96,10 +97,6 @@ export default function BulkImageDownloadDialog({
   const listingPrefix = useMemo(
     () => sanitizeDownloadPrefix(apartmentCode),
     [apartmentCode],
-  );
-  const selectionRanges = useMemo(
-    () => buildSelectionRanges(safeImages.length, DEFAULT_MAX_FILES_PER_SHARE_BATCH),
-    [safeImages.length],
   );
 
   const [env, setEnv] = useState<DownloadEnvironment>(() =>
@@ -193,10 +190,6 @@ export default function BulkImageDownloadDialog({
 
   const clearSelection = () => {
     setSelectedSet(new Set());
-  };
-
-  const selectRange = (indices: number[]) => {
-    setSelectedSet(new Set(indices));
   };
 
   const handleCopyPageLink = async () => {
@@ -383,6 +376,7 @@ export default function BulkImageDownloadDialog({
       urls: safeImages,
       selectedIndices,
       apartmentCode: listingPrefix,
+      platform: env.platform,
       concurrency,
       signal: controller.signal,
       onProgress: (nextProgress) => {
@@ -556,6 +550,36 @@ export default function BulkImageDownloadDialog({
               : "Đã đóng bảng gửi ảnh. Bộ ảnh vẫn sẵn sàng — bạn có thể bấm lại ngay.",
         });
       } else {
+        if (
+          isIosFlow &&
+          prepared &&
+          prepared.batches.length === 1 &&
+          batch.files.length > 1
+        ) {
+          const fallbackBatches = partitionPreparedImages(prepared.files, {
+            maxFilesPerBatch: IOS_FALLBACK_MAX_FILES_PER_BATCH,
+            maxBytesPerBatch: IOS_FALLBACK_MAX_BYTES_PER_BATCH,
+          });
+          if (fallbackBatches.length > 1) {
+            setPrepared((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    batches: fallbackBatches,
+                    splitReason: "browser_rejected",
+                  }
+                : prev,
+            );
+            setCompletedBatches(new Set());
+            setStatusNotice({
+              tone: "warning",
+              text: isEn
+                ? `Your browser couldn't save all photos at once, so they've been split into ${fallbackBatches.length} smaller batches below.`
+                : `Trình duyệt không hỗ trợ lưu trọn bộ cùng lúc nên đã tự động chia thành ${fallbackBatches.length} đợt gọn hơn bên dưới.`,
+            });
+            return;
+          }
+        }
         setStatusNotice({
           tone: "warning",
           text: isEn
@@ -793,37 +817,6 @@ export default function BulkImageDownloadDialog({
                 </span>
               </div>
 
-              {/* Quick range chips when listing has > 10 photos */}
-              {selectionRanges.length > 1 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] font-medium text-stone-500 mr-0.5">
-                    {isEn ? "Quick batch:" : "Chọn nhanh:"}
-                  </span>
-                  {selectionRanges.map((range) => {
-                    const isExactRange =
-                      selectedSet.size === range.indices.length &&
-                      range.indices.every((i) => selectedSet.has(i));
-                    return (
-                      <button
-                        key={`${range.start}-${range.end}`}
-                        type="button"
-                        onClick={() => selectRange(range.indices)}
-                        className={cn(
-                          "rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors",
-                          isExactRange
-                            ? "border-[#2D4A3E] bg-[#2D4A3E] text-white"
-                            : "border-stone-200 bg-stone-50 text-stone-700 hover:border-[#cda533]",
-                        )}
-                      >
-                        {isEn
-                          ? `Photos ${range.start}–${range.end}`
-                          : `Ảnh ${range.start}–${range.end}`}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
               {/* Thumbnail Grid */}
               <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
                 {safeImages.map((url, idx) => {
@@ -874,8 +867,8 @@ export default function BulkImageDownloadDialog({
               {env.platform === "ios" && (
                 <p className="text-[11px] leading-relaxed text-stone-500">
                   {isEn
-                    ? 'Photos are prepared as JPG on your device. Once ready, tap Save and choose "Save Images" to add them to Photos.'
-                    : 'Ảnh được chuẩn hóa sang JPG ngay trên máy. Sau khi chuẩn bị xong, chạm lưu rồi chọn "Lưu hình ảnh" vào Thư viện.'}
+                    ? 'Photos are prepared as JPG on your device. Once ready, tap once and choose "Save Images" to save them all to Photos.'
+                    : 'Ảnh được chuẩn hóa sang JPG ngay trên máy. Chuẩn bị xong chỉ cần bấm một lần rồi chọn "Lưu hình ảnh" vào Thư viện.'}
                 </p>
               )}
 
@@ -1002,14 +995,22 @@ export default function BulkImageDownloadDialog({
                 </div>
               )}
 
-              {/* Step 2 Native Save / Share Buttons (iOS Save & Android Quick Send) */}
+              {/* Step 2 Native Save / Share Buttons (iOS Single-Tap Save & Android Quick Send) */}
               {activeIntent === "share" && prepared.batches.length > 0 && (
                 <div className="space-y-2.5">
                   {prepared.batches.length > 1 && (
                     <p className="text-xs text-stone-600 leading-relaxed">
-                      {isEn
-                        ? `Split into ${prepared.batches.length} batches for smooth saving on your phone:`
-                        : `Tự động chia thành ${prepared.batches.length} đợt để lưu ổn định trên điện thoại:`}
+                      {env.platform === "ios"
+                        ? prepared.splitReason === "size_limit"
+                          ? isEn
+                            ? `This photo set is very large, so it was split into ${prepared.batches.length} batches for reliable saving:`
+                            : `Bộ ảnh có dung lượng rất lớn nên đã tự động chia thành ${prepared.batches.length} đợt để lưu ổn định:`
+                          : isEn
+                            ? `Your browser works best with smaller batches — tap each of the ${prepared.batches.length} batches below:`
+                            : `Trình duyệt chỉ hỗ trợ lưu theo từng đợt gọn — chạm lần lượt ${prepared.batches.length} đợt bên dưới:`
+                        : isEn
+                          ? `Split into ${prepared.batches.length} batches to match your browser's sharing limit:`
+                          : `Do giới hạn gửi cùng lúc của trình duyệt, ảnh được chia thành ${prepared.batches.length} đợt:`}
                     </p>
                   )}
 
@@ -1064,8 +1065,8 @@ export default function BulkImageDownloadDialog({
                   {env.platform === "ios" && (
                     <p className="text-[11px] text-center text-stone-500">
                       {isEn
-                        ? 'Choose "Save Images" to save to Photos, or send to another app if needed.'
-                        : 'Chọn "Lưu hình ảnh" để lưu vào Thư viện, hoặc gửi qua ứng dụng khác nếu muốn.'}
+                        ? 'Choose "Save Images" to save them all to Photos, or send to another app if needed.'
+                        : 'Chọn "Lưu hình ảnh" để lưu toàn bộ vào Thư viện, hoặc gửi qua ứng dụng khác nếu muốn.'}
                     </p>
                   )}
                 </div>
