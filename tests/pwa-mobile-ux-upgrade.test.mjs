@@ -307,3 +307,122 @@ test("Bulk image download dialog: streamlined iOS save wording & Android primary
   assert.equal(dialogSrc.includes("/api/download-image"), false);
   assert.ok(dialogSrc.includes("pwa-safe-footer"));
 });
+
+test("ImageLightbox & ApartmentImageGallery: instant open windowing, index sync on close, smooth GPU zoom & PWA guard harmony", () => {
+  const noopComponent = () => null;
+  const lightboxMod = loadTs("src/components/image-lightbox.tsx", {
+    "next/dynamic": { __esModule: true, default: () => noopComponent },
+    "@/components/ui/dialog": {
+      Dialog: noopComponent,
+      DialogContent: noopComponent,
+      DialogTitle: noopComponent,
+    },
+    "@/components/ui/carousel": {
+      Carousel: noopComponent,
+      CarouselContent: noopComponent,
+      CarouselItem: noopComponent,
+      CarouselNext: noopComponent,
+      CarouselPrevious: noopComponent,
+    },
+    "./ui/button": { Button: noopComponent },
+    "@/context/auth-context": { useAuth: () => ({ userData: null }) },
+    "@/components/pwa-zoom-guard": { requestPwaViewportReset: () => {} },
+  });
+
+  const galleryMod = loadTs("src/components/apartment-image-gallery.tsx", {
+    "next/image": { __esModule: true, default: noopComponent },
+    "next/dynamic": { __esModule: true, default: () => noopComponent },
+    "@/context/locale-currency-context": {
+      useLocaleCurrency: () => ({ locale: "vi", currency: "VND" }),
+    },
+  });
+
+  const {
+    clampSlideIndex,
+    shouldRenderLightboxSlideImage,
+    clampZoomTranslate,
+    computeFocalZoomTranslate,
+  } = lightboxMod;
+  const { clampGalleryIndex, computeDesktopPreviewIndices } = galleryMod;
+
+  // 1) Windowed slide rendering: 20-photo listing opened at index 0 renders ONLY ±1 neighbor (saves bandwidth & open time)
+  const visited0 = new Set([0]);
+  const mobileRenderedAt0 = Array.from({ length: 20 }, (_, i) => i).filter((i) =>
+    shouldRenderLightboxSlideImage(i, 0, visited0, 20, false),
+  );
+  assert.deepEqual(mobileRenderedAt0, [0, 1]);
+
+  const desktopLoopRenderedAt0 = Array.from({ length: 20 }, (_, i) => i).filter(
+    (i) => shouldRenderLightboxSlideImage(i, 0, visited0, 20, true),
+  );
+  assert.deepEqual(desktopLoopRenderedAt0, [0, 1, 19]);
+
+  // After swiping to slide 7, only neighbors (6, 7, 8) + previously visited (0) render
+  const visited0And7 = new Set([0, 7]);
+  const mobileRenderedAt7 = Array.from({ length: 20 }, (_, i) => i).filter((i) =>
+    shouldRenderLightboxSlideImage(i, 7, visited0And7, 20, false),
+  );
+  assert.deepEqual(mobileRenderedAt7, [0, 6, 7, 8]);
+
+  // 2) Index clamping & Desktop preview sync when exiting Lightbox
+  assert.equal(clampSlideIndex(-3, 16), 0);
+  assert.equal(clampSlideIndex(99, 16), 15);
+  assert.equal(clampGalleryIndex(9, 16), 9);
+
+  // Within first 5 photos -> preserve stable [0..4] desktop collage order
+  assert.deepEqual(computeDesktopPreviewIndices(16, 2), [0, 1, 2, 3, 4]);
+  // Beyond first 5 photos (e.g. photo #10, index 9) -> promote synced photo to main 2x2 hero slot with 0 duplicates
+  assert.deepEqual(computeDesktopPreviewIndices(16, 9), [9, 0, 1, 2, 3]);
+
+  // 3) Smooth GPU zoom math: focal-point anchor & edge clamping
+  const bounds = {
+    centerX: 200,
+    centerY: 400,
+    stageWidth: 400,
+    stageHeight: 800,
+    imageWidth: 400,
+    imageHeight: 300,
+  };
+  assert.deepEqual(clampZoomTranslate(1, { x: 80, y: 80 }, bounds), { x: 0, y: 0 });
+  const clampedAt2x = clampZoomTranslate(2, { x: 500, y: 500 }, bounds);
+  assert.deepEqual(clampedAt2x, { x: 200, y: 0 }); // imageWidth*2=800 -> maxX=200; imageHeight*2=600 < stageHeight=800 -> maxY=0
+
+  const focal = computeFocalZoomTranslate(
+    2.5,
+    1,
+    { x: 0, y: 0 },
+    { x: 300, y: 400 },
+    { x: 300, y: 400 },
+    bounds,
+  );
+  // Tapping 100px right of center at 1x -> zooming to 2.5x shifts image left by 150px so tapped pixel stays under finger
+  assert.equal(Math.round(focal.x), -150);
+  assert.equal(Math.round(focal.y), 0);
+
+  // 4) Source invariants: JS chunk preload, sync wiring, no setScale per move, no focus yank, no Footer unmount jank
+  const lightboxSrc = readFile("src/components/image-lightbox.tsx");
+  const gallerySrc = readFile("src/components/apartment-image-gallery.tsx");
+  const pdpClientSrc = readFile("src/components/apartment-details-page-client.tsx");
+  const shortTermClientSrc = readFile("src/components/short-term-detail-client.tsx");
+
+  assert.ok(gallerySrc.includes("preloadImageLightboxChunk"));
+  assert.ok(gallerySrc.includes("onIndexChange={syncGalleryToIndex}"));
+  assert.ok(gallerySrc.includes("alignMobileScrollerToIndex"));
+  assert.ok(lightboxSrc.includes("onCloseAutoFocus={(event) => event.preventDefault()}"));
+  assert.ok(lightboxSrc.includes("detectIsMobileViewport"));
+  assert.ok(lightboxSrc.includes("requestAnimationFrame"));
+  assert.ok(lightboxSrc.includes('stage.addEventListener("touchstart", onTouchStart, { passive: false })'));
+  assert.ok(lightboxSrc.includes('stage.addEventListener("touchmove", onTouchMove, { passive: false })'));
+  assert.equal(lightboxSrc.includes("backdrop-blur-md"), false);
+  assert.equal(lightboxSrc.includes("setScale("), false, "Active zoom/pan must not call React setState per frame");
+  assert.equal(lightboxSrc.includes("setTranslate("), false, "Active zoom/pan must not call React setState per frame");
+  assert.ok(lightboxSrc.includes('data-pwa-allow-zoom="true"'));
+  assert.ok(lightboxSrc.includes('WebkitTouchCallout: "default"'));
+  assert.ok(lightboxSrc.includes("requestPwaViewportReset()"));
+
+  // Both long-term & short-term PDP use ApartmentImageGallery and keep Footer mounted cleanly
+  assert.ok(pdpClientSrc.includes("<ApartmentImageGallery"));
+  assert.ok(shortTermClientSrc.includes("<ApartmentImageGallery"));
+  assert.equal(pdpClientSrc.includes("{!isGalleryLightboxOpen && <Footer />}"), false);
+});
+

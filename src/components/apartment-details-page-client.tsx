@@ -1197,7 +1197,7 @@ export default function ApartmentDetailsPageClient({
           />
         )}
       </main>
-      {!isGalleryLightboxOpen && <Footer />}
+      <Footer />
     </>
   );
 }
