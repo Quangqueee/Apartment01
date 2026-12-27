@@ -499,3 +499,301 @@ test('internal routes have noindex/nofollow metadata, excluded from sitemap.ts, 
     else process.env.NEXT_PUBLIC_ADMIN_SECRET_PATH = prevSecretAdmin;
   }
 });
+
+test('api/download-image streams incrementally, handles empty body, enforces 15MB mid-stream cutoff, and cleans up on cancel/abort', async () => {
+  const { GET } = load('src/app/api/download-image/route.ts', {
+    'next/server': { NextResponse: MockNextResponse },
+  });
+
+  const originalFetch = globalThis.fetch;
+  try {
+    // 1. Multi-chunk valid image streams incrementally without pre-buffering all chunks
+    let pulledCount = 0;
+    let upstreamSignal = null;
+    globalThis.fetch = async (_url, init) => {
+      upstreamSignal = init?.signal ?? null;
+      const chunks = [
+        new Uint8Array([0xff, 0xd8, 0xff]),
+        new Uint8Array([0xe0, 0x00, 0x10]),
+        new Uint8Array([0x4a, 0x46, 0x49, 0x46]),
+      ];
+      const stream = new ReadableStream({
+        pull(controller) {
+          if (pulledCount < chunks.length) {
+            controller.enqueue(chunks[pulledCount]);
+            pulledCount += 1;
+          } else {
+            controller.close();
+          }
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      });
+    };
+
+    const okRes = await GET(
+      new Request(
+        'https://app.test/api/download-image?url=' +
+          encodeURIComponent('https://firebasestorage.googleapis.com/v0/b/demo/o/stream.jpg') +
+          '&filename=stream.jpg',
+      ),
+    );
+    assert.equal(okRes.status, 200);
+    assert.equal(okRes.headers.get('cache-control'), 'public, max-age=86400, s-maxage=86400');
+    assert.equal(okRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(okRes.headers.get('content-disposition'), 'attachment; filename="stream.jpg"');
+    // Only the first chunk (plus at most 1 pre-pulled by ReadableStream HWM) was touched before body consumption
+    assert.ok(pulledCount < 3, `Expected incremental streaming, but pulled ${pulledCount} chunks upfront`);
+    const streamedBytes = new Uint8Array(await okRes.arrayBuffer());
+    assert.deepEqual(Array.from(streamedBytes), [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+    assert.equal(upstreamSignal?.aborted, false);
+
+    // 2. Empty 0-byte body (first.done === true) succeeds safely without runtime error
+    globalThis.fetch = async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.close();
+          },
+        }),
+        {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        },
+      );
+    const emptyRes = await GET(
+      new Request(
+        'https://app.test/api/download-image?url=' +
+          encodeURIComponent('https://firebasestorage.googleapis.com/v0/b/demo/o/empty.png'),
+      ),
+    );
+    assert.equal(emptyRes.status, 200);
+    assert.equal(emptyRes.headers.get('cache-control'), 'public, max-age=86400, s-maxage=86400');
+    assert.equal((await emptyRes.arrayBuffer()).byteLength, 0);
+
+    // 3. Oversized first chunk without Content-Length returns 413 + private, no-store and aborts upstream
+    let oversizedFirstCancelled = false;
+    let oversizedFirstSignal = null;
+    globalThis.fetch = async (_url, init) => {
+      oversizedFirstSignal = init?.signal ?? null;
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array(15 * 1024 * 1024 + 1));
+        },
+        cancel() {
+          oversizedFirstCancelled = true;
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      });
+    };
+    const bigFirstRes = await GET(
+      new Request(
+        'https://app.test/api/download-image?url=' +
+          encodeURIComponent('https://storage.googleapis.com/demo/big-first.jpg'),
+      ),
+    );
+    assert.equal(bigFirstRes.status, 413);
+    assert.equal(bigFirstRes.headers.get('cache-control'), 'private, no-store');
+    assert.equal(oversizedFirstCancelled, true);
+    assert.equal(oversizedFirstSignal?.aborted, true);
+
+    // 4. Multi-chunk stream crossing >15MB mid-stream cancels upstream, aborts signal, and errors downstream
+    let midStreamCancelled = false;
+    let midStreamSignal = null;
+    let midChunkIdx = 0;
+    const chunk6MB = new Uint8Array(6 * 1024 * 1024);
+    globalThis.fetch = async (_url, init) => {
+      midStreamSignal = init?.signal ?? null;
+      const stream = new ReadableStream({
+        pull(controller) {
+          midChunkIdx += 1;
+          controller.enqueue(chunk6MB);
+        },
+        cancel() {
+          midStreamCancelled = true;
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      });
+    };
+    const midRes = await GET(
+      new Request(
+        'https://app.test/api/download-image?url=' +
+          encodeURIComponent('https://storage.googleapis.com/demo/big-mid.jpg'),
+      ),
+    );
+    assert.equal(midRes.status, 200);
+    await assert.rejects(() => midRes.arrayBuffer(), /15MB/);
+    assert.equal(midStreamCancelled, true);
+    assert.equal(midStreamSignal?.aborted, true);
+    assert.ok(midChunkIdx <= 4, `Expected stream cutoff around 3rd chunk (18MB), got ${midChunkIdx}`);
+
+    // 5. Client canceling downstream body cancels upstream reader and aborts upstream fetch signal
+    let cancelUpstreamCalled = false;
+    let cancelSignal = null;
+    globalThis.fetch = async (_url, init) => {
+      cancelSignal = init?.signal ?? null;
+      let sent = 0;
+      const stream = new ReadableStream({
+        pull(controller) {
+          sent += 1;
+          if (sent <= 10) controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+          else controller.close();
+        },
+        cancel() {
+          cancelUpstreamCalled = true;
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      });
+    };
+    const cancelRes = await GET(
+      new Request(
+        'https://app.test/api/download-image?url=' +
+          encodeURIComponent('https://firebasestorage.googleapis.com/v0/b/demo/o/cancel.jpg'),
+      ),
+    );
+    assert.equal(cancelRes.status, 200);
+    await cancelRes.body.cancel('client-abort');
+    assert.equal(cancelUpstreamCalled, true);
+    assert.equal(cancelSignal?.aborted, true);
+
+    // 6. Request AbortSignal mid-stream propagates abort & cancels upstream
+    let abortUpstreamCalled = false;
+    let abortSignal = null;
+    const reqController = new AbortController();
+    globalThis.fetch = async (_url, init) => {
+      abortSignal = init?.signal ?? null;
+      let count = 0;
+      const stream = new ReadableStream({
+        pull(controller) {
+          count += 1;
+          if (count === 1) {
+            controller.enqueue(new Uint8Array([0xff, 0xd8]));
+            return;
+          }
+          return new Promise(() => {});
+        },
+        cancel() {
+          abortUpstreamCalled = true;
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      });
+    };
+    const abortRes = await GET(
+      new Request(
+        'https://app.test/api/download-image?url=' +
+          encodeURIComponent('https://firebasestorage.googleapis.com/v0/b/demo/o/slow.jpg'),
+        { signal: reqController.signal },
+      ),
+    );
+    assert.equal(abortRes.status, 200);
+    const bodyReader = abortRes.body.getReader();
+    const firstPart = await bodyReader.read();
+    assert.equal(firstPart.done, false);
+    const pendingSecond = bodyReader.read();
+    reqController.abort(new Error('client-navigated-away'));
+    await assert.rejects(() => pendingSecond);
+    assert.equal(abortUpstreamCalled, true);
+    assert.equal(abortSignal?.aborted, true);
+
+    // 7. 4xx error keeps private, no-store
+    const forbiddenRes = await GET(
+      new Request(
+        'https://app.test/api/download-image?url=' + encodeURIComponent('https://evil.example.com/a.jpg'),
+      ),
+    );
+    assert.equal(forbiddenRes.status, 403);
+    assert.equal(forbiddenRes.headers.get('cache-control'), 'private, no-store');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('api/internal/apartments/[id]/owner-phone always sets Vary: Authorization and Cache-Control: private, no-store on 200, 400, 401, and 403', async () => {
+  class HeaderAwareNextResponse extends Response {
+    static json(body, options = {}) {
+      const headers = new Headers(options.headers || {});
+      if (!headers.has('content-type')) {
+        headers.set('content-type', 'application/json');
+      }
+      return new HeaderAwareNextResponse(JSON.stringify(body), {
+        status: options.status || 200,
+        headers,
+      });
+    }
+  }
+
+  const harness = createHarness({
+    'users/admin1': { role: 'admin' },
+    'users/ctv1': { role: 'collaborator' },
+    'apartments/apt_001': { title: 'Studio Tay Ho', submissionStatus: 'published' },
+    'apartments/apt_001/private/contact': {
+      landlordPhoneNumber: '0912345678',
+      ownerName: 'Anh Minh',
+    },
+  });
+  harness.adminDb.getAll = async (...refs) => Promise.all(refs.map((r) => r.get()));
+
+  const { GET } = load('src/app/api/internal/apartments/[id]/owner-phone/route.ts', {
+    'next/server': { NextResponse: HeaderAwareNextResponse },
+    '@/firebase/admin-init': { adminDb: harness.adminDb, adminAuth: harness.adminAuth },
+  });
+
+  // 401 unauthenticated (via authErrorResponse)
+  const unauthRes = await GET(
+    new Request('https://app.test/api/internal/apartments/apt_001/owner-phone'),
+    { params: Promise.resolve({ id: 'apt_001' }) },
+  );
+  assert.equal(unauthRes.status, 401);
+  assert.equal(unauthRes.headers.get('cache-control'), 'private, no-store');
+  assert.equal(unauthRes.headers.get('vary'), 'Authorization');
+
+  // 403 forbidden role (via authErrorResponse)
+  const forbiddenRes = await GET(
+    new Request('https://app.test/api/internal/apartments/apt_001/owner-phone', {
+      headers: { authorization: 'Bearer ctv1' },
+    }),
+    { params: Promise.resolve({ id: 'apt_001' }) },
+  );
+  assert.equal(forbiddenRes.status, 403);
+  assert.equal(forbiddenRes.headers.get('cache-control'), 'private, no-store');
+  assert.equal(forbiddenRes.headers.get('vary'), 'Authorization');
+
+  // 400 invalid apartment ID
+  const badIdRes = await GET(
+    new Request('https://app.test/api/internal/apartments/!!/owner-phone', {
+      headers: { authorization: 'Bearer admin1' },
+    }),
+    { params: Promise.resolve({ id: '!!' }) },
+  );
+  assert.equal(badIdRes.status, 400);
+  assert.equal(badIdRes.headers.get('cache-control'), 'private, no-store');
+  assert.equal(badIdRes.headers.get('vary'), 'Authorization');
+
+  // 200 valid admin response
+  const okRes = await GET(
+    new Request('https://app.test/api/internal/apartments/apt_001/owner-phone', {
+      headers: { authorization: 'Bearer admin1' },
+    }),
+    { params: Promise.resolve({ id: 'apt_001' }) },
+  );
+  assert.equal(okRes.status, 200);
+  assert.equal(okRes.headers.get('cache-control'), 'private, no-store');
+  assert.equal(okRes.headers.get('vary'), 'Authorization');
+  const data = await okRes.json();
+  assert.deepEqual(data.phones, ['0912345678']);
+  assert.equal(data.ownerName, 'Anh Minh');
+});
