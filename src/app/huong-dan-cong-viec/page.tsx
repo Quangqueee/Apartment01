@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/auth-context";
 import { cn } from "@/lib/utils";
+import { lockBackgroundScroll } from "@/lib/mobile-scroll-lock";
 import Link from "next/link";
 import {
   ChevronRight,
@@ -240,15 +241,23 @@ export default function SOPDocsPage() {
     return () => window.removeEventListener("scroll", handleScroll);
   }, []);
 
-  // Vô hiệu hoá cuộn trang khi mở menu mobile
+  // Vô hiệu hoá cuộn trang an toàn trên iOS khi mở menu mobile (không ghi đè "unset" lên CSS toàn cục)
   useEffect(() => {
-    if (mobileMenuOpen) {
-      document.body.style.overflow = "hidden";
-    } else {
-      document.body.style.overflow = "unset";
-    }
+    if (!mobileMenuOpen) return;
+    let navigating = false;
+    const onNavClick = (event: MouseEvent) => {
+      const target = event.target as Element | null;
+      const anchor = target?.closest?.("a[href]") as HTMLAnchorElement | null;
+      const rawHref = anchor?.getAttribute("href");
+      if (rawHref && !rawHref.startsWith("#") && rawHref !== "/huong-dan-cong-viec") {
+        navigating = true;
+      }
+    };
+    document.addEventListener("click", onNavClick, true);
+    const lock = lockBackgroundScroll();
     return () => {
-      document.body.style.overflow = "unset";
+      document.removeEventListener("click", onNavClick, true);
+      lock.release({ isNavigating: navigating });
     };
   }, [mobileMenuOpen]);
 
@@ -3049,7 +3058,7 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
   return (
     <div className="sop-guide flex flex-col lg:flex-row min-h-[100dvh] bg-[#faf9f6] text-stone-800 font-sans relative">
       {/* MOBILE TOP BAR — luôn dính mép trên khi cuộn */}
-      <div className="lg:hidden fixed top-0 left-0 right-0 z-[90] bg-white/95 backdrop-blur-md border-b border-stone-200 px-4 pb-3 flex items-center justify-between gap-2 shadow-xs pt-[max(0.75rem,var(--safe-top))]">
+      <div className="pwa-fixed-bar lg:hidden fixed top-0 left-0 right-0 z-[90] bg-white border-b border-stone-200 px-4 pb-3 flex items-center justify-between gap-2 shadow-xs pt-[max(0.75rem,var(--safe-top))]">
         <div className="flex items-center gap-2 min-w-0">
           <Link
             href="/"
@@ -3078,7 +3087,7 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
       {/* MOBILE OVERLAY */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 bg-black/60 z-[50] lg:hidden backdrop-blur-sm transition-opacity"
+          className="fixed inset-0 bg-black/60 z-[92] lg:hidden backdrop-blur-sm transition-opacity"
           onClick={() => setMobileMenuOpen(false)}
         />
       )}
@@ -3267,7 +3276,7 @@ Liên hệ em 📲 081.2442.111 (Zalo/Call) hoặc inbox trực tiếp để qua
             type="button"
             aria-label="Lên đầu trang"
             onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
-            className="fixed bottom-6 right-5 md:bottom-10 md:right-10 bg-stone-900 text-white p-3 rounded-full shadow-xl hover:bg-[#cda533] hover:-translate-y-1 transition-all z-50"
+            className="pwa-fixed-bar fixed bottom-[max(1.5rem,calc(var(--safe-bottom)+1rem))] right-5 md:bottom-10 md:right-10 bg-stone-900 text-white p-3 rounded-full shadow-xl hover:bg-[#cda533] hover:-translate-y-1 transition-all z-50"
           >
             <ArrowUp size={22} />
           </button>

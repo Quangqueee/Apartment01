@@ -1809,7 +1809,7 @@ export default function BookingWidget({
       {/* Mobile Sticky Bottom Dock: Giá thuê bên trái | Nút Gọi ngay xanh rêu bên phải */}
       <div
         className={cn(
-          "listing-sticky-cta md:hidden fixed left-0 right-0 bottom-[calc(4.75rem+var(--safe-bottom))] z-[60] bg-white/95 backdrop-blur-md border-t border-stone-200 px-4 py-2.5 shadow-[0_-6px_20px_rgba(0,0,0,0.06)]",
+          "listing-sticky-cta pwa-fixed-bar md:hidden fixed left-0 right-0 z-[60] bg-white border-t border-stone-200 px-4 py-2.5 shadow-[0_-6px_20px_rgba(0,0,0,0.06)]",
           (hideMobileBar || customRequestOpen) && "hidden",
         )}
       >

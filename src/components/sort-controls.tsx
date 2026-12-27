@@ -108,7 +108,7 @@ function SortControlsInner() {
         id="sort-by"
         aria-label={isEn ? "Sort results" : "Sắp xếp kết quả"}
         aria-busy={isPending}
-        className="h-10 w-auto min-w-[205px] gap-2 rounded-full border-stone-200/90 bg-white px-4 text-sm text-stone-800 shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-colors hover:border-stone-300 hover:bg-stone-50/70 focus:ring-[#1B3A2F]/20"
+        className="h-10 w-auto min-w-0 max-w-full sm:min-w-[205px] gap-2 rounded-full border-stone-200/90 bg-white px-3.5 sm:px-4 text-sm text-stone-800 shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-colors hover:border-stone-300 hover:bg-stone-50/70 focus:ring-[#1B3A2F]/20"
       >
         <div className="flex items-center gap-1.5 truncate">
           {isPending ? (

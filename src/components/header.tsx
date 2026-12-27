@@ -48,6 +48,10 @@ import { SITE, SITE_PATHS } from "@/lib/site";
 import { ADMIN_PATH } from "@/lib/constants";
 import { HOTLINE_TEL_HREF, ZALO_PHONE_NUMBER } from "@/lib/zalo-contact";
 import { trackEvent } from "@/lib/analytics";
+import {
+  isDifferentAppRoute,
+  shouldRestoreScrollAfterUnlock,
+} from "@/lib/mobile-scroll-lock";
 
 const COLLABORATOR_GUIDE_URL = "/huong-dan-cong-viec";
 const HEADER_ZALO_URL = `https://zalo.me/${ZALO_PHONE_NUMBER}`;
@@ -432,6 +436,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
     right: number;
   }>({ top: 72, right: 12 });
   const mobileLocaleBtnRef = useRef<HTMLButtonElement>(null);
+  const navigatingFromDrawerRef = useRef(false);
 
   const isHomePage = pathname === "/";
 
@@ -518,21 +523,59 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
     };
   }, [isMobileMenuOpen, isMobileLocaleOpen, closeAllMobileOverlays]);
 
-  // Lock background scroll while mobile menu drawer is open and release cleanly on close/route change
+  // Lock background scroll safely on iOS WebKit while mobile menu drawer is open:
+  // - In-place close (X / backdrop / Escape) restores exact scrollY.
+  // - Clicking an in-app navigation link or changing routes releases cleanly without pulling the next page down.
   useEffect(() => {
     if (!isMobileMenuOpen) return;
+    navigatingFromDrawerRef.current = false;
+    const lockedScrollY = window.scrollY || window.pageYOffset || 0;
+    const lockedHref = `${window.location.pathname}${window.location.search}`;
     const prevBodyOverflow = document.body.style.overflow;
-    const prevHtmlOverflow = document.documentElement.style.overflow;
+    const prevBodyPosition = document.body.style.position;
+    const prevBodyTop = document.body.style.top;
+    const prevBodyLeft = document.body.style.left;
+    const prevBodyRight = document.body.style.right;
+    const prevBodyWidth = document.body.style.width;
+
     document.body.style.overflow = "hidden";
-    document.documentElement.style.overflow = "hidden";
+    document.body.style.position = "fixed";
+    document.body.style.top = `-${lockedScrollY}px`;
+    document.body.style.left = "0";
+    document.body.style.right = "0";
+    document.body.style.width = "100%";
+
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") setIsMobileMenuOpen(false);
     };
     document.addEventListener("keydown", onKeyDown);
     return () => {
       document.body.style.overflow = prevBodyOverflow;
-      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.body.style.position = prevBodyPosition;
+      document.body.style.top = prevBodyTop;
+      document.body.style.left = prevBodyLeft;
+      document.body.style.right = prevBodyRight;
+      document.body.style.width = prevBodyWidth;
       document.removeEventListener("keydown", onKeyDown);
+
+      const currentHref = `${window.location.pathname}${window.location.search}`;
+      const wasNavigating = navigatingFromDrawerRef.current;
+      navigatingFromDrawerRef.current = false;
+
+      if (
+        shouldRestoreScrollAfterUnlock({
+          lockedHref,
+          currentHref,
+          isNavigating: wasNavigating,
+        }) &&
+        lockedScrollY > 0
+      ) {
+        window.scrollTo({
+          top: lockedScrollY,
+          left: 0,
+          behavior: "instant" as ScrollBehavior,
+        });
+      }
     };
   }, [isMobileMenuOpen]);
 
@@ -616,20 +659,9 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
           className="h-[var(--site-header-height)] w-full shrink-0"
         />
       )}
-      <div className="fixed inset-x-0 top-0 z-[60] w-full">
+      <div className="pwa-fixed-bar fixed inset-x-0 top-0 z-[60] w-full bg-[#2D4A3E] pt-[var(--safe-top)]">
         {topBanner}
-        {!topBanner && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none fixed inset-x-0 top-0 z-[60] h-[var(--safe-top)] bg-[#2D4A3E]"
-          />
-        )}
-        <header
-          className={cn(
-            "w-full border-b border-[#CDA533]/25 bg-[#2D4A3E] font-sans text-white shadow-md shadow-black/15",
-            !topBanner && "pt-[var(--safe-top)]",
-          )}
-        >
+        <header className="w-full border-b border-[#CDA533]/25 bg-[#2D4A3E] font-sans text-white shadow-md shadow-black/15">
           <div className="relative z-40 mx-auto flex h-16 w-full max-w-[1440px] items-center justify-between gap-2 px-3 sm:gap-3 sm:px-4 md:h-[72px] md:px-6">
             {/* Trái: Logo thương hiệu */}
             <Link
@@ -912,6 +944,14 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
               role="dialog"
               aria-modal="true"
               aria-label={h.openMenu}
+              onClickCapture={(event) => {
+                const target = event.target as Element | null;
+                const anchor = target?.closest?.("a[href]") as HTMLAnchorElement | null;
+                const rawHref = anchor?.getAttribute("href");
+                if (rawHref && isDifferentAppRoute(rawHref, pathname)) {
+                  navigatingFromDrawerRef.current = true;
+                }
+              }}
               className="fixed inset-0 z-[70] flex justify-end lg:hidden"
             >
               <div

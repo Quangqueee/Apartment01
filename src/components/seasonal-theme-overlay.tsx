@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import type {
   SeasonalOrnamentType,
@@ -168,27 +168,64 @@ export function SeasonalTopBanner({
 }) {
   const { locale } = useLocaleCurrency();
   const [bannerClosed, setBannerClosed] = useState(false);
+  const bannerRef = useRef<HTMLDivElement | null>(null);
 
-  if (!template) return null;
   const enFallback =
-    locale === "en" ? BUILTIN_BANNER_EN[template.id] : undefined;
-  const badgeText =
-    locale === "en" && enFallback && template.builtIn
+    template && locale === "en" ? BUILTIN_BANNER_EN[template.id] : undefined;
+  const badgeText = !template
+    ? ""
+    : locale === "en" && enFallback && template.builtIn
       ? enFallback.badge
       : template.bannerBadge;
-  const bannerBody =
-    locale === "en" && enFallback && template.builtIn
+  const bannerBody = !template
+    ? ""
+    : locale === "en" && enFallback && template.builtIn
       ? enFallback.text
       : template.bannerText;
-  const showBanner =
-    template.bannerEnabled &&
-    !bannerClosed &&
-    Boolean(badgeText || bannerBody);
-  if (!showBanner) return null;
+  const showBanner = Boolean(
+    template &&
+      template.bannerEnabled &&
+      !bannerClosed &&
+      (badgeText || bannerBody),
+  );
+
+  // Sync actual rendered banner height to :root `--seasonal-banner-height` (0 network cost)
+  // so Hero & sticky bars smoothly adjust when seasonal banner is shown or dismissed.
+  useEffect(() => {
+    const root = document.documentElement;
+    if (!showBanner) {
+      root.style.setProperty("--seasonal-banner-height", "0px");
+      return;
+    }
+
+    const el = bannerRef.current;
+    const syncHeight = () => {
+      const h = el ? Math.ceil(el.getBoundingClientRect().height) : 0;
+      root.style.setProperty("--seasonal-banner-height", `${Math.max(0, h)}px`);
+    };
+
+    syncHeight();
+
+    if (el && typeof ResizeObserver !== "undefined") {
+      const observer = new ResizeObserver(syncHeight);
+      observer.observe(el);
+      return () => {
+        observer.disconnect();
+        root.style.setProperty("--seasonal-banner-height", "0px");
+      };
+    }
+
+    return () => {
+      root.style.setProperty("--seasonal-banner-height", "0px");
+    };
+  }, [showBanner]);
+
+  if (!template || !showBanner) return null;
 
   return (
     <div
-      className="relative z-50 border-b border-white/15 pt-[var(--safe-top)] text-white"
+      ref={bannerRef}
+      className="relative z-50 border-b border-white/15 text-white"
       style={{
         background: `linear-gradient(90deg, ${template.secondaryColor} 0%, #1c1917 48%, ${template.accentColor} 100%)`,
       }}
@@ -214,7 +251,7 @@ export function SeasonalTopBanner({
           type="button"
           onClick={() => setBannerClosed(true)}
           aria-label={locale === "en" ? "Dismiss announcement" : "Ẩn thông báo lễ hội"}
-          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-white/75 transition-colors hover:bg-white/15 hover:text-white"
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-white/75 transition-colors hover:bg-white/15 hover:text-white"
         >
           <X className="h-3.5 w-3.5" />
         </button>

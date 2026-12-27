@@ -422,7 +422,7 @@ export default function StayBookingWidget({
       {/* Mobile: thanh CTA cố định đáy màn hình */}
       <div
         className={cn(
-          "listing-sticky-cta lg:hidden fixed left-0 right-0 z-30 bg-white border-t border-[#e2e2e2] px-5 py-3 flex items-center gap-3 overflow-x-hidden",
+          "listing-sticky-cta pwa-fixed-bar lg:hidden fixed left-0 right-0 z-[60] bg-white border-t border-[#e2e2e2] px-5 py-3 flex items-center gap-3 overflow-x-hidden shadow-[0_-6px_20px_rgba(0,0,0,0.06)]",
           hideMobileBar && "hidden",
         )}
       >
@@ -453,7 +453,7 @@ export default function StayBookingWidget({
           setTurnstileToken("");
         }}
       >
-        <DialogContent className="sm:max-w-[450px] rounded-2xl bg-white max-h-[90vh] overflow-y-auto">
+        <DialogContent className="dialog-sheet-mobile rounded-t-3xl sm:rounded-2xl sm:max-w-[450px] bg-white max-h-[90dvh] overflow-y-auto overscroll-contain pb-[max(1.5rem,calc(var(--safe-bottom)+1rem))] sm:pb-6">
           <DialogHeader>
             <DialogTitle className="text-xl font-bold">
               Đặt phòng ngắn hạn

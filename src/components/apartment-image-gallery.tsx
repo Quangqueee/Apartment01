@@ -361,7 +361,7 @@ export default function ApartmentImageGallery({
               <div
                 ref={mobileScrollerRef}
                 onScroll={handleMobileScroll}
-                className="flex w-full aspect-[4/3] overflow-x-auto snap-x snap-mandatory bg-gray-200 [-webkit-overflow-scrolling:touch] [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
+                className="flex w-full aspect-[4/3] overflow-x-auto overscroll-x-contain snap-x snap-mandatory [touch-action:pan-x_pan-y] bg-gray-200 [-webkit-overflow-scrolling:touch] [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
               >
                 {imageUrls.map((url, idx) => (
                   <div

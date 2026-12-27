@@ -301,7 +301,7 @@ function NavigationProgressChrome({
             "pointer-events-none fixed inset-x-0 z-[55] flex items-center justify-center overflow-x-hidden bg-[#FBF8F3]/85 backdrop-blur-xs transition-opacity duration-200",
             isAdmin
               ? "inset-0"
-              : "top-0 bottom-[calc(4rem+var(--safe-bottom))] md:bottom-0",
+              : "top-0 bottom-[calc(var(--mobile-nav-height)+var(--safe-bottom))] md:bottom-0",
           )}
           role="status"
           aria-live="polite"

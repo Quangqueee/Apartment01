@@ -136,7 +136,7 @@ export default function FavoritesListClient({
           <h1 className="font-headline text-3xl font-bold tracking-tight md:text-4xl">
             Căn hộ yêu thích
           </h1>
-          <div className="flex w-full items-center justify-between md:w-auto md:justify-end">
+          <div className="flex w-full flex-wrap items-center justify-between gap-3 md:w-auto md:justify-end">
             <p className="text-sm text-muted-foreground md:mr-4">
               Tìm thấy{" "}
               <span className="font-bold text-foreground">

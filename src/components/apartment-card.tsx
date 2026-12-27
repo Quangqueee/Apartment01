@@ -228,7 +228,6 @@ export default memo(function ApartmentCard({
     });
     markImageReady(idx);
   };
-  const [hasDragged, setHasDragged] = useState(false);
   const hasDraggedRef = useRef(false);
   const mouseDragRef = useRef<{ x: number; left: number } | null>(null);
   const gestureRef = useRef({
@@ -241,7 +240,6 @@ export default memo(function ApartmentCard({
 
   const markDragged = (next: boolean) => {
     hasDraggedRef.current = next;
-    setHasDragged(next);
   };
 
   const keepImageMounted = (indexes: number | number[]) => {
@@ -472,7 +470,7 @@ export default memo(function ApartmentCard({
   };
 
   const handleLinkClick = (e: React.MouseEvent) => {
-    if (hasDraggedRef.current || hasDragged) {
+    if (hasDraggedRef.current) {
       e.preventDefault();
       e.stopPropagation();
     }
@@ -485,7 +483,6 @@ export default memo(function ApartmentCard({
     );
     if (
       hasDraggedRef.current ||
-      hasDragged ||
       gestureRef.current.moved ||
       scrolled > 10
     ) {
@@ -691,7 +688,7 @@ export default memo(function ApartmentCard({
               onPointerUp={endGesture}
               onPointerCancel={endGesture}
               onPointerLeave={endGesture}
-              className="flex h-full w-full cursor-grab overflow-x-auto overscroll-x-contain snap-x snap-mandatory [-webkit-overflow-scrolling:touch] [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] select-none [-webkit-touch-callout:none] active:cursor-grabbing"
+              className="flex h-full w-full cursor-grab overflow-x-auto overscroll-x-contain snap-x snap-mandatory [touch-action:pan-x_pan-y] [-webkit-overflow-scrolling:touch] [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] select-none [-webkit-touch-callout:none] active:cursor-grabbing"
             >
               {imageUrls.map((url, idx) => {
                 const shouldLoadImage =
@@ -770,7 +767,7 @@ export default memo(function ApartmentCard({
                 onPointerDown={(e) => e.stopPropagation()}
                 onMouseEnter={() => preloadNeighborSlides(currentImageIndex)}
                 onClick={handlePrevImage}
-                className="absolute left-2 top-1/2 z-20 flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-white/90 text-gray-800 shadow hover:bg-white hover:scale-110 transition-all duration-300 opacity-0 focus-visible:opacity-100 md:group-hover/slider:opacity-100"
+                className="hidden md:flex absolute left-2 top-1/2 z-20 h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-white/90 text-gray-800 shadow hover:bg-white hover:scale-110 transition-all duration-300 opacity-0 focus-visible:opacity-100 md:group-hover/slider:opacity-100"
               >
                 <ChevronLeft className="h-5 w-5" />
               </button>
@@ -780,7 +777,7 @@ export default memo(function ApartmentCard({
                 onPointerDown={(e) => e.stopPropagation()}
                 onMouseEnter={() => preloadNeighborSlides(currentImageIndex)}
                 onClick={handleNextImage}
-                className="absolute right-2 top-1/2 z-20 flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-white/90 text-gray-800 shadow hover:bg-white hover:scale-110 transition-all duration-300 opacity-0 focus-visible:opacity-100 md:group-hover/slider:opacity-100"
+                className="hidden md:flex absolute right-2 top-1/2 z-20 h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-white/90 text-gray-800 shadow hover:bg-white hover:scale-110 transition-all duration-300 opacity-0 focus-visible:opacity-100 md:group-hover/slider:opacity-100"
               >
                 <ChevronRight className="h-5 w-5" />
               </button>
@@ -857,7 +854,7 @@ export default memo(function ApartmentCard({
               )}
             </Link>
 
-            <div className="flex shrink-0 items-center gap-0.5">
+            <div className="flex shrink-0 items-center gap-1 md:gap-0.5">
               <button
                 type="button"
                 onClick={handleToggleCompare}
@@ -878,8 +875,8 @@ export default memo(function ApartmentCard({
                     : c.addCompare
                 }
                 className={cn(
-                  "inline-flex h-7 items-center justify-center rounded-full transition-colors active:scale-90",
-                  isCollaborator ? "gap-1 px-2" : "w-7",
+                  "inline-flex h-9 md:h-7 items-center justify-center rounded-full transition-colors active:scale-90",
+                  isCollaborator ? "gap-1 px-2.5 md:px-2" : "w-9 md:w-7",
                   cardCartSelected
                     ? "bg-[#faf3dc] text-[#9b7614] ring-1 ring-[#cda533]/60"
                     : "text-stone-500 hover:bg-stone-100 hover:text-stone-900",
@@ -907,7 +904,7 @@ export default memo(function ApartmentCard({
                     </span>
                   </>
                 ) : (
-                  <ArrowLeftRight className="h-3.5 w-3.5" />
+                  <ArrowLeftRight className="h-4 w-4 md:h-3.5 md:w-3.5" />
                 )}
               </button>
 
@@ -916,9 +913,9 @@ export default memo(function ApartmentCard({
                 onClick={handleQuickShare}
                 aria-label={c.share}
                 data-no-nav-progress="true"
-                className="flex h-7 w-7 items-center justify-center rounded-full text-stone-500 transition-colors hover:bg-stone-100 hover:text-stone-900 active:scale-90"
+                className="flex h-9 w-9 md:h-7 md:w-7 items-center justify-center rounded-full text-stone-500 transition-colors hover:bg-stone-100 hover:text-stone-900 active:scale-90"
               >
-                <Share2 className="h-3.5 w-3.5" />
+                <Share2 className="h-4 w-4 md:h-3.5 md:w-3.5" />
               </button>
 
               <button
@@ -926,7 +923,7 @@ export default memo(function ApartmentCard({
                 onClick={toggleFavorite}
                 aria-label={isFavorite ? c.removeFavorite : c.saveFavorite}
                 data-no-nav-progress="true"
-                className="flex h-7 w-7 items-center justify-center rounded-full text-stone-500 transition-colors hover:bg-stone-100 hover:text-rose-500 active:scale-90"
+                className="flex h-9 w-9 md:h-7 md:w-7 items-center justify-center rounded-full text-stone-500 transition-colors hover:bg-stone-100 hover:text-rose-500 active:scale-90"
               >
                 <Heart
                   className={cn(

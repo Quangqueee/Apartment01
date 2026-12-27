@@ -93,7 +93,7 @@ export function CustomerPreferenceModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto bg-white p-0">
+      <DialogContent className="dialog-sheet-mobile rounded-t-3xl sm:rounded-2xl max-h-[90dvh] max-w-2xl overflow-y-auto overscroll-contain bg-white p-0 pb-[max(1rem,var(--safe-bottom))] sm:pb-0">
         <div className="border-b border-stone-100 bg-stone-50/70 px-6 py-5">
           <DialogHeader>
             <div className="flex flex-wrap items-center gap-2">

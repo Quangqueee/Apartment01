@@ -2933,11 +2933,11 @@ export default function SearchSplitMap({
       />
 
       {/* Cột overlay duy nhất: Thanh công cụ (z-20) + Pill "Tìm trong khu vực này" / Gợi ý phóng gần / Cảnh báo nền (z-10) */}
-      <div className="pointer-events-none absolute left-14 right-3 top-3 z-[500] flex flex-col gap-2">
+      <div className="pointer-events-none absolute left-14 right-2.5 sm:right-3 top-2.5 sm:top-3 z-[500] flex flex-col gap-1.5 sm:gap-2">
         {/* Thanh công cụ nội bộ: Lớp bản đồ, Khoanh vùng, Căn vừa ghim, Đồng bộ & Badge số căn */}
         <div
           ref={toolbarRef}
-          className="relative z-20 flex flex-wrap items-start gap-2"
+          className="relative z-20 flex flex-wrap items-start gap-1.5 sm:gap-2"
         >
           {/* Nút Lớp bản đồ */}
           <div className="pointer-events-auto relative">
@@ -2949,7 +2949,7 @@ export default function SearchSplitMap({
               }}
               aria-expanded={layersMenuOpen}
               className={cn(
-                "inline-flex h-9 items-center gap-1.5 rounded-xl border bg-white/95 px-3 text-xs font-semibold shadow-sm backdrop-blur transition-colors",
+                "inline-flex h-9 items-center gap-1.5 rounded-xl border bg-white/95 px-2.5 sm:px-3 text-xs font-semibold shadow-sm backdrop-blur transition-colors",
                 TOOL_FOCUS_CLASS,
                 layersMenuOpen || activeLayerCount > 0
                   ? "border-[#2D4A3E] text-[#1E332A]"
@@ -3381,7 +3381,7 @@ export default function SearchSplitMap({
 
       {/* Bảng chú thích 4 màu gọn nhẹ góc dưới bên trái (thu gọn trên mobile nhỏ) */}
       {drawMode === "none" && (
-        <div className="pointer-events-auto absolute bottom-3 left-3 z-[450] max-w-[calc(100%-10rem)]">
+        <div className="pointer-events-auto absolute bottom-[max(0.75rem,calc(var(--safe-bottom)+0.5rem))] left-3 z-[450] max-w-[calc(100%-8.5rem)]">
           {legendCollapsed ? (
             <button
               type="button"
@@ -3463,7 +3463,7 @@ export default function SearchSplitMap({
 
       {/* Gợi ý ngắn khi đang ở chế độ vẽ */}
       {drawMode !== "none" && (
-        <div className="pointer-events-none absolute inset-x-3 bottom-4 z-[500] flex justify-center">
+        <div className="pointer-events-none absolute inset-x-3 bottom-[max(1rem,calc(var(--safe-bottom)+0.75rem))] z-[500] flex justify-center">
           <div className="pointer-events-auto rounded-full bg-[#1E332A]/90 px-4 py-1.5 text-center text-xs font-medium text-white shadow-lg">
             {drawMode === "rectangle"
               ? "Giữ chuột trái và kéo trên bản đồ để khoanh hình chữ nhật"

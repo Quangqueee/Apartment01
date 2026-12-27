@@ -53,8 +53,15 @@ export default function CompareBar() {
     }
   }, [isStaff, hasProposal, hasViewingCart, hasCompare]);
 
+  const isListingDetailPage = /^\/(apartments|can-ho|can-ho-ngan-han)\/[^/]+/.test(
+    pathname,
+  );
+  const isShortTermDetailPage = /^\/can-ho-ngan-han\/[^/]+/.test(pathname);
+
   const showBar =
     !pathname.startsWith(`/${ADMIN_PATH}`) &&
+    !pathname.startsWith("/ban-do") &&
+    !pathname.startsWith("/huong-dan-cong-viec") &&
     (hasProposal || hasViewingCart || hasCompare);
 
   if (!showBar && !(isStaff && proposalOpen)) {
@@ -83,8 +90,16 @@ export default function CompareBar() {
   return (
     <>
       {showBar && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-[calc(64px+env(safe-area-inset-bottom))] z-40 flex justify-center px-3 md:bottom-5 md:px-6">
-        <div className="pointer-events-auto flex w-full max-w-3xl flex-col gap-2 rounded-2xl border border-white/15 bg-[#161615]/95 px-3 sm:px-3.5 py-2.5 text-white shadow-[0_18px_45px_rgba(0,0,0,0.32)] backdrop-blur-md">
+        <div
+          className={`pwa-fixed-bar pointer-events-none fixed inset-x-0 z-[55] flex justify-center px-3 md:px-6 ${
+            isShortTermDetailPage
+              ? "bottom-[calc(var(--mobile-nav-height)+var(--safe-bottom)+80px)] md:bottom-[88px] lg:bottom-5"
+              : isListingDetailPage
+                ? "bottom-[calc(var(--mobile-nav-height)+var(--safe-bottom)+74px)] md:bottom-5"
+                : "bottom-[calc(var(--mobile-nav-height)+var(--safe-bottom)+8px)] md:bottom-5"
+          }`}
+        >
+        <div className="pointer-events-auto flex w-full max-w-3xl flex-col gap-2 rounded-2xl border border-white/15 bg-[#161615] md:bg-[#161615]/95 md:backdrop-blur-md px-3 sm:px-3.5 py-2.5 text-white shadow-[0_18px_45px_rgba(0,0,0,0.32)]">
           {showSwitcher && (
             <div className="flex items-center gap-1.5 border-b border-white/10 pb-2 text-[11px]">
               {isStaff ? (

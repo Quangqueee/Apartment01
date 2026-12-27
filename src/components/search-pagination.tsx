@@ -201,7 +201,7 @@ export default function SearchPagination({
           onClick={() => navigateTo(currentPage - 1)}
           aria-label="Trang trước"
           className={cn(
-            "inline-flex h-9 w-9 items-center justify-center rounded-full border text-sm font-semibold transition-all active:scale-95",
+            "inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-full border text-sm font-semibold transition-all active:scale-95",
             currentPage <= 1
               ? "cursor-not-allowed border-stone-200/70 bg-stone-100 text-stone-300"
               : "border-stone-200 bg-white text-stone-700 shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:border-stone-400 hover:bg-stone-50 hover:text-stone-950",
@@ -215,7 +215,7 @@ export default function SearchPagination({
             return (
               <span
                 key={tok}
-                className="inline-flex h-9 w-7 select-none items-center justify-center text-sm font-semibold text-stone-400"
+                className="inline-flex h-10 sm:h-9 w-7 select-none items-center justify-center text-sm font-semibold text-stone-400"
               >
                 …
               </span>
@@ -232,7 +232,7 @@ export default function SearchPagination({
               aria-current={isActive ? "page" : undefined}
               disabled={isPending && !isActive}
               className={cn(
-                "inline-flex h-9 min-w-[2.25rem] items-center justify-center rounded-full border px-2.5 text-sm font-bold tabular-nums transition-all active:scale-95",
+                "inline-flex h-10 min-w-[2.5rem] sm:h-9 sm:min-w-[2.25rem] items-center justify-center rounded-full border px-2.5 text-sm font-bold tabular-nums transition-all active:scale-95",
                 isActive
                   ? "border-[#1B3A2F] bg-[#1B3A2F] text-white shadow-[0_3px_10px_rgba(27,58,47,0.28)]"
                   : "border-stone-200 bg-white text-stone-800 shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:border-stone-400 hover:bg-stone-50",
@@ -253,7 +253,7 @@ export default function SearchPagination({
           onClick={() => navigateTo(currentPage + 1)}
           aria-label="Trang sau"
           className={cn(
-            "inline-flex h-9 w-9 items-center justify-center rounded-full border text-sm font-semibold transition-all active:scale-95",
+            "inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-full border text-sm font-semibold transition-all active:scale-95",
             currentPage >= totalPages
               ? "cursor-not-allowed border-stone-200/70 bg-stone-100 text-stone-300"
               : "border-stone-200 bg-white text-stone-700 shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:border-stone-400 hover:bg-stone-50 hover:text-stone-950",

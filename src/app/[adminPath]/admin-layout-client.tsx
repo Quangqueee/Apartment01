@@ -59,7 +59,7 @@ function AdminLayoutContent({ children }: { children: React.ReactNode }) {
 
       <SidebarInset className="min-h-screen overflow-x-hidden bg-gray-50">
         <div className="w-full">
-          <header className="sticky top-0 z-20 flex h-16 items-center gap-3 overflow-x-hidden border-b border-gray-200 bg-white px-4 shadow-sm md:hidden [@media(display-mode:standalone)]:pt-[var(--safe-top)] [@media(display-mode:standalone)]:h-[calc(4rem+var(--safe-top))]">
+          <header className="sticky top-0 z-20 flex h-[calc(4rem+var(--safe-top))] items-center gap-3 overflow-x-hidden border-b border-gray-200 bg-white px-4 pt-[var(--safe-top)] shadow-sm md:hidden">
             <SidebarTrigger className="h-10 w-10 rounded-md border border-gray-200 bg-gray-50 text-gray-700 transition-all hover:bg-gray-100 active:scale-95" />
             <span className="flex-1 truncate font-headline text-base font-bold text-[#cda533]">
               {pageTitle}
@@ -112,7 +112,7 @@ function AdminLayoutContent({ children }: { children: React.ReactNode }) {
           </header>
         </div>
 
-        <div className="mx-auto w-full max-w-[1920px] overflow-x-hidden p-4 md:p-8">
+        <div className="mx-auto w-full max-w-[1920px] overflow-x-hidden p-4 pb-[max(1.5rem,calc(var(--safe-bottom)+1rem))] md:p-8">
           {children}
         </div>
       </SidebarInset>

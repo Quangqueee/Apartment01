@@ -78,6 +78,15 @@ export function buildStandaloneViewportContent(existingContent = ""): string {
 }
 
 /**
+ * Only mutate the runtime viewport meta when the browser actually zoomed above 1.0.
+ * Writing `meta[name="viewport"]` unconditionally on iOS PWA after keyboard dismiss
+ * forces a LayoutViewport recalculation that detaches `position: fixed; bottom: 0` bars.
+ */
+export function shouldResetViewportMeta(currentScale: number): boolean {
+  return Number.isFinite(currentScale) && currentScale > 1.01;
+}
+
+/**
  * Signals the active PWA zoom guard (if running in standalone mode) to normalize
  * viewport scale back to 1.0 after closing the Lightbox or blurring inputs.
  */
@@ -96,7 +105,8 @@ export function requestPwaViewportReset(): void {
  *
  * Regular mobile/desktop browsers are completely untouched to preserve WCAG
  * Accessibility and SEO compliance. Inside Standalone PWA, Lightbox photo zoom
- * and all Leaflet / MapLibre maps remain fully interactive.
+ * and all Leaflet / MapLibre maps remain fully interactive, and 1-finger
+ * vertical scrolling runs 100% off-main-thread without blocking touch listeners.
  */
 export function PwaZoomGuard() {
   useEffect(() => {
@@ -118,33 +128,56 @@ export function PwaZoomGuard() {
     }
 
     let resetTimer: ReturnType<typeof setTimeout> | null = null;
+    let multiTouchGuardActive = false;
 
     const resetViewportScale = () => {
       if (!viewportMeta) return;
       const currentScale = window.visualViewport?.scale ?? 1;
-      if (currentScale > 1.01) {
-        viewportMeta.setAttribute(
-          "content",
-          "width=device-width, initial-scale=1, maximum-scale=1.0001, user-scalable=no, viewport-fit=cover",
-        );
-        window.requestAnimationFrame(() => {
-          viewportMeta.setAttribute("content", lockedViewport);
-        });
-      } else {
+      if (!shouldResetViewportMeta(currentScale)) return;
+
+      viewportMeta.setAttribute(
+        "content",
+        "width=device-width, initial-scale=1, maximum-scale=1.0001, user-scalable=no, viewport-fit=cover",
+      );
+      window.requestAnimationFrame(() => {
         viewportMeta.setAttribute("content", lockedViewport);
-      }
+      });
     };
 
-    // Block WebKit-proprietary page pinch gesture events (does not affect
-    // Lightbox PointerEvents or Leaflet/MapLibre TouchEvents).
+    // Block WebKit-proprietary page pinch gesture events (only fires on 2-finger pinch,
+    // never on 1-finger scroll, and does not affect Lightbox/Map custom TouchEvents).
     const onWebKitGesture = (event: Event) => {
       event.preventDefault();
     };
 
-    // Block multi-touch pinch outside explicit zoomable surfaces (Lightbox & Maps).
-    const onTouchMulti = (event: TouchEvent) => {
+    // Dynamically attach non-passive `touchmove` ONLY while 2+ fingers are down outside
+    // zoomable surfaces so 1-finger momentum scrolling on iOS WebKit stays 100% compositor-driven.
+    const onMultiTouchMove = (event: TouchEvent) => {
       if (shouldBlockMultiTouchZoom(event.touches.length, event.target)) {
         event.preventDefault();
+      }
+    };
+
+    const detachMultiTouchMove = () => {
+      if (!multiTouchGuardActive) return;
+      multiTouchGuardActive = false;
+      document.removeEventListener("touchmove", onMultiTouchMove);
+    };
+
+    const onTouchStartPassive = (event: TouchEvent) => {
+      if (shouldBlockMultiTouchZoom(event.touches.length, event.target)) {
+        if (!multiTouchGuardActive) {
+          multiTouchGuardActive = true;
+          document.addEventListener("touchmove", onMultiTouchMove, {
+            passive: false,
+          });
+        }
+      }
+    };
+
+    const onTouchEndOrCancel = (event: TouchEvent) => {
+      if (event.touches.length < 2) {
+        detachMultiTouchMove();
       }
     };
 
@@ -163,7 +196,7 @@ export function PwaZoomGuard() {
         resetTimer = setTimeout(() => {
           resetTimer = null;
           resetViewportScale();
-        }, 80);
+        }, 180);
       }
     };
 
@@ -180,19 +213,28 @@ export function PwaZoomGuard() {
     document.addEventListener("gestureend", onWebKitGesture, {
       passive: false,
     });
-    document.addEventListener("touchstart", onTouchMulti, { passive: false });
-    document.addEventListener("touchmove", onTouchMulti, { passive: false });
+    document.addEventListener("touchstart", onTouchStartPassive, {
+      passive: true,
+    });
+    document.addEventListener("touchend", onTouchEndOrCancel, {
+      passive: true,
+    });
+    document.addEventListener("touchcancel", onTouchEndOrCancel, {
+      passive: true,
+    });
     document.addEventListener("dblclick", onDoubleClick, { passive: false });
     document.addEventListener("focusout", onFocusOut, true);
     window.addEventListener(PWA_RESET_VIEWPORT_EVENT, onResetRequest);
 
     return () => {
       if (resetTimer) clearTimeout(resetTimer);
+      detachMultiTouchMove();
       document.removeEventListener("gesturestart", onWebKitGesture);
       document.removeEventListener("gesturechange", onWebKitGesture);
       document.removeEventListener("gestureend", onWebKitGesture);
-      document.removeEventListener("touchstart", onTouchMulti);
-      document.removeEventListener("touchmove", onTouchMulti);
+      document.removeEventListener("touchstart", onTouchStartPassive);
+      document.removeEventListener("touchend", onTouchEndOrCancel);
+      document.removeEventListener("touchcancel", onTouchEndOrCancel);
       document.removeEventListener("dblclick", onDoubleClick);
       document.removeEventListener("focusout", onFocusOut, true);
       window.removeEventListener(PWA_RESET_VIEWPORT_EVENT, onResetRequest);

@@ -5,6 +5,7 @@ import { Phone, X, MessageSquareText } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/context/auth-context";
+import { useCompare } from "@/context/compare-context";
 import { useLocaleCurrency } from "@/context/locale-currency-context";
 import { ADMIN_PATH } from "@/lib/constants";
 import { isAdmin, isAgent, isCollaborator } from "@/lib/rbac";
@@ -32,6 +33,7 @@ const FacebookSvgIcon = () => (
 export default function MultiContact() {
   const pathname = usePathname();
   const { user, userData, loading } = useAuth();
+  const { items: compareItems, viewingCartItems } = useCompare();
   const { locale } = useLocaleCurrency();
   const isEn = locale === "en";
   const [isOpen, setIsOpen] = useState(false);
@@ -40,13 +42,29 @@ export default function MultiContact() {
 
   if (pathname.startsWith(`/${ADMIN_PATH}`)) return null;
   if (pathname.startsWith("/huong-dan-cong-viec")) return null;
-  if (/^\/(apartments|can-ho)\/[^/]+/.test(pathname)) return null;
+  if (pathname === "/ban-do" || pathname.startsWith("/ban-do/")) return null;
+  if (/^\/(apartments|can-ho|can-ho-ngan-han)\/[^/]+/.test(pathname)) return null;
   if (isStaffUi) return null;
   if (loading && user) return null;
 
+  const hasViewingCartBar =
+    viewingCartItems.length > 0 && pathname !== "/gio-xem-nha";
+  const hasCompareBar = compareItems.length > 0 && pathname !== "/so-sanh";
+  const compareBarVisible = hasViewingCartBar || hasCompareBar;
+  const compareBarDoubleRow = hasViewingCartBar && hasCompareBar;
+
   return (
     <>
-      <div className="fixed z-30 bottom-[calc(64px+env(safe-area-inset-bottom))] right-3 md:bottom-6 md:right-6 flex flex-col items-end gap-2.5 pointer-events-none">
+      <div
+        className={cn(
+          "pwa-fixed-bar fixed z-[35] right-3 md:bottom-6 md:right-6 flex flex-col items-end gap-2.5 pointer-events-none",
+          compareBarDoubleRow
+            ? "bottom-[calc(var(--mobile-nav-height)+var(--safe-bottom)+116px)]"
+            : compareBarVisible
+              ? "bottom-[calc(var(--mobile-nav-height)+var(--safe-bottom)+80px)]"
+              : "bottom-[calc(var(--mobile-nav-height)+var(--safe-bottom)+12px)]",
+        )}
+      >
         {/* KHUNG POP-UP LIÊN HỆ */}
         <div
           className={cn(

@@ -220,7 +220,7 @@ export default function RootLayout({
       <body
         suppressHydrationWarning
         className={cn(
-          "min-h-dvh bg-background font-body text-foreground antialiased overflow-x-clip",
+          "bg-background font-body text-foreground antialiased",
         )}
       >
         <JsonLd id="schema-organization" data={buildOrganizationJsonLd()} />
@@ -231,7 +231,7 @@ export default function RootLayout({
             <CompareProvider>
               <NavigationProgressProvider>
                 <div className="relative flex min-h-dvh flex-col overflow-x-clip">
-                  <div className="flex-1 overflow-x-clip pb-[calc(56px+env(safe-area-inset-bottom))] md:pb-0">
+                  <div className="flex-1 pb-[calc(var(--mobile-nav-height)+var(--safe-bottom))] md:pb-0">
                     {children}
                   </div>
                 </div>

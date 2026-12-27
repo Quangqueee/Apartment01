@@ -561,7 +561,7 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
                 </button>
               </PopoverTrigger>
               <PopoverContent
-                className="z-[150] w-80 space-y-3 rounded-2xl border-stone-200 bg-white p-3.5 shadow-2xl"
+                className="z-[150] w-[min(20rem,calc(100vw-1.5rem))] space-y-3 rounded-2xl border-stone-200 bg-white p-3.5 shadow-2xl"
                 align="end"
               >
                 <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500">

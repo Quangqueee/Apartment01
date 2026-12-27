@@ -9,8 +9,10 @@
   /* Defined on :root so transformed overlays (dialog/sheet) still inherit insets */
   --safe-top: 0px;
   --safe-bottom: 0px;
-  /* Single-row Nestliving-inspired dark header (includes iPhone notch/Dynamic Island inset) */
-  --site-header-height: calc(4rem + var(--safe-top));
+  --seasonal-banner-height: 0px;
+  --mobile-nav-height: 56px;
+  /* Single-row Nestliving-inspired dark header (includes iPhone notch/Dynamic Island inset + active seasonal banner) */
+  --site-header-height: calc(4rem + var(--safe-top) + var(--seasonal-banner-height));
 }
 
 @supports (padding-top: constant(safe-area-inset-top)) {
@@ -29,13 +31,13 @@
 
 @media (min-width: 768px) {
   :root {
-    --site-header-height: calc(4.5rem + var(--safe-top));
+    --site-header-height: calc(4.5rem + var(--safe-top) + var(--seasonal-banner-height));
   }
 }
 
 @media (min-width: 1024px) {
   :root {
-    --site-header-height: calc(4.5rem + var(--safe-top));
+    --site-header-height: calc(4.5rem + var(--safe-top) + var(--seasonal-banner-height));
   }
 }
 
@@ -44,9 +46,8 @@ html {
   scrollbar-gutter: stable;
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
-  overflow-x: clip;
   overscroll-behavior-x: none;
-  /* App-like: no double-tap zoom. Pinch of the page is locked on mobile / PWA below. */
+  /* App-like: no double-tap zoom. Pinch of the page is locked on standalone PWA via PwaZoomGuard. */
   touch-action: manipulation;
 }
 
@@ -91,9 +92,8 @@ input[type="datetime-local"]::-webkit-datetime-edit {
 @media (max-width: 767px) {
   html,
   body {
-    /* Keep callout “Lưu ảnh”. Page pinch is locked via viewport maximum-scale=1. */
+    /* Keep callout “Lưu ảnh”. Horizontal overflow is clipped on the inner app shell, never on html/body (prevents iOS PWA fixed-bottom detachment). */
     touch-action: manipulation;
-    overflow-x: clip;
     overscroll-behavior-x: none;
   }
 
@@ -213,21 +213,14 @@ input[type="datetime-local"]::-webkit-datetime-edit {
   }
 }
 
-body[data-scroll-locked] {
-  padding-right: 0 !important;
-  margin-right: 0 !important;
-}
-
 @media (display-mode: standalone) {
   html {
-    min-height: 100dvh;
-    overscroll-behavior: none;
+    overscroll-behavior-x: none;
     touch-action: manipulation;
   }
 
   body {
-    min-height: 100dvh;
-    overscroll-behavior-y: none;
+    overscroll-behavior-x: none;
     touch-action: manipulation;
   }
 
@@ -241,8 +234,7 @@ body[data-scroll-locked] {
 
 html[data-pwa-standalone="true"],
 html[data-pwa-standalone="true"] body {
-  min-height: 100dvh;
-  overscroll-behavior: none;
+  overscroll-behavior-x: none;
   touch-action: manipulation;
 }
 
@@ -252,10 +244,17 @@ html[data-pwa-standalone="true"] textarea {
   font-size: max(16px, 1rem) !important;
 }
 
+/* Compositor-safe fixed bar for iOS WebKit Standalone PWA (prevents mid-scroll detachment) */
+.pwa-fixed-bar {
+  -webkit-transform: translate3d(0, 0, 0);
+  transform: translate3d(0, 0, 0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+}
+
 .listing-sticky-cta {
   bottom: 0;
-  padding-bottom: max(1rem, var(--safe-bottom));
-  transition: bottom 0.3s cubic-bezier(0.32, 0.72, 0, 1);
+  padding-bottom: max(0.75rem, var(--safe-bottom));
 }
 
 /* iOS Peek / “Lưu vào Ảnh” needs no CSS transform on ancestors of the <img>. */
@@ -343,8 +342,8 @@ html[data-pwa-standalone="true"] textarea {
 }
 
 @media (max-width: 767px) {
-  body[data-listing-page="true"] .listing-sticky-cta {
-    bottom: calc(56px + env(safe-area-inset-bottom));
+  .listing-sticky-cta {
+    bottom: calc(var(--mobile-nav-height) + var(--safe-bottom));
     padding-bottom: 0.625rem;
   }
 }
@@ -401,12 +400,9 @@ html[data-pwa-standalone="true"] textarea {
   }
 }
 
-/* Bỏ qua layout/paint cho các card nằm ngoài màn hình khi bấm Xem thêm nhiều lần trên mobile */
-@media (max-width: 767px) {
-  .apartment-card-cv {
-    content-visibility: auto;
-    contain-intrinsic-size: 0 385px;
-  }
+/* Giữ nguyên chiều cao cuộn ổn định trên iOS WebKit khi vuốt nhanh (không dùng content-visibility: auto gây nhảy scrollHeight) */
+.apartment-card-cv {
+  min-width: 0;
 }
 
 /* Giữ mọi lớp Leaflet nằm gọn trong stacking context cô lập của wrapper bản đồ, không bao giờ đè Header */

@@ -734,7 +734,7 @@ export default function ApartmentDetailsPageClient({
         />
       )}
 
-      <main className="flex-1 bg-white min-h-screen font-body text-[#222222] overflow-x-clip pb-[calc(9.5rem+var(--safe-bottom))] md:pb-0">
+      <main className="flex-1 bg-white min-h-screen font-body text-[#222222] overflow-x-clip pb-[4.75rem] md:pb-0">
         {/* Breadcrumb bar kiểu Nestliving đặt gọn trên ảnh */}
         <div className="hidden md:block border-b border-stone-100 bg-[#faf9f6]">
           <div className="mx-auto flex max-w-[1260px] items-center gap-2.5 px-6 py-2.5 text-xs text-stone-500">
@@ -843,7 +843,7 @@ export default function ApartmentDetailsPageClient({
           </div>
         </div>
 
-        <div className="mx-auto max-w-[1260px] px-4 md:px-6 mt-0 md:mt-7 mb-6 lg:mb-14 pb-32 lg:pb-0">
+        <div className="mx-auto max-w-[1260px] px-4 md:px-6 mt-0 md:mt-7 mb-6 lg:mb-14 pb-4 lg:pb-0">
           <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,65%)_minmax(0,35%)] gap-0 lg:gap-8">
             <div className="min-w-0">
               <div className="pt-5 pb-5 md:pt-1 md:pb-6 space-y-4">

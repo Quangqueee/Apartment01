@@ -121,7 +121,9 @@ export default function MobileNav() {
   if (
     pathname.startsWith(`/${ADMIN_PATH}`) ||
     pathname === "/ban-do" ||
-    pathname.startsWith("/ban-do/")
+    pathname.startsWith("/ban-do/") ||
+    pathname === "/huong-dan-cong-viec" ||
+    pathname.startsWith("/huong-dan-cong-viec/")
   ) {
     return null;
   }
@@ -135,9 +137,9 @@ export default function MobileNav() {
       aria-label={
         isEn ? "Mobile quick navigation" : "Điều hướng nhanh trên di động"
       }
-      className="fixed inset-x-0 bottom-0 z-[65] border-t border-stone-200/80 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden"
+      className="pwa-fixed-bar fixed inset-x-0 bottom-0 z-[65] border-t border-stone-200/90 bg-white pb-[var(--safe-bottom)] shadow-[0_-2px_12px_rgba(0,0,0,0.05)] md:hidden"
     >
-      <div className="flex h-[56px] w-full items-stretch justify-around px-1">
+      <div className="flex h-[var(--mobile-nav-height)] w-full items-stretch justify-around px-1">
         {navItems.map((item) => {
           const targetHref = !authReady
             ? item.href
