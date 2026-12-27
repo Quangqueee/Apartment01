@@ -763,10 +763,15 @@ test('POST /api/access revoking landlord clears request data & sets rejected; te
   assert.equal('landlordRequestData' in updated, false);
   assert.equal('landlordRequestSubmittedAt' in updated, false);
 
-  // Verify terminatePartnershipClient calls accessApi('role', { uid, role: 'user', approveLandlord: false }) without client updateDoc on users
+  // Verify terminatePartnershipClient delegates role revocation to accessApi('role', ...) without client updateDoc on users,
+  // and follows commit 2a2515a scoped cache invalidation:
+  // - 0 deleted apartments -> skips revalidateApartmentCacheAction to avoid redundant cache churn
+  // - >=1 deleted apartments -> deletes private/contact, private/staff, root doc, and calls revalidateApartmentCacheAction(token, deletedIds)
+  let mockDocs = [];
   const accessApiCalls = [];
   const updateDocCalls = [];
-  const revalidatedTokens = [];
+  const deleteDocPaths = [];
+  const revalidateCalls = [];
   const { terminatePartnershipClient } = load('src/lib/landlord-admin-client.ts', {
     '@/firebase': {
       db: {},
@@ -777,13 +782,15 @@ test('POST /api/access revoking landlord clears request data & sets rejected; te
       query: () => ({}),
       where: () => ({}),
       orderBy: () => ({}),
-      getDocs: async () => ({ docs: [] }),
-      doc: () => ({}),
+      getDocs: async () => ({ docs: mockDocs, size: mockDocs.length }),
+      doc: (_db, ...segments) => ({ path: segments.join('/') }),
       getDoc: async () => ({ exists: () => false }),
       updateDoc: async (...args) => {
         updateDocCalls.push(args);
       },
-      deleteDoc: async () => {},
+      deleteDoc: async (ref) => {
+        deleteDocPaths.push(ref.path);
+      },
       deleteField: () => ({}),
       writeBatch: () => ({}),
       Timestamp: { now: () => ({ seconds: 1, nanoseconds: 0 }) },
@@ -796,8 +803,8 @@ test('POST /api/access revoking landlord clears request data & sets rejected; te
       },
     },
     '@/app/actions': {
-      revalidateApartmentCacheAction: async (token) => {
-        revalidatedTokens.push(token);
+      revalidateApartmentCacheAction: async (token, apartmentIds) => {
+        revalidateCalls.push({ token, apartmentIds });
       },
     },
     '@/lib/notifications': { createNotification: async () => {}, notifyAdmins: async () => {} },
@@ -808,13 +815,36 @@ test('POST /api/access revoking landlord clears request data & sets rejected; te
     },
   });
 
-  const termRes = await terminatePartnershipClient('landlord1');
-  assert.equal(termRes.success, true);
+  // Case 1: Landlord has 0 apartments -> skip revalidateApartmentCacheAction (commit 2a2515a)
+  mockDocs = [];
+  const termEmptyRes = await terminatePartnershipClient('landlord1');
+  assert.equal(termEmptyRes.success, true);
+  assert.equal(termEmptyRes.deletedApartmentsCount, 0);
   assert.equal(updateDocCalls.length, 0);
-  assert.deepEqual(revalidatedTokens, ['admin-id-token']);
+  assert.deepEqual(deleteDocPaths, []);
+  assert.deepEqual(revalidateCalls, []);
   assert.deepEqual(accessApiCalls, [
     { action: 'role', payload: { uid: 'landlord1', role: 'user', approveLandlord: false } },
   ]);
+
+  // Case 2: Landlord has apartments -> delete private/contact, private/staff, root doc & revalidate exact deletedIds
+  mockDocs = [{ id: 'apt-ll-1' }];
+  const termWithAptsRes = await terminatePartnershipClient('landlord1');
+  assert.equal(termWithAptsRes.success, true);
+  assert.equal(termWithAptsRes.deletedApartmentsCount, 1);
+  assert.equal(updateDocCalls.length, 0);
+  assert.deepEqual(
+    deleteDocPaths.slice().sort(),
+    [
+      'apartments/apt-ll-1',
+      'apartments/apt-ll-1/private/contact',
+      'apartments/apt-ll-1/private/staff',
+    ],
+  );
+  assert.deepEqual(revalidateCalls, [
+    { token: 'admin-id-token', apartmentIds: ['apt-ll-1'] },
+  ]);
+  assert.equal(accessApiCalls.length, 2);
 });
 
 test('proposals/[id] PATCH returns 500 when transaction throws and DELETE rejects disabled staff with 403', async () => {
