@@ -11,7 +11,14 @@ import {
 } from "@/components/ui/carousel";
 import dynamic from "next/dynamic";
 import { Download, X } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Button } from "./ui/button";
 import { useAuth } from "@/context/auth-context";
 import { hasCtvAccess } from "@/lib/rbac";
@@ -49,6 +56,38 @@ export function clampSlideIndex(index: number, total: number): number {
   if (!Number.isFinite(total) || total <= 0) return 0;
   const normalized = Number.isFinite(index) ? Math.trunc(index) : 0;
   return Math.min(total - 1, Math.max(0, normalized));
+}
+
+/**
+ * Only align the Lightbox scroller / carousel to `selectedIndex` ONCE on the
+ * closed -> open transition. Never re-run programmatic `scrollLeft` jumps while
+ * the Lightbox is already open (prevents mid-swipe snap-back & old-image flash).
+ */
+export function shouldAlignOpenSession(
+  isOpen: boolean,
+  alreadyAlignedForSession: boolean,
+): boolean {
+  return isOpen && !alreadyAlignedForSession;
+}
+
+/**
+ * Reads the exact slide currently centered in the mobile horizontal scroller
+ * (falling back safely to `fallbackIndex` if layout width is unavailable).
+ */
+export function resolveFinalMobileSlideIndex(
+  scrollLeft: number,
+  clientWidth: number,
+  fallbackIndex: number,
+  total: number,
+): number {
+  if (
+    Number.isFinite(clientWidth) &&
+    clientWidth > 0 &&
+    Number.isFinite(scrollLeft)
+  ) {
+    return clampSlideIndex(Math.round(scrollLeft / clientWidth), total);
+  }
+  return clampSlideIndex(fallbackIndex, total);
 }
 
 /**
@@ -161,20 +200,20 @@ function measureStageBounds(
   };
 }
 
-function LightboxZoomImage({
+const LightboxZoomImage = memo(function LightboxZoomImage({
+  index,
   src,
   alt,
   active,
   shouldRender,
-  priority,
   onZoomChange,
 }: {
+  index: number;
   src: string;
   alt: string;
   active: boolean;
   shouldRender: boolean;
-  priority?: boolean;
-  onZoomChange?: (zoomed: boolean) => void;
+  onZoomChange: (slideIndex: number, zoomed: boolean) => void;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
@@ -255,13 +294,16 @@ function LightboxZoomImage({
     [paintTransform],
   );
 
-  const syncZoomFlag = useCallback((zoomed: boolean) => {
-    if (lastZoomedRef.current !== zoomed) {
-      lastZoomedRef.current = zoomed;
-      setIsZoomed(zoomed);
-      onZoomChangeRef.current?.(zoomed);
-    }
-  }, []);
+  const syncZoomFlag = useCallback(
+    (zoomed: boolean) => {
+      if (lastZoomedRef.current !== zoomed) {
+        lastZoomedRef.current = zoomed;
+        setIsZoomed(zoomed);
+        onZoomChangeRef.current(index, zoomed);
+      }
+    },
+    [index],
+  );
 
   const commitTransform = useCallback(
     (
@@ -340,19 +382,29 @@ function LightboxZoomImage({
     };
   }, []);
 
+  // Only touch DOM transform when an actually-zoomed slide becomes inactive (zero DOM churn during normal swiping)
   useEffect(() => {
     if (active) return;
+    pinchRef.current = null;
+    panRef.current = null;
+    mousePanRef.current = null;
+    boundsRef.current = null;
+    touchMetaRef.current.pinched = false;
+
+    const wasTransformed =
+      scaleRef.current > LIGHTBOX_ZOOM_THRESHOLD ||
+      translateRef.current.x !== 0 ||
+      translateRef.current.y !== 0 ||
+      lastZoomedRef.current;
+
+    if (!wasTransformed) return;
+
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
     scaleRef.current = 1;
     translateRef.current = { x: 0, y: 0 };
-    pinchRef.current = null;
-    panRef.current = null;
-    mousePanRef.current = null;
-    boundsRef.current = null;
-    touchMetaRef.current.pinched = false;
     paintTransform(1, { x: 0, y: 0 }, false);
     syncZoomFlag(false);
   }, [active, src, paintTransform, syncZoomFlag]);
@@ -662,8 +714,7 @@ function LightboxZoomImage({
           alt={alt}
           draggable={false}
           loading="eager"
-          decoding={priority ? "sync" : "async"}
-          fetchPriority={priority ? "high" : "low"}
+          decoding="async"
           className="max-h-full max-w-full object-contain pointer-events-auto select-auto [-webkit-touch-callout:default]"
           style={{
             WebkitTouchCallout: "default",
@@ -681,7 +732,7 @@ function LightboxZoomImage({
       )}
     </div>
   );
-}
+});
 
 function detectIsMobileViewport(): boolean {
   if (typeof window === "undefined") return false;
@@ -715,6 +766,7 @@ export default function ImageLightbox({
   const mobileScrollerRef = useRef<HTMLDivElement>(null);
   const imageZoomedRef = useRef(false);
   const currentSlideRef = useRef(initialIndex);
+  const selectedIndexRef = useRef(initialIndex);
   const onIndexChangeRef = useRef(onIndexChange);
   const openDownloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
@@ -722,10 +774,12 @@ export default function ImageLightbox({
   const scrollRafRef = useRef<number | null>(null);
   const initialJumpRafRef = useRef<number | null>(null);
   const isSyncingInitialRef = useRef(false);
+  const didAlignOpenSessionRef = useRef(false);
   const wasOpenRef = useRef(false);
 
   imageZoomedRef.current = isImageZoomed;
   currentSlideRef.current = currentSlide;
+  selectedIndexRef.current = clampSlideIndex(selectedIndex, images.length);
   onIndexChangeRef.current = onIndexChange;
 
   useEffect(() => {
@@ -752,7 +806,7 @@ export default function ImageLightbox({
   }, []);
 
   const updateActiveSlide = useCallback(
-    (nextRaw: number, notifyParent = true) => {
+    (nextRaw: number) => {
       const next = clampSlideIndex(nextRaw, images.length);
       currentSlideRef.current = next;
       setCurrentSlide((prev) => (prev === next ? prev : next));
@@ -762,18 +816,26 @@ export default function ImageLightbox({
         copy.add(next);
         return copy;
       });
-      if (notifyParent) {
-        onIndexChangeRef.current?.(next);
-      }
     },
     [images.length],
   );
 
-  // Desktop Embla selection listener
+  const handleSlideZoomChange = useCallback(
+    (slideIndex: number, zoomed: boolean) => {
+      if (slideIndex === currentSlideRef.current) {
+        setIsImageZoomed(zoomed);
+      } else if (!zoomed) {
+        setIsImageZoomed(false);
+      }
+    },
+    [],
+  );
+
+  // Desktop Embla selection listener (never echoes mid-transition back into selectedIndex)
   useEffect(() => {
     if (isMobile || !api) return;
     const onSelect = () => {
-      updateActiveSlide(api.selectedScrollSnap(), true);
+      updateActiveSlide(api.selectedScrollSnap());
     };
     api.on("select", onSelect);
     return () => {
@@ -781,29 +843,37 @@ export default function ImageLightbox({
     };
   }, [api, isMobile, updateActiveSlide]);
 
-  // Sync desktop carousel immediately when opening
+  // Align desktop Embla ONLY once per open session (closed -> open)
   useEffect(() => {
-    if (!isMobile && api && isOpen) {
-      const target = clampSlideIndex(selectedIndex, images.length);
-      api.scrollTo(target, true);
-      updateActiveSlide(target, false);
-    }
-  }, [api, isMobile, isOpen, selectedIndex, images.length, updateActiveSlide]);
+    if (isMobile || !api) return;
+    if (!shouldAlignOpenSession(isOpen, didAlignOpenSessionRef.current)) return;
+    didAlignOpenSessionRef.current = true;
+    const target = selectedIndexRef.current;
+    api.scrollTo(target, true);
+    updateActiveSlide(target);
+  }, [api, isMobile, isOpen, updateActiveSlide]);
 
-  // Synchronously position mobile scroller before paint when opening so slide 0 never flashes
+  // Synchronously position mobile scroller ONLY once per open session (never mid-swipe!)
   useLayoutEffect(() => {
-    if (!isMobile || !isOpen) return;
-    const target = clampSlideIndex(selectedIndex, images.length);
-    updateActiveSlide(target, false);
+    if (!isMobile) return;
+    if (!shouldAlignOpenSession(isOpen, didAlignOpenSessionRef.current)) return;
+    didAlignOpenSessionRef.current = true;
+    const target = selectedIndexRef.current;
+    updateActiveSlide(target);
 
     const alignScroller = () => {
       const scroller = mobileScrollerRef.current;
       if (!scroller) return false;
       const width = scroller.clientWidth || window.innerWidth;
       if (width <= 0) return false;
+      const targetLeft = target * width;
+      if (Math.abs(scroller.scrollLeft - targetLeft) <= 1) {
+        isSyncingInitialRef.current = false;
+        return true;
+      }
       isSyncingInitialRef.current = true;
       scroller.style.scrollSnapType = "none";
-      scroller.scrollLeft = target * width;
+      scroller.scrollLeft = targetLeft;
       if (initialJumpRafRef.current !== null) {
         cancelAnimationFrame(initialJumpRafRef.current);
       }
@@ -823,14 +893,16 @@ export default function ImageLightbox({
         alignScroller();
       });
     }
-  }, [isMobile, isOpen, selectedIndex, images.length, updateActiveSlide]);
+  }, [isMobile, isOpen, updateActiveSlide]);
 
-  // Reset PWA viewport scale cleanly when closing Lightbox
+  // Reset open-session guard & PWA viewport scale cleanly when closing Lightbox
   useEffect(() => {
     if (isOpen) {
       wasOpenRef.current = true;
       return;
     }
+    didAlignOpenSessionRef.current = false;
+    isSyncingInitialRef.current = false;
     setIsImageZoomed(false);
     if (wasOpenRef.current) {
       wasOpenRef.current = false;
@@ -842,14 +914,30 @@ export default function ImageLightbox({
     setIsImageZoomed(false);
   }, [currentSlide, isOpen]);
 
+  const resolveCurrentSlideForClose = useCallback(() => {
+    if (isMobile && mobileScrollerRef.current) {
+      return resolveFinalMobileSlideIndex(
+        mobileScrollerRef.current.scrollLeft,
+        mobileScrollerRef.current.clientWidth,
+        currentSlideRef.current,
+        images.length,
+      );
+    }
+    return clampSlideIndex(currentSlideRef.current, images.length);
+  }, [isMobile, images.length]);
+
   const handleCloseLightbox = useCallback(() => {
-    onIndexChangeRef.current?.(currentSlideRef.current);
+    const finalIndex = resolveCurrentSlideForClose();
+    currentSlideRef.current = finalIndex;
+    onIndexChangeRef.current?.(finalIndex);
     onClose();
-  }, [onClose]);
+  }, [resolveCurrentSlideForClose, onClose]);
 
   const handleOpenBulkDownload = () => {
     if (!canDownload || !images || images.length === 0) return;
-    onIndexChangeRef.current?.(currentSlideRef.current);
+    const finalIndex = resolveCurrentSlideForClose();
+    currentSlideRef.current = finalIndex;
+    onIndexChangeRef.current?.(finalIndex);
     // Close the fullscreen Lightbox first so Radix Dialog focus trap & body scroll lock
     // cleanly unwind before opening the bulk download dialog (avoids nested dialog lockups on mobile/PWA).
     onClose();
@@ -881,7 +969,7 @@ export default function ImageLightbox({
         images.length,
       );
       if (nextIndex !== currentSlideRef.current) {
-        updateActiveSlide(nextIndex, true);
+        updateActiveSlide(nextIndex);
       }
     });
   };
@@ -949,6 +1037,7 @@ export default function ImageLightbox({
                     className="h-full w-full shrink-0 snap-center snap-always"
                   >
                     <LightboxZoomImage
+                      index={index}
                       src={url}
                       alt={`Ảnh ${index + 1}`}
                       active={isOpen && index === currentSlide}
@@ -962,10 +1051,7 @@ export default function ImageLightbox({
                           false,
                         )
                       }
-                      priority={index === currentSlide}
-                      onZoomChange={
-                        index === currentSlide ? setIsImageZoomed : undefined
-                      }
+                      onZoomChange={handleSlideZoomChange}
                     />
                   </div>
                 ))}
@@ -991,6 +1077,7 @@ export default function ImageLightbox({
                     >
                       <div className="h-dvh w-full p-0 md:p-12">
                         <LightboxZoomImage
+                          index={index}
                           src={url}
                           alt={`Ảnh ${index + 1}`}
                           active={isOpen && index === currentSlide}
@@ -1004,10 +1091,7 @@ export default function ImageLightbox({
                               true,
                             )
                           }
-                          priority={index === currentSlide}
-                          onZoomChange={
-                            index === currentSlide ? setIsImageZoomed : undefined
-                          }
+                          onZoomChange={handleSlideZoomChange}
                         />
                       </div>
                     </CarouselItem>

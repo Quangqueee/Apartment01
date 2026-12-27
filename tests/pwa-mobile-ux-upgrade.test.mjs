@@ -339,11 +339,27 @@ test("ImageLightbox & ApartmentImageGallery: instant open windowing, index sync 
 
   const {
     clampSlideIndex,
+    shouldAlignOpenSession,
+    resolveFinalMobileSlideIndex,
     shouldRenderLightboxSlideImage,
     clampZoomTranslate,
     computeFocalZoomTranslate,
   } = lightboxMod;
   const { clampGalleryIndex, computeDesktopPreviewIndices } = galleryMod;
+
+  // 0) Open-session alignment guard: align ONCE on closed -> open, NEVER re-trigger mid-swipe
+  assert.equal(shouldAlignOpenSession(false, false), false);
+  assert.equal(shouldAlignOpenSession(true, false), true);
+  assert.equal(shouldAlignOpenSession(true, true), false);
+
+  // Live mobile scroll index resolution across consecutive swipes (0 -> 1 -> 2 -> 7 -> 15)
+  assert.equal(resolveFinalMobileSlideIndex(0, 390, 0, 16), 0);
+  assert.equal(resolveFinalMobileSlideIndex(390, 390, 0, 16), 1);
+  assert.equal(resolveFinalMobileSlideIndex(780, 390, 1, 16), 2);
+  assert.equal(resolveFinalMobileSlideIndex(2730, 390, 2, 16), 7);
+  assert.equal(resolveFinalMobileSlideIndex(5850, 390, 7, 16), 15);
+  assert.equal(resolveFinalMobileSlideIndex(99999, 390, 7, 16), 15);
+  assert.equal(resolveFinalMobileSlideIndex(0, 0, 5, 16), 5);
 
   // 1) Windowed slide rendering: 20-photo listing opened at index 0 renders ONLY ±1 neighbor (saves bandwidth & open time)
   const visited0 = new Set([0]);
@@ -399,7 +415,7 @@ test("ImageLightbox & ApartmentImageGallery: instant open windowing, index sync 
   assert.equal(Math.round(focal.x), -150);
   assert.equal(Math.round(focal.y), 0);
 
-  // 4) Source invariants: JS chunk preload, sync wiring, no setScale per move, no focus yank, no Footer unmount jank
+  // 4) Source invariants: JS chunk preload, non-looping open alignment, close sync, memoized slides, no Footer unmount jank
   const lightboxSrc = readFile("src/components/image-lightbox.tsx");
   const gallerySrc = readFile("src/components/apartment-image-gallery.tsx");
   const pdpClientSrc = readFile("src/components/apartment-details-page-client.tsx");
@@ -410,12 +426,22 @@ test("ImageLightbox & ApartmentImageGallery: instant open windowing, index sync 
   assert.ok(gallerySrc.includes("alignMobileScrollerToIndex"));
   assert.ok(lightboxSrc.includes("onCloseAutoFocus={(event) => event.preventDefault()}"));
   assert.ok(lightboxSrc.includes("detectIsMobileViewport"));
+  assert.ok(lightboxSrc.includes("didAlignOpenSessionRef"));
+  assert.ok(lightboxSrc.includes("shouldAlignOpenSession(isOpen, didAlignOpenSessionRef.current)"));
+  assert.ok(lightboxSrc.includes("const LightboxZoomImage = memo(function LightboxZoomImage"));
+  assert.ok(lightboxSrc.includes("resolveCurrentSlideForClose"));
   assert.ok(lightboxSrc.includes("requestAnimationFrame"));
   assert.ok(lightboxSrc.includes('stage.addEventListener("touchstart", onTouchStart, { passive: false })'));
   assert.ok(lightboxSrc.includes('stage.addEventListener("touchmove", onTouchMove, { passive: false })'));
   assert.equal(lightboxSrc.includes("backdrop-blur-md"), false);
   assert.equal(lightboxSrc.includes("setScale("), false, "Active zoom/pan must not call React setState per frame");
   assert.equal(lightboxSrc.includes("setTranslate("), false, "Active zoom/pan must not call React setState per frame");
+  assert.equal(lightboxSrc.includes('decoding={priority ? "sync" : "async"}'), false, "Slide img attributes must stay stable mid-swipe");
+  assert.equal(
+    /useLayoutEffect\([\s\S]*?\},\s*\[[^\]]*\bselectedIndex\b/.test(lightboxSrc),
+    false,
+    "Mobile Lightbox initial alignment must NOT depend on selectedIndex (prevents mid-swipe scrollLeft jump loop)",
+  );
   assert.ok(lightboxSrc.includes('data-pwa-allow-zoom="true"'));
   assert.ok(lightboxSrc.includes('WebkitTouchCallout: "default"'));
   assert.ok(lightboxSrc.includes("requestPwaViewportReset()"));
