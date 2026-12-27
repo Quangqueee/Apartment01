@@ -8,6 +8,7 @@ import {
 import { resolveMapPinStatus } from "./apartment-availability";
 import { toApartment } from "./apartment-mapper";
 import {
+  extractApartmentGeo,
   getPrivateParentApartmentId,
   maskPublicAddressInMultilineText,
 } from "./apartment-pii";
@@ -30,6 +31,7 @@ import {
 import type {
   Apartment,
   ApartmentCategory,
+  ApartmentGeo,
   ApartmentStatus,
   FeatureTag,
   MapApartmentPin,
@@ -604,6 +606,56 @@ export function peekWarmApartmentInventorySheet(
   };
 }
 
+/**
+ * Đọc non-blocking `geo` chính xác từ RAM (`RuntimeOverlay` trước, rồi `BaseSnapshot` nếu còn warm).
+ * TUYỆT ĐỐI KHÔNG kích hoạt tải lại `BaseSnapshot` khi RAM đang lạnh (trả `{ hit: false }`).
+ */
+export function peekWarmApartmentGeo(
+  id: string,
+  nowMs = Date.now(),
+): { hit: true; geo: ApartmentGeo | null } | { hit: false } {
+  const cleanId = typeof id === "string" ? id.trim() : "";
+  if (!cleanId) {
+    return { hit: true, geo: null };
+  }
+
+  const overlay = getRuntimeOverlaySnapshot().get(cleanId);
+  if (overlay?.deleted) {
+    return { hit: true, geo: null };
+  }
+  if (overlay?.aptPatch && "geo" in overlay.aptPatch) {
+    return {
+      hit: true,
+      geo: extractApartmentGeo(overlay.aptPatch.geo) ?? null,
+    };
+  }
+
+  const snapshot = globalSnapshotStore.__hrBaseSnapshot;
+  if (
+    !snapshot ||
+    typeof snapshot.fetchedAt !== "number" ||
+    nowMs - snapshot.fetchedAt >= BASE_SNAPSHOT_TTL_MS ||
+    !(snapshot.byId instanceof Map)
+  ) {
+    return { hit: false };
+  }
+
+  const record = snapshot.byId.get(cleanId);
+  if (!record) {
+    return { hit: false };
+  }
+
+  const merged = applyOverlayToRecord(record, overlay);
+  if (!merged) {
+    return { hit: true, geo: null };
+  }
+
+  return {
+    hit: true,
+    geo: extractApartmentGeo(merged.apt.geo) ?? null,
+  };
+}
+
 function isHiddenFromPublicOverlay(
   apt: Partial<Apartment>,
   overlay?: RuntimeOverlayEntry,
@@ -682,6 +734,7 @@ export function sanitizePublicApartmentFromRecord(apt: Apartment): Apartment {
     inventorySheetUrl: _invSheet,
     actualLandlordPhone: _alp,
     ownerPhone: _op,
+    geo: _geo,
     ...safe
   } = apt as Apartment & { actualLandlordPhone?: unknown; ownerPhone?: unknown };
   return safe as Apartment;
@@ -815,11 +868,20 @@ async function defaultFirestoreBaseLoader(): Promise<{
 
   for (const docSnap of aptSnap.docs) {
     const rawData = (docSnap.data() || {}) as Record<string, unknown>;
-    const apt = toApartment(docSnap as unknown as Record<string, unknown>);
+    const rawApt = toApartment(docSnap as unknown as Record<string, unknown>);
     const contact = contactMap.get(docSnap.id);
     const staff = staffMap.get(docSnap.id);
     if (contact) matchedPrivateCount += 1;
     if (staff) matchedPrivateCount += 1;
+
+    const effectiveGeo =
+      extractApartmentGeo(contact?.geo) ?? extractApartmentGeo(rawApt.geo);
+    const apt: Apartment =
+      effectiveGeo !== undefined
+        ? { ...rawApt, geo: effectiveGeo }
+        : rawApt.geo !== undefined
+          ? { ...rawApt, geo: null }
+          : rawApt;
 
     const subStatus = String(rawData.submissionStatus || "");
     const address =
@@ -2614,9 +2676,12 @@ export async function patchCachedApartmentsByIdsFromFirestore(
           : typeof rawData.address === "string"
             ? rawData.address.trim()
             : undefined;
+      const effectiveGeo =
+        extractApartmentGeo(contact?.geo) ?? extractApartmentGeo(apt.geo);
 
       const rawAptWithLease = {
         ...apt,
+        geo: effectiveGeo ?? null,
         electricityFee:
           typeof rawData.electricityFee === "string"
             ? rawData.electricityFee
@@ -2658,6 +2723,9 @@ export async function patchCachedApartmentsByIdsFromFirestore(
               : (getSafeInventorySheetUrl(contact?.inventorySheetUrl) ?? ""),
         },
         seoFlags: computeSeoFlagsFromRaw(rawData),
+      });
+      patchBaseSnapshotRecordInPlace(id, {
+        aptPatch: { geo: effectiveGeo ?? null },
       });
     }
   }

@@ -19,6 +19,7 @@ import { todayVietnamIso } from "@/lib/apartment-availability";
 import { revalidateApartmentListings } from "@/lib/apartment-cache";
 import { toApartment } from "@/lib/apartment-doc-mapper";
 import {
+  extractApartmentGeo,
   maskPublicAddressInMultilineText,
   stripUndefinedDeep,
 } from "@/lib/apartment-pii";
@@ -108,6 +109,9 @@ function buildLiveSnapshotFromDocs(
       (Array.isArray(rawData.highlights) && rawData.highlights.length > 0),
   );
 
+  const effectiveGeo =
+    extractApartmentGeo(contact.geo) ?? extractApartmentGeo(apt.geo);
+
   return {
     rawData,
     snapshot: {
@@ -168,7 +172,7 @@ function buildLiveSnapshotFromDocs(
       minimumLease: apt.minimumLease,
       aiContent: apt.aiContent ?? null,
       hasLegacyRootSeo,
-      hasManualGeo: apt.geo?.source === "manual",
+      hasManualGeo: effectiveGeo?.source === "manual",
     },
   };
 }

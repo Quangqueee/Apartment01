@@ -50,6 +50,7 @@ import {
   getRuntimeOverlaySnapshot,
   loadApartmentBaseSnapshotSingleflight,
   loadPublicApartmentsIndex,
+  peekWarmApartmentGeo,
   PUBLIC_INDEX_TTL_MS,
   type PublicApartmentIndexItem,
 } from "./apartment-snapshot";
@@ -60,6 +61,7 @@ import {
   toApartmentCardPayload,
   toPublicApartment,
 } from "./apartment-mapper";
+import { extractApartmentGeo } from "./apartment-pii";
 import {
   fetchApartmentPrivateMapsServer,
 } from "./apartment-pii-server";
@@ -1308,10 +1310,42 @@ export async function getApartmentById(id: string): Promise<Apartment | null> {
   return null;
 }
 
+async function resolvePublicApartmentWithGeo(apt: Apartment): Promise<Apartment> {
+  const warm = peekWarmApartmentGeo(apt.id);
+  if (warm.hit) {
+    // RAM nóng (RuntimeOverlay / BaseSnapshot) đã phản ánh trạng thái mới nhất (kể cả khi đã xóa geo = null):
+    // dùng trực tiếp warm.geo, không kéo lại root.geo cũ và không phát sinh Firestore read phụ.
+    return { ...apt, geo: warm.geo };
+  }
+
+  const legacyRootGeo = extractApartmentGeo(apt.geo);
+  if (legacyRootGeo) {
+    return { ...apt, geo: legacyRootGeo };
+  }
+
+  // RAM lạnh và root doc không còn `geo` (doc mới Pha 1 hoặc doc chưa có tọa độ):
+  // fallback đọc đúng 1 doc `private/contact`, an toàn không throw nếu thiếu doc/field.
+  try {
+    const contactSnap = await adminDb
+      .doc(`apartments/${apt.id}/private/contact`)
+      .get();
+    const contactGeo = contactSnap?.exists
+      ? extractApartmentGeo(contactSnap.data()?.geo) ?? null
+      : null;
+    return { ...apt, geo: contactGeo };
+  } catch (error) {
+    console.warn(
+      `[getPublicApartment] private/contact geo fallback failed (${apt.id}):`,
+      error instanceof Error ? error.message : error,
+    );
+    return { ...apt, geo: null };
+  }
+}
+
 /**
  * Đọc căn hộ công khai qua Admin SDK (SSR/ISR):
  * - Chỉ trả về tin có `submissionStatus === 'published'`.
- * - Luôn lọc qua `toPublicApartment` để không lộ PII.
+ * - Luôn lọc qua `toPublicApartment` để không lộ PII và luôn làm lệch `geo` bằng HMAC.
  * - KHÔNG nuốt lỗi hạ tầng (quota/timeout/kết nối) để Next.js ra error.tsx (HTTP 500) thay vì cache 404.
  */
 export async function getPublicApartmentById(id: string): Promise<Apartment | null> {
@@ -1325,7 +1359,8 @@ export async function getPublicApartmentById(id: string): Promise<Apartment | nu
   const apt = toApartment(docSnap);
   if (apt.submissionStatus !== "published") return null;
 
-  return toPublicApartment(apt);
+  const aptWithGeo = await resolvePublicApartmentWithGeo(apt);
+  return toPublicApartment(aptWithGeo);
 }
 
 /**
@@ -1346,7 +1381,8 @@ export async function getPublicApartmentByPublicNumber(
   for (const docSnap of snap.docs) {
     const apt = toApartment(docSnap);
     if (apt.submissionStatus === "published") {
-      return toPublicApartment(apt);
+      const aptWithGeo = await resolvePublicApartmentWithGeo(apt);
+      return toPublicApartment(aptWithGeo);
     }
   }
 
