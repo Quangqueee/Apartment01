@@ -150,6 +150,7 @@ export async function saveAdminApartmentClient(
   try {
     if (apartmentId) {
       const aptRef = doc(db, "apartments", apartmentId);
+      const contactRef = doc(db, "apartments", apartmentId, "private", "contact");
       const existingSnap = await getDoc(aptRef);
       const existingData = existingSnap.exists() ? existingSnap.data() : null;
       const existingLandlordId =
@@ -164,6 +165,19 @@ export async function saveAdminApartmentClient(
         throw new Error(
           "Không thể gắn link Bảng hàng cho tin do chủ nhà tự nộp.",
         );
+      }
+      let geoForSplit: ApartmentGeo | undefined =
+        input.geo !== undefined && input.geo !== null ? input.geo : undefined;
+      if (input.geo === undefined && existingData?.geo != null) {
+        // Căn legacy vẫn còn root.geo và admin không sửa ô tọa độ:
+        // bảo toàn root.geo sang private/contact nếu private/contact chưa có geo trước khi xóa root.geo.
+        const existingContactSnap = await getDoc(contactRef).catch(() => null);
+        const existingContactGeo = existingContactSnap?.exists()
+          ? existingContactSnap.data()?.geo
+          : undefined;
+        if (existingContactGeo == null) {
+          geoForSplit = existingData.geo as ApartmentGeo;
+        }
       }
       const nowTs = serverTimestamp();
       const { publicDoc, contactDoc, staffDoc } = splitApartmentWritePayload(
@@ -203,7 +217,7 @@ export async function saveAdminApartmentClient(
           minimumLease: input.minimumLease || "",
           availabilityCheckedAt: input.availabilityCheckedAt || "",
           expectedAvailableDate: input.expectedAvailableDate || "",
-          ...(input.geo !== undefined ? { geo: input.geo } : {}),
+          ...(geoForSplit !== undefined ? { geo: geoForSplit } : {}),
           manualUnconfirmed: false,
         },
         {
@@ -213,6 +227,11 @@ export async function saveAdminApartmentClient(
           updatedAt: nowTs,
         },
       );
+      const contactWritePayload: Record<string, unknown> = {
+        ...contactDoc,
+        ...(existingLandlordId ? { inventorySheetUrl: deleteField() } : {}),
+        ...(input.geo === null ? { geo: deleteField() } : {}),
+      };
       const batch = writeBatch(db);
       batch.update(aptRef, {
         ...publicDoc,
@@ -223,14 +242,9 @@ export async function saveAdminApartmentClient(
         commission: deleteField(),
         adminNotes: deleteField(),
         inventorySheetUrl: deleteField(),
+        geo: deleteField(),
       });
-      batch.set(
-        doc(db, "apartments", apartmentId, "private", "contact"),
-        existingLandlordId
-          ? { ...contactDoc, inventorySheetUrl: deleteField() }
-          : contactDoc,
-        { merge: true },
-      );
+      batch.set(contactRef, contactWritePayload, { merge: true });
       batch.set(doc(db, "apartments", apartmentId, "private", "staff"), staffDoc, { merge: true });
       await batch.commit();
       return { id: apartmentId };

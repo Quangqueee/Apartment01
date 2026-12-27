@@ -458,11 +458,8 @@ export async function POST(request: NextRequest) {
     // === BƯỚC 3: XÁC NHẬN GHI ĐÈ LÊN FIREBASE (0 CREDIT) ===
     if (rawBody?.action === "apply_confirmed") {
       const parsed = applyConfirmedSchema.parse(rawBody);
-      const ids = parsed.items.map((item) => item.id);
-      const refs = ids.map((id) => adminDb.doc(`apartments/${id}`));
-      const snaps = await adminDb.getAll(...refs);
+      const APPLY_BATCH_CHUNK_SIZE = 200; // <= 200 căn/batch = tối đa 400 writes (< giới hạn 500 ops của Firestore)
 
-      const batch = adminDb.batch();
       const updatedIds: string[] = [];
       const skippedManualIds: string[] = [];
       const appliedItems: AppliedGeocodeResultItem[] = [];
@@ -474,70 +471,98 @@ export async function POST(request: NextRequest) {
         error?: string;
       }> = [];
 
-      for (let i = 0; i < parsed.items.length; i += 1) {
-        const entry = parsed.items[i];
-        const snap = snaps[i];
-        if (!snap || !snap.exists) {
-          results.push({ id: entry.id, status: "not_found", error: "Không tìm thấy căn hộ." });
-          continue;
-        }
-        const data = snap.data() || {};
-        if (isProtectedManualGeo(data.geo)) {
-          skippedManualCount += 1;
-          skippedManualIds.push(entry.id);
-          results.push({ id: entry.id, status: "skipped_manual" });
-          continue;
-        }
-        const district =
-          typeof data.district === "string" ? data.district : parsed.district || "";
-        const rawSource =
-          typeof entry.geo.source === "string"
-            ? entry.geo.source.trim().toLowerCase()
-            : "";
-        const verifiedSource: GeocodeProviderName = ALLOWED_APPLY_SOURCES.has(
-          rawSource as GeocodeProviderName,
-        )
-          ? (rawSource as GeocodeProviderName)
-          : "geoapify";
-        const candidateGeo: ApartmentGeo = {
-          lat: Number(entry.geo.lat.toFixed(6)),
-          lng: Number(entry.geo.lng.toFixed(6)),
-          precision: entry.geo.precision,
-          source: verifiedSource,
-          updatedAt: new Date().toISOString(),
-          ...(entry.geo.queryUsed ? { queryUsed: entry.geo.queryUsed } : {}),
-          ...(entry.geo.geocodedAt ? { geocodedAt: entry.geo.geocodedAt } : {}),
-          ...(typeof entry.geo.confidence === "number"
-            ? { confidence: entry.geo.confidence }
-            : {}),
-          ...(entry.geo.matchedDistrict
-            ? { matchedDistrict: entry.geo.matchedDistrict }
-            : {}),
-        };
-        if (!isPreciseInternalGeo(candidateGeo, district)) {
-          rejectedCount += 1;
-          results.push({
+      for (
+        let chunkStart = 0;
+        chunkStart < parsed.items.length;
+        chunkStart += APPLY_BATCH_CHUNK_SIZE
+      ) {
+        const chunkItems = parsed.items.slice(
+          chunkStart,
+          chunkStart + APPLY_BATCH_CHUNK_SIZE,
+        );
+        const refs = chunkItems.flatMap((item) => [
+          adminDb.doc(`apartments/${item.id}`),
+          adminDb.doc(`apartments/${item.id}/private/contact`),
+        ]);
+        const snaps = await adminDb.getAll(...refs);
+
+        const batch = adminDb.batch();
+        let chunkWriteCount = 0;
+
+        for (let i = 0; i < chunkItems.length; i += 1) {
+          const entry = chunkItems[i];
+          const snap = snaps[i * 2];
+          const contactSnap = snaps[i * 2 + 1];
+          if (!snap || !snap.exists) {
+            results.push({ id: entry.id, status: "not_found", error: "Không tìm thấy căn hộ." });
+            continue;
+          }
+          const data = snap.data() || {};
+          const contactData = contactSnap?.exists ? contactSnap.data() || {} : {};
+          const existingGeo = contactData.geo ?? data.geo;
+          if (isProtectedManualGeo(existingGeo)) {
+            skippedManualCount += 1;
+            skippedManualIds.push(entry.id);
+            results.push({ id: entry.id, status: "skipped_manual" });
+            continue;
+          }
+          const district =
+            typeof data.district === "string" ? data.district : parsed.district || "";
+          const rawSource =
+            typeof entry.geo.source === "string"
+              ? entry.geo.source.trim().toLowerCase()
+              : "";
+          const verifiedSource: GeocodeProviderName = ALLOWED_APPLY_SOURCES.has(
+            rawSource as GeocodeProviderName,
+          )
+            ? (rawSource as GeocodeProviderName)
+            : "geoapify";
+          const candidateGeo: ApartmentGeo = {
+            lat: Number(entry.geo.lat.toFixed(6)),
+            lng: Number(entry.geo.lng.toFixed(6)),
+            precision: entry.geo.precision,
+            source: verifiedSource,
+            updatedAt: new Date().toISOString(),
+            ...(entry.geo.queryUsed ? { queryUsed: entry.geo.queryUsed } : {}),
+            ...(entry.geo.geocodedAt ? { geocodedAt: entry.geo.geocodedAt } : {}),
+            ...(typeof entry.geo.confidence === "number"
+              ? { confidence: entry.geo.confidence }
+              : {}),
+            ...(entry.geo.matchedDistrict
+              ? { matchedDistrict: entry.geo.matchedDistrict }
+              : {}),
+          };
+          if (!isPreciseInternalGeo(candidateGeo, district)) {
+            rejectedCount += 1;
+            results.push({
+              id: entry.id,
+              status: "rejected",
+              error: "Tọa độ không vượt qua kiểm tra quận cũ / tâm cụm.",
+            });
+            continue;
+          }
+          // Chỉ ghi `geo` vào private/contact (merge) & dọn legacy `root.geo`, tuyệt đối không sửa `updatedAt` công khai.
+          const contactRef = adminDb.doc(`apartments/${entry.id}/private/contact`);
+          batch.set(contactRef, { geo: candidateGeo }, { merge: true });
+          batch.update(snap.ref, { geo: FieldValue.delete() });
+          chunkWriteCount += 1;
+          updatedIds.push(entry.id);
+          appliedItems.push({
             id: entry.id,
-            status: "rejected",
-            error: "Tọa độ không vượt qua kiểm tra quận cũ / tâm cụm.",
+            publicNumber:
+              typeof data.publicNumber === "number" ? data.publicNumber : null,
+            district,
+            geo: candidateGeo,
           });
-          continue;
+          results.push({ id: entry.id, status: "applied" });
         }
-        // Chỉ cập nhật trường `geo`, tuyệt đối không sửa `updatedAt` công khai.
-        batch.update(snap.ref, { geo: candidateGeo });
-        updatedIds.push(entry.id);
-        appliedItems.push({
-          id: entry.id,
-          publicNumber:
-            typeof data.publicNumber === "number" ? data.publicNumber : null,
-          district,
-          geo: candidateGeo,
-        });
-        results.push({ id: entry.id, status: "applied" });
+
+        if (chunkWriteCount > 0) {
+          await batch.commit();
+        }
       }
 
       if (updatedIds.length > 0) {
-        await batch.commit();
         for (const applied of appliedItems) {
           patchBaseSnapshotRecordInPlace(applied.id, {
             aptPatch: { geo: applied.geo },
