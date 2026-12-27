@@ -1,6 +1,5 @@
 "use client";
 
-import { Suspense } from "react";
 import Image from "next/image";
 import { Star } from "lucide-react";
 import FilterControls from "./filter-controls";
@@ -84,13 +83,7 @@ export default function Hero({
           </div>
 
           {/* Hộp tìm kiếm có hàng tab loại hình ở mép trên */}
-          <Suspense
-            fallback={
-              <div className="h-36 w-full max-w-5xl rounded-2xl bg-white/95 shadow-xl" />
-            }
-          >
-            <FilterControls totalListings={totalListings} />
-          </Suspense>
+          <FilterControls totalListings={totalListings} />
 
           {/* Dải 3 chỉ số nổi bật phía dưới */}
           <div className="grid grid-cols-3 gap-4 pt-1 sm:max-w-xl sm:gap-8">

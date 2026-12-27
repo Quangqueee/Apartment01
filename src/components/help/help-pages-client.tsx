@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
@@ -176,6 +176,7 @@ export function FaqPageClient() {
   const { locale } = useLocaleCurrency();
   const isEn = locale === "en";
   const items = isEn ? FAQ_ITEMS_EN : FAQ_ITEMS;
+  const [openValues, setOpenValues] = useState<string[]>([]);
 
   useEffect(() => {
     document.title = isEn
@@ -225,17 +226,37 @@ export function FaqPageClient() {
         )}
       </p>
 
-      <Accordion type="multiple" className="mt-8 w-full">
-        {items.map((item, index) => (
-          <AccordionItem key={`faq-${index}`} value={`faq-${index}`}>
-            <AccordionTrigger className="text-left text-base font-semibold">
-              {item.question}
-            </AccordionTrigger>
-            <AccordionContent className="text-base leading-relaxed text-muted-foreground">
-              {item.answer}
-            </AccordionContent>
-          </AccordionItem>
-        ))}
+      <Accordion
+        type="multiple"
+        value={openValues}
+        onValueChange={setOpenValues}
+        className="mt-8 w-full"
+      >
+        {items.map((item, index) => {
+          const itemValue = `faq-${index}`;
+          const triggerId = `faq-page-trigger-${index}`;
+          const panelId = `faq-page-panel-${index}`;
+          const isOpen = openValues.includes(itemValue);
+
+          return (
+            <AccordionItem key={itemValue} value={itemValue}>
+              <AccordionTrigger
+                id={triggerId}
+                aria-controls={isOpen ? panelId : undefined}
+                className="text-left text-base font-semibold"
+              >
+                {item.question}
+              </AccordionTrigger>
+              <AccordionContent
+                id={panelId}
+                aria-labelledby={triggerId}
+                className="text-base leading-relaxed text-muted-foreground"
+              >
+                {item.answer}
+              </AccordionContent>
+            </AccordionItem>
+          );
+        })}
       </Accordion>
 
       <div className="mt-10 rounded-2xl border border-gray-100 bg-gray-50 p-5 text-sm leading-relaxed text-muted-foreground">

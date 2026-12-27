@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
 const require = createRequire(import.meta.url);
 const loadTs = require("./load-typescript.cjs");
@@ -274,3 +276,64 @@ test("Safeguard #3 & P1 polish: Sticky search bar, card touch targets, map safe-
   assert.ok(sortControlsSrc.includes("min-w-0 max-w-full sm:min-w-[205px]"));
   assert.ok(paginationSrc.includes("h-10 w-10 sm:h-9 sm:w-9"));
 });
+
+test("Hydration guards: deterministic FAQ ARIA IDs, Suspense-safe LocaleCurrency, and devtoolSegmentExplorer disabled", () => {
+  const nextConfigSrc = readFile("next.config.js");
+  const localeCtxSrc = readFile("src/context/locale-currency-context.tsx");
+  const heroSrc = readFile("src/components/hero.tsx");
+  const faqPageSrc = readFile("src/components/help/help-pages-client.tsx");
+
+  // Next.js 15.5 dev-only SegmentViewNode wrapper disabled to avoid useId tree-context skew in mobile Safari dev
+  assert.ok(nextConfigSrc.includes("devtoolSegmentExplorer: false"));
+
+  // useLocaleCurrency reads via useSyncExternalStore directly so selectively-hydrated <Suspense> boundaries
+  // always receive getServerSnapshot on their hydration pass (prevents SearchSidebar/FilterControls mismatch)
+  const hookStart = localeCtxSrc.indexOf("export function useLocaleCurrency");
+  assert.ok(hookStart > 0);
+  const hookBody = localeCtxSrc.slice(hookStart);
+  assert.ok(hookBody.includes("useSyncExternalStore("));
+  assert.ok(hookBody.includes("sharedStore.getServerSnapshot"));
+
+  // Hero should not double-wrap FilterControls in a duplicate <Suspense>
+  assert.equal(heroSrc.includes("<Suspense"), false);
+
+  // FaqPageClient uses deterministic ARIA IDs
+  assert.ok(faqPageSrc.includes("faq-page-trigger-"));
+  assert.ok(faqPageSrc.includes("faq-page-panel-"));
+
+  // Real SSR render of HomeFaqSection emits deterministic ARIA IDs (never fragile radix-_R_ IDs)
+  const linkStub = ({ children, href, ...props }) =>
+    React.createElement("a", { href, ...props }, children);
+  const HomeFaqSection = loadTs("src/components/home-faq-section.tsx", {
+    "next/link": { __esModule: true, default: linkStub },
+  }).default;
+  const html = renderToStaticMarkup(React.createElement(HomeFaqSection));
+
+  assert.ok(
+    html.includes('id="home-faq-trigger-0"'),
+    "First FAQ trigger must have deterministic id",
+  );
+  assert.ok(
+    html.includes('aria-controls="home-faq-panel-0"'),
+    "Open FAQ trigger must point aria-controls to deterministic panel id",
+  );
+  assert.ok(
+    html.includes('id="home-faq-panel-0"'),
+    "Open FAQ panel must have matching deterministic id",
+  );
+  assert.ok(
+    html.includes('aria-labelledby="home-faq-trigger-0"'),
+    "Open FAQ panel must reference deterministic trigger id",
+  );
+  assert.equal(
+    /radix-_R_|radix-:r/i.test(html),
+    false,
+    "HomeFaqSection SSR HTML must not depend on auto-generated Radix useId strings",
+  );
+  assert.equal(
+    html.includes('aria-controls="home-faq-panel-1"'),
+    false,
+    "Closed FAQ trigger must not emit dangling aria-controls before opening",
+  );
+});
+

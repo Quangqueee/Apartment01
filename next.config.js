@@ -19,6 +19,9 @@ const nextConfig = {
   // và chặn ghi file ISR vào tmpfs trên RAM của Cloud Run để tránh OOM / crash-loop.
   cacheMaxMemorySize: 32 * 1024 * 1024,
   experimental: {
+    // Dev-only Next.js 15.5 SegmentViewNode injects an extra Fragment wrapper around page.tsx
+    // that can shift React 19 useId() tree hashes during hydration on mobile Safari dev loads.
+    devtoolSegmentExplorer: false,
     isrFlushToDisk: false,
     serverActions: {
       bodySizeLimit: '150mb',

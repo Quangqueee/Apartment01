@@ -214,15 +214,20 @@ export function createLocaleCurrencyStore(deps?: LocaleCurrencyStoreDeps) {
 
 const sharedStore = createLocaleCurrencyStore();
 
-const LocaleCurrencyContext = createContext<LocaleCurrencyContextValue>({
-  locale: DEFAULT_LOCALE,
-  currency: DEFAULT_CURRENCY,
-  hydrated: false,
+type LocaleCurrencyActions = Pick<
+  LocaleCurrencyContextValue,
+  "setLocale" | "setCurrency" | "toggleLocale" | "toggleCurrency"
+>;
+
+const DEFAULT_ACTIONS: LocaleCurrencyActions = Object.freeze({
   setLocale: sharedStore.setLocale,
   setCurrency: sharedStore.setCurrency,
   toggleLocale: sharedStore.toggleLocale,
   toggleCurrency: sharedStore.toggleCurrency,
 });
+
+const LocaleCurrencyActionsContext =
+  createContext<LocaleCurrencyActions>(DEFAULT_ACTIONS);
 
 export function LocaleCurrencyProvider({
   children,
@@ -268,26 +273,37 @@ export function LocaleCurrencyProvider({
     };
   }, []);
 
-  const value = useMemo<LocaleCurrencyContextValue>(
+  return (
+    <LocaleCurrencyActionsContext.Provider value={DEFAULT_ACTIONS}>
+      {children}
+    </LocaleCurrencyActionsContext.Provider>
+  );
+}
+
+/**
+ * Reads locale/currency via `useSyncExternalStore` directly at each consumer so
+ * selectively-hydrated `<Suspense>` boundaries (e.g. SearchSidebar, FilterControls)
+ * always receive `getServerSnapshot` during their own hydration pass even after
+ * the root shell has switched to persisted localStorage preferences.
+ */
+export function useLocaleCurrency(): LocaleCurrencyContextValue {
+  const snapshot = useSyncExternalStore(
+    sharedStore.subscribe,
+    sharedStore.getSnapshot,
+    sharedStore.getServerSnapshot,
+  );
+  const actions = useContext(LocaleCurrencyActionsContext);
+
+  return useMemo<LocaleCurrencyContextValue>(
     () => ({
       locale: snapshot.locale,
       currency: snapshot.currency,
       hydrated: snapshot.hydrated,
-      setLocale: sharedStore.setLocale,
-      setCurrency: sharedStore.setCurrency,
-      toggleLocale: sharedStore.toggleLocale,
-      toggleCurrency: sharedStore.toggleCurrency,
+      setLocale: actions.setLocale,
+      setCurrency: actions.setCurrency,
+      toggleLocale: actions.toggleLocale,
+      toggleCurrency: actions.toggleCurrency,
     }),
-    [snapshot],
+    [snapshot, actions],
   );
-
-  return (
-    <LocaleCurrencyContext.Provider value={value}>
-      {children}
-    </LocaleCurrencyContext.Provider>
-  );
-}
-
-export function useLocaleCurrency() {
-  return useContext(LocaleCurrencyContext);
 }

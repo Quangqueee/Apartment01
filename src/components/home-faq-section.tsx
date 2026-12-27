@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import {
@@ -16,6 +17,7 @@ export default function HomeFaqSection() {
   const { locale } = useLocaleCurrency();
   const isEn = locale === "en";
   const items = isEn ? HOME_FAQ_ITEMS_EN : HOME_FAQ_ITEMS;
+  const [openValue, setOpenValue] = useState<string>("faq-0");
 
   return (
     <section
@@ -41,23 +43,39 @@ export default function HomeFaqSection() {
           <Accordion
             type="single"
             collapsible
-            defaultValue="faq-0"
+            value={openValue}
+            onValueChange={setOpenValue}
             className="space-y-3"
           >
-            {items.map((item, index) => (
-              <AccordionItem
-                key={`faq-${index}`}
-                value={`faq-${index}`}
-                className="rounded-2xl border border-stone-200 bg-[#FAFBF9] px-5 transition-colors data-[state=open]:border-[#CDA533]/70 data-[state=open]:bg-white"
-              >
-                <AccordionTrigger className="py-4 text-left text-sm font-bold text-[#1E332A] hover:no-underline sm:text-base">
-                  {item.question}
-                </AccordionTrigger>
-                <AccordionContent className="pb-4 text-sm leading-relaxed text-stone-600">
-                  {item.answer}
-                </AccordionContent>
-              </AccordionItem>
-            ))}
+            {items.map((item, index) => {
+              const itemValue = `faq-${index}`;
+              const triggerId = `home-faq-trigger-${index}`;
+              const panelId = `home-faq-panel-${index}`;
+              const isOpen = openValue === itemValue;
+
+              return (
+                <AccordionItem
+                  key={itemValue}
+                  value={itemValue}
+                  className="rounded-2xl border border-stone-200 bg-[#FAFBF9] px-5 transition-colors data-[state=open]:border-[#CDA533]/70 data-[state=open]:bg-white"
+                >
+                  <AccordionTrigger
+                    id={triggerId}
+                    aria-controls={isOpen ? panelId : undefined}
+                    className="py-4 text-left text-sm font-bold text-[#1E332A] hover:no-underline sm:text-base"
+                  >
+                    {item.question}
+                  </AccordionTrigger>
+                  <AccordionContent
+                    id={panelId}
+                    aria-labelledby={triggerId}
+                    className="pb-4 text-sm leading-relaxed text-stone-600"
+                  >
+                    {item.answer}
+                  </AccordionContent>
+                </AccordionItem>
+              );
+            })}
           </Accordion>
 
           <div className="mt-8 text-center">
