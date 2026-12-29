@@ -12,6 +12,7 @@ import {
 import { deleteObject, ref as storageRef } from "firebase/storage";
 import { auth, db, storage } from "@/firebase";
 import {
+  extractApartmentGeo,
   mergeShortTermPrivateDocs,
   splitShortTermWritePayload,
 } from "@/lib/apartment-pii";
@@ -145,8 +146,36 @@ export async function saveAdminShortTermClient(
     );
 
     if (apartmentId) {
+      const aptRef = doc(db, SHORT_TERM_COLLECTION, apartmentId);
+      const contactRef = doc(
+        db,
+        SHORT_TERM_COLLECTION,
+        apartmentId,
+        "private",
+        "contact",
+      );
+      const [existingSnap, existingContactSnap] = await Promise.all([
+        getDoc(aptRef),
+        getDoc(contactRef).catch((err) => {
+          console.warn("saveAdminShortTermClient contact read:", err);
+          return null;
+        }),
+      ]);
+      const existingGeo = extractApartmentGeo(
+        existingSnap.exists() ? existingSnap.data()?.geo : undefined,
+      );
+      const existingContactGeo = extractApartmentGeo(
+        existingContactSnap?.exists() ? existingContactSnap.data()?.geo : undefined,
+      );
+      const contactWritePayload: Record<string, unknown> = {
+        ...contactDoc,
+        ...(existingContactGeo === undefined && existingGeo !== undefined
+          ? { geo: existingGeo }
+          : {}),
+      };
+
       const batch = writeBatch(db);
-      batch.update(doc(db, SHORT_TERM_COLLECTION, apartmentId), {
+      batch.update(aptRef, {
         ...publicDoc,
         address: deleteField(),
         unitCode: deleteField(),
@@ -155,12 +184,10 @@ export async function saveAdminShortTermClient(
         sourceCode: deleteField(),
         commission: deleteField(),
         adminNotes: deleteField(),
+        inventorySheetUrl: deleteField(),
+        geo: deleteField(),
       });
-      batch.set(
-        doc(db, SHORT_TERM_COLLECTION, apartmentId, "private", "contact"),
-        contactDoc,
-        { merge: true },
-      );
+      batch.set(contactRef, contactWritePayload, { merge: true });
       batch.set(
         doc(db, SHORT_TERM_COLLECTION, apartmentId, "private", "staff"),
         staffDoc,
@@ -215,6 +242,7 @@ export async function saveLandlordShortTermClient(
     const nowTs = serverTimestamp();
 
     if (apartmentId) {
+      const aptRef = doc(db, SHORT_TERM_COLLECTION, apartmentId);
       const contactRef = doc(
         db,
         SHORT_TERM_COLLECTION,
@@ -222,13 +250,20 @@ export async function saveLandlordShortTermClient(
         "private",
         "contact",
       );
-      const existingContactSnap = await getDoc(contactRef).catch((err) => {
-        console.warn("saveLandlordShortTermClient contact read:", err);
-        return null;
-      });
+      const [existingSnap, existingContactSnap] = await Promise.all([
+        getDoc(aptRef),
+        getDoc(contactRef).catch((err) => {
+          console.warn("saveLandlordShortTermClient contact read:", err);
+          return null;
+        }),
+      ]);
       const existingContact = existingContactSnap?.exists()
         ? existingContactSnap.data()
         : null;
+      const existingGeo = extractApartmentGeo(
+        existingSnap.exists() ? existingSnap.data()?.geo : undefined,
+      );
+      const existingContactGeo = extractApartmentGeo(existingContact?.geo);
 
       const { publicDoc, contactDoc } = splitShortTermWritePayload(
         {
@@ -270,9 +305,16 @@ export async function saveLandlordShortTermClient(
         { updatedAt: nowTs },
       );
 
+      const contactWritePayload: Record<string, unknown> = {
+        ...contactDoc,
+        ...(existingContactGeo === undefined && existingGeo !== undefined
+          ? { geo: existingGeo }
+          : {}),
+      };
+
       // Chủ nhà chỉ được tạo/sửa /private/contact (không ghi /private/staff)
       const batch = writeBatch(db);
-      batch.update(doc(db, SHORT_TERM_COLLECTION, apartmentId), {
+      batch.update(aptRef, {
         ...publicDoc,
         address: deleteField(),
         unitCode: deleteField(),
@@ -281,8 +323,10 @@ export async function saveLandlordShortTermClient(
         sourceCode: deleteField(),
         commission: deleteField(),
         adminNotes: deleteField(),
+        inventorySheetUrl: deleteField(),
+        geo: deleteField(),
       });
-      batch.set(contactRef, contactDoc, { merge: true });
+      batch.set(contactRef, contactWritePayload, { merge: true });
       await batch.commit();
       return { id: apartmentId };
     }
@@ -428,6 +472,17 @@ export async function reviewShortTermSubmissionClient(
       { updatedAt: nowTs },
     );
 
+    const existingGeo = extractApartmentGeo(snap.data()?.geo);
+    const existingContactGeo = extractApartmentGeo(
+      contactSnap?.exists() ? contactSnap.data()?.geo : undefined,
+    );
+    const contactWritePayload: Record<string, unknown> = {
+      ...contactDoc,
+      ...(existingContactGeo === undefined && existingGeo !== undefined
+        ? { geo: existingGeo }
+        : {}),
+    };
+
     const rootUpdate: Record<string, unknown> = {
       title: publicDoc.title,
       details: publicDoc.details,
@@ -441,6 +496,8 @@ export async function reviewShortTermSubmissionClient(
       sourceCode: deleteField(),
       commission: deleteField(),
       adminNotes: deleteField(),
+      inventorySheetUrl: deleteField(),
+      geo: deleteField(),
     };
     if (publicDoc.aiContent !== undefined) {
       rootUpdate.aiContent = publicDoc.aiContent;
@@ -448,7 +505,7 @@ export async function reviewShortTermSubmissionClient(
 
     const batch = writeBatch(db);
     batch.update(aptRef, rootUpdate);
-    batch.set(contactRef, contactDoc, { merge: true });
+    batch.set(contactRef, contactWritePayload, { merge: true });
     batch.set(staffRef, staffDoc, { merge: true });
     await batch.commit();
     await revalidateShortTermCacheWithAuth(apartmentId);

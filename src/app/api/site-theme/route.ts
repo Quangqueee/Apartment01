@@ -18,11 +18,13 @@ const PUBLIC_THEME_HEADERS = {
 
 const NO_STORE_HEADERS = {
   "Cache-Control": "private, no-store",
+  Vary: "Authorization",
 };
 
 function withNoStore(response: NextResponse): NextResponse {
   if (response?.headers && typeof response.headers.set === "function") {
     response.headers.set("Cache-Control", "private, no-store");
+    response.headers.set("Vary", "Authorization");
   }
   return response;
 }

@@ -1,13 +1,18 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useAuth as useAuthContext } from "@/context/auth-context";
 import { useCompare } from "@/context/compare-context";
 import { useLocaleCurrency } from "@/context/locale-currency-context";
 import { PUBLIC_UI_COPY, type Currency, type Locale } from "@/lib/i18n";
+import {
+  classifyRouteLocale,
+  localizeHref,
+  mapPathToLocale,
+} from "@/lib/i18n-routes";
 import UserNav from "./user-nav";
 import NotificationBell from "./notification-bell";
 import DistrictNav from "./district-nav";
@@ -55,6 +60,32 @@ import {
 
 const COLLABORATOR_GUIDE_URL = "/huong-dan-cong-viec";
 const HEADER_ZALO_URL = `https://zalo.me/${ZALO_PHONE_NUMBER}`;
+const useSafeRouter =
+  typeof useRouter === "function" ? useRouter : () => null;
+
+function useLocaleNavigation() {
+  const pathname = usePathname() || "/";
+  const router = useSafeRouter();
+  const { setLocale } = useLocaleCurrency();
+
+  return useCallback(
+    (nextLocale: Locale) => {
+      setLocale(nextLocale);
+      if (classifyRouteLocale(pathname) === "unlocalized") {
+        return;
+      }
+      const currentSearch =
+        typeof window !== "undefined" ? window.location.search : "";
+      const targetUrl = mapPathToLocale(pathname, nextLocale, currentSearch);
+      if (router && typeof router.push === "function") {
+        router.push(targetUrl);
+      } else if (typeof window !== "undefined") {
+        window.location.assign(targetUrl);
+      }
+    },
+    [pathname, router, setLocale],
+  );
+}
 
 type DropdownItem = {
   label: string;
@@ -206,7 +237,8 @@ function LocaleCurrencySwitches({
   compact?: boolean;
   tone?: "dark" | "light";
 }) {
-  const { locale, currency, setCurrency, toggleLocale } = useLocaleCurrency();
+  const { locale, currency, setCurrency } = useLocaleCurrency();
+  const switchLocale = useLocaleNavigation();
   const h = PUBLIC_UI_COPY[locale].header;
   const [currencyOpen, setCurrencyOpen] = useState(false);
   const currencyRef = useRef<HTMLDivElement>(null);
@@ -243,7 +275,7 @@ function LocaleCurrencySwitches({
     >
       <button
         type="button"
-        onClick={toggleLocale}
+        onClick={() => switchLocale(locale === "vi" ? "en" : "vi")}
         aria-label={`${h.language}: ${locale.toUpperCase()}`}
         title={locale === "vi" ? "Switch to English" : "Chuyển sang tiếng Việt"}
         className="inline-flex h-full items-center rounded-l-full pl-2 pr-0.5 uppercase transition-colors hover:text-[#F1D47E] sm:pl-2.5 sm:pr-1"
@@ -314,7 +346,8 @@ function LocaleCurrencyControlGrid({
 }: {
   onSelect?: () => void;
 }) {
-  const { locale, currency, setLocale, setCurrency } = useLocaleCurrency();
+  const { locale, currency, setCurrency } = useLocaleCurrency();
+  const switchLocale = useLocaleNavigation();
   const h = PUBLIC_UI_COPY[locale].header;
 
   const localeOptions: Array<{ value: Locale; title: string; badge: string }> = [
@@ -346,7 +379,7 @@ function LocaleCurrencyControlGrid({
                 type="button"
                 aria-pressed={active}
                 onClick={() => {
-                  setLocale(opt.value);
+                  switchLocale(opt.value);
                   onSelect?.();
                 }}
                 className={cn(
@@ -438,7 +471,10 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
   const mobileLocaleBtnRef = useRef<HTMLButtonElement>(null);
   const navigatingFromDrawerRef = useRef(false);
 
-  const isHomePage = pathname === "/";
+  const isHomePage = pathname === "/" || pathname === "/en";
+  const homeHref = localizeHref("/", locale);
+  const searchHref = localizeHref(SITE_PATHS.search, locale);
+  const searchMapHref = localizeHref("/tim-kiem?view=map", locale);
 
   const userRole = (userData?.role || "user").toLowerCase();
   const canSeeCollaboratorGuide =
@@ -629,7 +665,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
   const serviceItems: DropdownItem[] = [
     {
       label: h.officeFloor,
-      href: `${SITE_PATHS.search}?category=office`,
+      href: localizeHref(`${SITE_PATHS.search}?category=office`, locale),
       description: h.officeFloorDesc,
     },
     {
@@ -637,15 +673,15 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
       href: SITE_PATHS.shortTerm,
       description: h.shortStayDesc,
     },
-    { label: h.allProperties, href: SITE_PATHS.search },
+    { label: h.allProperties, href: searchHref },
   ];
 
   const helpItems: DropdownItem[] = [
-    { label: h.guide, href: "/cam-nang" },
-    { label: h.about, href: SITE_PATHS.about },
-    { label: h.faqLink, href: SITE_PATHS.faq },
-    { label: h.terms, href: SITE_PATHS.terms },
-    { label: h.privacy, href: SITE_PATHS.privacy },
+    { label: h.guide, href: localizeHref("/cam-nang", locale) },
+    { label: h.about, href: localizeHref(SITE_PATHS.about, locale) },
+    { label: h.faqLink, href: localizeHref(SITE_PATHS.faq, locale) },
+    { label: h.terms, href: localizeHref(SITE_PATHS.terms, locale) },
+    { label: h.privacy, href: localizeHref(SITE_PATHS.privacy, locale) },
   ];
 
   const iconBtn =
@@ -665,7 +701,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
           <div className="relative z-40 mx-auto flex h-16 w-full max-w-[1440px] items-center justify-between gap-2 px-3 sm:gap-3 sm:px-4 md:h-[72px] md:px-6">
             {/* Trái: Logo thương hiệu */}
             <Link
-              href="/"
+              href={homeHref}
               className="group flex min-w-0 shrink items-center gap-1.5 sm:shrink-0 sm:gap-2"
               onClick={closeAllMobileOverlays}
             >
@@ -730,7 +766,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                 {categoryPills.map((pill) => (
                   <Link
                     key={pill.category}
-                    href={`${SITE_PATHS.search}?category=${pill.category}`}
+                    href={localizeHref(`${SITE_PATHS.search}?category=${pill.category}`, locale)}
                     className="whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold text-stone-100 transition-colors hover:bg-[#CDA533] hover:text-[#1A2D25]"
                   >
                     {pill.label}
@@ -784,7 +820,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                   )}
                 </Link>
                 <Link
-                  href={SITE_PATHS.search}
+                  href={searchHref}
                   aria-label={h.search}
                   title={h.search}
                   className={cn(iconBtn, "h-8 w-8")}
@@ -793,7 +829,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                 </Link>
                 {canViewInternalMap && (
                   <Link
-                    href="/tim-kiem?view=map"
+                    href={searchMapHref}
                     aria-label={h.map}
                     title={h.map}
                     className={cn(iconBtn, "h-8 w-8")}
@@ -929,7 +965,9 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                     <X className="h-4 w-4" />
                   </button>
                 </div>
-                <LocaleCurrencyControlGrid />
+                  <LocaleCurrencyControlGrid
+                    onSelect={() => setIsMobileLocaleOpen(false)}
+                  />
               </div>
             </div>,
             document.body,
@@ -963,7 +1001,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                 {/* Thanh đỉnh độc lập của Menu (luôn chuẩn safe-top, không bị lệch bởi banner Noel/Tết) */}
                 <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#CDA533]/25 bg-[#2D4A3E] px-4 pb-3.5 pt-[max(0.875rem,var(--safe-top))] text-white">
                   <Link
-                    href="/"
+                    href={homeHref}
                     onClick={closeAllMobileOverlays}
                     className="flex min-w-0 items-center gap-2"
                   >
@@ -1063,17 +1101,17 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                     </p>
                     <div className="overflow-hidden rounded-2xl border border-stone-200/80 bg-white divide-y divide-stone-100">
                       <MobileNavLink
-                        href="/"
+                        href={homeHref}
                         icon={Home}
                         label={h.home}
-                        active={pathname === "/"}
+                        active={pathname === homeHref}
                         onClick={closeAllMobileOverlays}
                       />
                       <MobileNavLink
-                        href={SITE_PATHS.search}
+                        href={searchHref}
                         icon={Building2}
                         label={h.allProperties}
-                        active={pathname === SITE_PATHS.search}
+                        active={pathname === searchHref}
                         onClick={closeAllMobileOverlays}
                       />
                       {canViewInternalMap && (
@@ -1097,7 +1135,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                       {categoryPills.map((pill) => (
                         <Link
                           key={pill.category}
-                          href={`${SITE_PATHS.search}?category=${pill.category}`}
+                          href={localizeHref(`${SITE_PATHS.search}?category=${pill.category}`, locale)}
                           onClick={closeAllMobileOverlays}
                           className="flex min-h-[54px] items-center gap-2.5 rounded-2xl border border-stone-200/80 bg-white px-3 py-2.5 text-left transition-colors hover:border-[#2D4A3E]/30 hover:bg-[#F7F8F5] active:scale-[0.98]"
                         >
@@ -1110,7 +1148,7 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                         </Link>
                       ))}
                       <Link
-                        href={`${SITE_PATHS.search}?category=office`}
+                        href={localizeHref(`${SITE_PATHS.search}?category=office`, locale)}
                         onClick={closeAllMobileOverlays}
                         className="flex min-h-[54px] items-center gap-2.5 rounded-2xl border border-stone-200/80 bg-white px-3 py-2.5 text-left transition-colors hover:border-[#2D4A3E]/30 hover:bg-[#F7F8F5] active:scale-[0.98]"
                       >
@@ -1306,19 +1344,19 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
 
                     <div className="grid grid-cols-2 gap-2">
                       <MobileCompactSupportLink
-                        href="/cam-nang"
+                        href={localizeHref("/cam-nang", locale)}
                         icon={BookOpen}
                         label={h.guide}
                         onClick={closeAllMobileOverlays}
                       />
                       <MobileCompactSupportLink
-                        href={SITE_PATHS.about}
+                        href={localizeHref(SITE_PATHS.about, locale)}
                         icon={Info}
                         label={h.about}
                         onClick={closeAllMobileOverlays}
                       />
                       <MobileCompactSupportLink
-                        href={SITE_PATHS.faq}
+                        href={localizeHref(SITE_PATHS.faq, locale)}
                         icon={CircleHelp}
                         label={h.faqLink}
                         onClick={closeAllMobileOverlays}
@@ -1330,13 +1368,13 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                         onClick={closeAllMobileOverlays}
                       />
                       <MobileCompactSupportLink
-                        href={SITE_PATHS.terms}
+                        href={localizeHref(SITE_PATHS.terms, locale)}
                         icon={FileText}
                         label={h.terms}
                         onClick={closeAllMobileOverlays}
                       />
                       <MobileCompactSupportLink
-                        href={SITE_PATHS.privacy}
+                        href={localizeHref(SITE_PATHS.privacy, locale)}
                         icon={ShieldCheck}
                         label={h.privacy}
                         onClick={closeAllMobileOverlays}
@@ -1357,7 +1395,9 @@ export default function Header({ topBanner }: { topBanner?: React.ReactNode } = 
                         {h.settingsSection}
                       </span>
                     </div>
-                    <LocaleCurrencyControlGrid />
+                      <LocaleCurrencyControlGrid
+                    onSelect={() => setIsMobileLocaleOpen(false)}
+                  />
                   </section>
                 </div>
               </div>

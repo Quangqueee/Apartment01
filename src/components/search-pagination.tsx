@@ -10,6 +10,8 @@ import {
   parseDistrictParam,
   type SearchViewMode,
 } from "@/lib/districts";
+import { useLocaleCurrency } from "@/context/locale-currency-context";
+import { localizeHref } from "@/lib/i18n-routes";
 
 type SearchPaginationProps = {
   currentPage: number;
@@ -124,6 +126,7 @@ export default function SearchPagination({
   placement = "bottom",
 }: SearchPaginationProps) {
   const router = useRouter();
+  const { locale } = useLocaleCurrency();
   const [isPending, startTransition] = useTransition();
   const [pendingPage, setPendingPage] = useState<number | null>(null);
 
@@ -159,13 +162,13 @@ export default function SearchPagination({
   );
 
   const pageHref = (targetPage: number) => {
-    if (targetPage === currentPage + 1) {
-      return buildHref({ ...shared, page: targetPage, cursor: nextCursor });
-    }
-    if (targetPage === currentPage - 1 && targetPage > 1) {
-      return buildHref({ ...shared, page: targetPage, before: prevAnchor });
-    }
-    return buildHref({ ...shared, page: targetPage });
+    const rawHref =
+      targetPage === currentPage + 1
+        ? buildHref({ ...shared, page: targetPage, cursor: nextCursor })
+        : targetPage === currentPage - 1 && targetPage > 1
+          ? buildHref({ ...shared, page: targetPage, before: prevAnchor })
+          : buildHref({ ...shared, page: targetPage });
+    return localizeHref(rawHref, locale);
   };
 
   if (totalPages <= 1) return null;
@@ -186,7 +189,11 @@ export default function SearchPagination({
 
   return (
     <nav
-      aria-label="Phân trang kết quả tìm kiếm"
+      aria-label={
+        locale === "en"
+          ? "Search results pagination"
+          : "Phân trang kết quả tìm kiếm"
+      }
       className={cn(
         "flex flex-wrap items-center justify-between gap-3 overflow-x-hidden",
         placement === "top"
@@ -199,7 +206,7 @@ export default function SearchPagination({
           type="button"
           disabled={currentPage <= 1 || isPending}
           onClick={() => navigateTo(currentPage - 1)}
-          aria-label="Trang trước"
+          aria-label={locale === "en" ? "Previous page" : "Trang trước"}
           className={cn(
             "inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-full border text-sm font-semibold transition-all active:scale-95",
             currentPage <= 1
@@ -251,7 +258,7 @@ export default function SearchPagination({
           type="button"
           disabled={currentPage >= totalPages || isPending}
           onClick={() => navigateTo(currentPage + 1)}
-          aria-label="Trang sau"
+          aria-label={locale === "en" ? "Next page" : "Trang sau"}
           className={cn(
             "inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-full border text-sm font-semibold transition-all active:scale-95",
             currentPage >= totalPages
@@ -266,7 +273,9 @@ export default function SearchPagination({
       <div className="hidden items-center gap-2 text-xs font-medium text-stone-500 sm:flex">
         {isPending && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#1B3A2F]" />}
         <span className="rounded-full border border-stone-200 bg-white px-3 py-1.5 font-semibold text-stone-700 tabular-nums">
-          Trang {activePage} / {totalPages}
+          {locale === "en"
+            ? `Page ${activePage} of ${totalPages}`
+            : `Trang ${activePage} / ${totalPages}`}
         </span>
       </div>
     </nav>

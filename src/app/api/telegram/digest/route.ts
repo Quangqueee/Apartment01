@@ -137,6 +137,7 @@ export async function GET(request: NextRequest) {
   const response = await handleDigest(request);
   if (response?.headers && typeof response.headers.set === "function") {
     response.headers.set("Cache-Control", "private, no-store");
+    response.headers.set("Vary", "Authorization, x-cron-secret");
   }
   return response;
 }
@@ -145,6 +146,7 @@ export async function POST(request: NextRequest) {
   const response = await handleDigest(request);
   if (response?.headers && typeof response.headers.set === "function") {
     response.headers.set("Cache-Control", "private, no-store");
+    response.headers.set("Vary", "Authorization, x-cron-secret");
   }
   return response;
 }

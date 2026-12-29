@@ -27,7 +27,10 @@ import { generateSearchKeywords } from "@/lib/utils";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" } as const;
+const NO_STORE_HEADERS = {
+  "Cache-Control": "private, no-store",
+  Vary: "Authorization",
+} as const;
 
 const roomType = z.enum(["studio", "1n1k", "2n1k", "3n1k", "4n1k", "duplex", "penthouse", "other"]);
 const apartmentCategory = z.enum(["serviced_apartment", "condo", "whole_house", "office"]);
@@ -104,6 +107,7 @@ export async function POST(request: NextRequest) {
     const counterRef = adminDb.doc("listingCounters/apartments");
     let payload: Record<string, unknown>;
     let actualLandlordPhone = "";
+    let normalizedGeo: Record<string, unknown> | undefined;
     if (input.kind === "admin") {
       const {
         actualLandlordPhone: rawActualPhone,
@@ -116,7 +120,6 @@ export async function POST(request: NextRequest) {
         throw new CreateError(400, checkedSheetUrl.error);
       }
       const normalizedInventorySheetUrl = checkedSheetUrl.value;
-      let normalizedGeo: Record<string, unknown> | undefined;
       if (rawGeo) {
         if (!isValidHanoiCoords(rawGeo.lat, rawGeo.lng)) {
           throw new CreateError(400, "Tọa độ bản đồ nằm ngoài phạm vi Hà Nội hợp lệ.");
@@ -290,18 +293,38 @@ export async function POST(request: NextRequest) {
         const { toApartment } = await import("@/lib/apartment-mapper");
         const { revalidateApartmentListings } = await import("@/lib/apartment-cache");
         const nowSec = Math.floor(Date.now() / 1000);
-        const createdRaw = {
-          ...(payload as Record<string, unknown>),
+        const { publicDoc: cleanPublicDoc } = splitApartmentWritePayload(
+          {
+            ...(payload as Record<string, unknown>),
+            publicNumber: result.publicNumber,
+            createdAt: { seconds: nowSec, nanoseconds: 0 },
+            updatedAt: { seconds: nowSec, nanoseconds: 0 },
+          },
+          {
+            publicNumber: result.publicNumber,
+            updatedAt: { seconds: nowSec, nanoseconds: 0 },
+          },
+        );
+        const cleanAptForSnapshot = toApartment({
           id: result.id,
-          publicNumber: result.publicNumber,
-          createdAt: { seconds: nowSec, nanoseconds: 0 },
-          updatedAt: { seconds: nowSec, nanoseconds: 0 },
-        };
+          data: () => ({
+            ...cleanPublicDoc,
+            createdAt: { seconds: nowSec, nanoseconds: 0 },
+            updatedAt: { seconds: nowSec, nanoseconds: 0 },
+            geo: normalizedGeo ?? null,
+          }),
+        });
         patchCachedApartments(
           [
             {
               id: result.id,
-              aptPatch: createdRaw,
+              aptPatch: {
+                ...cleanPublicDoc,
+                id: result.id,
+                createdAt: { seconds: nowSec, nanoseconds: 0 },
+                updatedAt: { seconds: nowSec, nanoseconds: 0 },
+                geo: normalizedGeo ?? null,
+              } as Record<string, unknown>,
               privatePatch: {
                 address: String(payload.address || ""),
                 rawTitle: String(payload.title || ""),
@@ -319,7 +342,7 @@ export async function POST(request: NextRequest) {
         );
         upsertBaseSnapshotRecordInPlace({
           id: result.id,
-          apt: toApartment({ id: result.id, data: () => createdRaw }),
+          apt: cleanAptForSnapshot,
           rawTitle: String(payload.title || "").trim(),
           address: String(payload.address || "").trim(),
           sourceCode: String(payload.sourceCode || "").trim(),

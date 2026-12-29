@@ -61,7 +61,13 @@ export async function GET(request: NextRequest) {
     console.error("GET /api/internal/map-pins error:", error);
     return NextResponse.json(
       { error: "Không thể tải dữ liệu bản đồ nội bộ.", pins: [], total: 0 },
-      { status: 500 },
+      {
+        status: 500,
+        headers: {
+          "Cache-Control": "private, no-store",
+          Vary: "Authorization",
+        },
+      },
     );
   }
 }

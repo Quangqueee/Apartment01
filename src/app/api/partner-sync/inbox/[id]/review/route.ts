@@ -15,7 +15,10 @@ import type { Apartment } from "@/lib/types";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" } as const;
+const NO_STORE_HEADERS = {
+  "Cache-Control": "private, no-store",
+  Vary: "Authorization",
+} as const;
 
 const reviewSchema = z.discriminatedUnion("decision", [
   z.object({

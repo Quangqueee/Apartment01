@@ -66,6 +66,7 @@ function loadTsModule(filePath, cache = new Map()) {
 const {
   ROOT_PII_FORBIDDEN_FIELDS,
   SHORT_TERM_ROOT_PII_FORBIDDEN_FIELDS,
+  extractApartmentGeo,
   splitApartmentWritePayload,
   splitShortTermWritePayload,
 } = loadTsModule(path.resolve("src/lib/apartment-pii.ts"));
@@ -346,6 +347,9 @@ async function migrateApartments(db, apply, writer) {
         existingContact.landlordId,
         rootData.landlordId,
       ),
+      geo:
+        extractApartmentGeo(existingContact.geo) ??
+        extractApartmentGeo(rootData.geo),
     };
 
     const { publicDoc, contactDoc, staffDoc } = splitApartmentWritePayload(
@@ -493,12 +497,22 @@ async function migrateShortTermApartments(db, apply, writer) {
         existingContact.landlordId,
         rootData.landlordId,
       ),
+      geo:
+        extractApartmentGeo(existingContact.geo) ??
+        extractApartmentGeo(rootData.geo),
     };
 
     const { publicDoc, contactDoc, staffDoc } = splitShortTermWritePayload(
       mergedInput,
       { updatedAt: serverNow },
     );
+
+    const preservedGeo =
+      extractApartmentGeo(existingContact.geo) ??
+      extractApartmentGeo(rootData.geo);
+    if (preservedGeo !== undefined) {
+      contactDoc.geo = preservedGeo;
+    }
 
     const pendingOps = [];
 

@@ -113,7 +113,7 @@ test("1. apphosting.yaml sets minInstances: 0, maxInstances: 1, concurrency: 80,
   assert.match(yaml, /secret:\s*PARTNER_SYNC_SECRET/);
 });
 
-test("2. robots.ts allows search/AI-search bots, disallows /tim-kiem?* and training scrapers", () => {
+test("2. robots.ts allows search/AI-search bots, disallows /tim-kiem?* & /en/search?* and training scrapers", () => {
   const robotsMod = loadTsModule("src/app/robots.ts", {});
   const config = robotsMod.default();
   assert.ok(Array.isArray(config.rules));
@@ -130,7 +130,11 @@ test("2. robots.ts allows search/AI-search bots, disallows /tim-kiem?* and train
   assert.ok(googleRule.disallow.includes("/tim-kiem?*"), "must disallow filtered /tim-kiem?*");
   assert.ok(bingRule.disallow.includes("/tim-kiem?*"), "must disallow filtered /tim-kiem?*");
   assert.ok(wildcardRule.disallow.includes("/tim-kiem?*"), "must disallow filtered /tim-kiem?*");
+  assert.ok(googleRule.disallow.includes("/en/search?*"), "must disallow filtered /en/search?*");
+  assert.ok(bingRule.disallow.includes("/en/search?*"), "must disallow filtered /en/search?*");
+  assert.ok(wildcardRule.disallow.includes("/en/search?*"), "must disallow filtered /en/search?*");
   assert.equal(googleRule.disallow.includes("/tim-kiem"), false, "root /tim-kiem must remain crawlable");
+  assert.equal(googleRule.disallow.includes("/en/search"), false, "root /en/search must remain crawlable");
 
   const aiRule = config.rules.find(
     (r) => Array.isArray(r.userAgent) && r.userAgent.includes("OAI-SearchBot"),
@@ -140,6 +144,7 @@ test("2. robots.ts allows search/AI-search bots, disallows /tim-kiem?* and train
     assert.ok(aiRule.userAgent.includes(searchBot), `${searchBot} must remain allowed`);
   }
   assert.ok(aiRule.disallow.includes("/tim-kiem?*"));
+  assert.ok(aiRule.disallow.includes("/en/search?*"));
   for (const blockedBot of ["Bytespider", "CCBot", "Amazonbot", "meta-externalagent"]) {
     assert.equal(aiRule.userAgent.includes(blockedBot), false, `${blockedBot} must not be in allowed AI rule`);
   }
@@ -333,7 +338,7 @@ test("6. Upload metadata includes cacheControl: public, max-age=31536000, immuta
   const files = [
     "src/components/apartment-form.tsx",
     "src/components/short-term-form.tsx",
-    "src/app/(public)/profile/edit/page.tsx",
+    "src/app/(vi)/(public)/profile/edit/page.tsx",
     "src/lib/partner-sync-server.ts",
   ];
   for (const rel of files) {
@@ -348,35 +353,42 @@ test("6. Upload metadata includes cacheControl: public, max-age=31536000, immuta
 
 test("7. Public SSR pages set revalidate = 600, have zero cookies()/headers() reads, and no middleware.ts forces Cloud CDN no-store", async () => {
   const revalidate600Files = [
-    "src/app/page.tsx",
-    "src/app/apartments/[id]/page.tsx",
-    "src/app/can-ho/[slug]/page.tsx",
-    "src/app/can-ho-ngan-han/page.tsx",
-    "src/app/can-ho-ngan-han/[id]/page.tsx",
-    "src/app/ba-dinh/page.tsx",
-    "src/app/bac-tu-liem/page.tsx",
-    "src/app/cau-giay/page.tsx",
-    "src/app/dong-da/page.tsx",
-    "src/app/ha-dong/page.tsx",
-    "src/app/hai-ba-trung/page.tsx",
-    "src/app/hoan-kiem/page.tsx",
-    "src/app/hoang-mai/page.tsx",
-    "src/app/long-bien/page.tsx",
-    "src/app/nam-tu-liem/page.tsx",
-    "src/app/tay-ho/page.tsx",
-    "src/app/thanh-xuan/page.tsx",
+    "src/app/(vi)/page.tsx",
+    "src/app/(vi)/apartments/[id]/page.tsx",
+    "src/app/(vi)/can-ho/[slug]/page.tsx",
+    "src/app/(vi)/can-ho-ngan-han/page.tsx",
+    "src/app/(vi)/can-ho-ngan-han/[id]/page.tsx",
+    "src/app/(vi)/ba-dinh/page.tsx",
+    "src/app/(vi)/bac-tu-liem/page.tsx",
+    "src/app/(vi)/cau-giay/page.tsx",
+    "src/app/(vi)/dong-da/page.tsx",
+    "src/app/(vi)/ha-dong/page.tsx",
+    "src/app/(vi)/hai-ba-trung/page.tsx",
+    "src/app/(vi)/hoan-kiem/page.tsx",
+    "src/app/(vi)/hoang-mai/page.tsx",
+    "src/app/(vi)/long-bien/page.tsx",
+    "src/app/(vi)/nam-tu-liem/page.tsx",
+    "src/app/(vi)/tay-ho/page.tsx",
+    "src/app/(vi)/thanh-xuan/page.tsx",
   ];
 
   for (const rel of revalidate600Files) {
     const content = fs.readFileSync(path.join(rootDir, rel), "utf8");
     assert.match(content, /export const revalidate = 600;/, `${rel} must export literal revalidate = 600`);
-    assert.equal(/\b(cookies|headers)\s*\(/.test(content), false, `${rel} must not read cookies() or headers()`);
+    assert.equal(/\b(cookies|headers|draftMode)\s*\(/.test(content), false, `${rel} must not read cookies(), headers(), or draftMode()`);
     assert.equal(content.includes("next/headers"), false, `${rel} must not import next/headers`);
   }
 
-  for (const rel of ["src/app/tim-kiem/page.tsx", "src/lib/district-page.tsx", "src/components/search-results.tsx"]) {
+  for (const rel of [
+    "src/app/(vi)/tim-kiem/page.tsx",
+    "src/app/(vi)/layout.tsx",
+    "src/app/(en)/layout.tsx",
+    "src/components/root-shell.tsx",
+    "src/lib/district-page.tsx",
+    "src/components/search-results.tsx",
+  ]) {
     const content = fs.readFileSync(path.join(rootDir, rel), "utf8");
-    assert.equal(/\b(cookies|headers)\s*\(/.test(content), false, `${rel} must not read cookies() or headers()`);
+    assert.equal(/\b(cookies|headers|draftMode)\s*\(/.test(content), false, `${rel} must not read cookies(), headers(), or draftMode()`);
     assert.equal(content.includes("next/headers"), false, `${rel} must not import next/headers`);
   }
 
@@ -607,6 +619,8 @@ test("9. next.config.js sets images.unoptimized === true and emits expected publ
       "/nam-tu-liem",
       "/tay-ho",
       "/thanh-xuan",
+      "/en",
+      "/en/:path*",
     ];
 
     for (const route of expectedPublicRoutes) {

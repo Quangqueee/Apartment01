@@ -1,9 +1,20 @@
 import type { Apartment, RoomType } from "@/lib/types";
 import type { DistrictLanding } from "@/lib/districts";
-import { FAQ_ITEMS, HOME_FAQ_ITEMS } from "@/lib/faq";
+import { districtPath } from "@/lib/districts";
+import {
+  FAQ_ITEMS,
+  FAQ_ITEMS_EN,
+  HOME_FAQ_ITEMS,
+  HOME_FAQ_ITEMS_EN,
+} from "@/lib/faq";
+import {
+  formatRentPrice,
+  localizeDistrictName,
+  localizeRoomTypeLabel,
+  type Locale,
+} from "@/lib/i18n";
 import { SITE, SITE_PATHS, absoluteUrl } from "@/lib/site";
 import { buildApartmentPath } from "@/lib/apartment-url";
-import { districtPath } from "@/lib/districts";
 import { sanitizePublicDetails } from "@/lib/ctv-share-kit";
 import {
   cleanSeoTitle,
@@ -21,8 +32,8 @@ function organizationId() {
   return `${SITE.url}/#organization`;
 }
 
-function websiteId() {
-  return `${SITE.url}/#website`;
+function websiteId(locale: Locale = "vi") {
+  return locale === "en" ? `${SITE.url}/en/#website` : `${SITE.url}/#website`;
 }
 
 export function getBedroomCount(roomType: RoomType): number {
@@ -44,7 +55,13 @@ export function getRoomCount(roomType: RoomType): number {
   return getBedroomCount(roomType) + 1;
 }
 
-export function buildOrganizationJsonLd() {
+export function buildOrganizationJsonLd(locale: Locale = "vi") {
+  const isEn = locale === "en";
+  const websiteUrl = isEn ? absoluteUrl("/en") : SITE.url;
+  const searchTemplate = isEn
+    ? `${SITE.url}/en/search?query={search_term_string}`
+    : `${SITE.url}${SITE_PATHS.search}?query={search_term_string}`;
+
   return {
     "@context": "https://schema.org",
     "@graph": [
@@ -69,19 +86,29 @@ export function buildOrganizationJsonLd() {
         email: SITE.email,
         priceRange: SITE.priceRange,
         areaServed: SITE.areaServed,
-        knowsAbout: [
-          "Cho thuê căn hộ dịch vụ tại Hà Nội",
-          "Cho thuê chung cư cao cấp tại Hà Nội",
-          "Cho thuê căn hộ ngắn hạn tại Hà Nội",
-          "Cho thuê nhà nguyên căn tại Hà Nội",
-          "Căn hộ cho người nước ngoài (expat) tại Tây Hồ, Ba Đình, Cầu Giấy, Đống Đa",
-        ],
+        knowsAbout: isEn
+          ? [
+              "Serviced apartments for rent in Hanoi",
+              "Luxury condominiums for rent in Hanoi",
+              "Short-term apartments for rent in Hanoi",
+              "Whole houses for rent in Hanoi",
+              "Expat apartments in Tay Ho, Ba Dinh, Cau Giay, Dong Da",
+            ]
+          : [
+              "Cho thuê căn hộ dịch vụ tại Hà Nội",
+              "Cho thuê chung cư cao cấp tại Hà Nội",
+              "Cho thuê căn hộ ngắn hạn tại Hà Nội",
+              "Cho thuê nhà nguyên căn tại Hà Nội",
+              "Căn hộ cho người nước ngoài (expat) tại Tây Hồ, Ba Đình, Cầu Giấy, Đống Đa",
+            ],
         sameAs: [...SITE.sameAs],
         address: {
           "@type": "PostalAddress",
           streetAddress: SITE.streetAddress,
-          addressLocality: SITE.addressLocality,
-          addressRegion: SITE.addressRegion,
+          addressLocality: isEn
+            ? localizeDistrictName(SITE.addressLocality, "en")
+            : SITE.addressLocality,
+          addressRegion: isEn ? "Hanoi" : SITE.addressRegion,
           addressCountry: SITE.addressCountry,
         },
         geo: {
@@ -106,7 +133,7 @@ export function buildOrganizationJsonLd() {
         founder: {
           "@type": "Person",
           name: SITE.founderName,
-          jobTitle: SITE.founderJobTitle,
+          jobTitle: isEn ? "Leasing Advisor" : SITE.founderJobTitle,
           sameAs: SITE.sameAs[0],
         },
         contactPoint: {
@@ -120,18 +147,20 @@ export function buildOrganizationJsonLd() {
       },
       {
         "@type": "WebSite",
-        "@id": websiteId(),
-        url: SITE.url,
+        "@id": websiteId(locale),
+        url: websiteUrl,
         name: SITE.name,
         alternateName: ["Hanoi Residence", "hanoiresidences.site"],
-        description: SITE.description,
-        inLanguage: SITE.language,
+        description: isEn
+          ? "Hanoi Residences — Verified apartments, serviced residences, and condominiums for rent in Hanoi with transparent monthly VND pricing and 0% tenant brokerage fee."
+          : SITE.description,
+        inLanguage: isEn ? "en" : SITE.language,
         publisher: { "@id": organizationId() },
         potentialAction: {
           "@type": "SearchAction",
           target: {
             "@type": "EntryPoint",
-            urlTemplate: `${SITE.url}${SITE_PATHS.search}?query={search_term_string}`,
+            urlTemplate: searchTemplate,
           },
           "query-input": "required name=search_term_string",
         },
@@ -140,12 +169,17 @@ export function buildOrganizationJsonLd() {
   };
 }
 
-export function buildFaqJsonLd() {
+export function buildFaqJsonLd(locale: Locale = "vi") {
+  const isEn = locale === "en";
+  const items = isEn ? FAQ_ITEMS_EN : FAQ_ITEMS;
   return {
     "@context": "https://schema.org",
     "@type": "FAQPage",
-    name: `Câu hỏi thường gặp | ${SITE.name}`,
-    mainEntity: FAQ_ITEMS.map((item) => ({
+    name: isEn
+      ? `Frequently Asked Questions | ${SITE.name}`
+      : `Câu hỏi thường gặp | ${SITE.name}`,
+    ...(isEn ? { inLanguage: "en" } : {}),
+    mainEntity: items.map((item) => ({
       "@type": "Question",
       name: item.question,
       acceptedAnswer: {
@@ -156,12 +190,17 @@ export function buildFaqJsonLd() {
   };
 }
 
-export function buildHomeFaqJsonLd() {
+export function buildHomeFaqJsonLd(locale: Locale = "vi") {
+  const isEn = locale === "en";
+  const items = isEn ? HOME_FAQ_ITEMS_EN : HOME_FAQ_ITEMS;
   return {
     "@context": "https://schema.org",
     "@type": "FAQPage",
-    name: `Câu hỏi thường gặp khi thuê căn hộ tại Hà Nội | ${SITE.name}`,
-    mainEntity: HOME_FAQ_ITEMS.map((item) => ({
+    name: isEn
+      ? `Frequently Asked Questions about Renting in Hanoi | ${SITE.name}`
+      : `Câu hỏi thường gặp khi thuê căn hộ tại Hà Nội | ${SITE.name}`,
+    ...(isEn ? { inLanguage: "en" } : {}),
+    mainEntity: items.map((item) => ({
       "@type": "Question",
       name: item.question,
       acceptedAnswer: {
@@ -172,7 +211,8 @@ export function buildHomeFaqJsonLd() {
   };
 }
 
-function amenityFeatures(apartment: Apartment) {
+function amenityFeatures(apartment: Apartment, locale: Locale = "vi") {
+  const isEn = locale === "en";
   const features: Array<{
     "@type": "LocationFeatureSpecification";
     name: string;
@@ -182,24 +222,36 @@ function amenityFeatures(apartment: Apartment) {
   if (apartment.tags?.includes("pet_friendly")) {
     features.push({
       "@type": "LocationFeatureSpecification",
-      name: "Cho phép nuôi thú cưng",
+      name: isEn ? "Pet friendly" : "Cho phép nuôi thú cưng",
       value: true,
     });
   }
   if (apartment.tags?.includes("lake_view")) {
     features.push({
       "@type": "LocationFeatureSpecification",
-      name: "View hồ",
+      name: isEn ? "Lake view" : "View hồ",
       value: true,
     });
   }
-  const cleanHighlights = dedupeApartmentHighlights(
-    apartment.aiContent?.highlights,
-    {
-      tags: apartment.tags,
-      includeTagLabels: false,
-    },
-  );
+  const rawHighlights =
+    isEn &&
+    Array.isArray(apartment.aiContent?.en?.highlights) &&
+    apartment.aiContent.en.highlights.length > 0
+      ? apartment.aiContent.en.highlights
+      : apartment.aiContent?.highlights;
+
+  const maskedHighlights = Array.isArray(rawHighlights)
+    ? rawHighlights.map((h) =>
+        typeof h === "string"
+          ? maskPublicAddressInText(h, apartment.district, apartment.address)
+          : h,
+      )
+    : rawHighlights;
+
+  const cleanHighlights = dedupeApartmentHighlights(maskedHighlights, {
+    tags: apartment.tags,
+    includeTagLabels: false,
+  });
   for (const highlight of cleanHighlights) {
     features.push({
       "@type": "LocationFeatureSpecification",
@@ -209,20 +261,48 @@ function amenityFeatures(apartment: Apartment) {
   return features;
 }
 
-export function buildApartmentJsonLd(apartment: Apartment) {
-  const pageUrl = absoluteUrl(buildApartmentPath(apartment));
+export function buildApartmentJsonLd(
+  apartment: Apartment,
+  locale: Locale = "vi",
+) {
+  const isEn = locale === "en";
+  const pageUrl = absoluteUrl(buildApartmentPath(apartment, locale));
   const priceVnd =
     typeof apartment.price === "number"
       ? apartment.price * 1_000_000
       : apartment.price;
-  const rawDescription =
-    apartment.aiContent?.seoDescription ||
-    apartment.listingSummary ||
-    (apartment.details
-      ? sanitizePublicDetails(apartment.details).slice(0, 200)
-      : "") ||
-    "";
-  const description = stripSensitiveSeoText(rawDescription) || SITE.description;
+  const districtEn = apartment.district?.trim()
+    ? localizeDistrictName(apartment.district.trim(), "en")
+    : "";
+
+  const enFallbackDesc = `${localizeRoomTypeLabel(apartment.roomType, "Apartment", "en")}${typeof apartment.area === "number" && apartment.area > 0 ? ` (${Math.round(apartment.area)}m²)` : ""} for rent in ${districtEn || "Hanoi"}, Hanoi. Transparent rent ${formatRentPrice(apartment.price, "VND", "en")}/month, 0% tenant fee.`;
+
+  const rawDescription = isEn
+    ? apartment.aiContent?.en?.seoDescription ||
+      apartment.aiContent?.en?.description ||
+      apartment.aiContent?.seoDescription ||
+      ""
+    : apartment.aiContent?.seoDescription ||
+      apartment.listingSummary ||
+      (apartment.details
+        ? sanitizePublicDetails(apartment.details).slice(0, 200)
+        : "") ||
+      "";
+  const maskedDescription = rawDescription
+    ? maskPublicAddressInText(
+        rawDescription,
+        apartment.district,
+        apartment.address,
+      )
+    : "";
+  const description =
+    stripSensitiveSeoText(maskedDescription)
+      .replace(/^#{1,4}\s+/gm, "")
+      .replace(/^[-*•✓]\s+/gm, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 300) || (isEn ? enFallbackDesc : SITE.description);
+
   const publicTitle =
     cleanSeoTitle(
       maskPublicAddressInText(
@@ -231,20 +311,42 @@ export function buildApartmentJsonLd(apartment: Apartment) {
         apartment.address,
       ),
       apartment.district,
-    ) || (apartment.district ? `Căn hộ tại ${apartment.district}` : "Căn hộ cho thuê");
+    ) ||
+    (isEn
+      ? districtEn
+        ? `Apartment in ${districtEn}`
+        : "Apartment for Rent"
+      : apartment.district
+        ? `Căn hộ tại ${apartment.district}`
+        : "Căn hộ cho thuê");
+
+  const rawSeoTitle = isEn
+    ? apartment.aiContent?.en?.seoTitle ||
+      apartment.aiContent?.seoTitle ||
+      apartment.title
+    : apartment.aiContent?.seoTitle || apartment.title;
   const publicName =
     cleanSeoTitle(
-      maskPublicAddressInText(
-        apartment.aiContent?.seoTitle || apartment.title,
-        apartment.district,
-        apartment.address,
+      stripSensitiveSeoText(
+        maskPublicAddressInText(
+          rawSeoTitle,
+          apartment.district,
+          apartment.address,
+        ),
       ),
       apartment.district,
     ) || publicTitle;
+
   const publicStreetAddress =
     sanitizeDisplayAddressFromExact(apartment.address) ||
     sanitizeDisplayAddressFromExact(apartment.title) ||
-    (apartment.district ? `${apartment.district}, Hà Nội` : "Hà Nội");
+    (isEn
+      ? districtEn
+        ? `${districtEn}, Hanoi`
+        : "Hanoi"
+      : apartment.district
+        ? `${apartment.district}, Hà Nội`
+        : "Hà Nội");
   const images = (apartment.imageUrls || []).filter(Boolean);
   const bedrooms = getBedroomCount(apartment.roomType);
   const offerAvailability =
@@ -268,8 +370,8 @@ export function buildApartmentJsonLd(apartment: Apartment) {
     address: {
       "@type": "PostalAddress",
       streetAddress: publicStreetAddress,
-      addressLocality: apartment.district,
-      addressRegion: SITE.addressRegion,
+      addressLocality: isEn ? districtEn || apartment.district : apartment.district,
+      addressRegion: isEn ? "Hanoi" : SITE.addressRegion,
       addressCountry: SITE.addressCountry,
     },
     offers: {
@@ -298,7 +400,7 @@ export function buildApartmentJsonLd(apartment: Apartment) {
     apartmentNode.image = images;
   }
 
-  const amenities = amenityFeatures(apartment);
+  const amenities = amenityFeatures(apartment, locale);
   if (amenities.length > 0) {
     apartmentNode.amenityFeature = amenities;
   }
@@ -309,7 +411,7 @@ export function buildApartmentJsonLd(apartment: Apartment) {
     name: publicName,
     url: pageUrl,
     description,
-    inLanguage: SITE.language,
+    inLanguage: isEn ? "en" : SITE.language,
     publisher: { "@id": organizationId() },
     provider: { "@id": organizationId() },
     mainEntity: { "@id": `${pageUrl}#apartment` },
@@ -323,22 +425,24 @@ export function buildApartmentJsonLd(apartment: Apartment) {
     {
       "@type": "ListItem",
       position: 1,
-      name: "Trang chủ",
-      item: SITE.url,
+      name: isEn ? "Home" : "Trang chủ",
+      item: isEn ? absoluteUrl("/en") : SITE.url,
     },
     {
       "@type": "ListItem",
       position: 2,
-      name: "Căn hộ Hà Nội",
-      item: absoluteUrl(SITE_PATHS.search),
+      name: isEn ? "Hanoi Apartments" : "Căn hộ Hà Nội",
+      item: absoluteUrl(isEn ? "/en/search" : SITE_PATHS.search),
     },
   ];
   if (apartment.district?.trim()) {
     breadcrumbItems.push({
       "@type": "ListItem",
       position: 3,
-      name: `Quận ${apartment.district.trim()}`,
-      item: absoluteUrl(districtPath(apartment.district.trim())),
+      name: isEn
+        ? `${districtEn} District`
+        : `Quận ${apartment.district.trim()}`,
+      item: absoluteUrl(districtPath(apartment.district.trim(), locale)),
     });
   }
   breadcrumbItems.push({
@@ -347,6 +451,8 @@ export function buildApartmentJsonLd(apartment: Apartment) {
     name: publicTitle,
     item: pageUrl,
   });
+
+  const faqSlice = isEn ? HOME_FAQ_ITEMS_EN.slice(0, 3) : HOME_FAQ_ITEMS.slice(0, 3);
 
   const graph: Array<Record<string, unknown>> = [
     listingNode,
@@ -359,7 +465,7 @@ export function buildApartmentJsonLd(apartment: Apartment) {
     {
       "@type": "FAQPage",
       "@id": `${pageUrl}#faq`,
-      mainEntity: HOME_FAQ_ITEMS.slice(0, 3).map((item) => ({
+      mainEntity: faqSlice.map((item) => ({
         "@type": "Question",
         name: item.question,
         acceptedAnswer: {
@@ -375,7 +481,9 @@ export function buildApartmentJsonLd(apartment: Apartment) {
     graph.push({
       "@type": "VideoObject",
       "@id": `${pageUrl}#video`,
-      name: `Video thực tế ${publicTitle}`,
+      name: isEn
+        ? `Property walkthrough ${publicTitle}`
+        : `Video thực tế ${publicTitle}`,
       description,
       contentUrl: videoUrl,
       thumbnailUrl: images[0] || absoluteUrl(SITE.ogImage),
@@ -395,14 +503,19 @@ export function buildDistrictSearchJsonLd({
   totalResults,
   page,
   pageSize,
+  locale = "vi",
 }: {
   landing: DistrictLanding;
   apartments: Apartment[];
   totalResults: number;
   page: number;
   pageSize: number;
+  locale?: Locale;
 }) {
-  const pageUrl = absoluteUrl(`/${landing.slug}`);
+  const isEn = locale === "en";
+  const pageUrl = absoluteUrl(
+    isEn ? `/en/${landing.slug}` : `/${landing.slug}`,
+  );
   const startPosition = (Math.max(page, 1) - 1) * pageSize;
 
   return {
@@ -410,20 +523,25 @@ export function buildDistrictSearchJsonLd({
     "@graph": [
       {
         "@type": "ItemList",
-        name: landing.title,
-        description: landing.description,
+        name: isEn ? landing.enTitle : landing.title,
+        description: isEn ? landing.enDescription : landing.description,
+        ...(isEn ? { inLanguage: "en" } : {}),
         numberOfItems: totalResults,
         url: pageUrl,
         itemListElement: apartments.map((apartment, index) => ({
           "@type": "ListItem",
           position: startPosition + index + 1,
-          url: absoluteUrl(buildApartmentPath(apartment)),
+          url: absoluteUrl(buildApartmentPath(apartment, locale)),
           name:
             cleanSeoTitle(
-              maskPublicAddressInText(
-                apartment.aiContent?.seoTitle || apartment.title,
-                apartment.district,
-                apartment.address,
+              stripSensitiveSeoText(
+                maskPublicAddressInText(
+                  (isEn ? apartment.aiContent?.en?.seoTitle : undefined) ||
+                    apartment.aiContent?.seoTitle ||
+                    apartment.title,
+                  apartment.district,
+                  apartment.address,
+                ),
               ),
               apartment.district,
             ) || apartment.title,
@@ -435,19 +553,19 @@ export function buildDistrictSearchJsonLd({
           {
             "@type": "ListItem",
             position: 1,
-            name: "Trang chủ",
-            item: SITE.url,
+            name: isEn ? "Home" : "Trang chủ",
+            item: isEn ? absoluteUrl("/en") : SITE.url,
           },
           {
             "@type": "ListItem",
             position: 2,
-            name: "Tìm kiếm căn hộ",
-            item: absoluteUrl(SITE_PATHS.search),
+            name: isEn ? "Search Apartments" : "Tìm kiếm căn hộ",
+            item: absoluteUrl(isEn ? "/en/search" : SITE_PATHS.search),
           },
           {
             "@type": "ListItem",
             position: 3,
-            name: landing.name,
+            name: isEn ? landing.enName : landing.name,
             item: pageUrl,
           },
         ],

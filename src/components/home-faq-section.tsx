@@ -12,6 +12,7 @@ import {
 import { HOME_FAQ_ITEMS, HOME_FAQ_ITEMS_EN } from "@/lib/faq";
 import { SITE_PATHS } from "@/lib/site";
 import { useLocaleCurrency } from "@/context/locale-currency-context";
+import { localizeHref } from "@/lib/i18n-routes";
 
 export default function HomeFaqSection() {
   const { locale } = useLocaleCurrency();
@@ -80,7 +81,7 @@ export default function HomeFaqSection() {
 
           <div className="mt-8 text-center">
             <Link
-              href={SITE_PATHS.faq}
+              href={localizeHref(SITE_PATHS.faq, locale)}
               className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#2D4A3E] transition-colors hover:text-[#B89124]"
             >
               <span>

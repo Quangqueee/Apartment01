@@ -12,6 +12,7 @@ export async function GET(request: NextRequest) {
   const response = await handleGET(request);
   if (response?.headers && typeof response.headers.set === "function") {
     response.headers.set("Cache-Control", "private, no-store");
+    response.headers.set("Vary", "Authorization");
   }
   return response;
 }
@@ -44,6 +45,7 @@ export async function POST(request: NextRequest) {
   const response = await handlePOST(request);
   if (response?.headers && typeof response.headers.set === "function") {
     response.headers.set("Cache-Control", "private, no-store");
+    response.headers.set("Vary", "Authorization");
   }
   return response;
 }

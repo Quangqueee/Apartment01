@@ -22,6 +22,7 @@ import { PUBLIC_MAP_ENABLED } from "@/lib/constants";
 import { districtPath } from "@/lib/districts";
 import { FAQ_ITEMS, FAQ_ITEMS_EN } from "@/lib/faq";
 import { localizeDistrictName } from "@/lib/i18n";
+import { localizeHref } from "@/lib/i18n-routes";
 import { SITE, SITE_PATHS } from "@/lib/site";
 
 type LegalSection = {
@@ -272,7 +273,7 @@ export function FaqPageClient() {
             </Link>
             . Read how we handle your data in our{" "}
             <Link
-              href={SITE_PATHS.privacy}
+              href={localizeHref(SITE_PATHS.privacy, locale)}
               className="font-medium text-primary underline-offset-4 hover:underline"
             >
               Privacy Policy
@@ -290,7 +291,7 @@ export function FaqPageClient() {
             </Link>
             . Chính sách dữ liệu tại{" "}
             <Link
-              href={SITE_PATHS.privacy}
+              href={localizeHref(SITE_PATHS.privacy, locale)}
               className="font-medium text-primary underline-offset-4 hover:underline"
             >
               Chính sách bảo mật
@@ -339,14 +340,14 @@ export function TermsPageClient() {
       <p className="mt-10 text-sm text-muted-foreground">
         {isEn ? "See also our " : "Xem thêm "}
         <Link
-          href={SITE_PATHS.privacy}
+          href={localizeHref(SITE_PATHS.privacy, locale)}
           className="font-medium text-primary underline-offset-4 hover:underline"
         >
           {isEn ? "Privacy Policy" : "Chính sách bảo mật"}
         </Link>
         {isEn ? " and " : " và "}
         <Link
-          href={SITE_PATHS.faq}
+          href={localizeHref(SITE_PATHS.faq, locale)}
           className="font-medium text-primary underline-offset-4 hover:underline"
         >
           {isEn ? "Frequently Asked Questions" : "Câu hỏi thường gặp"}
@@ -393,7 +394,7 @@ export function PrivacyPageClient() {
       <p className="mt-10 text-sm text-muted-foreground">
         {isEn ? "See also our " : "Xem thêm "}
         <Link
-          href={SITE_PATHS.terms}
+          href={localizeHref(SITE_PATHS.terms, locale)}
           className="font-medium text-primary underline-offset-4 hover:underline"
         >
           {isEn ? "Terms of Service" : "Điều khoản dịch vụ"}
@@ -427,7 +428,7 @@ export function CamNangPageClient({
       description: isEn
         ? "Estimate your total monthly budget including base rent, electricity, water, building service fees, and internet before signing."
         : "Ước tính chi phí hàng tháng gồm giá thuê gốc, điện, nước, dịch vụ và mạng trước khi chốt căn.",
-      href: "/cong-cu/tinh-chi-phi-thue-nha",
+      href: localizeHref("/cong-cu/tinh-chi-phi-thue-nha", locale),
       cta: isEn ? "Open cost calculator" : "Mở công cụ tính chi phí",
       icon: Calculator,
     },
@@ -439,7 +440,7 @@ export function CamNangPageClient({
       description: isEn
         ? "Detailed answers on brokerage fees, security deposits, lease terms, pet policies, and temporary residence registration."
         : "Giải đáp chi tiết về phí môi giới, tiền cọc, thời hạn hợp đồng, thú cưng và thủ tục đăng ký tạm trú.",
-      href: "/faq",
+      href: localizeHref("/faq", locale),
       cta: isEn ? "Read all answers" : "Xem giải đáp",
       icon: CircleHelp,
     },
@@ -453,7 +454,7 @@ export function CamNangPageClient({
             description: isEn
               ? "Explore listings visually near your workplace or university and compare rental price levels across districts."
               : "Tìm kiếm trực quan theo vị trí gần nơi làm việc, trường đại học và xem mặt bằng giá từng quận.",
-            href: "/tim-kiem?view=map",
+            href: localizeHref("/tim-kiem?view=map", locale),
             cta: isEn ? "Open apartment map" : "Mở bản đồ căn hộ",
             icon: MapPin,
           },
@@ -467,7 +468,7 @@ export function CamNangPageClient({
       description: isEn
         ? "Check fire extinguishers, clear emergency exits, unobstructed stairwells, and clarify building safety standards with the landlord before signing."
         : "Quan sát bình chữa cháy, lối thoát hiểm, cầu thang bộ thông thoáng và trao đổi rõ với chủ nhà trước khi ký.",
-      href: "/tim-kiem",
+      href: localizeHref("/tim-kiem", locale),
       cta: isEn
         ? "Explore verified apartments"
         : "Khám phá căn hộ đã khảo sát",
@@ -538,7 +539,7 @@ export function CamNangPageClient({
             {districts.map((district) => (
               <Link
                 key={district}
-                href={districtPath(district)}
+                href={districtPath(district, locale)}
                 className="flex items-center justify-between rounded-xl border border-stone-200 bg-white px-4 py-3 text-sm font-bold text-[#1E332A] transition-colors hover:border-[#CDA533] hover:text-[#2D4A3E]"
               >
                 <span>{localizeDistrictName(district, locale)}</span>
@@ -569,12 +570,15 @@ export function CostCalculatorPageClient() {
           aria-label="Breadcrumb"
           className="flex flex-wrap items-center gap-1.5 text-xs text-stone-500"
         >
-          <Link href="/" className="hover:text-[#2D4A3E] hover:underline">
+          <Link
+            href={localizeHref("/", locale)}
+            className="hover:text-[#2D4A3E] hover:underline"
+          >
             {isEn ? "Home" : "Trang chủ"}
           </Link>
           <ChevronRight className="h-3.5 w-3.5" />
           <Link
-            href="/cam-nang"
+            href={localizeHref("/cam-nang", locale)}
             className="hover:text-[#2D4A3E] hover:underline"
           >
             {isEn ? "Rental Guide" : "Cẩm nang"}

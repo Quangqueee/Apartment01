@@ -28,6 +28,10 @@ import {
   sanitizeDisplayAddressFromExact,
   stripSensitiveSeoText,
 } from "./seo-content-cleaner";
+import {
+  isEnApartmentIndexable,
+  type EnApartmentQualityInput,
+} from "./seo-en-quality";
 import type {
   Apartment,
   ApartmentCategory,
@@ -80,6 +84,7 @@ export interface PublicApartmentIndexItem {
   aiEnHighlights?: string[];
   hasSeoVi: boolean;
   hasSeoEn: boolean;
+  hasIndexableEn?: boolean;
   hasLegacyRoot: boolean;
   hasMissingLeaseTerms: boolean;
   createdAtSec: number;
@@ -102,6 +107,7 @@ export interface CachedApartmentPatchItem {
   seoFlags?: {
     hasSeoVi?: boolean;
     hasSeoEn?: boolean;
+    hasIndexableEn?: boolean;
     hasLegacyRoot?: boolean;
   };
 }
@@ -1119,9 +1125,13 @@ function extractAiObject(raw: unknown): Record<string, unknown> | null {
   return raw as Record<string, unknown>;
 }
 
-function computeSeoFlagsFromRaw(rawData: Record<string, unknown>): {
+function computeSeoFlagsFromRaw(
+  rawData: Record<string, unknown>,
+  contactAddress?: string | null,
+): {
   hasSeoVi: boolean;
   hasSeoEn: boolean;
+  hasIndexableEn: boolean;
   hasLegacyRoot: boolean;
 } {
   const ai = extractAiObject(rawData.aiContent);
@@ -1134,13 +1144,29 @@ function computeSeoFlagsFromRaw(rawData: Record<string, unknown>): {
       ((typeof en.description === "string" && en.description.trim().length > 0) ||
         (typeof en.seoTitle === "string" && en.seoTitle.trim().length > 0)),
   );
+  const hasIndexableEn = isEnApartmentIndexable({
+    submissionStatus:
+      typeof rawData.submissionStatus === "string"
+        ? rawData.submissionStatus
+        : undefined,
+    status: typeof rawData.status === "string" ? rawData.status : "available",
+    district:
+      typeof rawData.district === "string" ? rawData.district : undefined,
+    address:
+      typeof contactAddress === "string" && contactAddress.trim()
+        ? contactAddress.trim()
+        : typeof rawData.address === "string"
+          ? rawData.address
+          : undefined,
+    aiContent: ai as EnApartmentQualityInput["aiContent"],
+  });
   const hasLegacyRoot = Boolean(
     rawData.listingSummary ||
       rawData.seoTitle ||
       rawData.seoDescription ||
       (Array.isArray(rawData.highlights) && rawData.highlights.length > 0),
   );
-  return { hasSeoVi, hasSeoEn, hasLegacyRoot };
+  return { hasSeoVi, hasSeoEn, hasIndexableEn, hasLegacyRoot };
 }
 
 function sanitizeImageUrlsCapped(rawUrls: unknown): string[] {
@@ -1290,7 +1316,8 @@ export function buildPublicIndexItemFromRaw(
         )
       : [];
 
-  const { hasSeoVi, hasSeoEn, hasLegacyRoot } = computeSeoFlagsFromRaw(rawData);
+  const { hasSeoVi, hasSeoEn, hasIndexableEn, hasLegacyRoot } =
+    computeSeoFlagsFromRaw(rawData, rawAddress);
   const hasMissingLeaseTerms = isMissingLeaseTerms(
     rawData as Record<string, unknown>,
   );
@@ -1340,6 +1367,7 @@ export function buildPublicIndexItemFromRaw(
     ...(aiEnHighlights.length > 0 ? { aiEnHighlights } : {}),
     hasSeoVi,
     hasSeoEn,
+    hasIndexableEn,
     hasLegacyRoot,
     hasMissingLeaseTerms,
     createdAtSec,
@@ -1481,7 +1509,10 @@ async function downloadPublicIndexFromStorage(
       schemaVersion: 1,
       generatedAt: parsed.generatedAt,
       count: parsed.items.length,
-      items: parsed.items,
+      items: parsed.items.map((item) => ({
+        ...item,
+        hasIndexableEn: Boolean(item?.hasIndexableEn),
+      })),
     };
   } catch (error) {
     if (!isNotFoundStorageError(error)) {
@@ -2337,6 +2368,27 @@ function mergePatchIntoPublicIndexItem(
     }
   }
 
+  let nextHasIndexableEn = Boolean(prev?.hasIndexableEn);
+  if (nextSubmissionStatus !== "published" || nextStatusStr === "hidden") {
+    nextHasIndexableEn = false;
+  } else if (patch.seoFlags?.hasIndexableEn !== undefined) {
+    nextHasIndexableEn = Boolean(patch.seoFlags.hasIndexableEn);
+  } else if (hasAiPatch) {
+    if (aptPatch.aiContent === null) {
+      nextHasIndexableEn = false;
+    } else if (aiObj && "en" in aiObj) {
+      nextHasIndexableEn = isEnApartmentIndexable({
+        submissionStatus: nextSubmissionStatus,
+        status: nextStatusStr,
+        district: nextDistrict,
+        address: rawAddressForMask,
+        aiContent: {
+          en: aiEnObj as NonNullable<EnApartmentQualityInput["aiContent"]>["en"],
+        },
+      });
+    }
+  }
+
   let nextHasLegacyRoot = prev?.hasLegacyRoot ?? false;
   if (patch.seoFlags?.hasLegacyRoot !== undefined) {
     nextHasLegacyRoot = patch.seoFlags.hasLegacyRoot;
@@ -2428,6 +2480,7 @@ function mergePatchIntoPublicIndexItem(
       : {}),
     hasSeoVi: nextHasSeoVi,
     hasSeoEn: nextHasSeoEn,
+    hasIndexableEn: nextHasIndexableEn,
     hasLegacyRoot: nextHasLegacyRoot,
     hasMissingLeaseTerms: nextHasMissingLeaseTerms,
     createdAtSec: nextCreatedAtSec,
@@ -2722,7 +2775,7 @@ export async function patchCachedApartmentsByIdsFromFirestore(
               ? ""
               : (getSafeInventorySheetUrl(contact?.inventorySheetUrl) ?? ""),
         },
-        seoFlags: computeSeoFlagsFromRaw(rawData),
+        seoFlags: computeSeoFlagsFromRaw(rawData, address),
       });
       patchBaseSnapshotRecordInPlace(id, {
         aptPatch: { geo: effectiveGeo ?? null },

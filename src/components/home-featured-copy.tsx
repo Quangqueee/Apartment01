@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import { useLocaleCurrency } from "@/context/locale-currency-context";
+import { localizeHref } from "@/lib/i18n-routes";
 
 export function HomeFeaturedHeading() {
   const { locale } = useLocaleCurrency();
@@ -20,7 +21,7 @@ export function HomeFeaturedCta() {
   const { locale } = useLocaleCurrency();
   return (
     <Link
-      href="/tim-kiem"
+      href={localizeHref("/tim-kiem", locale)}
       className="inline-flex items-center gap-2.5 rounded-full bg-[#2D4A3E] px-8 py-3.5 text-sm font-bold text-white shadow-[0_10px_28px_rgba(45,74,62,0.22)] transition-all hover:-translate-y-0.5 hover:bg-[#233B31] active:scale-95"
     >
       <span>{locale === "en" ? "View all apartments" : "Xem tất cả căn hộ"}</span>
@@ -39,7 +40,7 @@ export function HomeFeaturedEmpty() {
           : "Hiện đang cập nhật danh sách căn hộ nổi bật"}
       </p>
       <Link
-        href="/tim-kiem"
+        href={localizeHref("/tim-kiem", locale)}
         className="mt-3 text-sm font-semibold text-[#2D4A3E] underline hover:text-[#B89124]"
       >
         {locale === "en"

@@ -79,9 +79,13 @@ test("PWA zoom guard: standalone viewport builder & Lightbox/Map touch exception
   assert.equal(shouldBlockMultiTouchZoom(1, regularPageEl), false);
 
   // Static SSR viewport & PwaHead remain SEO/Accessibility compliant (no maximum-scale/user-scalable=no)
-  const layoutSrc = readFile("src/app/layout.tsx");
-  assert.ok(layoutSrc.includes("<PwaZoomGuard />"));
-  assert.equal(/maximumScale\s*:|userScalable\s*:/.test(layoutSrc), false);
+  const rootShellSrc = readFile("src/components/root-shell.tsx");
+  const viLayoutSrc = readFile("src/app/(vi)/layout.tsx");
+  const enLayoutSrc = readFile("src/app/(en)/layout.tsx");
+  assert.ok(rootShellSrc.includes("<PwaZoomGuard />"));
+  assert.equal(/maximumScale\s*:|userScalable\s*:/.test(rootShellSrc), false);
+  assert.equal(/maximumScale\s*:|userScalable\s*:/.test(viLayoutSrc), false);
+  assert.equal(/maximumScale\s*:|userScalable\s*:/.test(enLayoutSrc), false);
 
   const globalsCss = readFile("src/app/globals.css");
   assert.ok(globalsCss.includes('html[data-pwa-standalone="true"]'));

@@ -95,7 +95,8 @@ test("geocode route & admin modal wire 100-unit dry-run + Step 3 apply while kee
   assert.match(route, /batchSize:\s*z\.number\(\)\.int\(\)\.min\(1\)\.max\(MAX_BATCH_SIZE\)/);
   assert.match(route, /ids:\s*z\.array\(z\.string\(\)\.trim\(\)\.min\(1\)\)\.max\(MAX_BATCH_SIZE\)\.optional\(\)/);
   assert.match(route, /applyConfirmedSchema[\s\S]*?\.max\(MAX_BATCH_SIZE\)/);
-  assert.match(route, /isProtectedManualGeo\(data\.geo\)/);
+  assert.match(route, /const existingGeo = contactData\.geo \?\? data\.geo;/);
+  assert.match(route, /isProtectedManualGeo\(existingGeo\)/);
   assert.match(route, /inflight\.get\(dedupeKey\)/);
   assert.match(route, /createRateLimiter\(GOONG_DEFAULT_RATE_LIMIT_RPS\)/);
 

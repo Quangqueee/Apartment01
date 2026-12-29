@@ -123,7 +123,7 @@ service cloud.firestore {
     function noRootPiiFields(data) {
       return !data.keys().hasAny([
         'address', 'landlordPhoneNumber', 'contactPhone',
-        'sourceCode', 'commission', 'adminNotes', 'inventorySheetUrl'
+        'sourceCode', 'commission', 'adminNotes', 'inventorySheetUrl', 'geo'
       ]);
     }
     function noShortTermRootPiiFields(data) {

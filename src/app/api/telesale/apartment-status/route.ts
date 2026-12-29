@@ -26,7 +26,10 @@ import {
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" } as const;
+const NO_STORE_HEADERS = {
+  "Cache-Control": "private, no-store",
+  Vary: "Authorization",
+} as const;
 
 const statusSchema = z.object({
   apartmentIds: z.array(z.string().trim().min(1).max(128)).min(1).max(200),

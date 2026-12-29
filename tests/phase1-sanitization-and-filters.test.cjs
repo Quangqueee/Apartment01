@@ -422,6 +422,10 @@ test('PwaHead omits zoom-disabling viewport attributes; Header separates dropdow
 
   const forwardedCalls = [];
   const iconStub = (props) => React.createElement('svg', props);
+  const iconProxy = new Proxy(
+    { __esModule: true },
+    { get: (target, prop) => (prop in target ? target[prop] : iconStub) },
+  );
   const SearchResults = load('src/components/search-results.tsx', {
     '@/lib/data': {
       getCachedHomeApartments: async () => ({
@@ -449,6 +453,25 @@ test('PwaHead omits zoom-disabling viewport attributes; Header separates dropdow
         office: 0,
       }),
     },
+    '@/firebase': { auth: {}, db: {}, storage: {}, functions: {}, initializeFirebase: () => ({}) },
+    '@/firebase/app': { auth: {}, db: {}, storage: {}, functions: {} },
+    '@/firebase/provider': { useUser: () => ({ user: null }) },
+    '@/context/auth-context': {
+      useAuth: () => ({
+        user: null,
+        userData: null,
+        favoriteIds: [],
+        favoritesReady: true,
+        loading: false,
+      }),
+    },
+    'next/link': { __esModule: true, default: linkStub },
+    'next/navigation': {
+      usePathname: () => '/tim-kiem',
+      useRouter: () => ({ push: () => {}, replace: () => {} }),
+      useSearchParams: () => new URLSearchParams(),
+    },
+    'next/dynamic': () => () => null,
     '@/components/header': { __esModule: true, default: () => React.createElement('header', null) },
     '@/components/footer': { __esModule: true, default: () => React.createElement('footer', null) },
     '@/components/sort-controls': { __esModule: true, default: stub },
@@ -459,7 +482,7 @@ test('PwaHead omits zoom-disabling viewport attributes; Header separates dropdow
     '@/components/search-pagination': { __esModule: true, default: stub },
     '@/components/custom-request-form': { __esModule: true, default: () => null },
     '@/components/desktop-scroll-top': { __esModule: true, default: () => null },
-    'lucide-react': { BadgeCheck: iconStub },
+    'lucide-react': iconProxy,
     '@/components/apartment-card': {
       __esModule: true,
       default: ({ apartment }) => React.createElement('article', null, apartment.title),
@@ -482,10 +505,24 @@ test('PwaHead omits zoom-disabling viewport attributes; Header separates dropdow
 
 test('Home page.tsx catches data fetch failures with safe fallback', async () => {
   const iconStub = (props) => React.createElement('svg', props);
-  const Home = load('src/app/page.tsx', {
+  const iconProxy = new Proxy(
+    { __esModule: true },
+    { get: (target, prop) => (prop in target ? target[prop] : iconStub) },
+  );
+  const Home = load('src/app/(vi)/page.tsx', {
     'next/link': { __esModule: true, default: ({ children, ...p }) => React.createElement('a', p, children) },
-    'lucide-react': { ArrowRight: iconStub, MoonStar: iconStub },
+    'lucide-react': iconProxy,
     '@/lib/data': {
+      HOME_INNER_DISTRICTS: [
+        'Đống Đa',
+        'Thanh Xuân',
+        'Ba Đình',
+        'Cầu Giấy',
+        'Hai Bà Trưng',
+        'Tây Hồ',
+        'Hoàn Kiếm',
+        'Nam Từ Liêm',
+      ],
       getCachedFeaturedHomeApartments: async () => {
         throw new Error('Firestore quota exceeded');
       },
@@ -513,6 +550,12 @@ test('Home page.tsx catches data fetch failures with safe fallback', async () =>
       __esModule: true,
       default: ({ stats }) => React.createElement('div', { 'data-districts': stats.map((s) => s.name).join(',') }),
     },
+    '@/components/home-verification-section': { __esModule: true, default: () => null },
+    '@/components/home-process-reviews-section': { __esModule: true, default: () => null },
+    '@/components/home-faq-section': { __esModule: true, default: () => null },
+    '@/components/home-zalo-banner': { __esModule: true, default: () => null },
+    '@/components/json-ld': { JsonLd: () => null },
+    '@/lib/structured-data': { buildHomeFaqJsonLd: () => ({}) },
     '@/components/seasonal-theme-overlay': {
       __esModule: true,
       default: () => null,
@@ -524,9 +567,9 @@ test('Home page.tsx catches data fetch failures with safe fallback', async () =>
 
   const homeNode = await Home();
   const homeHtml = renderToStaticMarkup(homeNode);
-  assert.match(homeHtml, /Hiện chưa có căn hộ nổi bật/);
+  assert.match(homeHtml, /Hiện đang cập nhật danh sách căn hộ nổi bật/);
   assert.match(homeHtml, /data-hero-total="0"/);
-  assert.match(homeHtml, /Tây Hồ,Ba Đình,Đống Đa,Cầu Giấy/);
+  assert.match(homeHtml, /Đống Đa,Thanh Xuân,Ba Đình,Cầu Giấy,Hai Bà Trưng,Tây Hồ,Hoàn Kiếm,Nam Từ Liêm/);
 });
 
 test('getApartments filters availability and tags independently of sortBy; getCachedHomeApartments returns compact payloads; getRelatedApartments prefers non-rented', async () => {
@@ -597,13 +640,53 @@ test('getApartments filters availability and tags independently of sortBy; getCa
     return rows;
   };
 
+  const makeAdminQuery = (filters = [], limitNum = null) => {
+    const run = () => {
+      let rows = mockApartments.map((doc) => ({
+        id: doc.id,
+        exists: true,
+        data: () => ({ ...doc }),
+      }));
+      for (const f of filters) {
+        rows = rows.filter((snap) => {
+          const val = snap.data()[f.field];
+          if (f.op === '==') return val === f.val;
+          if (f.op === 'in') return Array.isArray(f.val) && f.val.includes(val);
+          return true;
+        });
+      }
+      if (typeof limitNum === 'number') {
+        rows = rows.slice(0, limitNum);
+      }
+      return rows;
+    };
+    return {
+      where: (field, op, val) => makeAdminQuery([...filters, { field, op, val }], limitNum),
+      limit: (n) => makeAdminQuery(filters, n),
+      count: () => ({
+        get: async () => ({ data: () => ({ count: run().length }) }),
+      }),
+      get: async () => {
+        const docs = run();
+        return { size: docs.length, docs, forEach: (cb) => docs.forEach(cb) };
+      },
+    };
+  };
+
   const dataModule = load('src/lib/data.ts', {
     'next/cache': { unstable_cache: (fn) => fn },
     '@/firebase/server-init': { firestore: {} },
     '@/firebase/admin-init': {
       adminDb: {
-        collection: () => ({
-          where: () => ({ limit: () => ({ get: async () => ({ size: 0, docs: [] }) }) }),
+        collection: (name) => {
+          if (name === 'apartments') return makeAdminQuery();
+          return {
+            where: () => ({ limit: () => ({ get: async () => ({ size: 0, docs: [], forEach: () => {} }) }) }),
+            get: async () => ({ size: 0, docs: [], forEach: () => {} }),
+          };
+        },
+        collectionGroup: () => ({
+          get: async () => ({ size: 0, docs: [], forEach: () => {} }),
         }),
       },
     },

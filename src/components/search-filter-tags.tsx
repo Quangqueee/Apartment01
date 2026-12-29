@@ -18,6 +18,7 @@ import {
   normalizeAvailabilityFilter,
 } from "@/lib/apartment-availability";
 import { parseDistrictParam, serializeDistrictParam } from "@/lib/districts";
+import { localizeHref } from "@/lib/i18n-routes";
 import {
   parsePriceRange,
   PRICE_FILTER_MIN,
@@ -199,7 +200,11 @@ export default function SearchFilterTags({
     params.delete("cursor");
     params.delete("before");
     const queryString = params.toString();
-    router.push(queryString ? `/tim-kiem?${queryString}` : "/tim-kiem", {
+    const nextHref = localizeHref(
+      queryString ? `/tim-kiem?${queryString}` : "/tim-kiem",
+      locale,
+    );
+    router.push(nextHref, {
       scroll: false,
     });
   };
@@ -223,7 +228,9 @@ export default function SearchFilterTags({
       {tags.length > 1 && (
         <button
           type="button"
-          onClick={() => router.push("/tim-kiem", { scroll: false })}
+          onClick={() =>
+            router.push(localizeHref("/tim-kiem", locale), { scroll: false })
+          }
           className="inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold text-stone-500 underline underline-offset-4 transition-colors hover:text-stone-900"
         >
           {isEn ? "Clear all" : "Xóa tất cả"}

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useLocaleCurrency } from "@/context/locale-currency-context";
+import { localizeHref } from "@/lib/i18n-routes";
 import { ArrowRight, ChevronLeft, ChevronRight } from "lucide-react";
 import ApartmentCard from "@/components/apartment-card";
 import { cn } from "@/lib/utils";
@@ -113,7 +114,7 @@ export default function RelatedApartments({
                 </button>
               </div>
               <Link
-                href={viewAllHref}
+                href={localizeHref(viewAllHref, locale)}
                 className="inline-flex min-h-[44px] items-center gap-1.5 px-2 text-primary font-bold hover:underline text-sm md:text-base whitespace-nowrap"
               >
                 {isEn ? "View all" : "Xem tất cả"} <ArrowRight className="h-4 w-4" />

@@ -13,6 +13,7 @@ export async function POST(
   const response = await handlePOST(request, context);
   if (response?.headers && typeof response.headers.set === "function") {
     response.headers.set("Cache-Control", "private, no-store");
+    response.headers.set("Vary", "Authorization");
   }
   return response;
 }
