@@ -2,7 +2,6 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { execFileSync } = require("node:child_process");
 const load = require("./load-typescript.cjs");
 
 const ENV_KEYS = [
@@ -514,12 +513,27 @@ test("Static bundling, config quota, PDP lazy loading, and scope boundaries hold
   assert.ok(pdpCanvas.includes("cooperativeGestures: true"), "Canvas must enable cooperativeGestures");
   assert.ok(!/new\s+maplibregl\.Marker\b/.test(pdpCanvas), "Canvas must NEVER render an exact house Marker");
 
-  // 6. Layer B untouched: firestore.rules has zero git diff
-  const rulesDiff = execFileSync("git", ["diff", "--", "firestore.rules"], {
-    cwd: repoRoot,
-    encoding: "utf8",
-  }).trim();
-  assert.equal(rulesDiff, "", "firestore.rules must remain completely untouched (NO Layer B)");
+  // 6. Stage 1 Layer B invariant: firestore.rules blocks 'geo' and 'inventorySheetUrl' in noRootPiiFields
+  const rulesSrc = fs.readFileSync(path.join(repoRoot, "firestore.rules"), "utf8");
+  const noRootPiiMatch = rulesSrc.match(
+    /function\s+noRootPiiFields\s*\(data\)\s*\{[\s\S]*?\}/,
+  );
+  assert.ok(noRootPiiMatch, "firestore.rules must define noRootPiiFields(data)");
+  assert.match(
+    noRootPiiMatch[0],
+    /'geo'/,
+    "noRootPiiFields(data) must block root 'geo'",
+  );
+  assert.match(
+    noRootPiiMatch[0],
+    /'inventorySheetUrl'/,
+    "noRootPiiFields(data) must block root 'inventorySheetUrl'",
+  );
+  assert.match(
+    rulesSrc,
+    /function\s+noShortTermRootPiiFields\s*\(data\)\s*\{[\s\S]*?noRootPiiFields\(data\)/,
+    "noShortTermRootPiiFields(data) must enforce noRootPiiFields(data)",
+  );
 });
 
 test("PdpLocationMap SSR shell renders #vi-tri with zero raw coord leaks, zero static OSM imgs, and localized vi/en landmarks", () => {

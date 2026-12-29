@@ -124,7 +124,7 @@ test("B1.1: Creating apartment & quick-approve updates only target apartment in 
   );
 
   const draftsPageSrc = fs.readFileSync(
-    path.join(rootDir, "src/app/[adminPath]/drafts/page.tsx"),
+    path.join(rootDir, "src/app/(vi)/[adminPath]/drafts/page.tsx"),
     "utf8",
   );
   assert.ok(

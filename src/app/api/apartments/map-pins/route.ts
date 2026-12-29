@@ -5,6 +5,11 @@ import { authErrorResponse, requireRole } from "@/lib/server-auth";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const NO_STORE_HEADERS = {
+  "Cache-Control": "private, no-store",
+  Vary: "Authorization",
+} as const;
+
 export async function GET(request: NextRequest) {
   try {
     await requireRole(
@@ -29,7 +34,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json(
       { pins, total: totalWithCoords },
-      { headers: { "Cache-Control": "private, no-store" } },
+      { headers: NO_STORE_HEADERS },
     );
   } catch (error) {
     const authErr = authErrorResponse(error);
@@ -37,7 +42,7 @@ export async function GET(request: NextRequest) {
     console.error("GET /api/apartments/map-pins error:", error);
     return NextResponse.json(
       { error: "Không thể tải dữ liệu bản đồ nội bộ.", pins: [], total: 0 },
-      { status: 500 },
+      { status: 500, headers: NO_STORE_HEADERS },
     );
   }
 }

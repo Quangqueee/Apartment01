@@ -174,6 +174,8 @@ export async function reviewApartmentSubmissionClient(
       sourceCode: deleteField(),
       commission: deleteField(),
       adminNotes: deleteField(),
+      inventorySheetUrl: deleteField(),
+      geo: deleteField(),
     };
     if (publicDoc.aiContent !== undefined) {
       rootUpdate.aiContent = publicDoc.aiContent;

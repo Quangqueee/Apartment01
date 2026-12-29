@@ -199,7 +199,7 @@ test("removeIdsFromFavoriteList removes stale IDs while keeping valid order", ()
 
 test("FavoritesPage removes legacy faded unavailable notice", () => {
   const favoritesSource = fs.readFileSync(
-    path.join(__dirname, "..", "src", "app", "(public)", "favorites", "page.tsx"),
+    path.join(__dirname, "..", "src", "app", "(vi)", "(public)", "favorites", "page.tsx"),
     "utf8",
   );
   assert.equal(favoritesSource.includes("không còn xem được"), false);

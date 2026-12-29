@@ -1,3 +1,4 @@
+import type { Locale } from "./i18n";
 import { maskPublicAddressInText } from "./seo-content-cleaner";
 import { SITE } from "./site";
 
@@ -79,22 +80,31 @@ export function buildApartmentSlug(apt: ApartmentUrlInput): string | null {
   return `${titleSlug}-hr-${publicNumber}`;
 }
 
-export function buildApartmentPath(apt: ApartmentUrlInput): string {
+export function buildApartmentPath(
+  apt: ApartmentUrlInput,
+  locale: Locale = "vi",
+): string {
   const slug = buildApartmentSlug(apt);
-  if (slug) return `/can-ho/${slug}`;
-
   const id = typeof apt.id === "string" ? apt.id.trim() : "";
-  if (id) return `/apartments/${encodeURIComponent(id)}`;
 
+  if (locale === "en") {
+    if (slug) return `/en/apartments/${slug}`;
+    if (id) return `/en/apartments/${encodeURIComponent(id)}`;
+    return "/en/search";
+  }
+
+  if (slug) return `/can-ho/${slug}`;
+  if (id) return `/apartments/${encodeURIComponent(id)}`;
   return "/tim-kiem";
 }
 
 export function buildApartmentAbsoluteUrl(
   apt: ApartmentUrlInput,
   origin?: string,
+  locale: Locale = "vi",
 ): string {
   const base = (origin || SITE.url).replace(/\/+$/, "");
-  return `${base}${buildApartmentPath(apt)}`;
+  return `${base}${buildApartmentPath(apt, locale)}`;
 }
 
 export function parseApartmentPublicNumberFromSlug(slug: string): number | null {

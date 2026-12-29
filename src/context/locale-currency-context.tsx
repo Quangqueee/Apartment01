@@ -7,6 +7,7 @@ import React, {
   useMemo,
   useSyncExternalStore,
 } from "react";
+import { usePathname } from "next/navigation";
 import {
   CURRENCY_STORAGE_KEY,
   DEFAULT_CURRENCY,
@@ -15,6 +16,7 @@ import {
   type Currency,
   type Locale,
 } from "@/lib/i18n";
+import { classifyRouteLocale } from "@/lib/i18n-routes";
 
 export interface LocaleCurrencySnapshot {
   readonly locale: Locale;
@@ -229,22 +231,76 @@ const DEFAULT_ACTIONS: LocaleCurrencyActions = Object.freeze({
 const LocaleCurrencyActionsContext =
   createContext<LocaleCurrencyActions>(DEFAULT_ACTIONS);
 
+interface LocaleCurrencyRouteState {
+  routeLocale: Locale;
+  lockedLocale: Locale | null;
+}
+
+const LocaleCurrencyRouteContext =
+  createContext<LocaleCurrencyRouteState | null>(null);
+
 export function LocaleCurrencyProvider({
   children,
+  routeLocale = DEFAULT_LOCALE,
 }: {
   children: React.ReactNode;
+  routeLocale?: Locale;
 }) {
+  const pathname = usePathname();
   const snapshot = useSyncExternalStore(
     sharedStore.subscribe,
     sharedStore.getSnapshot,
     sharedStore.getServerSnapshot,
   );
 
+  const routeClass = pathname
+    ? classifyRouteLocale(pathname)
+    : routeLocale === "en"
+      ? "en"
+      : "vi_seo";
+
+  const lockedLocale: Locale | null =
+    routeClass === "en" ? "en" : routeClass === "vi_seo" ? "vi" : null;
+
+  const effectiveLocale: Locale =
+    lockedLocale ?? (snapshot.hydrated ? snapshot.locale : routeLocale);
+
+  const routeState = useMemo<LocaleCurrencyRouteState>(
+    () => ({
+      routeLocale,
+      lockedLocale,
+    }),
+    [routeLocale, lockedLocale],
+  );
+
+  const actions = useMemo<LocaleCurrencyActions>(
+    () => ({
+      setLocale: sharedStore.setLocale,
+      setCurrency: sharedStore.setCurrency,
+      toggleLocale: () => {
+        const current =
+          lockedLocale ??
+          (sharedStore.getSnapshot().hydrated
+            ? sharedStore.getSnapshot().locale
+            : routeLocale);
+        sharedStore.setLocale(current === "vi" ? "en" : "vi");
+      },
+      toggleCurrency: sharedStore.toggleCurrency,
+    }),
+    [lockedLocale, routeLocale],
+  );
+
   useEffect(() => {
     if (typeof document !== "undefined") {
-      document.documentElement.lang = snapshot.locale;
+      document.documentElement.lang = effectiveLocale;
     }
-  }, [snapshot.locale]);
+  }, [effectiveLocale]);
+
+  useEffect(() => {
+    if (routeClass === "unlocalized") {
+      sharedStore.syncFromStorage();
+    }
+  }, [routeClass]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -274,9 +330,11 @@ export function LocaleCurrencyProvider({
   }, []);
 
   return (
-    <LocaleCurrencyActionsContext.Provider value={DEFAULT_ACTIONS}>
-      {children}
-    </LocaleCurrencyActionsContext.Provider>
+    <LocaleCurrencyRouteContext.Provider value={routeState}>
+      <LocaleCurrencyActionsContext.Provider value={actions}>
+        {children}
+      </LocaleCurrencyActionsContext.Provider>
+    </LocaleCurrencyRouteContext.Provider>
   );
 }
 
@@ -293,10 +351,16 @@ export function useLocaleCurrency(): LocaleCurrencyContextValue {
     sharedStore.getServerSnapshot,
   );
   const actions = useContext(LocaleCurrencyActionsContext);
+  const routeState = useContext(LocaleCurrencyRouteContext);
+
+  const effectiveLocale: Locale = routeState
+    ? (routeState.lockedLocale ??
+      (snapshot.hydrated ? snapshot.locale : routeState.routeLocale))
+    : snapshot.locale;
 
   return useMemo<LocaleCurrencyContextValue>(
     () => ({
-      locale: snapshot.locale,
+      locale: effectiveLocale,
       currency: snapshot.currency,
       hydrated: snapshot.hydrated,
       setLocale: actions.setLocale,
@@ -304,6 +368,6 @@ export function useLocaleCurrency(): LocaleCurrencyContextValue {
       toggleLocale: actions.toggleLocale,
       toggleCurrency: actions.toggleCurrency,
     }),
-    [snapshot, actions],
+    [effectiveLocale, snapshot.currency, snapshot.hydrated, actions],
   );
 }

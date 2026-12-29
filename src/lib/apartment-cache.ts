@@ -254,10 +254,16 @@ export function applyLocalRevalidate(
     deps.revalidatePath("/", "layout");
     deps.revalidatePath("/");
     deps.expirePath("/");
+    deps.revalidatePath("/en");
+    deps.expirePath("/en");
     deps.revalidatePath("/tim-kiem");
     deps.expirePath("/tim-kiem");
+    deps.revalidatePath("/en/search");
+    deps.expirePath("/en/search");
     deps.revalidatePath("/apartments");
     deps.revalidatePath("/can-ho/[slug]", "page");
+    deps.revalidatePath("/en/apartments/[slug]", "page");
+    deps.revalidatePath("/en/[district]", "page");
     deps.revalidatePath("/can-ho-ngan-han");
     deps.expirePath("/can-ho-ngan-han");
     deps.revalidatePath(`/${ADMIN_PATH}`);
@@ -265,10 +271,14 @@ export function applyLocalRevalidate(
     for (const landing of DISTRICT_LANDINGS) {
       deps.revalidatePath(`/${landing.slug}`);
       deps.expirePath(`/${landing.slug}`);
+      deps.revalidatePath(`/en/${landing.slug}`);
+      deps.expirePath(`/en/${landing.slug}`);
     }
     for (const id of mergedIds) {
       deps.revalidatePath(`/apartments/${id}`);
       deps.expirePath(`/apartments/${id}`);
+      deps.revalidatePath(`/en/apartments/${id}`);
+      deps.expirePath(`/en/apartments/${id}`);
       deps.revalidatePath(`/can-ho-ngan-han/${id}`);
       deps.expirePath(`/can-ho-ngan-han/${id}`);
     }
@@ -280,10 +290,15 @@ export function applyLocalRevalidate(
   deps.revalidateTag(APARTMENTS_CACHE_TAG);
   deps.revalidatePath("/");
   deps.expirePath("/");
+  deps.revalidatePath("/en");
+  deps.expirePath("/en");
   deps.revalidatePath("/tim-kiem");
   deps.expirePath("/tim-kiem");
+  deps.revalidatePath("/en/search");
+  deps.expirePath("/en/search");
   deps.revalidatePath("/apartments");
   deps.revalidatePath("/can-ho/[slug]", "page");
+  deps.revalidatePath("/en/apartments/[slug]", "page");
   deps.revalidatePath(`/${ADMIN_PATH}`);
   deps.revalidatePath(`/${ADMIN_PATH}/apartments`);
 
@@ -295,11 +310,15 @@ export function applyLocalRevalidate(
   for (const slug of targetDistrictSlugs) {
     deps.revalidatePath(`/${slug}`);
     deps.expirePath(`/${slug}`);
+    deps.revalidatePath(`/en/${slug}`);
+    deps.expirePath(`/en/${slug}`);
   }
 
   for (const id of mergedIds) {
     deps.revalidatePath(`/apartments/${id}`);
     deps.expirePath(`/apartments/${id}`);
+    deps.revalidatePath(`/en/apartments/${id}`);
+    deps.expirePath(`/en/apartments/${id}`);
   }
 
   return { scope, flushed: true, deferred: false };

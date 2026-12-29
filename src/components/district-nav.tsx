@@ -7,6 +7,7 @@ import { ChevronDown, MapPin } from "lucide-react";
 import { DISTRICT_LANDINGS } from "@/lib/districts";
 import { useLocaleCurrency } from "@/context/locale-currency-context";
 import { localizeDistrictName } from "@/lib/i18n";
+import { localizeHref } from "@/lib/i18n-routes";
 import { cn } from "@/lib/utils";
 
 export default function DistrictNav({
@@ -72,7 +73,7 @@ export default function DistrictNav({
         {open ? (
           <div className="grid grid-cols-2 gap-1.5 border-t border-stone-100 bg-[#FAFAF8] p-2.5">
             {DISTRICT_LANDINGS.map((item) => {
-              const href = `/${item.slug}`;
+              const href = localizeHref(`/${item.slug}`, locale);
               const active = pathname === href;
               return (
                 <Link
@@ -124,7 +125,9 @@ export default function DistrictNav({
           tone === "light" &&
             "after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:origin-left after:rounded-full after:bg-[#F1D47E] after:transition-transform after:duration-200 after:ease-out",
           open ||
-            DISTRICT_LANDINGS.some((item) => pathname === `/${item.slug}`)
+            DISTRICT_LANDINGS.some(
+              (item) => pathname === localizeHref(`/${item.slug}`, locale),
+            )
             ? tone === "light"
               ? "font-semibold text-[#F1D47E] after:scale-x-100"
               : "text-gray-900"
@@ -167,7 +170,7 @@ export default function DistrictNav({
         </p>
         <div className="grid grid-cols-2 gap-1 sm:grid-cols-3">
           {DISTRICT_LANDINGS.map((item) => {
-            const href = `/${item.slug}`;
+            const href = localizeHref(`/${item.slug}`, locale);
             const active = pathname === href;
             return (
               <Link

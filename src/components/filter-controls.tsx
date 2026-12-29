@@ -41,6 +41,7 @@ import {
   localizeCategoryLabel,
   localizeRoomTypeLabel,
 } from "@/lib/i18n";
+import { localizeHref } from "@/lib/i18n-routes";
 import type { ApartmentCategory } from "@/lib/types";
 
 type FilterState = {
@@ -145,24 +146,27 @@ function FilterControlsInner({ totalListings }: { totalListings?: number }) {
 
     const currentSort = searchParams.get("sort");
 
+    const targetHref = localizeHref(
+      buildSearchHref({
+        query: filters.query.trim(),
+        category: categoryTouched ? filters.category : undefined,
+        districts: filters.district,
+        price: hasPriceFilter
+          ? serializePriceRange({
+              min: normalizedMin,
+              max: normalizedMax,
+            })
+          : undefined,
+        roomType: filters.roomType.join(","),
+        available: filters.available || undefined,
+        tags: filters.tags.length > 0 ? filters.tags.join(",") : undefined,
+        sort: currentSort || undefined,
+      }),
+      locale,
+    );
+
     startTransition(() => {
-      router.push(
-        buildSearchHref({
-          query: filters.query.trim(),
-          category: categoryTouched ? filters.category : undefined,
-          districts: filters.district,
-          price: hasPriceFilter
-            ? serializePriceRange({
-                min: normalizedMin,
-                max: normalizedMax,
-              })
-            : undefined,
-          roomType: filters.roomType.join(","),
-          available: filters.available || undefined,
-          tags: filters.tags.length > 0 ? filters.tags.join(",") : undefined,
-          sort: currentSort || undefined,
-        }),
-      );
+      router.push(targetHref);
     });
   };
 

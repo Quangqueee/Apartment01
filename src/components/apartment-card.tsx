@@ -44,6 +44,7 @@ import {
 import { ROOM_TYPES, getApartmentCategoryMeta } from "@/lib/constants";
 import { getApartmentAvailabilityStatus } from "@/lib/apartment-availability";
 import { buildApartmentPath } from "@/lib/apartment-url";
+import { localizeHref } from "@/lib/i18n-routes";
 import { copyOrShareText } from "@/lib/web-share";
 import {
   canViewInternalSourceCode,
@@ -157,11 +158,11 @@ export default memo(function ApartmentCard({
   const handleQuickShare = async (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    const apartmentHref = buildApartmentPath(cardApt);
+    const shareHref = localizeHref(buildApartmentPath(cardApt), locale);
     const url =
       typeof window !== "undefined"
-        ? `${window.location.origin}${apartmentHref}`
-        : apartmentHref;
+        ? `${window.location.origin}${shareHref}`
+        : shareHref;
     const result = await copyOrShareText(url, {
       title: cardApt.title,
       url,
@@ -459,7 +460,7 @@ export default memo(function ApartmentCard({
     scrollerRef.current?.scrollTo({ left: 0, behavior: "auto" });
   }, [apartment.id]);
 
-  const apartmentHref = buildApartmentPath(cardApt);
+  const apartmentHref = localizeHref(buildApartmentPath(cardApt), locale);
 
   const openDetails = () => {
     if (isMobile) {

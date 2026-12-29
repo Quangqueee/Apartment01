@@ -1030,3 +1030,140 @@ test("Public PDP SSR (getPublicApartmentById / ByPublicNumber): HMAC obfuscation
     }
   }
 });
+
+test("POST /api/apartments/create builds clean public apt in __hrBaseSnapshot while preserving exact normalizedGeo after OVERLAY_TTL_MS expires and sets security headers", async () => {
+  const reqUuid = "22222222-2222-4222-8222-222222222222";
+  const adminDb = makeInMemoryAdminDb({
+    "users/admin-1": { role: "admin", disabled: false },
+    "listingCounters/apartments": { last: 700 },
+  });
+
+  const sharedMocks = {
+    "next/server": {
+      ...makeNextResponseStub(),
+      after: (fn) => fn(),
+    },
+    "next/cache": { unstable_cache: (fn) => fn },
+    "firebase-admin/firestore": {
+      FieldValue: {
+        serverTimestamp: () => SERVER_TS_SENTINEL,
+        delete: () => DELETE_SENTINEL,
+      },
+    },
+    "@/firebase/admin-init": {
+      adminAuth: {
+        verifyIdToken: async (token) => {
+          if (token === "bad") throw new Error("invalid");
+          return { uid: token };
+        },
+      },
+      adminDb,
+      adminStorage: null,
+      adminStorageBucketName: "test-bucket",
+    },
+    "@/firebase/server-init": { firestore: {} },
+  };
+
+  const snapshotMod = load("src/lib/apartment-snapshot.ts", sharedMocks);
+  snapshotMod.clearBaseSnapshotForTests();
+
+  // Warm BaseSnapshot before create
+  await snapshotMod.loadApartmentBaseSnapshotSingleflight({
+    reason: "test_warm_before_create",
+  });
+
+  const createRoute = load("src/app/api/apartments/create/route.ts", {
+    ...sharedMocks,
+    "@/lib/apartment-snapshot": snapshotMod,
+    "@/lib/apartment-cache": {
+      revalidateApartmentListings: async () => {},
+    },
+    "@/lib/duplicate-candidates-cache": {
+      toDuplicateLiteCandidate: (id, data) => ({ id, ...data }),
+      upsertDuplicateCandidateInCache: () => {},
+    },
+    "@/lib/partner-sync-server": {
+      scheduleApartmentPartnerSyncInBackground: () => ({ status: "skipped" }),
+    },
+  });
+
+  // 401 unauthenticated carries private, no-store & Vary: Authorization
+  const unauthRes = await createRoute.POST(
+    makeRequest("http://localhost/api/apartments/create", { body: {} }),
+  );
+  assert.equal(unauthRes.status, 401);
+  assert.equal(unauthRes.headers.get("cache-control"), "private, no-store");
+  assert.equal(unauthRes.headers.get("vary"), "Authorization");
+
+  const res = await createRoute.POST(
+    makeRequest("http://localhost/api/apartments/create", {
+      token: "admin-1",
+      body: {
+        kind: "admin",
+        requestId: reqUuid,
+        data: {
+          title: "Studio Số 18 Ngõ 12 Đặng Thai Mai",
+          sourceCode: "SECRET-SRC-701",
+          category: "serviced_apartment",
+          roomType: "studio",
+          district: "Tây Hồ",
+          area: 40,
+          price: 11,
+          commission: "50%/12th",
+          details: "Full đồ\nSĐT: 0912345678\nHoa hồng: 50%/12th",
+          address: "Số 18 Ngõ 12 Đặng Thai Mai",
+          landlordPhoneNumber: "0912345678",
+          inventorySheetUrl: "https://docs.google.com/spreadsheets/d/secret701/edit",
+          imageUrls: ["https://cdn.example.com/1.jpg"],
+          geo: {
+            lat: EXACT_GEO_TAY_HO.lat,
+            lng: EXACT_GEO_TAY_HO.lng,
+            precision: "exact",
+          },
+        },
+      },
+    }),
+  );
+
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("cache-control"), "private, no-store");
+  assert.equal(res.headers.get("vary"), "Authorization");
+
+  // Simulate OVERLAY_TTL_MS expiration: RuntimeOverlay entries expire, only __hrBaseSnapshot remains
+  const futureMs = Date.now() + snapshotMod.OVERLAY_TTL_MS + 60_000;
+  const warmGeoAfterOverlayExpiry = snapshotMod.peekWarmApartmentGeo(reqUuid, futureMs);
+  assert.equal(warmGeoAfterOverlayExpiry.hit, true);
+  assert.equal(warmGeoAfterOverlayExpiry.geo?.lat, Number(EXACT_GEO_TAY_HO.lat.toFixed(6)));
+  assert.equal(warmGeoAfterOverlayExpiry.geo?.lng, Number(EXACT_GEO_TAY_HO.lng.toFixed(6)));
+  assert.equal(warmGeoAfterOverlayExpiry.geo?.precision, "exact");
+  assert.equal(warmGeoAfterOverlayExpiry.geo?.source, "manual");
+
+  const warmRecords = snapshotMod.getWarmBaseSnapshotRecordsWithOverlay(futureMs);
+  const record = warmRecords?.find((r) => r.id === reqUuid);
+  assert.ok(record, "Record exists in __hrBaseSnapshot");
+
+  // Clean `apt` has NO root PII
+  for (const forbiddenKey of [
+    "address",
+    "landlordPhoneNumber",
+    "contactPhone",
+    "sourceCode",
+    "commission",
+    "adminNotes",
+    "inventorySheetUrl",
+  ]) {
+    assert.equal(forbiddenKey in record.apt, false, `BaseSnapshot apt must not contain ${forbiddenKey}`);
+  }
+  const aptSerialized = JSON.stringify(record.apt);
+  assert.equal(aptSerialized.includes("0912345678"), false, "apt must not leak landlord phone");
+  assert.equal(aptSerialized.includes("SECRET-SRC-701"), false, "apt must not leak sourceCode");
+  assert.equal(aptSerialized.includes("secret701"), false, "apt must not leak inventorySheetUrl");
+  assert.equal(aptSerialized.includes("50%/12th"), false, "apt must not leak commission");
+
+  // Internal snapshot consumer fields remain intact on BaseApartmentRecord
+  assert.equal(record.rawTitle, "Studio Số 18 Ngõ 12 Đặng Thai Mai");
+  assert.equal(record.address, "Số 18 Ngõ 12 Đặng Thai Mai");
+  assert.equal(record.sourceCode, "SECRET-SRC-701");
+  assert.equal(record.landlordPhoneNumber, "0912345678");
+  assert.equal(record.inventorySheetUrl, "https://docs.google.com/spreadsheets/d/secret701/edit");
+});

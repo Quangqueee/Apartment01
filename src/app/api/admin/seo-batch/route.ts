@@ -36,6 +36,7 @@ export const dynamic = "force-dynamic";
 
 const NO_STORE_HEADERS = {
   "Cache-Control": "private, no-store",
+  Vary: "Authorization",
 };
 
 const DOC_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;

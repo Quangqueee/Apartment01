@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { adminDb } from "@/firebase/admin-init";
 import {
-  ServerAuthError,
   authErrorResponse,
   requireAdmin,
 } from "@/lib/server-auth";
@@ -25,6 +24,7 @@ export async function GET(request: NextRequest) {
   const response = await handleGET(request);
   if (response?.headers && typeof response.headers.set === "function") {
     response.headers.set("Cache-Control", "private, no-store");
+    response.headers.set("Vary", "Authorization");
   }
   return response;
 }
@@ -58,6 +58,7 @@ export async function POST(request: NextRequest) {
   const response = await handlePOST(request);
   if (response?.headers && typeof response.headers.set === "function") {
     response.headers.set("Cache-Control", "private, no-store");
+    response.headers.set("Vary", "Authorization");
   }
   return response;
 }
@@ -137,12 +138,8 @@ async function handlePOST(request: NextRequest) {
       stats: digest.stats,
     });
   } catch (error) {
-    if (error instanceof ServerAuthError) {
-      return NextResponse.json(
-        { ok: false, error: error.message },
-        { status: error.status },
-      );
-    }
+    const authErr = authErrorResponse(error);
+    if (authErr) return authErr;
     if (error instanceof z.ZodError) {
       return NextResponse.json(
         { ok: false, error: "Yêu cầu không hợp lệ." },

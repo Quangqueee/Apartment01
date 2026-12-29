@@ -24,6 +24,7 @@ import {
   districtFromPathname,
   parseDistrictParam,
 } from "@/lib/districts";
+import { localizeHref } from "@/lib/i18n-routes";
 import {
   parsePriceInput,
   parsePriceRange,
@@ -86,12 +87,14 @@ export default function SearchSidebar({
   const contextHideSidebar = useSearchSidebarHide();
   const handleHideSidebar = onHideSidebar ?? contextHideSidebar;
   const rawSharedDraft = useSearchDraft();
-  const sharedDraft = basePath === "/tim-kiem" ? rawSharedDraft : null;
+  const isSearchBase = basePath === "/tim-kiem" || basePath === "/en/search";
+  const sharedDraft = isSearchBase ? rawSharedDraft : null;
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const { userData } = useAuth();
   const { locale, currency } = useLocaleCurrency();
+  const effectiveBasePath = localizeHref(basePath, locale);
   const isEn = locale === "en";
   const isUsd = currency === "USD";
   const canUseMap = canAccessInternalMap(userData);
@@ -215,13 +218,13 @@ export default function SearchSidebar({
       : next.districts;
 
     const toTargetHref = (input: Parameters<typeof buildSearchHref>[0]) => {
-      const searchHref = buildSearchHref(input);
-      if (basePath === "/tim-kiem") return searchHref;
+      const searchHref = buildSearchHref({ ...input, locale });
+      if (isSearchBase) return searchHref;
       const qs = searchHref.split("?")[1] || "";
       const params = new URLSearchParams(qs);
       params.delete("view");
       const nextQs = params.toString();
-      return nextQs ? `${basePath}?${nextQs}` : basePath;
+      return nextQs ? `${effectiveBasePath}?${nextQs}` : effectiveBasePath;
     };
 
     startTransition(() => {
@@ -243,7 +246,7 @@ export default function SearchSidebar({
           available:
             next.availability !== "any" ? next.availability : undefined,
           sort: currentSort || undefined,
-          view: basePath === "/tim-kiem" ? currentView : undefined,
+          view: isSearchBase ? currentView : undefined,
         }),
         { scroll: false },
       );
@@ -311,17 +314,18 @@ export default function SearchSidebar({
       query: keptQuery || undefined,
       districts: keptDistricts,
       sort: currentSort || undefined,
-      view: basePath === "/tim-kiem" ? currentView : undefined,
+      view: isSearchBase ? currentView : undefined,
+      locale,
     });
     const nextHref =
-      basePath === "/tim-kiem"
+      isSearchBase
         ? searchHref
         : (() => {
             const qs = searchHref.split("?")[1] || "";
             const params = new URLSearchParams(qs);
             params.delete("view");
             const nextQs = params.toString();
-            return nextQs ? `${basePath}?${nextQs}` : basePath;
+            return nextQs ? `${effectiveBasePath}?${nextQs}` : effectiveBasePath;
           })();
     startTransition(() => {
       router.push(nextHref, { scroll: false });

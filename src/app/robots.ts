@@ -17,6 +17,7 @@ export default function robots(): MetadataRoute.Robots {
     "/de-xuat/",
     "/huong-dan-cong-viec",
     "/tim-kiem?*",
+    "/en/search?*",
   ];
 
   const aiUserAgents = [

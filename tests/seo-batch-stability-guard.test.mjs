@@ -742,7 +742,7 @@ test("4. Client guard auto-stops immediately on 429/timeout and after 3 consecut
   assert.ok(modalSrc.includes("decision.shouldStop"));
 
   const draftsSrc = fs.readFileSync(
-    path.join(rootDir, "src/app/[adminPath]/drafts/page.tsx"),
+    path.join(rootDir, "src/app/(vi)/[adminPath]/drafts/page.tsx"),
     "utf8",
   );
   assert.ok(draftsSrc.includes("evaluateSeoBatchStep"));

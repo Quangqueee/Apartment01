@@ -93,25 +93,26 @@ test('chủ nhà chỉ tạo phòng đối tác, không ghi PII hoặc unitCode 
   for (const uid of [null, 'customer']) {
     const snap = await assertSucceeds(getDoc(ref(uid, 'short_term_apartments/published')));
     const data = snap.data();
-    for (const key of ['address', 'landlordPhoneNumber', 'contactPhone', 'sourceCode', 'commission', 'adminNotes', 'unitCode', 'actualLandlordPhone', 'ownerPhone']) {
+    for (const key of ['address', 'landlordPhoneNumber', 'contactPhone', 'sourceCode', 'commission', 'adminNotes', 'unitCode', 'inventorySheetUrl', 'geo', 'actualLandlordPhone', 'ownerPhone']) {
       assert.equal(key in data, false, `Public short_term_apartments doc must omit ${key}`);
     }
   }
 
-  for (const piiKey of ['address', 'landlordPhoneNumber', 'contactPhone', 'sourceCode', 'commission', 'adminNotes', 'unitCode']) {
+  for (const piiKey of ['address', 'landlordPhoneNumber', 'contactPhone', 'sourceCode', 'commission', 'adminNotes', 'unitCode', 'inventorySheetUrl', 'geo']) {
+    const forgedValue = piiKey === 'geo' ? { lat: 21.0285, lng: 105.8542, precision: 'exact' } : 'leak';
     await assertFails(setDoc(ref('landlord', `short_term_apartments/ll_forged_${piiKey}`), {
       ...base,
       operationModel: 'partner',
-      [piiKey]: 'leak',
+      [piiKey]: forgedValue,
     }));
-    await assertFails(updateDoc(ref('landlord', 'short_term_apartments/pending'), { [piiKey]: 'leak' }));
+    await assertFails(updateDoc(ref('landlord', 'short_term_apartments/pending'), { [piiKey]: forgedValue }));
     await assertFails(setDoc(ref('admin', `short_term_apartments/adm_forged_${piiKey}`), {
       ownerAdminId: 'admin',
       title: 'Clean',
       nightlyPrice: 800000,
-      [piiKey]: 'leak',
+      [piiKey]: forgedValue,
     }));
-    await assertFails(updateDoc(ref('admin', 'short_term_apartments/published'), { [piiKey]: 'leak' }));
+    await assertFails(updateDoc(ref('admin', 'short_term_apartments/published'), { [piiKey]: forgedValue }));
   }
 });
 
@@ -162,10 +163,16 @@ test('short_term_apartments/{id}/private/{contact,staff} phân quyền chặt ch
   await assertSucceeds(deleteDoc(ref('landlord', 'short_term_apartments/st_batch/private/staff')));
   await assertSucceeds(deleteDoc(ref('landlord', 'short_term_apartments/st_batch')));
 
-  // Admin full private access + collectionGroup('private'), invalid docId blocked
+  // Admin full private access + collectionGroup('private'), invalid docId blocked, private/contact.geo allowed
   await assertSucceeds(getDoc(ref('admin', 'short_term_apartments/published/private/contact')));
   await assertSucceeds(getDoc(ref('admin', 'short_term_apartments/published/private/staff')));
-  await assertSucceeds(updateDoc(ref('admin', 'short_term_apartments/published/private/contact'), { unitCode: 'P.509' }));
+  await assertSucceeds(updateDoc(ref('admin', 'short_term_apartments/published/private/contact'), {
+    unitCode: 'P.509',
+    geo: { lat: 21.0285, lng: 105.8542, precision: 'exact' },
+  }));
+  await assertSucceeds(updateDoc(ref('landlord', 'short_term_apartments/pending/private/contact'), {
+    geo: { lat: 21.029, lng: 105.855, precision: 'exact' },
+  }));
   await assertSucceeds(updateDoc(ref('admin', 'short_term_apartments/published/private/staff'), { sourceCode: 'ST-PUB-02' }));
   await assertSucceeds(getDocs(collectionGroup(db('admin'), 'private')));
   await assertFails(setDoc(ref('admin', 'short_term_apartments/published/private/other'), { foo: 'bar' }));

@@ -158,6 +158,7 @@ function createGeocodeHarness(options = {}) {
     docReads: [],
     docWrites: [],
     apartmentBatchUpdates: [],
+    contactBatchSets: [],
     batchCommits: 0,
     getAllCalls: [],
     baseLoaderCalls: 0,
@@ -166,6 +167,23 @@ function createGeocodeHarness(options = {}) {
     revalidateCalls: [],
     geocode3TierCalls: [],
   };
+
+  function cloneWithSentinels(value) {
+    if (
+      value === DELETE_SENTINEL ||
+      value === SERVER_TS_SENTINEL ||
+      typeof value !== "object" ||
+      value === null
+    ) {
+      return value;
+    }
+    if (Array.isArray(value)) return value.map(cloneWithSentinels);
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = cloneWithSentinels(v);
+    }
+    return out;
+  }
 
   const docs = new Map();
   for (const [k, v] of Object.entries(options.initialMetaDocs || {})) {
@@ -182,6 +200,11 @@ function createGeocodeHarness(options = {}) {
       status: rec.apt.status,
       submissionStatus: rec.apt.submissionStatus,
     });
+    docs.set(`apartments/${rec.id}/private/contact`, {
+      address: rec.address,
+      landlordPhoneNumber: rec.landlordPhoneNumber,
+      ...(rec.apt.geo ? { geo: structuredClone(rec.apt.geo) } : {}),
+    });
   }
 
   function applyMergeSet(docPath, payload) {
@@ -197,7 +220,7 @@ function createGeocodeHarness(options = {}) {
           if (evalObj === DELETE_SENTINEL) {
             delete nextEntries[eid];
           } else {
-            nextEntries[eid] = structuredClone(evalObj);
+            nextEntries[eid] = cloneWithSentinels(evalObj);
           }
         }
         existing.entries = nextEntries;
@@ -208,7 +231,7 @@ function createGeocodeHarness(options = {}) {
       } else if (val === DELETE_SENTINEL) {
         delete existing[key];
       } else {
-        existing[key] = structuredClone(val);
+        existing[key] = cloneWithSentinels(val);
       }
     }
     docs.set(docPath, existing);
@@ -286,14 +309,35 @@ function createGeocodeHarness(options = {}) {
     batch: () => {
       const ops = [];
       return {
+        set: (ref, payload, setOpts) => {
+          ops.push({
+            type: "set",
+            path: ref.path,
+            payload: cloneWithSentinels(payload),
+            setOpts,
+          });
+        },
         update: (ref, payload) => {
-          ops.push({ path: ref.path, payload: structuredClone(payload) });
+          ops.push({
+            type: "update",
+            path: ref.path,
+            payload: cloneWithSentinels(payload),
+          });
         },
         commit: async () => {
           stats.batchCommits += 1;
           for (const op of ops) {
-            stats.apartmentBatchUpdates.push(op);
-            applyMergeSet(op.path, op.payload);
+            if (op.type === "set") {
+              stats.contactBatchSets.push(op);
+              if (op.setOpts?.merge) {
+                applyMergeSet(op.path, op.payload);
+              } else {
+                docs.set(op.path, cloneWithSentinels(op.payload));
+              }
+            } else {
+              stats.apartmentBatchUpdates.push(op);
+              applyMergeSet(op.path, op.payload);
+            }
           }
         },
       };
@@ -533,8 +577,9 @@ test("1. District with >100 hard apartments (not_found + low_confidence + empty)
     assert.equal(r1.notFoundCount, 70);
     assert.equal(r1.lowConfidenceCount, 30);
     assert.equal(r1.newlySkippedItems.length, 100);
-    // Dry-run NEVER writes to apartments/*
+    // Dry-run NEVER writes to apartments/* or apartments/*/private/contact
     assert.equal(h.stats.apartmentBatchUpdates.length, 0);
+    assert.equal(h.stats.contactBatchSets.length, 0);
 
     // After Batch 1: GET immediately puts cg-001..cg-100 into skippedItems, and missingItems starts at cg-101!
     const get1 = await h.routeMod.GET(
@@ -1122,8 +1167,9 @@ test("4. Manual pins intact, zero redundant reads/cluster/index builds across 10
     assert.ok(!routeSrc.includes("fetchApartmentPrivateMapsByIdsServer"));
 
     // 3. Attempt apply_confirmed including manual-1 + m-001:
-    //    manual-1 MUST be skipped_manual, m-001 updated ONLY with { geo } (no updatedAt!), scope ONLY "map_pins"!
+    //    manual-1 MUST be skipped_manual, m-001 writes geo to private/contact (merge) & deletes legacy root geo (no updatedAt!), scope ONLY "map_pins"!
     const origManual = structuredClone(h.docs.get("apartments/manual-1"));
+    const origManualContact = structuredClone(h.docs.get("apartments/manual-1/private/contact"));
     const origM1UpdatedAt = structuredClone(h.docs.get("apartments/m-001").updatedAt);
     const applyRes = await h.routeMod.POST(
       makeRequest("https://example.com/api/apartments/geocode", {
@@ -1147,11 +1193,31 @@ test("4. Manual pins intact, zero redundant reads/cluster/index builds across 10
     const applyBody = await applyRes.json();
     assert.equal(applyBody.appliedCount, 1);
     assert.equal(applyBody.skippedManualCount, 1);
-    assert.deepEqual(h.docs.get("apartments/manual-1"), origManual, "Manual pin must remain 100% untouched");
+    assert.deepEqual(h.docs.get("apartments/manual-1"), origManual, "Manual pin root must remain 100% untouched");
+    assert.deepEqual(h.docs.get("apartments/manual-1/private/contact"), origManualContact, "Manual pin private/contact must remain 100% untouched");
 
-    // Check exact Firestore update keys on apartments/m-001: ONLY ["geo"]!
+    // Verify interleaved [aptRef, contactRef] getAll pairs
+    assert.deepEqual(h.stats.getAllCalls, [
+      [
+        "apartments/manual-1",
+        "apartments/manual-1/private/contact",
+        "apartments/m-001",
+        "apartments/m-001/private/contact",
+      ],
+    ]);
+
+    // Check private/contact geo write via batch.set(..., { merge: true }) and legacy root geo deletion via FieldValue.delete()
+    assert.equal(h.stats.contactBatchSets.length, 1);
+    assert.equal(h.stats.contactBatchSets[0].path, "apartments/m-001/private/contact");
+    assert.deepEqual(h.stats.contactBatchSets[0].setOpts, { merge: true });
+    assert.deepEqual(Object.keys(h.stats.contactBatchSets[0].payload), ["geo"]);
+    assert.equal(h.docs.get("apartments/m-001/private/contact").geo.lat, Number(readyToApply[0].newGeo.lat.toFixed(6)));
+    assert.equal(h.docs.get("apartments/m-001/private/contact").geo.lng, Number(readyToApply[0].newGeo.lng.toFixed(6)));
+    assert.equal(h.docs.get("apartments/m-001/private/contact").address, "P.402 Số 55 Ngõ 12 Đào Tấn, Ba Đình");
+
     assert.equal(h.stats.apartmentBatchUpdates.length, 1);
     assert.deepEqual(Object.keys(h.stats.apartmentBatchUpdates[0].payload), ["geo"]);
+    assert.equal("geo" in h.docs.get("apartments/m-001"), false, "Legacy root geo must be deleted");
     assert.deepEqual(
       h.docs.get("apartments/m-001").updatedAt,
       origM1UpdatedAt,

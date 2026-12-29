@@ -143,7 +143,7 @@ export function SearchDraftProvider({
   const router = useRouter();
   const pathname = usePathname();
   const { userData } = useAuth();
-  const { currency } = useLocaleCurrency();
+  const { locale, currency } = useLocaleCurrency();
   const isUsd = currency === "USD";
   const canUseMap = canAccessInternalMap(userData);
   const [isPending, startTransition] = useTransition();
@@ -342,6 +342,7 @@ export function SearchDraftProvider({
         tags: urlTags || undefined,
         sort: currentSort,
         view: currentView,
+        locale,
       });
 
       startTransition(() => {
@@ -349,7 +350,7 @@ export function SearchDraftProvider({
         options?.onDone?.();
       });
     },
-    [canUseMap, isUsd, router, urlTags],
+    [canUseMap, isUsd, locale, router, urlTags],
   );
 
   const resetFilters = useCallback(
@@ -395,7 +396,12 @@ export function SearchDraftProvider({
       } else {
         params.delete("view");
       }
-      const targetPath = pathname === "/" ? "/tim-kiem" : pathname;
+      const targetPath =
+        pathname === "/"
+          ? "/tim-kiem"
+          : pathname === "/en"
+            ? "/en/search"
+            : pathname;
       const qs = params.toString();
       return qs ? `${targetPath}?${qs}` : targetPath;
     },

@@ -452,10 +452,10 @@ test('internal routes have noindex/nofollow metadata, excluded from sitemap.ts, 
     const { ADMIN_PATH } = load('src/lib/constants.ts');
     assert.equal(ADMIN_PATH, 'secret-admin-portal-99');
 
-    const huongDanLayout = load('src/app/huong-dan-cong-viec/layout.tsx');
+    const huongDanLayout = load('src/app/(vi)/huong-dan-cong-viec/layout.tsx');
     assert.deepEqual(huongDanLayout.metadata.robots, { index: false, follow: false });
 
-    const adminLayout = load('src/app/[adminPath]/layout.tsx', {
+    const adminLayout = load('src/app/(vi)/[adminPath]/layout.tsx', {
       'next/navigation': { notFound: () => { throw new Error('NOT_FOUND'); } },
       './admin-layout-client': { __esModule: true, default: () => null },
     });
@@ -796,4 +796,369 @@ test('api/internal/apartments/[id]/owner-phone always sets Vary: Authorization a
   const data = await okRes.json();
   assert.deepEqual(data.phones, ['0912345678']);
   assert.equal(data.ownerName, 'Anh Minh');
+});
+
+test('server-auth authErrorResponse always attaches Cache-Control: private, no-store and Vary: Authorization and merges extra headers', async () => {
+  class HeaderAwareNextResponse extends Response {
+    static json(body, options = {}) {
+      const headers = new Headers(options.headers || {});
+      if (!headers.has('content-type')) {
+        headers.set('content-type', 'application/json');
+      }
+      return new HeaderAwareNextResponse(JSON.stringify(body), {
+        status: options.status || 200,
+        headers,
+      });
+    }
+  }
+
+  const harness = createHarness();
+  const { ServerAuthError, authErrorResponse } = load('src/lib/server-auth.ts', {
+    'next/server': { NextResponse: HeaderAwareNextResponse },
+    '@/firebase/admin-init': { adminDb: harness.adminDb, adminAuth: harness.adminAuth },
+  });
+
+  const res401 = authErrorResponse(new ServerAuthError(401, 'Unauthorized'));
+  assert.equal(res401.status, 401);
+  assert.equal(res401.headers.get('cache-control'), 'private, no-store');
+  assert.equal(res401.headers.get('vary'), 'Authorization');
+
+  const res403 = authErrorResponse(new ServerAuthError(403, 'Forbidden'), {
+    Vary: 'x-cron-secret',
+    'Cache-Control': 'public, max-age=60',
+    'X-Custom': '1',
+  });
+  assert.equal(res403.status, 403);
+  assert.equal(res403.headers.get('cache-control'), 'private, no-store');
+  assert.ok(res403.headers.get('vary').includes('Authorization'));
+  assert.ok(res403.headers.get('vary').includes('x-cron-secret'));
+  assert.equal(res403.headers.get('x-custom'), '1');
+});
+
+test('authenticated/internal API routes enforce Cache-Control: private, no-store and Vary: Authorization across success and 401/403/500 branches', async () => {
+  class HeaderAwareNextResponse extends Response {
+    static json(body, options = {}) {
+      const headers = new Headers(options.headers || {});
+      if (!headers.has('content-type')) {
+        headers.set('content-type', 'application/json');
+      }
+      return new HeaderAwareNextResponse(JSON.stringify(body), {
+        status: options.status || 200,
+        headers,
+      });
+    }
+  }
+
+  function assertNoStoreVary(res, expectedVaryToken, label) {
+    assert.equal(
+      res.headers.get('cache-control'),
+      'private, no-store',
+      `${label}: expected Cache-Control: private, no-store, got ${res.headers.get('cache-control')}`,
+    );
+    const vary = (res.headers.get('vary') || '').toLowerCase();
+    assert.ok(
+      vary.includes(expectedVaryToken.toLowerCase()),
+      `${label}: expected Vary to include ${expectedVaryToken}, got ${res.headers.get('vary')}`,
+    );
+  }
+
+  const harness = createHarness({
+    'users/admin1': { role: 'admin', displayName: 'Admin One' },
+    'users/user1': { role: 'user', displayName: 'Normal User' },
+    'apartments/apt1': { title: 'Studio', district: 'Tây Hồ', submissionStatus: 'published' },
+  });
+
+  const makeCollectionQuery = (prefix) => ({
+    where: () => makeCollectionQuery(prefix),
+    limit: () => makeCollectionQuery(prefix),
+    get: async () => ({
+      docs: [...harness.records.entries()]
+        .filter(([p]) => p.startsWith(`${prefix}/`) && p.split('/').length === 2)
+        .map(([p, v]) => ({
+          id: p.split('/').at(-1),
+          path: p,
+          exists: true,
+          data: () => v,
+        })),
+      size: 0,
+    }),
+    doc: (id) => harness.adminDb.doc(`${prefix}/${id}`),
+  });
+
+  const routeDb = {
+    ...harness.adminDb,
+    collection: makeCollectionQuery,
+  };
+
+  function makeNextReq(url, init = {}) {
+    const req = new Request(url, init);
+    req.nextUrl = new URL(url);
+    return req;
+  }
+
+  const throwDb = new Proxy(routeDb, {
+    get(target, prop) {
+      if (prop === 'collection' || prop === 'doc' || prop === 'getAll') {
+        return () => {
+          throw new Error('simulated db outage');
+        };
+      }
+      return target[prop];
+    },
+  });
+
+  const nextServerMock = {
+    NextResponse: HeaderAwareNextResponse,
+    after: () => {},
+  };
+
+  // 1. telegram/admin (GET & POST: 200, 401, 403)
+  const tgAdmin = load('src/app/api/telegram/admin/route.ts', {
+    'next/server': nextServerMock,
+    '@/firebase/admin-init': { adminDb: routeDb, adminAuth: harness.adminAuth },
+    '@/lib/telegram-bot': {
+      buildAndSendTelegramDailyDigest: async () => ({ ok: true, messageId: 1, stats: {} }),
+      getTelegramConfig: () => ({ configured: true, enabled: true, chatId: '123456', cronSecret: 's' }),
+      maskTelegramChatId: () => '***56',
+      runTelegramSlaCheck: async () => ({ ok: true, checkedCount: 0, overdueCount: 0, alertedCount: 0, items: [] }),
+      sendTelegramTestMessage: async () => ({ ok: true, messageId: 1 }),
+    },
+  });
+  const tgGet401 = await tgAdmin.GET(makeNextReq('https://app.test/api/telegram/admin'));
+  assert.equal(tgGet401.status, 401);
+  assertNoStoreVary(tgGet401, 'Authorization', 'tgAdmin GET 401');
+  const tgGet403 = await tgAdmin.GET(makeNextReq('https://app.test/api/telegram/admin', { headers: { authorization: 'Bearer user1' } }));
+  assert.equal(tgGet403.status, 403);
+  assertNoStoreVary(tgGet403, 'Authorization', 'tgAdmin GET 403');
+  const tgGet200 = await tgAdmin.GET(makeNextReq('https://app.test/api/telegram/admin', { headers: { authorization: 'Bearer admin1' } }));
+  assert.equal(tgGet200.status, 200);
+  assertNoStoreVary(tgGet200, 'Authorization', 'tgAdmin GET 200');
+  const tgPost401 = await tgAdmin.POST(makeNextReq('https://app.test/api/telegram/admin', { method: 'POST', body: '{"action":"test"}' }));
+  assert.equal(tgPost401.status, 401);
+  assertNoStoreVary(tgPost401, 'Authorization', 'tgAdmin POST 401');
+  const tgPost403 = await tgAdmin.POST(makeNextReq('https://app.test/api/telegram/admin', { method: 'POST', headers: { authorization: 'Bearer user1' }, body: '{"action":"test"}' }));
+  assert.equal(tgPost403.status, 403);
+  assertNoStoreVary(tgPost403, 'Authorization', 'tgAdmin POST 403');
+  const tgPost200 = await tgAdmin.POST(makeNextReq('https://app.test/api/telegram/admin', { method: 'POST', headers: { authorization: 'Bearer admin1' }, body: '{"action":"test"}' }));
+  assert.equal(tgPost200.status, 200);
+  assertNoStoreVary(tgPost200, 'Authorization', 'tgAdmin POST 200');
+
+  // 2. telegram/digest (401 + 200 with Vary: Authorization, x-cron-secret)
+  const tgDigest = load('src/app/api/telegram/digest/route.ts', {
+    'next/server': nextServerMock,
+    '@/firebase/admin-init': { adminDb: routeDb, adminAuth: harness.adminAuth },
+    '@/lib/telegram-bot': {
+      buildAndSendTelegramDailyDigest: async () => ({ ok: true, messageId: 2, stats: {} }),
+      getTelegramConfig: () => ({ configured: true, enabled: true, chatId: '123', cronSecret: 'cron-secret-123' }),
+      runTelegramSlaCheck: async () => ({ ok: true }),
+    },
+  });
+  const digest401 = await tgDigest.GET(makeNextReq('https://app.test/api/telegram/digest'));
+  assert.equal(digest401.status, 401);
+  assertNoStoreVary(digest401, 'Authorization', 'tgDigest 401');
+  assertNoStoreVary(digest401, 'x-cron-secret', 'tgDigest 401');
+  const digest200 = await tgDigest.POST(makeNextReq('https://app.test/api/telegram/digest', { method: 'POST', headers: { 'x-cron-secret': 'cron-secret-123' } }));
+  assert.equal(digest200.status, 200);
+  assertNoStoreVary(digest200, 'Authorization', 'tgDigest 200');
+  assertNoStoreVary(digest200, 'x-cron-secret', 'tgDigest 200');
+
+  // 3. telegram/event (401)
+  const tgEvent = load('src/app/api/telegram/event/route.ts', {
+    'next/server': nextServerMock,
+    'firebase-admin/firestore': { FieldValue: { serverTimestamp: () => 'ts' } },
+    '@/firebase/admin-init': { adminDb: routeDb, adminAuth: harness.adminAuth },
+    '@/lib/telegram-bot': {
+      lookupApartmentRawInfo: async () => null,
+      notifyTelegramSafe: async (fn) => fn(),
+      notifyTelegramCtvApplication: async () => {},
+      notifyTelegramPartnerApplication: async () => {},
+      notifyTelegramBookingChanged: async () => {},
+      notifyTelegramViewingBooking: async () => {},
+    },
+  });
+  const ev401 = await tgEvent.POST(makeNextReq('https://app.test/api/telegram/event', { method: 'POST', body: '{"event":"ctv_register"}' }));
+  assert.equal(ev401.status, 401);
+  assertNoStoreVary(ev401, 'Authorization', 'tgEvent 401');
+
+  // 4. apartments/map-pins (200, 401, 403, 500)
+  let pinsShouldThrow = false;
+  const aptPins = load('src/app/api/apartments/map-pins/route.ts', {
+    'next/server': nextServerMock,
+    '@/firebase/admin-init': { adminDb: routeDb, adminAuth: harness.adminAuth },
+    '@/lib/data': {
+      getInternalMapPins: async () => {
+        if (pinsShouldThrow) throw new Error('pins failure');
+        return { pins: [], totalWithCoords: 0 };
+      },
+    },
+  });
+  const pins401 = await aptPins.GET(makeNextReq('https://app.test/api/apartments/map-pins'));
+  assert.equal(pins401.status, 401);
+  assertNoStoreVary(pins401, 'Authorization', 'aptPins 401');
+  const pins403 = await aptPins.GET(makeNextReq('https://app.test/api/apartments/map-pins', { headers: { authorization: 'Bearer user1' } }));
+  assert.equal(pins403.status, 403);
+  assertNoStoreVary(pins403, 'Authorization', 'aptPins 403');
+  const pins200 = await aptPins.GET(makeNextReq('https://app.test/api/apartments/map-pins', { headers: { authorization: 'Bearer admin1' } }));
+  assert.equal(pins200.status, 200);
+  assertNoStoreVary(pins200, 'Authorization', 'aptPins 200');
+  pinsShouldThrow = true;
+  const aptPins500 = await aptPins.GET(makeNextReq('https://app.test/api/apartments/map-pins', { headers: { authorization: 'Bearer admin1' } }));
+  assert.equal(aptPins500.status, 500);
+  assertNoStoreVary(aptPins500, 'Authorization', 'aptPins 500');
+
+  // 5. internal/map-pins (200/304 private, no-cache + ETag + Vary; 401/403/500 private, no-store + Vary)
+  let internalPinsThrow = false;
+  const intPins = load('src/app/api/internal/map-pins/route.ts', {
+    'next/server': nextServerMock,
+    '@/firebase/admin-init': { adminDb: routeDb, adminAuth: harness.adminAuth },
+    '@/lib/data': {
+      getCachedInternalMapPinsPayload: async () => {
+        if (internalPinsThrow) throw new Error('internal pins failure');
+        return { version: 'v1', pins: [], total: 0 };
+      },
+    },
+  });
+  const intPins401 = await intPins.GET(makeNextReq('https://app.test/api/internal/map-pins'));
+  assert.equal(intPins401.status, 401);
+  assertNoStoreVary(intPins401, 'Authorization', 'intPins 401');
+  const intPins403 = await intPins.GET(makeNextReq('https://app.test/api/internal/map-pins', { headers: { authorization: 'Bearer user1' } }));
+  assert.equal(intPins403.status, 403);
+  assertNoStoreVary(intPins403, 'Authorization', 'intPins 403');
+  const intPins200 = await intPins.GET(makeNextReq('https://app.test/api/internal/map-pins', { headers: { authorization: 'Bearer admin1' } }));
+  assert.equal(intPins200.status, 200);
+  assert.equal(intPins200.headers.get('cache-control'), 'private, no-cache');
+  assert.equal(intPins200.headers.get('etag'), '"v1"');
+  assert.equal(intPins200.headers.get('vary'), 'Authorization');
+  const intPins304 = await intPins.GET(makeNextReq('https://app.test/api/internal/map-pins', { headers: { authorization: 'Bearer admin1', 'if-none-match': '"v1"' } }));
+  assert.equal(intPins304.status, 304);
+  assert.equal(intPins304.headers.get('cache-control'), 'private, no-cache');
+  assert.equal(intPins304.headers.get('vary'), 'Authorization');
+  internalPinsThrow = true;
+  const intPins500 = await intPins.GET(makeNextReq('https://app.test/api/internal/map-pins', { headers: { authorization: 'Bearer admin1' } }));
+  assert.equal(intPins500.status, 500);
+  assertNoStoreVary(intPins500, 'Authorization', 'intPins 500');
+
+  // 6. deals, proposals, telesale, draft-inbox, partner-sync/inbox, admin/seo-audit, apartments/geo
+  const deals = load('src/app/api/deals/route.ts', {
+    'next/server': nextServerMock,
+    '@/firebase/admin-init': { adminDb: routeDb, adminAuth: harness.adminAuth },
+    '@/lib/telegram-bot': { lookupApartmentRawInfo: async () => null, notifyTelegramNewDeal: async () => {}, notifyTelegramSafe: async () => {} },
+  });
+  const deals401 = await deals.GET(makeNextReq('https://app.test/api/deals'));
+  assert.equal(deals401.status, 401);
+  assertNoStoreVary(deals401, 'Authorization', 'deals GET 401');
+  const deals403 = await deals.GET(makeNextReq('https://app.test/api/deals', { headers: { authorization: 'Bearer user1' } }));
+  assert.equal(deals403.status, 403);
+  assertNoStoreVary(deals403, 'Authorization', 'deals GET 403');
+  const deals200 = await deals.GET(makeNextReq('https://app.test/api/deals', { headers: { authorization: 'Bearer admin1' } }));
+  assert.equal(deals200.status, 200);
+  assertNoStoreVary(deals200, 'Authorization', 'deals GET 200');
+
+  const proposals = load('src/app/api/proposals/route.ts', {
+    'next/server': nextServerMock,
+    '@/firebase/admin-init': { adminDb: routeDb, adminAuth: harness.adminAuth },
+  });
+  const prop401 = await proposals.GET(makeNextReq('https://app.test/api/proposals'));
+  assert.equal(prop401.status, 401);
+  assertNoStoreVary(prop401, 'Authorization', 'proposals GET 401');
+  const prop403 = await proposals.GET(makeNextReq('https://app.test/api/proposals', { headers: { authorization: 'Bearer user1' } }));
+  assert.equal(prop403.status, 403);
+  assertNoStoreVary(prop403, 'Authorization', 'proposals GET 403');
+  const prop200 = await proposals.GET(makeNextReq('https://app.test/api/proposals', { headers: { authorization: 'Bearer admin1' } }));
+  assert.equal(prop200.status, 200);
+  assertNoStoreVary(prop200, 'Authorization', 'proposals GET 200');
+
+  const telesale = load('src/app/api/telesale/route.ts', {
+    'next/server': nextServerMock,
+    '@/firebase/admin-init': { adminDb: routeDb, adminAuth: harness.adminAuth },
+    '@/lib/telesale-server': {
+      requireTelesaleAdmin: async (req) => {
+        const { authErrorResponse, requireAdmin } = load('src/lib/server-auth.ts', {
+          'next/server': nextServerMock,
+          '@/firebase/admin-init': { adminDb: routeDb, adminAuth: harness.adminAuth },
+        });
+        try {
+          const actor = await requireAdmin(req);
+          return { uid: actor.uid, role: actor.role, displayName: actor.displayName };
+        } catch (err) {
+          return { error: authErrorResponse(err) };
+        }
+      },
+      getCachedTelesaleApartments: async () => [],
+    },
+  });
+  const tele401 = await telesale.GET(makeNextReq('https://app.test/api/telesale'));
+  assert.equal(tele401.status, 401);
+  assertNoStoreVary(tele401, 'Authorization', 'telesale GET 401');
+  const tele403 = await telesale.GET(makeNextReq('https://app.test/api/telesale', { headers: { authorization: 'Bearer user1' } }));
+  assert.equal(tele403.status, 403);
+  assertNoStoreVary(tele403, 'Authorization', 'telesale GET 403');
+  const tele200 = await telesale.GET(makeNextReq('https://app.test/api/telesale', { headers: { authorization: 'Bearer admin1' } }));
+  assert.equal(tele200.status, 200);
+  assertNoStoreVary(tele200, 'Authorization', 'telesale GET 200');
+
+  const draftInbox = load('src/app/api/draft-inbox/route.ts', {
+    'next/server': nextServerMock,
+    '@/firebase/admin-init': { adminDb: routeDb, adminAuth: harness.adminAuth },
+    '@/lib/draft-inbox-cache': { getCachedDraftInboxItems: async () => ({ items: [], fromCache: true }) },
+    '@/lib/push-suggestion-server': { loadPushLiveComparisonMap: async () => new Map() },
+  });
+  const draft401 = await draftInbox.GET(makeNextReq('https://app.test/api/draft-inbox'));
+  assert.equal(draft401.status, 401);
+  assertNoStoreVary(draft401, 'Authorization', 'draftInbox GET 401');
+  const draft403 = await draftInbox.GET(makeNextReq('https://app.test/api/draft-inbox', { headers: { authorization: 'Bearer user1' } }));
+  assert.equal(draft403.status, 403);
+  assertNoStoreVary(draft403, 'Authorization', 'draftInbox GET 403');
+  const draft200 = await draftInbox.GET(makeNextReq('https://app.test/api/draft-inbox', { headers: { authorization: 'Bearer admin1' } }));
+  assert.equal(draft200.status, 200);
+  assertNoStoreVary(draft200, 'Authorization', 'draftInbox GET 200');
+
+  const partnerInbox = load('src/app/api/partner-sync/inbox/route.ts', {
+    'next/server': nextServerMock,
+    '@/firebase/admin-init': { adminDb: routeDb, adminAuth: harness.adminAuth },
+  });
+  const ps401 = await partnerInbox.GET(makeNextReq('https://app.test/api/partner-sync/inbox'));
+  assert.equal(ps401.status, 401);
+  assertNoStoreVary(ps401, 'Authorization', 'partnerInbox GET 401');
+  const ps403 = await partnerInbox.GET(makeNextReq('https://app.test/api/partner-sync/inbox', { headers: { authorization: 'Bearer user1' } }));
+  assert.equal(ps403.status, 403);
+  assertNoStoreVary(ps403, 'Authorization', 'partnerInbox GET 403');
+  const ps200 = await partnerInbox.GET(makeNextReq('https://app.test/api/partner-sync/inbox', { headers: { authorization: 'Bearer admin1' } }));
+  assert.equal(ps200.status, 200);
+  assertNoStoreVary(ps200, 'Authorization', 'partnerInbox GET 200');
+
+  const seoAudit = load('src/app/api/admin/seo-audit/route.ts', {
+    'next/server': nextServerMock,
+    '@/firebase/admin-init': { adminDb: routeDb, adminAuth: harness.adminAuth },
+    '@/lib/apartment-snapshot': { loadPublicApartmentsIndex: async () => ({ schemaVersion: 1, generatedAt: 0, count: 0, items: [] }) },
+  });
+  const seo401 = await seoAudit.GET(makeNextReq('https://app.test/api/admin/seo-audit'));
+  assert.equal(seo401.status, 401);
+  assertNoStoreVary(seo401, 'Authorization', 'seoAudit GET 401');
+  const seo403 = await seoAudit.GET(makeNextReq('https://app.test/api/admin/seo-audit', { headers: { authorization: 'Bearer user1' } }));
+  assert.equal(seo403.status, 403);
+  assertNoStoreVary(seo403, 'Authorization', 'seoAudit GET 403');
+  const seo200 = await seoAudit.GET(makeNextReq('https://app.test/api/admin/seo-audit', { headers: { authorization: 'Bearer admin1' } }));
+  assert.equal(seo200.status, 200);
+  assertNoStoreVary(seo200, 'Authorization', 'seoAudit GET 200');
+
+  const aptGeo500 = load('src/app/api/apartments/geo/route.ts', {
+    'next/server': nextServerMock,
+    'firebase-admin/firestore': { FieldValue: { delete: () => 'del' } },
+    '@/firebase/admin-init': { adminDb: throwDb, adminAuth: harness.adminAuth },
+    '@/lib/server-auth': {
+      requireAdmin: async () => ({ uid: 'admin1', role: 'admin' }),
+      authErrorResponse: () => null,
+    },
+    '@/lib/apartment-snapshot': { patchBaseSnapshotRecordInPlace: () => {}, patchApartmentRuntimeOverlay: () => {} },
+    '@/lib/geocode-skipped-server': { clearGeocodeSkippedIdsBestEffort: async () => {} },
+    '@/lib/apartment-cache': { revalidateApartmentListings: async () => {} },
+  });
+  const geo500Res = await aptGeo500.POST(makeNextReq('https://app.test/api/apartments/geo', {
+    method: 'POST',
+    headers: { authorization: 'Bearer admin1' },
+    body: JSON.stringify({ apartmentId: 'apt1', lat: 21.05, lng: 105.82 }),
+  }));
+  assert.equal(geo500Res.status, 500);
+  assertNoStoreVary(geo500Res, 'Authorization', 'aptGeo 500');
 });

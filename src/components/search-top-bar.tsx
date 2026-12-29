@@ -82,6 +82,7 @@ export default function SearchTopBar({
       tags: searchParams.get("tags") || undefined,
       sort: searchParams.get("sort") || undefined,
       view: currentView,
+      locale,
     });
     startLocalTransition(() => {
       router.push(href, { scroll: false });

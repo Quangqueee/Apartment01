@@ -12,6 +12,7 @@ import {
 import { districtPath, getDistrictByName } from "@/lib/districts";
 import { useLocaleCurrency } from "@/context/locale-currency-context";
 import { formatRentPrice, localizeDistrictName } from "@/lib/i18n";
+import { localizeHref } from "@/lib/i18n-routes";
 
 type DistrictStat = {
   name: string;
@@ -36,7 +37,7 @@ export default function FeaturedDistricts({
       description: isEn
         ? "Budget-friendly picks for professionals and students"
         : "Tối ưu ngân sách cho người đi làm và sinh viên",
-      href: "/tim-kiem?price=0-8",
+      href: localizeHref("/tim-kiem?price=0-8", locale),
       icon: Wallet,
     },
     {
@@ -44,7 +45,7 @@ export default function FeaturedDistricts({
       description: isEn
         ? "Apartments that welcome cats and dogs"
         : "Danh sách căn hộ thân thiện với chó mèo",
-      href: "/tim-kiem?tags=pet_friendly",
+      href: localizeHref("/tim-kiem?tags=pet_friendly", locale),
       icon: PawPrint,
     },
     {
@@ -52,7 +53,7 @@ export default function FeaturedDistricts({
       description: isEn
         ? "Confirmed vacant units ready for immediate move-in"
         : "Căn đã xác nhận trống, sẵn sàng bàn giao chìa khóa",
-      href: "/tim-kiem?available=now",
+      href: localizeHref("/tim-kiem?available=now", locale),
       icon: CheckCircle2,
     },
     {
@@ -60,7 +61,7 @@ export default function FeaturedDistricts({
       description: isEn
         ? "Spacious layouts for couples and young families"
         : "Không gian rộng rãi cho cặp đôi và gia đình trẻ",
-      href: "/tim-kiem?roomType=1n1k,2n1k",
+      href: localizeHref("/tim-kiem?roomType=1n1k,2n1k", locale),
       icon: Users,
     },
   ] as const;
@@ -81,7 +82,7 @@ export default function FeaturedDistricts({
             </h2>
           </div>
           <Link
-            href="/tim-kiem"
+            href={localizeHref("/tim-kiem", locale)}
             className="inline-flex items-center justify-center gap-1.5 text-sm font-semibold text-[#2D4A3E] transition-colors hover:text-[#B89124]"
           >
             <span>{isEn ? "View all districts" : "Xem toàn bộ quận"}</span>
@@ -98,7 +99,7 @@ export default function FeaturedDistricts({
             return (
               <Link
                 key={district.name}
-                href={districtPath(district.name)}
+                href={localizeHref(districtPath(district.name), locale)}
                 className="group relative h-[180px] overflow-hidden rounded-2xl bg-[#2D4A3E] shadow-sm transition-all duration-300 hover:-translate-y-1 hover:shadow-xl sm:h-[210px] lg:h-[225px]"
               >
                 {imageUrl && (

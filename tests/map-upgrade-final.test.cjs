@@ -490,7 +490,8 @@ test("security & UI safety: GOONG_API_KEY is server-only, documented in .env.exa
   assert.match(modal, /label:\s*"Goong"/);
   assert.match(modal, /label:\s*"Geoapify"/);
 
-  // Route preserves verified source on apply_confirmed and protects manual
+  // Route preserves verified source on apply_confirmed and protects manual via dual-read
   assert.match(route, /ALLOWED_APPLY_SOURCES/);
-  assert.match(route, /isProtectedManualGeo\(data\.geo\)/);
+  assert.match(route, /const existingGeo = contactData\.geo \?\? data\.geo;/);
+  assert.match(route, /isProtectedManualGeo\(existingGeo\)/);
 });

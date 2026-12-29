@@ -71,7 +71,7 @@ test('only director reads private phone by ID/list; admin and all other roles fa
   const viewerDoc = await assertSucceeds(getDoc(path('viewer', 'apartments/apt')));
   for (const snap of [publicDoc, viewerDoc]) {
     const data = snap.data();
-    for (const piiKey of ['address', 'landlordPhoneNumber', 'contactPhone', 'sourceCode', 'commission', 'adminNotes', 'actualLandlordPhone', 'ownerPhone']) {
+    for (const piiKey of ['address', 'landlordPhoneNumber', 'contactPhone', 'sourceCode', 'commission', 'adminNotes', 'inventorySheetUrl', 'geo', 'actualLandlordPhone', 'ownerPhone']) {
       assert.equal(piiKey in data, false, `Public root apartment must omit ${piiKey}`);
     }
     assert.ok(!JSON.stringify(data).includes('PRIVATE'));
@@ -476,22 +476,40 @@ test('apartments root forbids PII fields; /private/{contact,staff} & collectionG
     await assertFails(setDoc(path(uid, 'apartments/apt/private/other'), { foo: 'bar' }));
   }
 
-  // 5. Root apartments create/update reject every ROOT_PII_FORBIDDEN_FIELDS key
-  for (const piiKey of ['address', 'landlordPhoneNumber', 'contactPhone', 'sourceCode', 'commission', 'adminNotes']) {
+  // 5. Root apartments create/update reject every ROOT_PII_FORBIDDEN_FIELDS key (including geo & inventorySheetUrl)
+  for (const piiKey of ['address', 'landlordPhoneNumber', 'contactPhone', 'sourceCode', 'commission', 'adminNotes', 'inventorySheetUrl', 'geo']) {
+    const forgedValue = piiKey === 'geo' ? { lat: 21.0285, lng: 105.8542, precision: 'exact' } : 'leak';
     await assertFails(setDoc(path('admin_a', `apartments/forged_${piiKey}`), {
       ownerAdminId: 'admin_a',
       title: 'Clean',
-      [piiKey]: 'leak',
+      [piiKey]: forgedValue,
     }));
-    await assertFails(updateDoc(path('admin_a', 'apartments/apt'), { [piiKey]: 'leak' }));
+    await assertFails(updateDoc(path('admin_a', 'apartments/apt'), { [piiKey]: forgedValue }));
     await assertFails(setDoc(path('landlord', `apartments/ll_forged_${piiKey}`), {
       landlordId: 'landlord',
       submissionStatus: 'pending',
       title: 'Clean',
-      [piiKey]: 'leak',
+      [piiKey]: forgedValue,
     }));
-    await assertFails(updateDoc(path('landlord', 'apartments/pending'), { [piiKey]: 'leak' }));
+    await assertFails(updateDoc(path('landlord', 'apartments/pending'), { [piiKey]: forgedValue }));
   }
+
+  // Writing geo into private/contact succeeds for authorized roles (admin, director, owning landlord)
+  await assertSucceeds(updateDoc(path('admin_a', 'apartments/apt/private/contact'), {
+    geo: { lat: 21.0285, lng: 105.8542, precision: 'exact' },
+  }));
+  await assertSucceeds(updateDoc(path('director', 'apartments/apt/private/contact'), {
+    geo: { lat: 21.0286, lng: 105.8543, precision: 'exact' },
+  }));
+  await assertSucceeds(updateDoc(path('landlord', 'apartments/pending/private/contact'), {
+    geo: { lat: 21.029, lng: 105.855, precision: 'exact' },
+  }));
+  await assertFails(updateDoc(path('landlord', 'apartments/pending/private/contact'), {
+    inventorySheetUrl: 'https://docs.google.com/spreadsheets/d/123',
+  }));
+  await assertSucceeds(updateDoc(path('admin_a', 'apartments/apt/private/contact'), {
+    inventorySheetUrl: 'https://docs.google.com/spreadsheets/d/123',
+  }));
 
   // 6. guest_consultations direct client create is completely blocked (server API only)
   for (const uid of [null, 'viewer', 'admin_a']) {
@@ -501,5 +519,115 @@ test('apartments root forbids PII fields; /private/{contact,staff} & collectionG
       apartmentId: 'apt',
       status: 'pending',
     }));
+  }
+});
+
+test('migrate-apartment-geo.cjs safely handles dry-run, --limit, preserving contact.geo, --apply, --verify-only, and --rollback', async () => {
+  const { initializeApp, deleteApp } = require('firebase-admin/app');
+  const { getFirestore } = require('firebase-admin/firestore');
+  const app = initializeApp({ projectId: 'demo-apartment-access' }, 'geo-migration-test');
+  const admin = getFirestore(app);
+  let backupFile = null;
+  try {
+    // Seed legacy root.geo cases across both apartments and short_term_apartments
+    await admin.doc('apartments/apt_copy').set({
+      submissionStatus: 'published',
+      title: 'Copy Geo Apt',
+      geo: { lat: 21.01, lng: 105.81, precision: 'exact' },
+    });
+    await admin.doc('apartments/apt_keep_newer').set({
+      submissionStatus: 'published',
+      title: 'Keep Newer Contact Geo',
+      geo: { lat: 21.0, lng: 105.8, precision: 'stale' },
+    });
+    await admin.doc('apartments/apt_keep_newer/private/contact').set({
+      address: 'New addr',
+      geo: { lat: 21.09, lng: 105.89, precision: 'manual' },
+    });
+    await admin.doc('apartments/apt_invalid_geo').set({
+      submissionStatus: 'published',
+      title: 'Out Of Bounds Geo Apt',
+      geo: { lat: 999, lng: 105.82 },
+    });
+    await admin.doc('short_term_apartments/st_copy').set({
+      submissionStatus: 'published',
+      title: 'ST Copy Geo',
+      geo: { lat: 21.05, lng: 105.85, precision: 'exact' },
+    });
+
+    const { isValidGeo } = require('../scripts/migrate-apartment-geo.cjs');
+    assert.equal(isValidGeo({ lat: 999, lng: 105.82 }), false);
+    assert.equal(isValidGeo({ lat: -91, lng: 181 }), false);
+    assert.equal(isValidGeo({ lat: 21.01, lng: 105.81 }), true);
+
+    const run = extra => cp.execFileSync(
+      process.execPath,
+      ['scripts/migrate-apartment-geo.cjs', '--project', 'demo-apartment-access', ...extra],
+      { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: 60000 },
+    );
+
+    // 1. Default dry-run writes nothing
+    const drySummary = JSON.parse(run([]));
+    assert.equal(drySummary.mode, 'dry-run');
+    assert.equal(drySummary.stats.docsWithRootGeo, 4);
+    assert.equal(drySummary.stats.needingCopyToContact, 2);
+    assert.equal(drySummary.stats.needingRootDeleteOnly, 1);
+    assert.equal(drySummary.stats.invalidRootGeo, 1);
+    assert.equal((await admin.doc('apartments/apt_copy').get()).data().geo.lat, 21.01);
+    assert.equal((await admin.doc('apartments/apt_copy/private/contact').get()).exists, false);
+    assert.equal((await admin.doc('apartments/apt_invalid_geo/private/contact').get()).exists, false);
+
+    // 2. --verify-only fails while root.geo still exists
+    assert.throws(() => run(['--verify-only']));
+
+    // 3. --limit caps processed docs in dry-run
+    const limitedSummary = JSON.parse(run(['--limit', '1']));
+    assert.equal(limitedSummary.stats.plannedDocs, 1);
+    assert.equal(limitedSummary.stats.limitReached, true);
+
+    // 4. --apply migrates safely, preserves newer contact.geo, deletes invalid root.geo without copying, writes backup, passes verify-only
+    const applySummary = JSON.parse(run(['--apply', '--batch-size', '2']));
+    assert.equal(applySummary.mode, 'apply');
+    assert.ok(applySummary.backupFile && fs.existsSync(applySummary.backupFile));
+    backupFile = applySummary.backupFile;
+    assert.equal(applySummary.verification.totalRootGeoDocs, 0);
+
+    const aptCopyRoot = (await admin.doc('apartments/apt_copy').get()).data();
+    const aptCopyContact = (await admin.doc('apartments/apt_copy/private/contact').get()).data();
+    assert.equal('geo' in aptCopyRoot, false);
+    assert.equal(aptCopyContact.geo.lat, 21.01);
+
+    const aptKeepRoot = (await admin.doc('apartments/apt_keep_newer').get()).data();
+    const aptKeepContact = (await admin.doc('apartments/apt_keep_newer/private/contact').get()).data();
+    assert.equal('geo' in aptKeepRoot, false);
+    assert.equal(aptKeepContact.geo.lat, 21.09);
+
+    const aptInvalidRoot = (await admin.doc('apartments/apt_invalid_geo').get()).data();
+    assert.equal('geo' in aptInvalidRoot, false);
+    assert.equal((await admin.doc('apartments/apt_invalid_geo/private/contact').get()).exists, false);
+
+    const stCopyRoot = (await admin.doc('short_term_apartments/st_copy').get()).data();
+    const stCopyContact = (await admin.doc('short_term_apartments/st_copy/private/contact').get()).data();
+    assert.equal('geo' in stCopyRoot, false);
+    assert.equal(stCopyContact.geo.lat, 21.05);
+
+    const verifySummary = JSON.parse(run(['--verify-only']));
+    assert.equal(verifySummary.verification.totalRootGeoDocs, 0);
+
+    // 5. --rollback restores exact pre-mutation state
+    const rollbackSummary = JSON.parse(run(['--rollback', backupFile]));
+    assert.equal(rollbackSummary.mode, 'rollback');
+    assert.equal((await admin.doc('apartments/apt_copy').get()).data().geo.lat, 21.01);
+    assert.equal((await admin.doc('apartments/apt_copy/private/contact').get()).exists, false);
+    assert.equal((await admin.doc('apartments/apt_keep_newer').get()).data().geo.lat, 21.0);
+    assert.equal((await admin.doc('apartments/apt_keep_newer/private/contact').get()).data().geo.lat, 21.09);
+    assert.deepEqual((await admin.doc('apartments/apt_invalid_geo').get()).data().geo, { lat: 999, lng: 105.82 });
+    assert.equal((await admin.doc('apartments/apt_invalid_geo/private/contact').get()).exists, false);
+    assert.equal((await admin.doc('short_term_apartments/st_copy').get()).data().geo.lat, 21.05);
+  } finally {
+    if (backupFile && fs.existsSync(backupFile)) {
+      fs.unlinkSync(backupFile);
+    }
+    await deleteApp(app);
   }
 });

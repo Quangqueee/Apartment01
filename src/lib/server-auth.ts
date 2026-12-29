@@ -147,11 +147,67 @@ export async function requireDirector(
   return requireRole(request, ["director"], forbiddenMessage);
 }
 
-export function authErrorResponse(error: unknown): NextResponse | null {
+export const AUTH_ERROR_HEADERS = {
+  "Cache-Control": "private, no-store",
+  Vary: "Authorization",
+} as const;
+
+function mergeVaryHeader(
+  existing: string | undefined,
+  requiredTokens: readonly string[],
+): string {
+  const tokens: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string) => {
+    for (const part of raw.split(",")) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        tokens.push(trimmed);
+      }
+    }
+  };
+  if (existing) add(existing);
+  for (const req of requiredTokens) add(req);
+  return tokens.join(", ");
+}
+
+export function authErrorResponse(
+  error: unknown,
+  extraHeaders?: HeadersInit,
+): NextResponse | null {
   if (error instanceof ServerAuthError) {
+    const headers: Record<string, string> = {};
+    if (extraHeaders) {
+      const normalized = new Headers(extraHeaders);
+      normalized.forEach((value, key) => {
+        headers[key] = value;
+      });
+    }
+    const existingVaryKey = Object.keys(headers).find(
+      (k) => k.toLowerCase() === "vary",
+    );
+    const existingVaryVal = existingVaryKey
+      ? headers[existingVaryKey]
+      : undefined;
+    if (existingVaryKey && existingVaryKey !== "Vary") {
+      delete headers[existingVaryKey];
+    }
+    headers.Vary = mergeVaryHeader(existingVaryVal, ["Authorization"]);
+
+    const existingCcKey = Object.keys(headers).find(
+      (k) => k.toLowerCase() === "cache-control",
+    );
+    if (existingCcKey && existingCcKey !== "Cache-Control") {
+      delete headers[existingCcKey];
+    }
+    headers["Cache-Control"] = "private, no-store";
+
     return NextResponse.json(
       { error: error.message },
-      { status: error.status },
+      { status: error.status, headers },
     );
   }
   return null;

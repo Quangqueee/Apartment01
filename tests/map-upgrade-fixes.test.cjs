@@ -84,7 +84,7 @@ test('geocode route: bounded concurrency, time budget, dedupe, per-item results;
 test('public PDP availability hides the verified date; future expected date preserved in VI & EN; admin keeps verified date', () => {
   const info = read('src/components/apartment-information.tsx');
   assert.doesNotMatch(info, /\$\{availLabel\} \(\$\{availability\.checkedDate\}\)/);
-  assert.match(read('src/app/[adminPath]/apartments/page.tsx'), /Xác minh: \$\{availability\.checkedDate\}/);
+  assert.match(read('src/app/(vi)/[adminPath]/apartments/page.tsx'), /Xác minh: \$\{availability\.checkedDate\}/);
   const { localizeAvailabilityText } = load('src/lib/i18n.ts', {});
   assert.equal(localizeAvailabilityText('available', 'Đang trống', 'vi'), 'Đang trống');
   assert.equal(localizeAvailabilityText('available', 'Đang trống', 'en'), 'Available');

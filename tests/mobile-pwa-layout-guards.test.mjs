@@ -14,7 +14,9 @@ const readFile = (relPath) =>
 
 test("P0-1 / P0-5 / P2-1 / P2-2: Root CSS, layout shell, fixed-bar GPU pinning, and PWA brand theme", () => {
   const globalsCss = readFile("src/app/globals.css");
-  const layoutSrc = readFile("src/app/layout.tsx");
+  const rootShellSrc = readFile("src/components/root-shell.tsx");
+  const viLayoutSrc = readFile("src/app/(vi)/layout.tsx");
+  const enLayoutSrc = readFile("src/app/(en)/layout.tsx");
   const mobileNavSrc = readFile("src/components/mobile-nav.tsx");
   const bookingWidgetSrc = readFile("src/components/booking-widget.tsx");
   const pwaSrc = readFile("src/lib/pwa.ts");
@@ -50,12 +52,14 @@ test("P0-1 / P0-5 / P2-1 / P2-2: Root CSS, layout shell, fixed-bar GPU pinning, 
   assert.equal(dataStandaloneMatch[0].includes("min-height: 100dvh"), false);
   assert.equal(dataStandaloneMatch[0].includes("overscroll-behavior: none"), false);
 
-  // Body in layout.tsx must NOT set min-h-dvh or overflow-x-clip (kept on inner shell only)
-  const bodyTagMatch = layoutSrc.match(/<body[\s\S]*?>/);
-  assert.ok(bodyTagMatch, "<body> tag must exist in layout.tsx");
+  // Body in root-shell.tsx must NOT set min-h-dvh or overflow-x-clip (kept on inner shell only)
+  const bodyTagMatch = rootShellSrc.match(/<body[\s\S]*?>/);
+  assert.ok(bodyTagMatch, "<body> tag must exist in root-shell.tsx");
   assert.equal(bodyTagMatch[0].includes("overflow-x-clip"), false);
   assert.equal(bodyTagMatch[0].includes("min-h-dvh"), false);
-  assert.ok(layoutSrc.includes("pb-[calc(var(--mobile-nav-height)+var(--safe-bottom))]"));
+  assert.ok(rootShellSrc.includes("pb-[calc(var(--mobile-nav-height)+var(--safe-bottom))]"));
+  assert.ok(viLayoutSrc.includes('<RootShell lang="vi" routeLocale="vi">'));
+  assert.ok(enLayoutSrc.includes('<RootShell lang="en" routeLocale="en">'));
 
   // GPU-safe fixed bar class & no transition: bottom jump on listing-sticky-cta
   assert.ok(globalsCss.includes(".pwa-fixed-bar"));
@@ -170,7 +174,7 @@ test("Safeguard #1 & P0-6: iOS background scroll lock restores scrollY in-place 
   // Source verification across Header, AuthModal, and SOP page
   const headerSrc = readFile("src/components/header.tsx");
   const authModalSrc = readFile("src/components/auth-modal.tsx");
-  const sopSrc = readFile("src/app/huong-dan-cong-viec/page.tsx");
+  const sopSrc = readFile("src/app/(vi)/huong-dan-cong-viec/page.tsx");
 
   assert.ok(headerSrc.includes("shouldRestoreScrollAfterUnlock"));
   assert.ok(headerSrc.includes("isDifferentAppRoute"));
@@ -192,7 +196,7 @@ test("P0-2 / P0-3 / P0-4 / P1-4 / P1-8: Header safe-top, SeasonalBanner sync, an
   const compareBarSrc = readFile("src/components/compare-bar.tsx");
   const mobileNavSrc = readFile("src/components/mobile-nav.tsx");
   const navProgressSrc = readFile("src/components/navigation-progress.tsx");
-  const sopSrc = readFile("src/app/huong-dan-cong-viec/page.tsx");
+  const sopSrc = readFile("src/app/(vi)/huong-dan-cong-viec/page.tsx");
 
   // P0-2 & P2-1: Header always applies safe-top on single outer fixed wrapper; SeasonalTopBanner syncs height var
   assert.ok(
@@ -243,7 +247,7 @@ test("Safeguard #3 & P1 polish: Sticky search bar, card touch targets, map safe-
   const cardSrc = readFile("src/components/apartment-card.tsx");
   const gallerySrc = readFile("src/components/apartment-image-gallery.tsx");
   const mapSrc = readFile("src/components/search-split-map.tsx");
-  const adminLayoutSrc = readFile("src/app/[adminPath]/admin-layout-client.tsx");
+  const adminLayoutSrc = readFile("src/app/(vi)/[adminPath]/admin-layout-client.tsx");
   const filterControlsSrc = readFile("src/components/filter-controls.tsx");
   const sortControlsSrc = readFile("src/components/sort-controls.tsx");
   const paginationSrc = readFile("src/components/search-pagination.tsx");

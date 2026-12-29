@@ -83,6 +83,7 @@ const nextConfig = {
       "/can-ho-ngan-han",
       "/can-ho-ngan-han/:path*",
       "/en",
+      "/en/:path*",
       "/about",
       "/faq",
       "/cam-nang",

@@ -14,7 +14,10 @@ import { authErrorResponse, requireAdmin } from "@/lib/server-auth";
 
 export const dynamic = "force-dynamic";
 
-const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" } as const;
+const NO_STORE_HEADERS = {
+  "Cache-Control": "private, no-store",
+  Vary: "Authorization, x-revalidate-secret",
+} as const;
 
 function safeSecretEqual(
   candidate: string | null | undefined,
@@ -43,7 +46,9 @@ export async function POST(request: Request) {
       try {
         await requireAdmin(request);
       } catch (error) {
-        const authErr = authErrorResponse(error);
+        const authErr = authErrorResponse(error, {
+          Vary: "Authorization, x-revalidate-secret",
+        });
         if (authErr) return authErr;
         return NextResponse.json(
           { error: "Unauthorized" },

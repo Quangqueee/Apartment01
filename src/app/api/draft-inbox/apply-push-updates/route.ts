@@ -63,7 +63,10 @@ import { generateSearchKeywords } from "@/lib/utils";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" } as const;
+const NO_STORE_HEADERS = {
+  "Cache-Control": "private, no-store",
+  Vary: "Authorization",
+} as const;
 const DOC_ID_PATTERN = /^[a-zA-Z0-9_-]{3,128}$/;
 
 const applyPushUpdatesSchema = z.object({

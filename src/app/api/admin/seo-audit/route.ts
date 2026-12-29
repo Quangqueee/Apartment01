@@ -7,6 +7,7 @@ export const dynamic = "force-dynamic";
 
 const NO_STORE_HEADERS = {
   "Cache-Control": "private, no-store",
+  Vary: "Authorization",
 };
 
 function noStoreJson(data: unknown, status = 200): NextResponse {

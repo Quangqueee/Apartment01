@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useLocaleCurrency } from "@/context/locale-currency-context";
 import { PUBLIC_UI_COPY, localizeDistrictName } from "@/lib/i18n";
+import { localizeHref } from "@/lib/i18n-routes";
 import {
   Phone,
   Mail,
@@ -137,7 +138,7 @@ export default function Footer() {
               {FOOTER_DISTRICTS.map((name) => (
                 <li key={name}>
                   <Link
-                    href={districtPath(name)}
+                    href={localizeHref(districtPath(name), locale)}
                     className="transition-colors hover:text-[#F1D47E]"
                   >
                     {f.districtItem(localizeDistrictName(name, locale))}
@@ -147,14 +148,14 @@ export default function Footer() {
             </ul>
             <div className="mt-5 flex flex-wrap gap-x-5 gap-y-2 border-t border-white/10 pt-4 text-sm text-stone-300">
               <Link
-                href={SITE_PATHS.search}
+                href={localizeHref(SITE_PATHS.search, locale)}
                 className="transition-colors hover:text-[#F1D47E]"
               >
                 {f.allApartments}
               </Link>
               {PUBLIC_MAP_ENABLED && (
                 <Link
-                  href="/tim-kiem?view=map"
+                  href={localizeHref("/tim-kiem?view=map", locale)}
                   className="transition-colors hover:text-[#F1D47E]"
                 >
                   {f.map}
@@ -177,7 +178,7 @@ export default function Footer() {
             <ul className="space-y-3 text-sm text-stone-200">
               <li>
                 <Link
-                  href={SITE_PATHS.about}
+                  href={localizeHref(SITE_PATHS.about, locale)}
                   className="transition-colors hover:text-[#F1D47E]"
                 >
                   {f.about}
@@ -185,7 +186,7 @@ export default function Footer() {
               </li>
               <li>
                 <Link
-                  href={SITE_PATHS.faq}
+                  href={localizeHref(SITE_PATHS.faq, locale)}
                   className="transition-colors hover:text-[#F1D47E]"
                 >
                   {f.faq}
@@ -193,7 +194,7 @@ export default function Footer() {
               </li>
               <li>
                 <Link
-                  href={SITE_PATHS.privacy}
+                  href={localizeHref(SITE_PATHS.privacy, locale)}
                   className="transition-colors hover:text-[#F1D47E]"
                 >
                   {f.privacy}
@@ -201,7 +202,7 @@ export default function Footer() {
               </li>
               <li>
                 <Link
-                  href={SITE_PATHS.terms}
+                  href={localizeHref(SITE_PATHS.terms, locale)}
                   className="transition-colors hover:text-[#F1D47E]"
                 >
                   {f.terms}

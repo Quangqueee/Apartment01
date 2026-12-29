@@ -132,6 +132,7 @@ export default function SearchMobileBar({
           available: nextAvailable !== "any" ? nextAvailable : undefined,
           sort: searchParams.get("sort") || undefined,
           view: currentView,
+          locale,
         }),
       );
     });

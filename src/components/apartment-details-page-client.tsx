@@ -85,7 +85,8 @@ import RelatedApartments from "@/components/related-apartments";
 import ApartmentInformation from "@/components/apartment-information";
 import CreateProposalDialog from "@/components/create-proposal-dialog";
 import { buildZaloSharePost } from "@/lib/ctv-share-kit";
-import { buildApartmentAbsoluteUrl } from "@/lib/apartment-url";
+import { buildApartmentAbsoluteUrl, buildApartmentPath } from "@/lib/apartment-url";
+import { localizeHref } from "@/lib/i18n-routes";
 import { trackEvent } from "@/lib/analytics";
 import {
   copyFromElement,
@@ -128,6 +129,8 @@ export default function ApartmentDetailsPageClient({
   } = useCompare();
   const { toast } = useToast();
   const router = useRouter();
+  const { locale, currency } = useLocaleCurrency();
+  const p = PUBLIC_UI_COPY[locale].pdp;
 
   const [apartment, setApartment] = useState<Apartment>(initialApartment);
   const [agentInventorySheetUrl, setAgentInventorySheetUrl] = useState<
@@ -242,14 +245,18 @@ export default function ApartmentDetailsPageClient({
     });
   }, [apartment.id, apartment.publicNumber, apartment.district, apartment.price]);
 
+  const localizedApartmentPath = localizeHref(
+    buildApartmentPath(apartment),
+    locale,
+  );
   const canonicalShareUrl =
     typeof window !== "undefined"
-      ? buildApartmentAbsoluteUrl(apartment, window.location.origin)
-      : buildApartmentAbsoluteUrl(apartment);
+      ? `${window.location.origin}${localizedApartmentPath}`
+      : `${buildApartmentAbsoluteUrl(apartment).replace(buildApartmentPath(apartment), "")}${localizedApartmentPath}`;
 
   const sharePayload: SharePayload = {
     title: apartment.title,
-    text: `${apartment.title} — ${formatPrice(apartment.price)}`,
+    text: `${apartment.title} — ${formatRentPrice(apartment.price, currency, locale)}`,
     url: canonicalShareUrl,
   };
 
@@ -459,11 +466,17 @@ export default function ApartmentDetailsPageClient({
         }
         toast({
           title: nextIsFavorited
-            ? "Đã lưu vào danh sách yêu thích"
-            : "Đã bỏ lưu",
+            ? locale === "en"
+              ? "Saved to favorites"
+              : "Đã lưu vào danh sách yêu thích"
+            : locale === "en"
+              ? "Removed from favorites"
+              : "Đã bỏ lưu",
           description:
             !user && nextIsFavorited
-              ? "Đã lưu trên thiết bị này. Đăng nhập để đồng bộ nhiều thiết bị."
+              ? locale === "en"
+                ? "Saved on this device. Sign in to sync across devices."
+                : "Đã lưu trên thiết bị này. Đăng nhập để đồng bộ nhiều thiết bị."
               : undefined,
           className: "bg-green-50 text-green-900 border-green-200",
         });
@@ -471,8 +484,14 @@ export default function ApartmentDetailsPageClient({
       .catch(() => {
         toast({
           variant: "destructive",
-          title: "Không thể lưu yêu thích",
-          description: "Vui lòng thử lại sau.",
+          title:
+            locale === "en"
+              ? "Could not save favorite"
+              : "Không thể lưu yêu thích",
+          description:
+            locale === "en"
+              ? "Please try again later."
+              : "Vui lòng thử lại sau.",
         });
       })
       .finally(() => setIsFavLoading(false));
@@ -594,18 +613,23 @@ export default function ApartmentDetailsPageClient({
   const availability = getApartmentAvailabilityStatus(apartment);
   const isRented =
     apartment.status === "rented" || availability.state === "rented";
-  const similarSearchHref = buildSearchHref({
-    districts: apartment.district ? [apartment.district] : [],
-    available: true,
-  });
-  const { locale, currency } = useLocaleCurrency();
-  const p = PUBLIC_UI_COPY[locale].pdp;
+  const similarSearchHref = localizeHref(
+    buildSearchHref({
+      districts: apartment.district ? [apartment.district] : [],
+      available: true,
+    }),
+    locale,
+  );
   const formattedPrice = formatRentPrice(apartment.price, currency, locale);
   const displayDate = timestampSeconds(apartment.updatedAt)
     ? apartment.updatedAt
     : apartment.createdAt;
-  const statusHeader = "Tình trạng căn";
-  const statusLabel = availability.label;
+  const statusHeader = locale === "en" ? "Availability" : "Tình trạng căn";
+  const statusLabel = localizeAvailabilityText(
+    availability.state,
+    availability.label,
+    locale,
+  );
   const statusTextColor =
     availability.state === "rented"
       ? availability.isFutureExpected
@@ -794,7 +818,7 @@ export default function ApartmentDetailsPageClient({
                 if (typeof window !== "undefined" && window.history.length > 1) {
                   router.back();
                 } else {
-                  router.push("/tim-kiem");
+                  router.push(localizeHref("/tim-kiem", locale));
                 }
               }}
               className="inline-flex shrink-0 items-center gap-1 font-semibold text-stone-700 transition-colors hover:text-stone-950"
@@ -808,14 +832,14 @@ export default function ApartmentDetailsPageClient({
               className="flex min-w-0 items-center gap-1.5 overflow-hidden"
             >
               <Link
-                href="/"
+                href={localizeHref("/", locale)}
                 className="shrink-0 underline-offset-2 hover:text-stone-900 hover:underline"
               >
                 {locale === "en" ? "Home" : "Trang chủ"}
               </Link>
               <span className="text-stone-300">/</span>
               <Link
-                href="/tim-kiem"
+                href={localizeHref("/tim-kiem", locale)}
                 className="shrink-0 underline-offset-2 hover:text-stone-900 hover:underline"
               >
                 {locale === "en" ? "Hanoi Apartments" : "Căn hộ Hà Nội"}
@@ -824,7 +848,7 @@ export default function ApartmentDetailsPageClient({
                 <>
                   <span className="text-stone-300">/</span>
                   <Link
-                    href={districtPath(apartment.district)}
+                    href={localizeHref(districtPath(apartment.district), locale)}
                     className="shrink-0 underline-offset-2 hover:text-stone-900 hover:underline"
                   >
                     {locale === "en"

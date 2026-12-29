@@ -29,6 +29,10 @@ export async function POST(request: NextRequest) {
   const response = await handlePOST(request);
   if (response?.headers && typeof response.headers.set === "function") {
     response.headers.set("Cache-Control", "private, no-store");
+    response.headers.set(
+      "Vary",
+      `${PARTNER_SYNC_HEADERS.siteId}, ${PARTNER_SYNC_HEADERS.timestamp}, ${PARTNER_SYNC_HEADERS.signature}`,
+    );
   }
   return response;
 }

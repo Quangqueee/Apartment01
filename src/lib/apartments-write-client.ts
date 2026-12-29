@@ -16,6 +16,7 @@ import { deleteObject, ref as storageRef } from "firebase/storage";
 import { auth, db, storage } from "@/firebase";
 import { toApartment } from "@/lib/apartment-doc-mapper";
 import {
+  extractApartmentGeo,
   maskPublicAddressInMultilineText,
   mergeApartmentPrivateDocs,
   splitApartmentWritePayload,
@@ -293,6 +294,10 @@ export async function saveLandlordApartmentClient(
       const existingContact = existingContactSnap?.exists()
         ? existingContactSnap.data()
         : null;
+      const existingGeo = extractApartmentGeo(
+        existingSnap.exists() ? existingSnap.data()?.geo : undefined,
+      );
+      const existingContactGeo = extractApartmentGeo(existingContact?.geo);
       const nowTs = serverTimestamp();
       const { publicDoc, contactDoc } = splitApartmentWritePayload(
         {
@@ -317,6 +322,9 @@ export async function saveLandlordApartmentClient(
             existingContact.landlordPhoneNumber.trim()
               ? existingContact.landlordPhoneNumber
               : input.contactPhone,
+          ...(existingContactGeo === undefined && existingGeo !== undefined
+            ? { geo: existingGeo }
+            : {}),
           landlordId: uid,
         },
         {
@@ -337,6 +345,8 @@ export async function saveLandlordApartmentClient(
         sourceCode: deleteField(),
         commission: deleteField(),
         adminNotes: deleteField(),
+        inventorySheetUrl: deleteField(),
+        geo: deleteField(),
       });
       batch.set(contactRef, contactDoc, { merge: true });
       await batch.commit();
@@ -667,9 +677,33 @@ export async function syncDuplicateApartmentQuickClient(
       typeof contactPayload.address === "string" ||
       typeof contactPayload.landlordPhoneNumber === "string";
 
+    if (
+      typeof options.price === "number" &&
+      Number.isFinite(options.price) &&
+      options.price > 0
+    ) {
+      rootPayload.price = Math.round(options.price * 100) / 100;
+    }
+    if (options.pushToTop) {
+      rootPayload.status = "available";
+      rootPayload.manualUnconfirmed = false;
+      rootPayload.availabilityCheckedAt = todayVietnamIso();
+      rootPayload.expectedAvailableDate = "";
+      rootPayload.createdAt = now;
+    }
+    if (
+      Object.keys(rootPayload).length <= 1 &&
+      Object.keys(contactPayload).length === 0 &&
+      Object.keys(staffPayload).length === 0
+    ) {
+      return { error: "Không có thay đổi nào để cập nhật." };
+    }
+
+    const aptRef = doc(db, "apartments", apartmentId);
+    const aptSnap = await getDoc(aptRef);
+    const rootData = aptSnap.exists() ? aptSnap.data() : {};
+
     if (hasTextChange) {
-      const aptSnap = await getDoc(doc(db, "apartments", apartmentId));
-      const rootData = aptSnap.exists() ? aptSnap.data() : {};
       const district = String(rootData.district || options.searchContext?.district || "").trim();
       const nextRawTitle = String(
         staffPayload.rawTitle ?? options.searchContext?.title ?? rootData.title ?? "",
@@ -706,30 +740,21 @@ export async function syncDuplicateApartmentQuickClient(
       );
     }
 
-    if (
-      typeof options.price === "number" &&
-      Number.isFinite(options.price) &&
-      options.price > 0
-    ) {
-      rootPayload.price = Math.round(options.price * 100) / 100;
-    }
-    if (options.pushToTop) {
-      rootPayload.status = "available";
-      rootPayload.manualUnconfirmed = false;
-      rootPayload.availabilityCheckedAt = todayVietnamIso();
-      rootPayload.expectedAvailableDate = "";
-      rootPayload.createdAt = now;
-    }
-    if (
-      Object.keys(rootPayload).length <= 1 &&
-      Object.keys(contactPayload).length === 0 &&
-      Object.keys(staffPayload).length === 0
-    ) {
-      return { error: "Không có thay đổi nào để cập nhật." };
+    const legacyRootGeo = extractApartmentGeo(rootData.geo);
+    if (legacyRootGeo !== undefined) {
+      const contactSnap = await getDoc(
+        doc(db, "apartments", apartmentId, "private", "contact"),
+      ).catch(() => null);
+      const existingContactGeo = extractApartmentGeo(
+        contactSnap?.exists() ? contactSnap.data()?.geo : undefined,
+      );
+      if (existingContactGeo === undefined) {
+        contactPayload.geo = legacyRootGeo;
+      }
     }
 
     const batch = writeBatch(db);
-    batch.update(doc(db, "apartments", apartmentId), {
+    batch.update(aptRef, {
       ...rootPayload,
       address: deleteField(),
       landlordPhoneNumber: deleteField(),
@@ -737,6 +762,8 @@ export async function syncDuplicateApartmentQuickClient(
       sourceCode: deleteField(),
       commission: deleteField(),
       adminNotes: deleteField(),
+      inventorySheetUrl: deleteField(),
+      geo: deleteField(),
     });
     if (Object.keys(contactPayload).length > 0) {
       batch.set(

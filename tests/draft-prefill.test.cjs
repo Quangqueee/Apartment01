@@ -236,7 +236,7 @@ test("ApartmentForm and Quick Approve wire draft prefill fields without wiping t
 
   // Extract publishDraftQuick saveAdminApartmentClient payload in drafts/page.tsx
   const draftsSrc = fs.readFileSync(
-    path.join(rootDir, "src/app/[adminPath]/drafts/page.tsx"),
+    path.join(rootDir, "src/app/(vi)/[adminPath]/drafts/page.tsx"),
     "utf8",
   );
   const quickStart = draftsSrc.indexOf("const draftPrefill = getDraftPrefillLeaseAndAvailability(a);");

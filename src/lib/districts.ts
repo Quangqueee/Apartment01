@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { HANOI_DISTRICTS } from "@/lib/constants";
+import type { Locale } from "@/lib/i18n";
 import { SITE } from "@/lib/site";
 
 export type DistrictLanding = {
@@ -10,6 +11,11 @@ export type DistrictLanding = {
   intro: string;
   image: string;
   highlights: [string, string, string];
+  enName: string;
+  enTitle: string;
+  enDescription: string;
+  enIntro: string;
+  enHighlights: [string, string, string];
 };
 
 /**
@@ -32,6 +38,17 @@ export const DISTRICT_LANDINGS: DistrictLanding[] = [
       "Môi trường sống yên tĩnh",
       "Nhiều tiện ích quốc tế",
     ],
+    enName: "Ba Dinh",
+    enTitle: "Apartments for Rent in Ba Dinh, Hanoi",
+    enDescription:
+      "Verified serviced apartments and condos for rent in Ba Dinh, Hanoi. Quiet tree-lined streets, embassy-grade security, transparent VND pricing, and 0% tenant fee.",
+    enIntro:
+      "Ba Dinh offers a peaceful, secure residential atmosphere in central Hanoi with leafy boulevards and diplomatic neighborhoods. Popular among expats and Japanese/Korean professionals, the district pairs historic charm with convenient international dining, cafes, and quick access across the city.",
+    enHighlights: [
+      "Administrative center",
+      "Quiet & secure streets",
+      "International amenities",
+    ],
   },
   {
     slug: "hoan-kiem",
@@ -43,6 +60,17 @@ export const DISTRICT_LANDINGS: DistrictLanding[] = [
       "Là trái tim của thủ đô, Hoàn Kiếm mang đến trải nghiệm sống độc đáo giữa không gian văn hóa di sản và nhịp sống đô thị nhộn nhịp. Khu vực này luôn được săn đón gắt gao nhờ hệ thống tiện ích đẳng cấp, ẩm thực tinh hoa và khả năng kết nối không thể hoàn hảo hơn.",
     image: "/images/districts/hoan-kiem.webp",
     highlights: ["Trái tim thủ đô", "Không gian văn hóa", "Tiện ích đẳng cấp"],
+    enName: "Hoan Kiem",
+    enTitle: "Apartments for Rent in Hoan Kiem, Hanoi",
+    enDescription:
+      "Central apartments and boutique residences for rent in Hoan Kiem, Hanoi. Walkable heritage quarters, lakeside living, real photos, and 0% tenant brokerage fee.",
+    enIntro:
+      "As the historic heart of Hanoi, Hoan Kiem blends French-colonial architecture, vibrant cultural streets, and walkable access to Hoan Kiem Lake. Ideal for professionals who want premier dining, cafes, and business hubs right outside their doorstep.",
+    enHighlights: [
+      "Heart of Hanoi",
+      "Walkable heritage hub",
+      "Premier dining & cafes",
+    ],
   },
   {
     slug: "tay-ho",
@@ -57,6 +85,17 @@ export const DISTRICT_LANDINGS: DistrictLanding[] = [
       "Không gian trong lành",
       "Cộng đồng quốc tế",
       "Tiện ích nội khu",
+    ],
+    enName: "Tay Ho",
+    enTitle: "Apartments for Rent in Tay Ho (West Lake), Hanoi",
+    enDescription:
+      "Explore lake-view apartments and serviced residences for rent in Tay Ho, Hanoi. Fresh lakeside air, thriving expat community, verified photos, 0% tenant fee.",
+    enIntro:
+      "Widely known as Hanoi's premier expat neighborhood, Tay Ho (West Lake) pairs breezy lakeside living with international schools, artisan bakeries, fitness studios, and lakeside cafes — offering a calm retreat while staying well connected to central districts.",
+    enHighlights: [
+      "Breezy lakeside living",
+      "Thriving expat community",
+      "International schools & cafes",
     ],
   },
   {
@@ -73,6 +112,17 @@ export const DISTRICT_LANDINGS: DistrictLanding[] = [
       "Nhịp sống năng động",
       "Tiện ích hiện đại",
     ],
+    enName: "Cau Giay",
+    enTitle: "Apartments for Rent in Cau Giay, Hanoi",
+    enDescription:
+      "Modern studios and condominiums for rent in Cau Giay, Hanoi. Close to Grade-A offices, tech hubs, shopping malls, and metro lines — 0% tenant brokerage fee.",
+    enIntro:
+      "Cau Giay is one of Hanoi's fastest-growing commercial and tech corridors, anchored by Grade-A office towers, universities, and major shopping malls. Its modern apartment stock makes it a top choice for young professionals and corporate commuters.",
+    enHighlights: [
+      "Office & tech hub",
+      "Modern apartment stock",
+      "Malls & transit access",
+    ],
   },
   {
     slug: "dong-da",
@@ -84,6 +134,17 @@ export const DISTRICT_LANDINGS: DistrictLanding[] = [
       "Sở hữu mật độ dân cư đông đúc và nhịp sống sầm uất, Đống Đa là điểm nút giao thông quan trọng kết nối linh hoạt tới mọi khu vực của thành phố. Nơi đây mang đến sự tiện lợi tối đa với mạng lưới tiện ích dày đặc từ y tế, giáo dục đến các khu vui chơi, giải trí đa dạng.",
     image: "/images/districts/dong-da.webp",
     highlights: ["Giao thông kết nối", "Nhịp sống sầm uất", "Tiện ích dày đặc"],
+    enName: "Dong Da",
+    enTitle: "Apartments for Rent in Dong Da, Hanoi",
+    enDescription:
+      "Browse apartments and serviced studios for rent in Dong Da, Hanoi. Central transit connections, lively local amenities, transparent VND rent, and 0% tenant fee.",
+    enIntro:
+      "Centrally positioned in Hanoi, Dong Da connects effortlessly to Ba Dinh, Hoan Kiem, Cau Giay, and Thanh Xuan. Tenants benefit from dense everyday conveniences — hospitals, cafes, supermarkets, and metro stations — at balanced monthly rents.",
+    enHighlights: [
+      "Central transit links",
+      "Vibrant urban lifestyle",
+      "Dense daily amenities",
+    ],
   },
   {
     slug: "hai-ba-trung",
@@ -99,6 +160,17 @@ export const DISTRICT_LANDINGS: DistrictLanding[] = [
       "Đại đô thị hiện đại",
       "Hệ thống y tế & giáo dục",
     ],
+    enName: "Hai Ba Trung",
+    enTitle: "Apartments for Rent in Hai Ba Trung, Hanoi",
+    enDescription:
+      "Serviced apartments and modern condos for rent in Hai Ba Trung, Hanoi. Minutes from Times City, Vincom Ba Trieu, parks, and top hospitals — 0% tenant fee.",
+    enIntro:
+      "Hai Ba Trung balances classic Hanoi neighborhoods with large-scale modern developments like Times City and Vincom Ba Trieu. Residents enjoy large green parks, leading international hospitals, shopping complexes, and quick links to Hoan Kiem.",
+    enHighlights: [
+      "Classic meets modern",
+      "Integrated urban townships",
+      "Top healthcare & parks",
+    ],
   },
   {
     slug: "thanh-xuan",
@@ -110,6 +182,17 @@ export const DISTRICT_LANDINGS: DistrictLanding[] = [
       "Là một trong những khu vực phát triển hạ tầng mạnh mẽ, Thanh Xuân mang đến trải nghiệm sống tiện nghi với hàng loạt tổ hợp chung cư thương mại quy mô lớn. Vị trí cửa ngõ giúp cư dân dễ dàng di chuyển, đồng thời tận hưởng trọn vẹn các tiện ích sống nội khu phong phú.",
     image: "/images/districts/thanh-xuan.webp",
     highlights: ["Hạ tầng đồng bộ", "Tổ hợp chung cư lớn", "Tiện ích trọn vẹn"],
+    enName: "Thanh Xuan",
+    enTitle: "Apartments for Rent in Thanh Xuan, Hanoi",
+    enDescription:
+      "Studios to multi-bedroom condos for rent in Thanh Xuan, Hanoi. Major residential complexes, Cat Linh – Ha Dong metro access, and transparent VND pricing.",
+    enIntro:
+      "Thanh Xuan offers well-planned residential complexes along key radial avenues and the Cat Linh – Ha Dong urban rail line. With wide selections from practical studios to family-sized condominiums, it delivers strong value and on-site conveniences.",
+    enHighlights: [
+      "Synchronized infrastructure",
+      "Large condo complexes",
+      "Full on-site facilities",
+    ],
   },
   {
     slug: "hoang-mai",
@@ -121,6 +204,17 @@ export const DISTRICT_LANDINGS: DistrictLanding[] = [
       "Được thiên nhiên ưu ái với nhiều hồ điều hòa và công viên cây xanh quy mô lớn, Hoàng Mai mang đến không gian sống thoáng đãng, gần gũi với thiên nhiên. Quỹ căn hộ tại đây đa dạng, đáp ứng hoàn hảo nhu cầu của những cư dân mong muốn một môi trường sống cân bằng và trong lành.",
     image: "/images/districts/hoang-mai.webp",
     highlights: ["Không gian xanh", "Nhiều hồ điều hòa", "Phù hợp an cư"],
+    enName: "Hoang Mai",
+    enTitle: "Apartments for Rent in Hoang Mai, Hanoi",
+    enDescription:
+      "Affordable and spacious apartments for rent in Hoang Mai, Hanoi. Green parks, regulating lakes, family-friendly layouts, real photos, and 0% tenant fee.",
+    enIntro:
+      "Surrounded by expansive parks and regulating lakes such as Yen So and Linh Dam, Hoang Mai offers airy green surroundings and generous floor plans at accessible monthly rents — well suited for families and long-term residents.",
+    enHighlights: [
+      "Green open spaces",
+      "Lakeside parks nearby",
+      "Great value for families",
+    ],
   },
   {
     slug: "long-bien",
@@ -132,6 +226,17 @@ export const DISTRICT_LANDINGS: DistrictLanding[] = [
       "Long Biên nổi bật với quy hoạch hạ tầng rộng rãi, hiện đại cùng bầu không khí trong lành, thoáng đãng. Chỉ cách trung tâm phố cổ một cây cầu, nơi đây là lựa chọn lý tưởng cho những ai tìm kiếm sự bình yên, tách biệt khỏi khói bụi nhưng vẫn sở hữu hệ thống tiện ích chuẩn quốc tế.",
     image: "/images/districts/long-bien.webp",
     highlights: ["Quy hoạch rộng rãi", "Không gian bình yên", "Tiện ích quốc tế"],
+    enName: "Long Bien",
+    enTitle: "Apartments for Rent in Long Bien, Hanoi",
+    enDescription:
+      "Spacious apartments and riverside residences for rent in Long Bien, Hanoi. Master-planned streets, international schools, AEON Mall, just across the river from Old Quarter.",
+    enIntro:
+      "Just across the Red River from Hanoi's Old Quarter, Long Bien stands out for wide boulevards, low congestion, golf courses, international schools, and AEON Mall — ideal for residents seeking quiet master-planned living without sacrificing convenience.",
+    enHighlights: [
+      "Wide master-planned roads",
+      "Calm riverside air",
+      "International schools & malls",
+    ],
   },
   {
     slug: "nam-tu-liem",
@@ -146,6 +251,17 @@ export const DISTRICT_LANDINGS: DistrictLanding[] = [
       "Tâm điểm mới",
       "Cộng đồng đa quốc gia",
       "Khu đô thị thông minh",
+    ],
+    enName: "Nam Tu Liem",
+    enTitle: "Apartments for Rent in Nam Tu Liem (My Dinh), Hanoi",
+    enDescription:
+      "Modern condos and serviced apartments for rent in Nam Tu Liem (My Dinh & Keangnam), Hanoi. Korean & international community, smart townships, 0% tenant fee.",
+    enIntro:
+      "Home to My Dinh, Keangnam Landmark, and major smart townships, Nam Tu Liem is Hanoi's modern western hub. Featuring a large Korean and multinational community, wide avenues, and contemporary high-rise residences, it is built for seamless urban living.",
+    enHighlights: [
+      "Hanoi's modern west hub",
+      "Multinational community",
+      "Smart urban townships",
     ],
   },
   {
@@ -162,6 +278,17 @@ export const DISTRICT_LANDINGS: DistrictLanding[] = [
       "Mật độ cây xanh cao",
       "Không gian an ninh",
     ],
+    enName: "Bac Tu Liem",
+    enTitle: "Apartments for Rent in Bac Tu Liem, Hanoi",
+    enDescription:
+      "Apartments and modern condos for rent in Bac Tu Liem, Hanoi. Near Diplomatic Corps (Ngoai Giao Doan) & Starlake, lush parks, secure townships, 0% tenant fee.",
+    enIntro:
+      "Anchored by the Diplomatic Corps urban area and Starlake, Bac Tu Liem offers thoughtfully master-planned residential zones with high greenery ratios, expansive parks, and quiet security just minutes from West Lake.",
+    enHighlights: [
+      "Master-planned townships",
+      "High greenery coverage",
+      "Secure residential zones",
+    ],
   },
   {
     slug: "ha-dong",
@@ -173,6 +300,17 @@ export const DISTRICT_LANDINGS: DistrictLanding[] = [
       "Hà Đông vươn mình trở thành một cực an cư sầm uất với nhịp sống trẻ trung và năng động. Hệ thống tiện ích phong phú từ các trung tâm thương mại lớn đến sự tiện lợi của tuyến đường sắt trên cao giúp cư dân tại đây tận hưởng một cuộc sống trọn vẹn, dễ dàng kết nối tới muôn nơi.",
     image: "/images/districts/ha-dong.webp",
     highlights: ["Nhịp sống trẻ trung", "Kết nối Metro", "Tiện ích phong phú"],
+    enName: "Ha Dong",
+    enTitle: "Apartments for Rent in Ha Dong, Hanoi",
+    enDescription:
+      "Modern apartments for rent in Ha Dong, Hanoi. Direct Cat Linh – Ha Dong metro access, AEON Mall Ha Dong, competitive monthly rents, and 0% tenant fee.",
+    enIntro:
+      "Ha Dong is a vibrant residential hub in southwest Hanoi connected directly to the city center via the Cat Linh – Ha Dong elevated metro line. With AEON Mall Ha Dong, modern high-rises, and competitive rents, it suits young families and commuters alike.",
+    enHighlights: [
+      "Direct metro connection",
+      "Youthful urban energy",
+      "Rich shopping & parks",
+    ],
   },
 ];
 
@@ -284,8 +422,12 @@ export function getDistrictByName(name: string): DistrictLanding | undefined {
   return byName.get(name);
 }
 
-export function districtPath(name: string): string {
+export function districtPath(name: string, locale: Locale = "vi"): string {
   const landing = getDistrictByName(name);
+  if (locale === "en") {
+    if (landing) return `/en/${landing.slug}`;
+    return `/en/search?district=${encodeURIComponent(name)}`;
+  }
   if (landing) return `/${landing.slug}`;
   return `/tim-kiem?district=${encodeURIComponent(name)}`;
 }
@@ -294,6 +436,8 @@ export function districtFromPathname(pathname: string): string | undefined {
   const trimmed = pathname.replace(/\/+$/, "") || "/";
   const searchMatch = trimmed.match(/^\/tim-kiem\/([^/?#]+)/);
   if (searchMatch) return getDistrictBySlug(searchMatch[1])?.name;
+  const enMatch = trimmed.match(/^\/en\/([^/?#]+)/);
+  if (enMatch) return getDistrictBySlug(enMatch[1])?.name;
   if (trimmed === "/" || trimmed.includes("/", 1)) return undefined;
   return getDistrictBySlug(trimmed.slice(1))?.name;
 }
@@ -315,6 +459,7 @@ export type SearchHrefInput = {
   page?: number;
   cursor?: string | null;
   before?: string | null;
+  locale?: Locale;
 };
 
 export function buildSearchHref(input: SearchHrefInput): string {
@@ -354,13 +499,14 @@ export function buildSearchHref(input: SearchHrefInput): string {
     params.set("before", input.before);
   }
 
+  const basePath = input.locale === "en" ? "/en/search" : "/tim-kiem";
   const queryString = params.toString();
-  return queryString ? `/tim-kiem?${queryString}` : "/tim-kiem";
+  return queryString ? `${basePath}?${queryString}` : basePath;
 }
 
 export function buildDistrictLandingHref(
   slug: string,
-  input: Pick<SearchHrefInput, "sort" | "page" | "cursor" | "before"> = {},
+  input: Pick<SearchHrefInput, "sort" | "page" | "cursor" | "before" | "locale"> = {},
 ): string {
   const params = new URLSearchParams();
   if (input.sort && input.sort !== "newest") params.set("sort", input.sort);
@@ -371,12 +517,75 @@ export function buildDistrictLandingHref(
   if (input.before && input.page && input.page > 1) {
     params.set("before", input.before);
   }
+  const basePath = input.locale === "en" ? `/en/${slug}` : `/${slug}`;
   const queryString = params.toString();
-  return queryString ? `/${slug}?${queryString}` : `/${slug}`;
+  return queryString ? `${basePath}?${queryString}` : basePath;
 }
 
-export function districtMetadata(landing: DistrictLanding): Metadata {
-  const path = `/${landing.slug}`;
+export interface DistrictMetadataOptions {
+  locale?: Locale;
+  includeEnAlternate?: boolean;
+}
+
+export function getDistrictMetadata(
+  landing: DistrictLanding,
+  canonicalPath?: string,
+  options?: DistrictMetadataOptions,
+): Metadata {
+  const locale: Locale = options?.locale ?? "vi";
+  const includeEnAlternate = Boolean(options?.includeEnAlternate);
+  const viPath = `/${landing.slug}`;
+  const enPath = `/en/${landing.slug}`;
+  const effectiveCanonical =
+    canonicalPath || (locale === "en" ? enPath : viPath);
+
+  if (locale === "en") {
+    return {
+      title: landing.enTitle,
+      description: landing.enDescription,
+      keywords: [
+        `${landing.enName} apartment for rent`,
+        `serviced apartment ${landing.enName}`,
+        `apartments in ${landing.enName} Hanoi`,
+        "hanoi apartment for rent",
+      ],
+      ...(includeEnAlternate ? {} : { robots: { index: false, follow: true } }),
+      alternates: {
+        canonical: effectiveCanonical,
+        languages: includeEnAlternate
+          ? {
+              "vi-VN": viPath,
+              en: effectiveCanonical,
+              "x-default": viPath,
+            }
+          : {
+              "vi-VN": viPath,
+              "x-default": viPath,
+            },
+      },
+      openGraph: {
+        title: `${landing.enTitle} | ${SITE.name}`,
+        description: landing.enDescription,
+        url: effectiveCanonical,
+        siteName: SITE.name,
+        locale: "en_US",
+        type: "website",
+        images: [
+          {
+            url: landing.image,
+            alt: landing.enTitle,
+          },
+        ],
+      },
+      twitter: {
+        card: "summary_large_image",
+        title: `${landing.enTitle} | ${SITE.name}`,
+        description: landing.enDescription,
+        images: [landing.image],
+      },
+    };
+  }
+
   return {
     title: landing.title,
     description: landing.description,
@@ -387,16 +596,17 @@ export function districtMetadata(landing: DistrictLanding): Metadata {
       "hanoi apartment for rent",
     ],
     alternates: {
-      canonical: path,
+      canonical: effectiveCanonical,
       languages: {
-        "vi-VN": path,
-        "x-default": path,
+        "vi-VN": effectiveCanonical,
+        ...(includeEnAlternate ? { en: enPath } : {}),
+        "x-default": effectiveCanonical,
       },
     },
     openGraph: {
       title: `${landing.title} | ${SITE.name}`,
       description: landing.description,
-      url: path,
+      url: effectiveCanonical,
       siteName: SITE.name,
       locale: SITE.locale,
       type: "website",
@@ -408,4 +618,18 @@ export function districtMetadata(landing: DistrictLanding): Metadata {
       ],
     },
   };
+}
+
+export function districtMetadata(
+  landing: DistrictLanding,
+  options?: DistrictMetadataOptions,
+): Metadata {
+  return getDistrictMetadata(landing, undefined, options);
+}
+
+export function buildDistrictMetadata(
+  landing: DistrictLanding,
+  options?: DistrictMetadataOptions,
+): Metadata {
+  return getDistrictMetadata(landing, undefined, options);
 }
